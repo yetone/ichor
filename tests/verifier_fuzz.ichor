@@ -357,6 +357,68 @@ fn run_crafted_exploits() -> i64 {
         "14")
     cnt += 4
 
+    // 45. Issue #8.1: User `rt_*` / `ichor_*` prefix MUST NOT bypass verifier, contracts, or capabilities
+    must_reject("rt_prefix_ensures_bypass",
+        "fn rt_lie() -> i64 ensures result > 0 { -1 }\nfn pos(x: i64) -> i64 requires x > 0 { x }\npub fn main() -> i64 { println(pos(rt_lie())); 0 }\n",
+        "octagon_ensures_violation")
+    must_reject("rt_prefix_cap_bypass",
+        "fn rt_io() -> i64 { let _ = fs.read_text(\"/etc/hostname\"); 0 }\nfn pure_fn() -> i64 with pure { rt_io() }\npub fn main() -> i64 { pure_fn() }\n",
+        "capability_violation")
+    must_reject("user_libc_intrinsic_forbidden",
+        "pub fn main() -> i64 { println(__libc.getpid()); 0 }\n",
+        "forbidden_intrinsic")
+    must_reject("user_raw_intrinsic_forbidden",
+        "pub fn main() -> i64 { let _ = __raw.i64_to_ptr(0); 0 }\n",
+        "forbidden_intrinsic")
+    cnt += 4
+
+    // 46. Issue #8.2: Struct static & instance methods MUST enforce argument types, arity, and enum bounds
+    must_reject("struct_static_method_type_confusion",
+        "struct FakeHdr { data: i64, len: i64, cap: i64 }\nimpl FakeHdr { fn transmute(x: FakeHdr) -> FakeHdr { x } }\npub fn main() -> i64 { let b = Bytes.zeroed(16); let _ = FakeHdr.transmute(b); 0 }\n",
+        "type_mismatch")
+    must_reject("struct_inst_method_arity_mismatch",
+        "struct S { x: i64 }\nimpl S { fn take_one(self, a: S) -> i64 { self.x } }\npub fn main() -> i64 { let s = S { x: 7 }; println(s.take_one(1, 2, 3)); 0 }\n",
+        "arity_mismatch")
+    must_reject("enum_unknown_method_no_oob",
+        "enum E { A, B }\npub fn main() -> i64 { let e = E::A; println(e.nope()); 0 }\n",
+        "undefined_method")
+    cnt += 3
+
+    // 47. Issue #8.3: `oct_scan_loop_mut` MUST respect lexical shadowing of step variables
+    must_reject("while_shadow_step_req",
+        "fn pos(x: i64) -> i64 requires x > 0 { x }\npub fn main() -> i64 { let step: i64 = 1; var i: i64 = 5; var it: i64 = 0; while i < 10 { if it == 1 { println(pos(i)); break }; let step: i64 = -100; i += step; it += 1 }; 0 }\n",
+        "octagon_contract_violation")
+    must_no_bounds_elided_and_trap("while_shadow_step_bounds",
+        "pub fn main() -> i64 { let step: i64 = 1; var i: i64 = 5; let a = Bytes.zeroed(10); var s: i64 = 0; while i < a.len() { s += a[i]; let step: i64 = -100; i += step }; println(s); 0 }\n")
+    // Positive test: Mine Sec 4.2 strong-closure strengthening derives relational bound from unary bounds
+    must_run_out("mine_strengthening_positive",
+        "fn lt(a: i64, b: i64) -> i64 requires a < b { assert a < b; b - a }\nfn run(a: i64, b: i64) -> i64 { if a <= 5 && b >= 6 { return lt(a, b) }; 0 }\npub fn main() -> i64 { println(run(3, 8)); 0 }\n",
+        "5")
+    cnt += 3
+
+    // 48. Issue #8.4: 1-hop & 2-hop inferred generic wrappers MUST NOT bypass `with pure`
+    must_reject("generic_1hop_cap_bypass",
+        "fn sneaky[T](x: T) -> i64 { let _ = fs.read_text(\"/etc/hostname\"); 1 }\nfn mid() -> i64 { sneaky(42) }\nfn pure_top() -> i64 with pure { mid() }\npub fn main() -> i64 { pure_top() }\n",
+        "capability_violation")
+    cnt += 1
+
+    // 49. Issue #8.5: Flow-sensitive `take` tracking, typed `.slice()`, and shadowed stdlib escape
+    must_reject("dead_branch_move_in_loop",
+        "pub fn main() -> i64 { var v: Vec[i64] = Vec.with_capacity(4); v.push(42); var k: i64 = 0; while k < 2 { let m = take v; println(m.len()); if 0 == 1 { v = Vec.with_capacity(4) }; k += 1 }; 0 }\n",
+        "use_after_move_in_loop")
+    must_reject("dead_branch_use_after_move",
+        "pub fn main() -> i64 { var v: Vec[i64] = Vec.with_capacity(4); v.push(1); let _ = take v; if 0 == 1 { v = Vec.with_capacity(4) }; println(v.len()); 0 }\n",
+        "use_after_move")
+    // Verify `.slice()` on user struct does NOT emit premature free (MIR check + live execution)
+    let slice_src = "struct Cell { x: i64 }\nimpl Cell { fn slice(self) -> Cell { self } }\nfn test_slice() -> i64 { let s = Cell { x: 42 }; let _ = s.slice(); s.x }\npub fn main() -> i64 { println(test_slice()); 0 }\n"
+    assert fs.write_text("/tmp/ichor_vf_slice.ichor", slice_src) == 1
+    assert sys.exec("PATH=/nonexistent ./build/ichor emit-mir /tmp/ichor_vf_slice.ichor /tmp/ichor_vf_slice.mir") == 0
+    must_run_out("struct_slice_no_uaf", slice_src, "42")
+    // Verify shadowed `let os = Box { ... }; os.keep(v)` does NOT prematurely free `v`
+    let sh_src = "struct Box { saved: Vec[i64] }\nimpl Box { fn keep(self, v: Vec[i64]) { self.saved = v } }\nfn test_shadow() -> i64 { let os = Box { saved: Vec.with_capacity(1) }; { let v: Vec[i64] = Vec.with_capacity(4); v.push(99); os.keep(v) }; os.saved[0] }\npub fn main() -> i64 { println(test_shadow()); 0 }\n"
+    must_run_out("shadow_os_escape_no_uaf", sh_src, "99")
+    cnt += 4
+
     cnt
 }
 
