@@ -4,6 +4,20 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.32.1] - 2027-01-02
+
+### Summary — `ivim`: Fix `:checktime` Non-File `buftype` Guard & Align `ivim/test_suite.ichor` with Neovim v0.13.0 Semantics (Full CI Green)
+
+- **Fix `:checktime` on non-file buffers ([`ivim/state.ichor`](ivim/state.ichor))**: `buf_needs_checktime_reload` now skips buffers with non-empty `buftype` (`terminal`, `nofile`, `nowrite`, `quickfix`, `prompt`, `acwrite`, `help`), preventing spurious `E211: File "term://..." no longer available` errors when running `:checktime` with open terminal buffers (matching Neovim `buf_check_timestamp`).
+- **Align `ivim/test_suite.ichor` with Neovim v0.13.0 behavior ([`ivim/test_suite.ichor`](ivim/test_suite.ichor))**:
+  - Updated `\U\2 \l\1` substitution assertion to `"BAR fOO"` (confirmed against Neovim v0.13.0, where `\U` persists across single-char `\l`).
+  - Restored default `24×80` screen size after Layer 6's `12×40` compositor test so Layer 7's `SW` float (`row=20, height=5`) is not clamped by viewport bounds.
+  - Cleared leftover Layer 5 multiline `status_msg` before Layer 8's 4-pane box-junction grid check.
+  - Switched Layer 12b's buffer destruction check from `:bdelete!` to `:bwipeout!` (matching Neovim, where `:bdelete!` retains the buffer number on `:edit` while `:bwipeout!` allocates a fresh buffer).
+- **Verification**: Full CI suite (`bootstrap --verify`, 11/11 `tests/run_all.ichor` including 12/12 `ivim/test_suite.ichor` & 35/35 `soundness_audit`, and 18/18 `bench/run_vs_grace.ichor`) passed on `mica` (`macos-arm64`) and GitHub Actions CI.
+
+---
+
 ## [0.32.0] - 2027-01-02
 
 ### Summary — Real-World Workload Compiler & Runtime Performance Milestone (**3.1×–8.0× Faster**, **12×–16× Lower Peak RSS**, Within **1.17×–1.39× of GCC `-O3`** with 0% LLVM)

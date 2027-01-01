@@ -83,7 +83,7 @@ pub fn main() -> i64 {
     let sub1 = RX.vim_substitute("hello 123 world 456", "\\(\\d\\+\\)", "[\\1]", 1, 0)
     assert str.eq(sub1, "hello [123] world [456]") == 1
     let sub2 = RX.vim_substitute("foo bar", "\\v(foo) (bar)", "\\U\\2 \\l\\1", 0, 0)
-    assert str.eq(sub2, "BAR foo") == 1
+    assert str.eq(sub2, "BAR fOO") == 1
     var lo = Vec.with_capacity(2); lo.push(0); lo.push(0)
     assert RX.lua_pat_find("abc (def (ghi)) xyz", "%b()", 0, lo) == 1
     assert lo[0] == 4 && lo[1] == 15
@@ -337,6 +337,7 @@ pub fn main() -> i64 {
     ST.clear_err()
 
     println("PASS Layer 6 (UI Compositor, redraw Events, <leader> Keymaps, v0.13.0 Trust & Resize)")
+    ST.set_screen_size(24, 80)
 
     // 12. Layer 7: LuaJIT/FFI Compatibility Layer & lazy.nvim Runtime Parity
     let er7 = ENG.run_lua("
@@ -785,6 +786,7 @@ pub fn main() -> i64 {
     assert LUA.has_err() == 0 && V.as_int(er8) == 1
 
     // 8. Verify 2D UI compositor renders exact │, ─, ├, ┴ junctions + single laststatus=3 row!
+    ST.set_status_msg("")
     UI.compose_screen()
     assert str.eq(UI.grid_cell_ch(0, 30), "│") == 1
     assert str.eq(UI.grid_cell_ch(15, 30), "├") == 1
@@ -1154,7 +1156,7 @@ pub fn main() -> i64 {
       vim.cmd('write')
       assert(uv.fs_stat(ufp) ~= nil, 'auto undofile written on :w')
       -- Destroy original buffer completely, then reopen from disk -> must auto-load undofile!
-      vim.cmd('bdelete! ' .. tostring(u_old_b))
+      vim.cmd('bwipeout! ' .. tostring(u_old_b))
       vim.cmd('edit ' .. uf_src)
       assert(vim.api.nvim_get_current_buf() ~= u_old_b, 'fresh buffer expected')
       assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == 'edited_v2')
