@@ -12,6 +12,7 @@
 
 use std.os as pos
 use ivim.val as V
+use ivim.utf8 as U
 
 const VK_NIL: i64   = 0
 const VK_BOOL: i64  = 2
@@ -214,6 +215,16 @@ pub fn is_x64_linux() -> i64 {
 }
 
 pub fn dl_open(path: str, global: i64) -> i64 with sys.Ffi, fs.Read {
+    if __raw.target_os() == 3 {
+        // Only resolve explicit DLLs. POSIX global-symbol and .so probes
+        // have no Windows equivalent and callers already handle a miss.
+        let n = str.len(path)
+        if n < 5 || str.eq(U.str_lower(str.slice(path, n - 4, n)), ".dll") == 0 { return 0 }
+        let name = alloc_cstr(path)
+        let lib = __libc.win_load_lib(__raw.i64_to_ptr(name))
+        free_ptr(name)
+        return __raw.ptr_to_i64(lib)
+    }
     let flags = if global == 1 {
         if is_macos() == 1 { 9 } else { 257 } // RTLD_LAZY | RTLD_GLOBAL
     } else {
@@ -231,8 +242,13 @@ pub fn dl_open(path: str, global: i64) -> i64 with sys.Ffi, fs.Read {
 
 pub fn dl_sym(handle: i64, sym: str) -> i64 with sys.Ffi {
     if str.len(sym) == 0 { return 0 }
+    if __raw.target_os() == 3 && handle == 0 { return 0 }
     let cp = alloc_cstr(sym)
-    let p = __libc.dlsym(__raw.i64_to_ptr(handle), __raw.i64_to_ptr(cp))
+    let p = if __raw.target_os() == 3 {
+        __libc.win_get_proc(__raw.i64_to_ptr(handle), __raw.i64_to_ptr(cp))
+    } else {
+        __libc.dlsym(__raw.i64_to_ptr(handle), __raw.i64_to_ptr(cp))
+    }
     free_ptr(cp)
     __raw.ptr_to_i64(p)
 }

@@ -1,0 +1,13 @@
+// Native Windows only. Importing POSIX dlopen/dlsym would fail before main.
+use ivim.native_dl as dl
+pub fn main() -> i64 {
+    assert dl.dl_open("", 0) == 0
+    assert dl.dl_open("libffi.so.8", 0) == 0
+    assert dl.dl_sym(0, "signal") == 0
+    let h = dl.dl_open("kernel32.DLL", 0)
+    assert h != 0
+    assert dl.dl_sym(h, "GetCurrentProcessId") != 0
+    assert dl.dl_sym(h, "no_such_ivim_symbol") == 0
+    println("PASS Windows named DLL lookup, POSIX fallback and missing symbol")
+    0
+}
