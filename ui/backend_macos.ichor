@@ -1279,26 +1279,105 @@ fn apply_layer_rgba(view: i64, bg_rgb: i64, bg_alpha: f64, radius: i64, border_r
     }
 }
 
-fn apply_popover_chrome(view: i64, dark: i64) with sys.Ffi {
+// 8 Handcrafted IchorCast Studio Theme Palettes (zero alloc, zero gradients on HUD surfaces)
+// 0=Tahoe Light, 1=Tahoe Dark, 2=Ichor (Official Constructivist Noir), 3=Ichor Archival,
+// 4=Tokyo Night, 5=Catppuccin Mocha, 6=Nord Frost, 7=Gruvbox Warm
+fn mt_is_dark(t: i64) -> i64 { if t == 0 || t == 3 { 0 } else { 1 } }
+fn mt_hud_bg(t: i64) -> i64 {
+    if t == 0 { 0xF6F6F7 } else if t == 2 { 0x0B0C14 } else if t == 3 { 0xF2ECE0 }
+    else if t == 4 { 0x1A1B26 } else if t == 5 { 0x1E1E2E } else if t == 6 { 0x2E3440 }
+    else if t == 7 { 0x282828 } else { 0x242527 }
+}
+fn mt_hud_alpha(t: i64) -> f64 {
+    if t == 0 { 0.88 } else if t == 2 { 0.95 } else if t == 3 { 0.94 }
+    else if t == 4 || t == 5 || t == 6 { 0.91 } else if t == 7 { 0.93 } else { 0.82 }
+}
+fn mt_foot_bg(t: i64) -> i64 {
+    if t == 0 { 0xECEDF0 } else if t == 2 { 0x07080D } else if t == 3 { 0xE7DFCE }
+    else if t == 4 { 0x16161E } else if t == 5 { 0x181825 } else if t == 6 { 0x272C36 }
+    else if t == 7 { 0x1D2021 } else { 0x1B1C1E }
+}
+fn mt_foot_alpha(t: i64) -> f64 {
+    if t == 0 { 0.56 } else if t == 2 || t == 3 { 0.86 } else if t >= 4 { 0.78 } else { 0.42 }
+}
+fn mt_pill_bg(t: i64) -> i64 {
+    if t == 0 { 0xFFFFFF } else if t == 2 { 0x131624 } else if t == 3 { 0xFAF5EA }
+    else if t == 4 { 0x24283B } else if t == 5 { 0x26263A } else if t == 6 { 0x3B4252 }
+    else if t == 7 { 0x32302F } else { 0x1E1F21 }
+}
+fn mt_pop_bg(t: i64) -> i64 {
+    if t == 0 { 0xFCFCFE } else if t == 2 { 0x0E101A } else if t == 3 { 0xF7F2E7 }
+    else if t == 4 { 0x1F2335 } else if t == 5 { 0x232334 } else if t == 6 { 0x323946 }
+    else if t == 7 { 0x242220 } else { 0x202124 }
+}
+fn mt_card_bg(t: i64) -> i64 {
+    if t == 0 { 0xFFFFFF } else if t == 2 { 0x131624 } else if t == 3 { 0xFAF5EA }
+    else if t == 4 { 0x24283B } else if t == 5 { 0x313244 } else if t == 6 { 0x3B4252 }
+    else if t == 7 { 0x32302F } else { 0x1E222D }
+}
+fn mt_accent(t: i64) -> i64 {
+    if t == 2 { 0xC42B22 } else if t == 3 { 0xA6211A } else if t == 4 { 0x7AA2F7 }
+    else if t == 5 { 0xCBA6F7 } else if t == 6 { 0x88C0D0 } else if t == 7 { 0xFE8019 }
+    else { 0x5E6AD2 }
+}
+fn mt_fg(t: i64) -> i64 {
+    if t == 0 { 0x18181B } else if t == 2 { 0xEAE0CC } else if t == 3 { 0x0B0C14 }
+    else if t == 4 { 0xC0CAF5 } else if t == 5 { 0xCDD6F4 } else if t == 6 { 0xECEFF4 }
+    else if t == 7 { 0xEBDBB2 } else { 0xF5F5F7 }
+}
+fn mt_sub(t: i64) -> i64 {
+    if t == 0 { 0x686B75 } else if t == 2 { 0xA69F93 } else if t == 3 { 0x686460 }
+    else if t == 4 { 0x787C99 } else if t == 5 { 0xA6ADC8 } else if t == 6 { 0x9AA6BA }
+    else if t == 7 { 0xA89984 } else { 0xA0A4AE }
+}
+fn mt_sec(t: i64) -> i64 {
+    if t == 0 { 0x787C86 } else if t == 2 { 0xC8A258 } else if t == 3 { 0x9E782E }
+    else if t == 4 { 0xBB9AF7 } else if t == 5 { 0xF5C2E7 } else if t == 6 { 0x81A1C1 }
+    else if t == 7 { 0xFABD2F } else { 0x9296A0 }
+}
+fn mt_border(t: i64) -> i64 {
+    if t == 0 { 0x000000 } else if t == 2 { 0xEAE0CC } else if t == 3 { 0x0B0C14 }
+    else if t == 4 { 0x7AA2F7 } else if t == 5 { 0xCBA6F7 } else if t == 6 { 0x88C0D0 }
+    else if t == 7 { 0xEBDBB2 } else { 0xFFFFFF }
+}
+fn mt_border_alpha(t: i64) -> f64 {
+    if t == 0 { 0.10 } else if t == 2 { 0.22 } else if t == 3 { 0.18 }
+    else if t >= 4 { 0.20 } else { 0.15 }
+}
+fn mt_sel_rgb(t: i64) -> i64 {
+    if t == 0 { 0x000000 } else if t == 2 { 0xC42B22 } else if t == 3 { 0xA6211A }
+    else if t == 4 { 0x7AA2F7 } else if t == 5 { 0xCBA6F7 } else if t == 6 { 0x88C0D0 }
+    else if t == 7 { 0xFE8019 } else { 0xFFFFFF }
+}
+fn mt_sel_alpha(t: i64) -> f64 {
+    if t == 0 { 0.068 } else if t == 2 { 0.24 } else if t == 3 { 0.14 }
+    else if t >= 4 { 0.19 } else { 0.105 }
+}
+fn mt_sel_border_alpha(t: i64) -> f64 {
+    if t == 2 { 0.48 } else if t == 3 { 0.34 } else if t >= 4 { 0.32 } else { 0.0 }
+}
+
+fn apply_popover_chrome(view: i64, theme: i64) with sys.Ffi {
     if view == 0 { return }
+    let is_d = mt_is_dark(theme)
     let _ = fmsg1(view, g_s_set_wants_lay, 1)
     let lay = fmsg0(view, g_s_layer)
     if lay != 0 {
-        let bg = if dark == 1 { 0x202124 } else { 0xFCFCFE }
+        let bg = mt_pop_bg(theme)
         let cg = cgcolor_rgb(bg, 0.985)
         if cg != 0 { let _ = fmsg1(lay, g_s_set_bg, cg) }
         let _ = fmsg_f64(lay, g_s_set_cr, 13.0)
         if g_s_set_cc != 0 && g_cc_cont != 0 { let _ = fmsg1(lay, g_s_set_cc, g_cc_cont) }
         let _ = fmsg1(lay, g_s_set_mtb, 0)
         let _ = fmsg_f64(lay, g_s_set_bw, 0.75)
-        let bc = cgcolor_rgb(if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.16 } else { 0.11 })
+        let bc = cgcolor_rgb(mt_border(theme), mt_border_alpha(theme))
         if bc != 0 { let _ = fmsg1(lay, g_s_set_bc, bc) }
     }
     let sh_cls = cls("NSShadow")
     if sh_cls != 0 {
         let sh = msg0(msg0(sh_cls, "alloc"), "init")
         if sh != 0 {
-            let _ = msg1(sh, "setShadowColor:", nscolor_rgb(0x000000, if dark == 1 { 0.58 } else { 0.22 }))
+            let _ = msg1(sh, "setShadowColor:", nscolor_rgb(0x000000, if is_d == 1 { 0.58 } else { 0.22 }))
             let _ = msg_f64(sh, "setShadowBlurRadius:", 24.0)
             let _ = __raw.call_objc_set_size(g_objc_msg, sh, sel("setShadowOffset:"), 0, -8)
             let _ = msg1(view, "setShadow:", sh)
@@ -1536,15 +1615,14 @@ fn measure_text_w(txt: str, sz_10x: i64, bold: i64) -> i64 with sys.Ffi {
     w
 }
 
-fn apply_button_symbol_or_title(btn: i64, txt: str, dark: i64) with sys.Ffi {
+fn apply_button_symbol_or_title(btn: i64, txt: str, theme: i64) with sys.Ffi {
     if str.len(txt) > 1 && str.byte_at(txt, 0) == 64 {
         let img = sf_symbol_image(txt, 14.0, 0.23)
         if img != 0 {
             let _ = msg1(btn, "setTitle:", nsstr(""))
             let _ = msg1(btn, "setImage:", img)
             let _ = msg1(btn, "setImagePosition:", 1) // NSImageOnly
-            let tint = if str.eq(txt, "@back") == 1 { if dark == 1 { 0xD4D4D8 } else { 0x3F3F46 } }
-                else { if dark == 1 { 0x8E8E93 } else { 0x71717A } }
+            let tint = if str.eq(txt, "@back") == 1 { mt_fg(theme) } else { mt_sub(theme) }
             let _ = msg1(btn, "setContentTintColor:", nscolor_rgb(tint, 1.0))
             let a11y = if str.eq(txt, "@back") == 1 { "Back" } else if str.eq(txt, "@search") == 1 { "Search" } else { txt }
             let _ = msg1(btn, "setAccessibilityTitle:", nsstr(a11y))
@@ -1659,7 +1737,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let win = L.window_of(wid)
             let dark = if win > 0 { L.get_dark(win) } else { 1 }
             let div = alloc_init_frame(g_cls_flipped, 0, 0, 1, 100)
-            apply_layer_rgba(div, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.08, 0, 0, 0.0)
+            apply_layer_rgba(div, mt_border(dark), if dark == 2 { 0.14 } else { 0.08 }, 0, 0, 0.0)
             let _ = msg1(v, "addSubview:", div)
             L.set_aux_h(wid, div)
         }
@@ -1670,8 +1748,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let v = alloc_init_frame(g_cls_flipped, 0, 0, 100, 100)
         let win = L.window_of(wid)
         let dark = if win > 0 { L.get_dark(win) } else { 1 }
-        let def_bg = if dark == 1 { 0x1E222D } else { 0xFFFFFF }
-        apply_layer_style(v, def_bg, 10, if dark == 1 { 0.25 } else { 0.18 })
+        apply_layer_style(v, mt_card_bg(dark), 10, if mt_is_dark(dark) == 1 { 0.22 } else { 0.14 })
         if pview != 0 { let _ = msg1(pview, "addSubview:", v) }
         L.set_native_h(wid, v)
         return
@@ -1770,15 +1847,17 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let fnt = msg_f64(cls("NSFont"), "systemFontOfSize:", 12.5)
             if fnt != 0 { let _ = msg1(btn, "setFont:", fnt) }
             if k == WK_PRIMARY_BTN {
-                apply_satin_squircle(btn, 0x5E6AD2, 120, 32, 7)
+                apply_satin_squircle(btn, mt_accent(dark), 120, 32, 7)
                 let _ = msg1(btn, "setContentTintColor:", nscolor_rgb(0xFFFFFF, 1.0))
                 let _ = msg1(btn, "setKeyEquivalent:", nsstr("\r"))
             } else if k == WK_DANGER_BTN {
                 apply_layer_rgba(btn, 0xE05263, 0.16, 7, 0xE05263, 0.34)
                 let _ = msg1(btn, "setContentTintColor:", nscolor_rgb(0xFCA5A5, 1.0))
             } else {
-                apply_layer_rgba(btn, if dark == 1 { 0xFFFFFF } else { 0x0F172A }, if dark == 1 { 0.075 } else { 0.055 }, 7, if dark == 1 { 0xFFFFFF } else { 0x0F172A }, 0.11)
-                let _ = msg1(btn, "setContentTintColor:", nscolor_rgb(if dark == 1 { 0xE8EAF0 } else { 0x1E2230 }, 1.0))
+                let is_dk = mt_is_dark(dark)
+                let bd = mt_border(dark)
+                apply_layer_rgba(btn, bd, if is_dk == 1 { 0.075 } else { 0.055 }, 7, bd, 0.11)
+                let _ = msg1(btn, "setContentTintColor:", nscolor_rgb(mt_fg(dark), 1.0))
             }
             apply_button_symbol_or_title(btn, txt, dark)
         } else {
@@ -1921,7 +2000,8 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let _ = msg1(pop, "setBordered:", 0)
             let fnt = msg_f64(cls("NSFont"), "systemFontOfSize:", 12.5)
             if fnt != 0 { let _ = msg1(pop, "setFont:", fnt) }
-            apply_layer_rgba(pop, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.08 } else { 0.05 }, 6, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.13)
+            let bd = mt_border(dark)
+            apply_layer_rgba(pop, bd, if mt_is_dark(dark) == 1 { 0.08 } else { 0.05 }, 6, bd, 0.13)
         }
         if pview != 0 { let _ = msg1(pview, "addSubview:", pop) }
         L.set_native_h(wid, pop)
@@ -1985,7 +2065,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         if is_hud == 1 {
             let sep = alloc_init_frame(g_cls_flipped, 0, 0, 100, 1)
             let dark = if win > 0 { L.get_dark(win) } else { 1 }
-            apply_layer_rgba(sep, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.06, 0, 0, 0.0)
+            apply_layer_rgba(sep, mt_border(dark), if dark == 2 { 0.12 } else { 0.06 }, 0, 0, 0.0)
             if pview != 0 { let _ = msg1(pview, "addSubview:", sep) }
             L.set_native_h(wid, sep)
         } else {
@@ -2052,23 +2132,26 @@ fn find_or_add_lv(wid: i64) -> i64 with sys.Ffi {
     idx
 }
 
-fn apply_hud_row_sel_style(row_v: i64, is_sel: i64, dark: i64) {
+fn apply_hud_row_sel_style(row_v: i64, is_sel: i64, theme: i64) {
     if is_sel == 1 {
-        if dark == 1 {
-            apply_layer_rgba(row_v, 0xFFFFFF, 0.105, 9, 0, 0.0)
-        } else {
-            apply_layer_rgba(row_v, 0x000000, 0.068, 9, 0, 0.0)
-        }
+        let srgb = mt_sel_rgb(theme)
+        apply_layer_rgba(row_v, srgb, mt_sel_alpha(theme), 9, srgb, mt_sel_border_alpha(theme))
     } else {
         apply_layer_rgba(row_v, -1, 0.0, 9, 0, 0.0)
     }
 }
 
-fn apply_calc_sel_style(card_v: i64, is_sel: i64, dark: i64) {
+fn apply_calc_sel_style(card_v: i64, is_sel: i64, theme: i64) {
+    let is_d = mt_is_dark(theme)
+    let bdr = mt_border(theme)
     if is_sel == 1 {
-        apply_layer_rgba(card_v, 0xFFFFFF, if dark == 1 { 0.065 } else { 0.88 }, 12, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.14 } else { 0.12 })
+        let bg = if theme >= 2 { mt_card_bg(theme) } else { 0xFFFFFF }
+        let ba = if theme >= 2 { if is_d == 1 { 0.92 } else { 0.96 } } else { if is_d == 1 { 0.065 } else { 0.88 } }
+        apply_layer_rgba(card_v, bg, ba, 12, if theme >= 2 { mt_accent(theme) } else { bdr }, if theme >= 2 { 0.42 } else if is_d == 1 { 0.14 } else { 0.12 })
     } else {
-        apply_layer_rgba(card_v, 0xFFFFFF, if dark == 1 { 0.035 } else { 0.65 }, 12, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.08)
+        let bg = if theme >= 2 { mt_card_bg(theme) } else { 0xFFFFFF }
+        let ba = if theme >= 2 { if is_d == 1 { 0.72 } else { 0.82 } } else { if is_d == 1 { 0.035 } else { 0.65 } }
+        apply_layer_rgba(card_v, bg, ba, 12, bdr, if theme >= 2 { 0.16 } else { 0.08 })
     }
 }
 
@@ -2078,7 +2161,7 @@ fn refresh_list_selection(wid: i64) {
     let sel_idx = L.get_selected(wid)
     let win = L.window_of(wid)
     let is_hud = if win > 0 { L.get_hud(win) } else { 0 }
-    let dark = if win > 0 { L.get_dark(win) } else { 1 }
+    let theme = if win > 0 { L.get_dark(win) } else { 1 }
     if is_hud == 0 {
         let subviews = fmsg0(doc, g_s_subviews)
         if subviews == 0 { return }
@@ -2086,7 +2169,7 @@ fn refresh_list_selection(wid: i64) {
         var i: i64 = 0
         while i < n {
             let row_v = fmsg1(subviews, g_s_obj_at, i)
-            if i == sel_idx { apply_layer_style(row_v, 0x5E6AD2, 6, 0.0) }
+            if i == sel_idx { apply_layer_style(row_v, mt_accent(theme), 6, 0.0) }
             else { apply_layer_rgba(row_v, -1, 0.0, 6, 0, 0.0) }
             i += 1
         }
@@ -2097,10 +2180,10 @@ fn refresh_list_selection(wid: i64) {
     catx_begin_no_anim()
     let cv = g_lv_calc_v[lv]
     if cv != 0 {
-        let want_cs = (if g_lv_calc_idx[lv] == sel_idx { 1 } else { 0 }) * 2 + dark
+        let want_cs = (if g_lv_calc_idx[lv] == sel_idx { 1 } else { 0 }) * 16 + theme
         if g_lv_calc_sel[lv] != want_cs {
             g_lv_calc_sel[lv] = want_cs
-            apply_calc_sel_style(cv, if g_lv_calc_idx[lv] == sel_idx { 1 } else { 0 }, dark)
+            apply_calc_sel_style(cv, if g_lv_calc_idx[lv] == sel_idx { 1 } else { 0 }, theme)
         }
     }
     var p: i64 = 0
@@ -2108,10 +2191,10 @@ fn refresh_list_selection(wid: i64) {
     while p < pn {
         if g_hr_lv[p] == lv && g_hr_idx[p] >= 0 {
             let is_sel = if g_hr_idx[p] == sel_idx { 1 } else { 0 }
-            let want_s = is_sel * 2 + dark
+            let want_s = is_sel * 16 + theme
             if g_hr_sel[p] != want_s {
                 g_hr_sel[p] = want_s
-                apply_hud_row_sel_style(g_hr_root[p], is_sel, dark)
+                apply_hud_row_sel_style(g_hr_root[p], is_sel, theme)
             }
         }
         p += 1
@@ -2127,13 +2210,14 @@ fn refresh_grid_selection(wid: i64) {
     let n = fmsg0(subviews, g_s_count)
     let sel_idx = L.get_selected(wid)
     let win = L.window_of(wid)
-    let dark = if win > 0 { L.get_dark(win) } else { 1 }
+    let theme = if win > 0 { L.get_dark(win) } else { 1 }
+    let srgb = mt_sel_rgb(theme)
     catx_begin_no_anim()
     var i: i64 = 0
     while i < n {
         let cell = fmsg1(subviews, g_s_obj_at, i)
         if i == sel_idx {
-            apply_layer_rgba(cell, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.12 } else { 0.072 }, 10, 0, 0.0)
+            apply_layer_rgba(cell, srgb, mt_sel_alpha(theme) + 0.02, 10, srgb, mt_sel_border_alpha(theme))
         } else {
             apply_layer_rgba(cell, -1, 0.0, 10, 0, 0.0)
         }
@@ -2343,9 +2427,11 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
     let ipath = L.item_ipath(wid, idx)
     let col = L.item_color(wid, idx)
 
-    let fg_main = if dark == 1 { 0xF5F5F7 } else { 0x1A1A1D }
-    let fg_sub = if dark == 1 { 0xA0A4AE } else { 0x686B75 }
-    let fg_sec = if dark == 1 { 0x989CA6 } else { 0x787C86 }
+    let fg_main = mt_fg(dark)
+    let fg_sub = mt_sub(dark)
+    let fg_sec = mt_sec(dark)
+    let is_d = mt_is_dark(dark)
+    let bdr = mt_border(dark)
 
     let root = g_hr_root[slot]
     let ibox = g_hr_ibox[slot]
@@ -2373,18 +2459,17 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
     if g_hr_dark[slot] != dark {
         g_hr_dark[slot] = dark
         let _ = fmsg1(tlbl, g_s_set_tc, nscolor_rgb(fg_main, 0.96))
-        let _ = fmsg1(slbl, g_s_set_tc, nscolor_rgb(fg_sub, 0.84))
-        let _ = fmsg1(aplbl, g_s_set_tc, nscolor_rgb(fg_sub, 0.92))
-        let _ = fmsg1(albl, g_s_set_tc, nscolor_rgb(fg_sec, 0.78))
-        apply_layer_rgba(apill, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.07 } else { 0.055 }, 5, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.06)
+        let _ = fmsg1(slbl, g_s_set_tc, nscolor_rgb(fg_sub, 0.86))
+        let _ = fmsg1(aplbl, g_s_set_tc, nscolor_rgb(fg_sub, 0.94))
+        let _ = fmsg1(albl, g_s_set_tc, nscolor_rgb(fg_sec, 0.84))
+        apply_layer_rgba(apill, bdr, if is_d == 1 { 0.08 } else { 0.06 }, 5, bdr, 0.08)
         if kp0 != 0 {
-            let kbg = if dark == 1 { 0xFFFFFF } else { 0x000000 }
-            let ka = if dark == 1 { 0.095 } else { 0.055 }
-            let kba = if dark == 1 { 0.13 } else { 0.09 }
-            let ktc = nscolor_rgb(if dark == 1 { 0xB8BCC6 } else { 0x525660 }, 0.95)
-            apply_layer_rgba(kp0, kbg, ka, 5, kbg, kba); let _ = fmsg1(kl0, g_s_set_tc, ktc)
-            apply_layer_rgba(kp1, kbg, ka, 5, kbg, kba); let _ = fmsg1(kl1, g_s_set_tc, ktc)
-            apply_layer_rgba(kp2, kbg, ka, 5, kbg, kba); let _ = fmsg1(kl2, g_s_set_tc, ktc)
+            let ka = if is_d == 1 { 0.095 } else { 0.06 }
+            let kba = if is_d == 1 { 0.14 } else { 0.10 }
+            let ktc = nscolor_rgb(fg_sub, 0.95)
+            apply_layer_rgba(kp0, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl0, g_s_set_tc, ktc)
+            apply_layer_rgba(kp1, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl1, g_s_set_tc, ktc)
+            apply_layer_rgba(kp2, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl2, g_s_set_tc, ktc)
         }
     }
 
@@ -2403,9 +2488,9 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
                 let _ = fmsg1(ibox, g_s_set_hidden, 1)
                 set_frame(raw_iv, 10, (rh - 15) / 2, 15, 15)
                 let _ = fmsg1(raw_iv, g_s_set_img, img)
-                let tint = if col == 0x5E6AD2 || col == 0xFF5C5C || col == 0xFF6363 { if dark == 1 { 0x909BF8 } else { 0x5E6AD2 } }
+                let tint = if col == 0x5E6AD2 || col == 0xFF5C5C || col == 0xFF6363 { mt_accent(dark) }
                     else if col == 0xE05263 || col == 0xEF4444 || col == 0xF87171 { 0xF87171 }
-                    else if dark == 1 { 0xA8ACB6 } else { 0x585C66 }
+                    else { fg_sub }
                 let _ = fmsg1(raw_iv, g_s_set_tint, nscolor_rgb(tint, 1.0))
                 let _ = fmsg1(raw_iv, g_s_set_hidden, 0)
                 tx_x = 34
@@ -2640,7 +2725,7 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
     let _ = fmsg1(hit, g_s_set_tag, mac_row_tag(wid, idx))
 
     let is_sel = if idx == sel_idx { 1 } else { 0 }
-    let want_s = is_sel * 2 + dark
+    let want_s = is_sel * 16 + dark
     if g_hr_sel[slot] != want_s {
         g_hr_sel[slot] = want_s
         apply_hud_row_sel_style(root, is_sel, dark)
@@ -2650,8 +2735,10 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
 }
 
 fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64, is_sel: i64) -> i64 {
-    let fg_main = if dark == 1 { 0xF5F5F7 } else { 0x1A1A1D }
-    let fg_sub = if dark == 1 { 0xA0A4AE } else { 0x686B75 }
+    let fg_main = mt_fg(dark)
+    let fg_sub = mt_sub(dark)
+    let bdr = mt_border(dark)
+    let is_d = mt_is_dark(dark)
     let txt = L.item_text(wid, idx)
     let sub = L.item_sub(wid, idx)
     let acc = L.item_acc(wid, idx)
@@ -2662,16 +2749,16 @@ fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64,
     apply_calc_sel_style(card, is_sel, dark)
     let mid_x = cw / 2
     let cdiv = alloc_init_frame(g_cls_flipped, mid_x, 17, 1, ch - 34)
-    apply_layer_rgba(cdiv, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.09, 0, 0, 0.0)
+    apply_layer_rgba(cdiv, bdr, 0.11, 0, 0, 0.0)
     add_subview_owned(card, cdiv)
     let abdg = alloc_init_frame(g_cls_flipped, mid_x - 13, 36, 26, 26)
-    apply_layer_rgba(abdg, if dark == 1 { 0x242528 } else { 0xFFFFFF }, 0.98, 13, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.14)
+    apply_layer_rgba(abdg, mt_pop_bg(dark), 0.98, 13, bdr, 0.16)
     let aimg = sf_symbol_image("@arrow-right", 11.5, 0.30)
     if aimg != 0 {
         let aiv = alloc_init_frame(g_c_iv, 6, 6, 14, 14)
         let _ = fmsg1(aiv, g_s_set_img, aimg)
         let _ = msg1(aiv, "setImageScaling:", 0)
-        let _ = fmsg1(aiv, g_s_set_tint, nscolor_rgb(if dark == 1 { 0x909BF8 } else { 0x5E6AD2 }, 1.0))
+        let _ = fmsg1(aiv, g_s_set_tint, nscolor_rgb(mt_accent(dark), 1.0))
         add_subview_owned(abdg, aiv)
     }
     add_subview_owned(card, abdg)
@@ -2681,7 +2768,7 @@ fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64,
     let raw_pw = str.len(acc) * 7 + 20
     let lp_w = if raw_pw < 110 { 110 } else if raw_pw > half - 8 { half - 8 } else { raw_pw }
     let lp_pill = alloc_init_frame(g_cls_flipped, 16 + (half - lp_w) / 2, 57, lp_w, 22)
-    apply_layer_rgba(lp_pill, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.075 } else { 0.055 }, 6, 0, 0.0)
+    apply_layer_rgba(lp_pill, bdr, if is_d == 1 { 0.08 } else { 0.06 }, 6, 0, 0.0)
     let l_kind = make_row_label(acc, 4, 3, lp_w - 8, 16, 11.0, 0, fg_sub, 0.92, 1)
     add_subview_owned(lp_pill, l_kind)
 
@@ -2699,7 +2786,7 @@ fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64,
         let _ = fmsg1(l_res, g_s_set_align, 0)
     }
     let rp_pill = alloc_init_frame(g_cls_flipped, rx0 + (half - 134) / 2, 57, 134, 22)
-    apply_layer_rgba(rp_pill, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.075 } else { 0.055 }, 6, 0, 0.0)
+    apply_layer_rgba(rp_pill, bdr, if is_d == 1 { 0.08 } else { 0.06 }, 6, 0, 0.0)
     let l_hint = make_row_label("↵  Copy Answer", 4, 3, 126, 16, 11.0, 0, fg_sub, 0.92, 1)
     add_subview_owned(rp_pill, l_hint)
 
@@ -2865,7 +2952,7 @@ fn sync_visible_list_rows(wid: i64, reset_scroll: i64) with sys.Ffi {
 
     // 4. Materialize/rebind ONLY visible rows [vis_lo .. vis_hi] using pooled views in-place!
     var has_calc: i64 = 0
-    let fg_sec = if dark == 1 { 0x9296A0 } else { 0x71747E }
+    let fg_sec = mt_sec(dark)
     if vis_lo <= vis_hi {
         i = vis_lo
         while i <= vis_hi {
@@ -2881,7 +2968,7 @@ fn sync_visible_list_rows(wid: i64, reset_scroll: i64) with sys.Ffi {
                     g_lv_calc_v[lv] = cv
                     g_lv_calc_idx[lv] = i
                     g_lv_calc_gen[lv] = cur_gen
-                    g_lv_calc_sel[lv] = is_cs * 2 + dark
+                    g_lv_calc_sel[lv] = is_cs * 16 + dark
                 }
             } else if rk == RITEM_SECTION {
                 var found: i64 = -1
@@ -3021,7 +3108,7 @@ fn rebuild_grid_cells(wid: i64) {
     let cols = L.get_grid_cols(wid)
     let win = L.window_of(wid)
     let dark = if win > 0 { L.get_dark(win) } else { 1 }
-    let fg_sub = if dark == 1 { 0x98989F } else { 0x71717A }
+    let fg_sub = mt_sub(dark)
     let pad: i64 = 12
     let gap: i64 = 8
     let avail_w = if L.rect_w(wid) > 40 { L.rect_w(wid) - pad * 2 - 12 } else { 680 }
@@ -3349,7 +3436,12 @@ pub fn set_style(wid: i64) {
     if h == 0 { return }
     let win = L.window_of(wid)
     let is_hud = if win > 0 { L.get_hud(win) } else { 0 }
-    let dark = if win > 0 { L.get_dark(win) } else { 1 }
+    let theme = if win > 0 { L.get_dark(win) } else { 1 }
+    let is_d = mt_is_dark(theme)
+    let bdr = mt_border(theme)
+    let fg = mt_fg(theme)
+    let sub = mt_sub(theme)
+    let acc = mt_accent(theme)
     let bl = L.get_borderless(wid)
     let sf = L.get_surface(wid)
 
@@ -3369,14 +3461,14 @@ pub fn set_style(wid: i64) {
                 let _ = msg1(h, "setBezeled:", 0)
                 let _ = msg1(h, "setDrawsBackground:", 0)
                 let _ = msg1(h, "setFocusRingType:", 1)
-                let _ = msg1(h, "setTextColor:", nscolor_rgb(if dark == 1 { 0xF5F5F7 } else { 0x18181B }, 1.0))
+                let _ = msg1(h, "setTextColor:", nscolor_rgb(fg, 1.0))
                 apply_layer_rgba(h, -1, 0.0, 0, 0, 0.0)
             } else if is_hud == 1 {
                 let _ = msg1(h, "setBezeled:", 0)
                 let _ = msg1(h, "setDrawsBackground:", 0)
                 let _ = msg1(h, "setFocusRingType:", 1)
-                let _ = msg1(h, "setTextColor:", nscolor_rgb(if dark == 1 { 0xF5F5F7 } else { 0x18181B }, 1.0))
-                apply_layer_rgba(h, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.055 } else { 0.04 }, 7, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.13 } else { 0.12 })
+                let _ = msg1(h, "setTextColor:", nscolor_rgb(fg, 1.0))
+                apply_layer_rgba(h, bdr, if is_d == 1 { 0.06 } else { 0.045 }, 7, bdr, if is_d == 1 { 0.16 } else { 0.13 })
             }
         }
     } else if k == WK_TEXTAREA {
@@ -3388,20 +3480,20 @@ pub fn set_style(wid: i64) {
         } else if is_hud == 1 {
             let _ = msg1(h, "setBorderType:", 0)
             let _ = msg1(h, "setDrawsBackground:", 0)
-            apply_layer_rgba(h, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.045 } else { 0.035 }, 8, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.12 } else { 0.11 })
+            apply_layer_rgba(h, bdr, if is_d == 1 { 0.05 } else { 0.04 }, 8, bdr, if is_d == 1 { 0.14 } else { 0.12 })
         }
         if tv != 0 {
             apply_font(tv, wid)
             if bl == 1 || is_hud == 1 { let _ = msg1(tv, "setDrawsBackground:", 0) }
-            let fg_c = if L.get_fg(wid) >= 0 { L.get_fg(wid) } else { if dark == 1 { 0xE4E4E7 } else { 0x18181B } }
+            let fg_c = if L.get_fg(wid) >= 0 { L.get_fg(wid) } else { fg }
             let _ = msg1(tv, "setTextColor:", nscolor_rgb(fg_c, 1.0))
-            let _ = msg1(tv, "setInsertionPointColor:", nscolor_rgb(0xFF5C5C, 1.0))
+            let _ = msg1(tv, "setInsertionPointColor:", nscolor_rgb(acc, 1.0))
         }
     } else if k == WK_BUTTON || k == WK_PRIMARY_BTN || k == WK_DANGER_BTN {
         if sf == SURF_BACK_PILL {
             let _ = msg1(h, "setBordered:", 0)
-            apply_layer_rgba(h, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.08 } else { 0.055 }, 7, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.08)
-            apply_button_symbol_or_title(h, L.get_text(wid), dark)
+            apply_layer_rgba(h, bdr, if is_d == 1 { 0.08 } else { 0.055 }, 7, bdr, 0.10)
+            apply_button_symbol_or_title(h, L.get_text(wid), theme)
         } else if bl == 1 || sf == SURF_GHOST_BTN {
             let _ = msg1(h, "setBordered:", 0)
             let cell = msg0(h, "cell")
@@ -3411,13 +3503,9 @@ pub fn set_style(wid: i64) {
             apply_layer_rgba(h, -1, 0.0, 6, 0, 0.0)
             let cur_t = L.get_text(wid)
             if str.len(cur_t) > 1 && str.byte_at(cur_t, 0) == 64 {
-                apply_button_symbol_or_title(h, cur_t, dark)
+                apply_button_symbol_or_title(h, cur_t, theme)
             } else {
-                let tc = if L.get_bold(wid) == 1 {
-                    if dark == 1 { 0xF5F5F7 } else { 0x1A1A1D }
-                } else {
-                    if dark == 1 { 0xA6AAB4 } else { 0x5E626C }
-                }
+                let tc = if L.get_bold(wid) == 1 { fg } else { sub }
                 let _ = msg1(h, "setContentTintColor:", nscolor_rgb(tc, 1.0))
             }
         } else if is_hud == 1 {
@@ -3425,14 +3513,14 @@ pub fn set_style(wid: i64) {
             let fnt = cached_font_w(125, 1)
             if fnt != 0 { let _ = msg1(h, "setFont:", fnt) }
             if k == WK_PRIMARY_BTN {
-                apply_satin_squircle(h, 0x5E6AD2, if L.rect_w(wid) > 0 { L.rect_w(wid) } else { 114 }, if L.rect_h(wid) > 0 { L.rect_h(wid) } else { 30 }, 7)
+                apply_satin_squircle(h, acc, if L.rect_w(wid) > 0 { L.rect_w(wid) } else { 114 }, if L.rect_h(wid) > 0 { L.rect_h(wid) } else { 30 }, 7)
                 let _ = msg1(h, "setContentTintColor:", nscolor_rgb(0xFFFFFF, 1.0))
             } else if k == WK_DANGER_BTN {
                 apply_layer_rgba(h, 0xE05263, 0.16, 7, 0xE05263, 0.34)
                 let _ = msg1(h, "setContentTintColor:", nscolor_rgb(0xFCA5A5, 1.0))
             } else {
-                apply_layer_rgba(h, if dark == 1 { 0xFFFFFF } else { 0x0F172A }, if dark == 1 { 0.08 } else { 0.055 }, 7, if dark == 1 { 0xFFFFFF } else { 0x0F172A }, 0.11)
-                let _ = msg1(h, "setContentTintColor:", nscolor_rgb(if dark == 1 { 0xE8EAF0 } else { 0x1E2230 }, 1.0))
+                apply_layer_rgba(h, bdr, if is_d == 1 { 0.08 } else { 0.055 }, 7, bdr, 0.12)
+                let _ = msg1(h, "setContentTintColor:", nscolor_rgb(fg, 1.0))
             }
         }
     }
@@ -3440,51 +3528,53 @@ pub fn set_style(wid: i64) {
     if sf == SURF_HEADER {
         apply_layer_rgba(h, -1, 0.0, 0, 0, 0.0)
     } else if sf == SURF_FOOTER {
-        apply_layer_rgba(h, if dark == 1 { 0x1B1C1E } else { 0xECEDF0 }, if dark == 1 { 0.42 } else { 0.56 }, 0, 0, 0.0)
+        apply_layer_rgba(h, mt_foot_bg(theme), mt_foot_alpha(theme), 0, 0, 0.0)
     } else if sf == SURF_FOOT_PILL {
-        apply_layer_rgba(h, if dark == 1 { 0x1E1F21 } else { 0xFFFFFF }, if dark == 1 { 0.88 } else { 0.88 }, 15, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.14 } else { 0.10 })
+        apply_layer_rgba(h, mt_pill_bg(theme), 0.92, 15, bdr, mt_border_alpha(theme))
     } else if sf == SURF_POP_HDR {
         apply_layer_rgba(h, -1, 0.0, 0, 0, 0.0)
         let _ = msg1(h, "setAlignment:", 0)
         let fnt_ph = cached_font_w(115, 1)
         if fnt_ph != 0 { let _ = msg1(h, "setFont:", fnt_ph) }
-        let _ = msg1(h, "setTextColor:", nscolor_rgb(if dark == 1 { 0x8E929C } else { 0x71747E }, 0.90))
+        let _ = msg1(h, "setTextColor:", nscolor_rgb(mt_sec(theme), 0.92))
     } else if sf == SURF_BACK_PILL {
-        apply_layer_rgba(h, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.08 } else { 0.055 }, 7, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.08)
+        apply_layer_rgba(h, bdr, if is_d == 1 { 0.08 } else { 0.055 }, 7, bdr, 0.10)
     } else if sf == SURF_KEYCAP {
-        apply_layer_rgba(h, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.095 } else { 0.055 }, 5, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.13 } else { 0.09 })
+        apply_layer_rgba(h, bdr, if is_d == 1 { 0.095 } else { 0.06 }, 5, bdr, if is_d == 1 { 0.15 } else { 0.10 })
         let lbl = if k == WK_BADGE { L.get_aux_h(wid) } else { h }
         if lbl != 0 {
             let _ = msg1(lbl, "setAlignment:", 1)
             let fnt = cached_font_w(105, 1)
             if fnt != 0 { let _ = msg1(lbl, "setFont:", fnt) }
-            let _ = msg1(lbl, "setTextColor:", nscolor_rgb(if dark == 1 { 0xB8BCC6 } else { 0x525660 }, 1.0))
+            let _ = msg1(lbl, "setTextColor:", nscolor_rgb(sub, 1.0))
         }
     } else if sf == SURF_BRAND {
-        apply_satin_squircle(h, 0x5E6AD2, 20, 20, 6)
+        apply_satin_squircle(h, acc, 20, 20, 6)
     } else if sf == SURF_POPOVER || k == WK_POPOVER {
-        apply_popover_chrome(h, dark)
+        apply_popover_chrome(h, theme)
     } else if sf == SURF_TOAST {
         let bg = if L.get_bg(wid) >= 0 { L.get_bg(wid) } else { 0x1D9A7C }
         apply_layer_rgba(h, bg, 0.95, 5, 0, 0.0)
     } else if sf == SURF_SHIMMER {
-        apply_layer_rgba(h, 0x5E6AD2, 0.92, 1, 0, 0.0)
+        apply_layer_rgba(h, acc, 0.92, 1, 0, 0.0)
     } else if sf == SURF_GHOST_BTN {
         apply_layer_rgba(h, -1, 0.0, 6, 0, 0.0)
     } else if sf == SURF_DETAIL_META {
         apply_layer_rgba(h, -1, 0.0, 0, 0, 0.0)
         let _ = msg1(h, "setAlignment:", 0)
-        let _ = msg1(h, "setTextColor:", nscolor_rgb(if dark == 1 { 0x8E929C } else { 0x6E6E73 }, 1.0))
+        let _ = msg1(h, "setTextColor:", nscolor_rgb(sub, 1.0))
     } else if L.get_bg(wid) >= 0 || L.get_radius(wid) > 0 {
         apply_layer_style(h, L.get_bg(wid), L.get_radius(wid), if k == WK_CARD { 0.18 } else { 0.0 })
     }
 }
 
-pub fn set_theme(win: i64, dark: i64) {
+pub fn set_theme(win: i64, theme: i64) {
     if g_mac_ready == 0 { return }
     let nswin = L.get_native_h(win)
     if nswin == 0 { return }
-    let name = if dark == 1 { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" }
+    let is_d = mt_is_dark(theme)
+    let bdr = mt_border(theme)
+    let name = if is_d == 1 { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" }
     let app = msg1(cls("NSAppearance"), "appearanceNamed:", nsstr(name))
     if app != 0 { let _ = msg1(nswin, "setAppearance:", app) }
     let is_hud = L.get_hud(win)
@@ -3493,11 +3583,10 @@ pub fn set_theme(win: i64, dark: i64) {
         let cv = L.get_aux_h(win)
         if vev != 0 && app != 0 { let _ = msg1(vev, "setAppearance:", app) }
         if cv != 0 {
-            apply_layer_rgba(cv, if dark == 1 { 0x242527 } else { 0xF6F6F7 }, if dark == 1 { 0.82 } else { 0.88 }, 20, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.15 } else { 0.10 })
+            apply_layer_rgba(cv, mt_hud_bg(theme), mt_hud_alpha(theme), 20, bdr, mt_border_alpha(theme))
         }
     } else {
-        let bg = if dark == 1 { 0x141720 } else { 0xF5F6F8 }
-        let _ = msg1(nswin, "setBackgroundColor:", nscolor_rgb(bg, 1.0))
+        let _ = msg1(nswin, "setBackgroundColor:", nscolor_rgb(mt_hud_bg(theme), 1.0))
     }
     let total = L.count()
     var i: i64 = 1
@@ -3505,28 +3594,31 @@ pub fn set_theme(win: i64, dark: i64) {
         let k = L.kind(i)
         if k == WK_CARD && L.get_bg(i) < 0 && L.get_surface(i) == 0 {
             let cv = L.get_native_h(i)
-            apply_layer_style(cv, if dark == 1 { 0x1E222D } else { 0xFFFFFF }, 10, if dark == 1 { 0.22 } else { 0.14 })
+            apply_layer_style(cv, mt_card_bg(theme), 10, if is_d == 1 { 0.22 } else { 0.14 })
         } else if k == WK_SELECT && is_hud == 1 {
             let pop = L.get_native_h(i)
             if pop != 0 {
                 if app != 0 { let _ = msg1(pop, "setAppearance:", app) }
-                apply_layer_rgba(pop, if dark == 1 { 0xFFFFFF } else { 0x000000 }, if dark == 1 { 0.075 } else { 0.05 }, 7, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.12)
+                apply_layer_rgba(pop, bdr, if is_d == 1 { 0.08 } else { 0.055 }, 7, bdr, 0.14)
             }
         } else if k == WK_HSPLIT && is_hud == 1 {
             let div = L.get_aux_h(i)
-            if div != 0 { apply_layer_rgba(div, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.08, 0, 0, 0.0) }
+            if div != 0 { apply_layer_rgba(div, bdr, if theme == 2 { 0.14 } else { 0.08 }, 0, 0, 0.0) }
         } else if k == WK_SEPARATOR && is_hud == 1 {
             let sh = L.get_native_h(i)
-            if sh != 0 { apply_layer_rgba(sh, if dark == 1 { 0xFFFFFF } else { 0x000000 }, 0.06, 0, 0, 0.0) }
+            if sh != 0 { apply_layer_rgba(sh, bdr, if theme == 2 { 0.12 } else { 0.06 }, 0, 0, 0.0) }
         } else if L.get_surface(i) > 0 || L.get_borderless(i) == 1 || (is_hud == 1 && (k == WK_BUTTON || k == WK_PRIMARY_BTN || k == WK_DANGER_BTN || k == WK_INPUT || k == WK_TEXTAREA || k == WK_POPOVER)) {
             set_style(i)
+        } else if k == WK_TOGGLE && is_hud == 1 {
+            let tlbl = L.get_aux2_h(i)
+            if tlbl != 0 { let _ = msg1(tlbl, "setTextColor:", nscolor_rgb(mt_fg(theme), 1.0)) }
         } else if (k == WK_LABEL || k == WK_HEADING) && is_hud == 1 && L.get_fg(i) < 0 {
             let lh = L.get_native_h(i)
             if lh != 0 {
                 let lc = if k == WK_LABEL && L.get_bold(i) == 0 && L.get_font_sz(i) <= 12 {
-                    if dark == 1 { 0xC8CACF } else { 0x4A4D56 }
+                    mt_sub(theme)
                 } else {
-                    if dark == 1 { 0xF5F5F7 } else { 0x18181B }
+                    mt_fg(theme)
                 }
                 let _ = msg1(lh, "setTextColor:", nscolor_rgb(lc, 1.0))
             }

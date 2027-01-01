@@ -4,6 +4,36 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.33.0] - 2027-01-02
+
+### Summary — `ichorcast` & `std.nui`: 8 Cross-Platform Studio Themes Featuring Official **Ichor** & **Ichor Archival** + Live-Preview Theme Picker (Zero Background Gradients)
+
+Expanded `std.nui` and IchorCast from binary Dark/Light appearance into an **8-theme native palette system** compiling unchanged to macOS AppKit, Linux GTK3, Windows 11 Win32, and WebAssembly (Native Browser DOM), headlined by the official **`Ichor`** Constructivist Noir theme matching `ichorlang.org`:
+
+- **8 Handcrafted Studio Themes ([`raycast/themes.ichor`](raycast/themes.ichor), [`std/nui.ichor`](std/nui.ichor), [`std/nui.wasm32.ichor`](std/nui.wasm32.ichor), [`ui/layout.ichor`](ui/layout.ichor))**:
+  - **`Ichor` (`NUI_THEME_ICHOR = 2`, Official `ichorlang.org` Constructivist Noir)**: Night Obsidian HUD (`#0B0C14`), Deep Obsidian footer (`#07080D`), obsidian-slate pills/cards (`#131624`), Constructivist Crimson accent & selection highlight (`#C42B22`), Archival Bone Ivory primary ink (`#EAE0CC`), Warm Ivory secondary ink (`#A69F93`), and Machined Brass Gold section headers (`#C8A258`).
+  - **`Ichor Archival` (`NUI_THEME_ICHOR_LIGHT = 3`, Daylight Editorial Paper)**: Archival Parchment HUD (`#F2ECE0`), Warm Linen footer (`#E7DFCE`), Constructivist Crimson accent (`#A6211A`), Obsidian ink (`#0B0C14`), Warm Sepia muted (`#686460`), and Antique Brass headers (`#9E782E`).
+  - **`Tahoe Dark` (`1`) & `Tahoe Light` (`0`)**: Signature macOS Tahoe smoked charcoal & alabaster floating HUDs.
+  - **`Tokyo Night` (`4`)**: Nocturnal storm indigo (`#1A1B26`), electric sapphire accent (`#7AA2F7`), and neon violet headers (`#BB9AF7`).
+  - **`Catppuccin Mocha` (`5`)**: Velvet mocha plum (`#1E1E2E`), studio mauve accent (`#CBA6F7`), and flamingo headers (`#F5C2E7`).
+  - **`Nord Frost` (`6`)**: Arctic polar night slate (`#2E3440`), frost cyan accent (`#88C0D0`), and glacier blue headers (`#81A1C1`).
+  - **`Gruvbox Warm` (`7`)**: Retro tactile charcoal (`#282828`), burnt amber accent (`#FE8019`), vintage cream ink (`#EBDBB2`), and studio gold headers (`#FABD2F`).
+- **Live-Preview Theme Picker, Preferences Selector & Smart Pairing ([`raycast/app.ichor`](raycast/app.ichor))**:
+  - Added **`Switch Theme`** (`~th` command alias, `⌘K` Action Panel entry, Preferences `Live Preview...` button, and App Menu item) opening a `38:62` split Theme Studio view (`VIEW_THEMES`) with Official **Ichor** and **Ichor Archival** featured first, accent color swatch, and monospace hex token inspector.
+  - Arrow navigation (`↑` / `↓`) previews each theme **live** without mutating stored preferences; pressing **`Enter`** commits and persists (`pref:theme` + backward-compatible `pref:dark`), while pressing **`Esc`** cleanly rolls back to the prior theme.
+  - Added a direct **Studio Theme** dropdown inside **Preferences** (`⌘,`) and upgraded **Toggle Appearance** to intelligently pair **`Ichor ↔ Ichor Archival`** and **`Tahoe Dark ↔ Tahoe Light`** while keeping `ui.is_dark_mode(win)` 100% compatible with existing extensions and APIs.
+- **Native 4-Backend & Zero-Gradient Web Styling ([`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`ui/backend_linux.ichor`](ui/backend_linux.ichor), [`ui/backend_windows.ichor`](ui/backend_windows.ichor), [`ui/web_pack.ichor`](ui/web_pack.ichor))**:
+  - **macOS AppKit**: Zero-allocation palette dispatch across `NSWindow`, `NSVisualEffectView`, HUD surfaces, footer/pill/popover chrome, selection wash/border cache (`is_sel * 16 + theme`), brand badge, primary buttons, section headers, text fields, toggles, and `NSAppearance` (`DarkAqua` / `Aqua`).
+  - **Linux GTK3**: Full per-theme CSS provider covering window, HUD, cards, popover, badges, section headers, and selection rows.
+  - **Windows 11 Win32**: Exact per-theme `CreateSolidBrush` HUD background + DWM immersive dark/light titlebar attribute synchronization.
+  - **Web Wasm32 (`data-theme`)**: Replaced all page/HUD/button background gradients with pure solid flat theme tokens (**zero background gradients**) across all 8 `data-theme` palettes with `localStorage` persistence.
+- **Cross-Platform Verification ([`tests/themes_test.ichor`](tests/themes_test.ichor))**:
+  - **Mica (`macos-arm64` AppKit)**: `nui_test`, `raycast_test`, `clipboard_pro_test`, `raycast_ext_runtime_test`, and `themes_test` all PASS.
+  - **Xiaomi GPU WSL2 (`linux-x64` GTK3 + 5-target compile + Wasm32 Node + Chromium Playwright)**: All 5 targets, GTK3 Xvfb (`4/4` PASS), Wasm32 Node (`4/4` exit `0n`), and real Chromium Playwright E2E (live preview, `Esc` rollback, `ichor` filter/commit, `localStorage` reload persistence, all 8 dropdown themes, `backgroundImage === 'none'` zero-gradient check, `0` page errors) all PASS.
+  - **Xiaomi GPU Native Windows 11 (`windows-x64` Win32)**: `nui_test.exe`, `nui_studio.exe`, `raycast_test.exe`, `clipboard_pro_test.exe`, `themes_test.exe`, and `ichorcast.exe` all PASS (`6/6` exit `0`).
+
+---
+
 ## [0.32.1] - 2027-01-02
 
 ### Summary — `ivim`: Fix `:checktime` Non-File `buftype` Guard & Align `ivim/test_suite.ichor` with Neovim v0.13.0 Semantics (Full CI Green)

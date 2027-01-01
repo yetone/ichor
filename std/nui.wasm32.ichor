@@ -93,8 +93,15 @@ pub const NUI_JUSTIFY_START: i64   = 0
 pub const NUI_JUSTIFY_CENTER: i64  = 1
 pub const NUI_JUSTIFY_END: i64     = 2
 pub const NUI_JUSTIFY_BETWEEN: i64 = 3
-pub const NUI_THEME_LIGHT: i64     = 0
-pub const NUI_THEME_DARK: i64      = 1
+pub const NUI_THEME_LIGHT: i64       = 0
+pub const NUI_THEME_DARK: i64        = 1
+pub const NUI_THEME_ICHOR: i64       = 2
+pub const NUI_THEME_ICHOR_LIGHT: i64 = 3
+pub const NUI_THEME_TOKYO_NIGHT: i64 = 4
+pub const NUI_THEME_CATPPUCCIN: i64  = 5
+pub const NUI_THEME_NORD: i64        = 6
+pub const NUI_THEME_GRUVBOX: i64     = 7
+pub const NUI_THEME_COUNT: i64       = 8
 pub const NUI_PLAT_MACOS: i64      = 1
 pub const NUI_PLAT_LINUX: i64      = 2
 pub const NUI_PLAT_WINDOWS: i64    = 3
@@ -1259,13 +1266,19 @@ pub fn set_selected(wid: i64, idx: i64) {
 pub fn get_selected(wid: i64) -> i64 { mem.load(wmeta(wid) + 24) }
 pub fn set_title(win: i64, title: str) { set_text(win, title) }
 
-pub fn set_theme(win: i64, dark: i64) {
-    let d = if dark != 0 { 1 } else { 0 }
-    mem.store(REG_DARK, d)
-    emit_u32(WOP_SET_THEME); emit_u32(win); emit_u32(d)
+pub fn theme_is_dark(theme: i64) -> i64 {
+    if theme == NUI_THEME_LIGHT || theme == NUI_THEME_ICHOR_LIGHT { return 0 }
+    1
 }
 
-pub fn is_dark_mode(win: i64) -> i64 { let _ = win; mem.load(REG_DARK) }
+pub fn set_theme(win: i64, theme: i64) {
+    let t = if theme < 0 || theme >= NUI_THEME_COUNT { NUI_THEME_DARK } else { theme }
+    mem.store(REG_DARK, t)
+    emit_u32(WOP_SET_THEME); emit_u32(win); emit_u32(t)
+}
+
+pub fn get_theme(win: i64) -> i64 { let _ = win; mem.load(REG_DARK) }
+pub fn is_dark_mode(win: i64) -> i64 { theme_is_dark(get_theme(win)) }
 
 // ===========================================================================
 // System Integration & Lifecycle

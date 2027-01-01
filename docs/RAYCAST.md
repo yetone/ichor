@@ -6,10 +6,11 @@ Live WebAssembly app: **[ichorlang.org/ichorcast.html](https://ichorlang.org/ich
 
 ---
 
-## Studio Design, Iconography & Capabilities (`v0.31.0`)
+## Studio Design, Themes, Iconography & Capabilities (`v0.33.0`)
 
 | Layer | Files | Production Capabilities |
 |---|---|---|
+| **8 Cross-Platform Studio Themes (Official `Ichor` + `Ichor Archival` + 6 Curated Palettes)** | [`raycast/themes.ichor`](../raycast/themes.ichor), [`raycast/app.ichor`](../raycast/app.ichor), [`ui/backend_macos.ichor`](../ui/backend_macos.ichor), [`ui/backend_linux.ichor`](../ui/backend_linux.ichor), [`ui/backend_windows.ichor`](../ui/backend_windows.ichor), [`ui/web_pack.ichor`](../ui/web_pack.ichor) | Built-in **`Switch Theme`** (`~th` alias, `⌘K` action, App Menu, and **Studio Theme** selector in Preferences) with live arrow-key preview, `Esc` rollback, `Enter` commit & persistence (`SQLite WAL` / File KV / `localStorage`), and **zero background gradients**: **Ichor** (Official `ichorlang.org` Constructivist Noir: `#0B0C14` obsidian + `#C42B22` crimson + `#EAE0CC` ivory + `#C8A258` brass gold), **Ichor Archival** (`#F2ECE0` archival parchment + `#A6211A` crimson + `#0B0C14` ink), **Tahoe Dark**, **Tahoe Light**, **Tokyo Night**, **Catppuccin Mocha**, **Nord Frost**, and **Gruvbox Warm**. `Toggle Appearance` smartly pairs `Ichor ↔ Ichor Archival` and `Tahoe Dark ↔ Tahoe Light`. |
 | **750 × 475 macOS Tahoe Smoked Glass & Alabaster HUD (1:1 Raycast `v2.18.0.0`)** | [`ui/backend_macos.ichor`](../ui/backend_macos.ichor), [`ui/backend_linux.ichor`](../ui/backend_linux.ichor), [`ui/backend_windows.ichor`](../ui/backend_windows.ichor), [`ui/web_pack.ichor`](../ui/web_pack.ichor) | Precision 3-zone Navigation Stack (`56px` borderless search header with `@search` ↔ `@back` squircle pill morph + Root **`Quick AI [⇥]`** trigger + loading shimmer → dynamic `38px`-row borderless-pill List / `38:62` hairline-split Detail / transparent-tile 8-Column Grid / Form body → `44px` smoked-glass footer with Iris-Indigo `@brand` 3D prism emblem, circular Toast HUD, and floating `30px` bottom-right action capsule **`[ Open Command [↵]   Actions [⌘][K] ]`**). Continuous Apple squircle corners (`kCACornerCurveContinuous`, `20pt` window / `13pt` popover), warm neutral smoked charcoal (`#242527`) & alabaster (`#F6F6F7`) glass, opaque shadowed `⌘K` Action Panel Popover with dynamic context header & individual `20×20` shortcut keycap pills, and **42-ribbon CoreAnimation `CALayer` Confetti** on macOS; Windows 11 DWM Rounded Corners + Acrylic on Win32; undecorated keep-above HUD on GTK3; `backdrop-filter: blur(36px)` + live desktop workspace window tiling + `<canvas>` confetti on Web Wasm32. |
 | **Native `CAGradientLayer` Satin Squircles, Apple SF Symbols & Pure-DOM SVGs** | [`ui/backend_macos.ichor`](../ui/backend_macos.ichor), [`ui/web_pack.ichor`](../ui/web_pack.ichor) | **Zero emojis in UI chrome** (emojis appear solely inside the 8-Column Emoji & Symbols Picker grid). **50+ bold filled Retina Apple SF Symbols** (`NSImage imageWithSystemSymbolName:accessibilityDescription:`) on macOS AppKit and **50+ precision filled/stroke pure-DOM vector SVGs** (`createElementNS`, zero `innerHTML`) on Web Wasm32 rendered in crisp `#FFFFFF` inside luminous **`22×22` vertical satin gradient squircles** across a cohesive 6-tone Apple × Linear palette, plus clean **monochrome symbols with zero boxes** in the `308×282` `⌘K` Action Panel Popover. |
 | **Global Hotkey, Alias Chips, `⌘1..9` & Tray** | [`std/nui.ichor`](../std/nui.ichor), [`std/nui.wasm32.ichor`](../std/nui.wasm32.ichor) | Global `⌥Space` / `Alt+Space` toggle via macOS Carbon `RegisterEventHotKey` (no Accessibility required), Win32 `RegisterHotKey`, and browser global listener; **`⌘1..9` Quick-Select**; monospace **Command Alias chips** (`cb`, `em`, `wm`, `ai`, `cal`, `fx`, `fs`, `st`, `sn`, `ql`, `nt`, `sc`, `dv`, `fc`); `Tab` → Quick AI; macOS `NSStatusBar` menu bar item with live Pomodoro countdown; Hide-on-Blur; compact (`390px`) vs standard (`475px`) height. |
@@ -45,15 +46,15 @@ PATH=/nonexistent ./build/ichor build ui/web_pack.ichor -o build/nui_pack
 
 ---
 
-## Measured Cross-Platform Footprint & Verification (`v0.31.0`)
+## Measured Cross-Platform Footprint & Verification (`v0.33.0`)
 
 | Platform | Binary Size | Verification |
 |---|---:|---|
-| **macOS ARM64 (AppKit)** | **1,097 KiB** (`1,123,671 B`, ad-hoc signed Mach-O + `.dmg` with `Contents/Resources/ext_worker/`) | **PASS** (`mica` real AppKit: `nui_test`, `raycast_test`, `clipboard_pro_test` with real `NSPasteboard` PNG/TIFF/FileURL + concealed/1Password skip + `poll_live_delta=0` + `owned_delta=0`, `raycast_ext_runtime_test`, `codesign --verify --strict`) |
-| **Linux x86-64 (GTK3)** | **1,085 KiB** (`1,110,624 B`, ELF64) | **PASS** (Xiaomi GPU WSL2 GTK3 under Xvfb: `nui_test`, `raycast_test`, `clipboard_pro_test`, `raycast_ext_runtime_test`, `18/18` Node & Bun Worker tests + 5 unmodified `raycast/extensions@b3aa1be` E2E) |
-| **Linux ARM64 (GTK3)** | **1,029 KiB** (`1,053,256 B`, ELF64) | **PASS** (deterministic `PATH=/nonexistent` ELF64 cross-compile + GitHub Actions CI real GTK3 under Xvfb) |
-| **Windows 11 x86-64 (Win32)** | **1,250 KiB** (`1,280,512 B`, PE32+ `.exe`) | **PASS** (real Windows 11 `xiaomi-gpu`: `nui_test`, `nui_studio`, `raycast_test`, `clipboard_pro_test`, `raycast` all exit `0`, zero POSIX `msvcrt.dll` imports) |
-| **Web Wasm32 (Chromium Native DOM)** | **178 KiB** (`182,475 B`, `.wasm`) | **PASS** (Node WebAssembly `nui_test`, `raycast_test`, `clipboard_pro_test` all exit `0n` + Chromium Playwright combined E2E: `World Clock → Tokyo` + 1,000-entry Clipboard Image preview, `0` page errors) |
+| **macOS ARM64 (AppKit)** | **1,162 KiB** (`1,189,687 B`, Mach-O + `.dmg` with `Contents/Resources/ext_worker/`) | **PASS** (`mica` real AppKit: `nui_test`, `raycast_test`, `clipboard_pro_test`, `raycast_ext_runtime_test`, `themes_test`, `codesign --verify --deep --strict`) |
+| **Linux x86-64 (GTK3)** | **1,161 KiB** (`1,188,480 B`, ELF64) | **PASS** (Xiaomi GPU WSL2 GTK3 under Xvfb: `nui_test`, `raycast_test`, `clipboard_pro_test`, `themes_test`) |
+| **Linux ARM64 (GTK3)** | **1,093 KiB** (`1,118,824 B`, ELF64) | **PASS** (deterministic ELF64 cross-compile across all 5 targets) |
+| **Windows 11 x86-64 (Win32)** | **1,339 KiB** (`1,371,648 B`, PE32+ `.exe`) | **PASS** (real Windows 11 `xiaomi-gpu`: `nui_test`, `nui_studio`, `raycast_test`, `clipboard_pro_test`, `themes_test`, `ichorcast` all exit `0`, bit-identical to WSL2 cross-compile) |
+| **Web Wasm32 (Chromium Native DOM)** | **185 KiB** (`189,427 B`, `.wasm`) | **PASS** (Node WebAssembly `nui_test`, `raycast_test`, `clipboard_pro_test`, `themes_test` all exit `0n` + Chromium Playwright E2E verifying all 8 themes, live preview, `Esc` rollback, `localStorage` reload persistence, `backgroundImage === 'none'` zero gradients, `0` page errors) |
 
 ## Honest Scope Notes
 

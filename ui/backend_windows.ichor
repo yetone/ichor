@@ -920,13 +920,21 @@ pub fn set_style(wid: i64) with sys.Ffi {
     let _ = __raw.call_c3_i64(g_inval_rect, h, 0, 1)
 }
 
-pub fn set_theme(win: i64, dark: i64) with sys.Ffi {
-    g_is_dark = if dark != 0 { 1 } else { 0 }
+pub fn set_theme(win: i64, theme: i64) with sys.Ffi {
+    g_is_dark = if theme == 0 || theme == 3 { 0 } else { 1 }
     if g_win_ready == 0 { return }
     let hwnd = L.get_native_h(win)
     if hwnd == 0 { return }
+    let bg_rgb = if theme == 0 { 0xF5F6F8 }
+        else if theme == 2 { 0x0B0C14 }
+        else if theme == 3 { 0xF2ECE0 }
+        else if theme == 4 { 0x1A1B26 }
+        else if theme == 5 { 0x1E1E2E }
+        else if theme == 6 { 0x2E3440 }
+        else if theme == 7 { 0x282828 }
+        else { 0x141720 }
     if g_brush_bg != 0 { let _ = __raw.call_c1_i64(g_del_obj, g_brush_bg) }
-    g_brush_bg = __raw.call_c1_i64(g_create_brush, rgb_to_bgr(if g_is_dark == 1 { 0x141720 } else { 0xF5F6F8 }))
+    g_brush_bg = __raw.call_c1_i64(g_create_brush, rgb_to_bgr(bg_rgb))
     // Windows 11 native immersive dark titlebar + HUD rounded corners & Acrylic backdrop
     if g_dwm_set_attr != 0 {
         let val = __raw.stack_alloc(8)

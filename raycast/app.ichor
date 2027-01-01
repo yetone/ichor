@@ -22,6 +22,7 @@ use raycast.store as store
 use raycast.clipboard as clip
 use raycast.plugins as plugins
 use raycast.ext_bridge as ext
+use raycast.themes as themes
 
 // ===========================================================================
 // Event IDs (RC_-prefixed)
@@ -57,6 +58,8 @@ pub const RC_EV_QUICK_AI: i64     = 127
 pub const RC_EV_CLIP_POLL: i64    = 130
 pub const RC_EV_CLIP_EXCLUDE: i64 = 131
 pub const RC_EV_CLIP_APPS: i64    = 132
+pub const RC_EV_PREF_THEME_SEL: i64 = 135
+pub const RC_EV_MNU_THEMES: i64     = 136
 
 // Navigation Stack View IDs
 pub const VIEW_ROOT: i64          = 0
@@ -86,6 +89,7 @@ pub const VIEW_FORM_EVENT: i64    = 23
 pub const VIEW_FORM_EXT: i64      = 24
 pub const VIEW_FORM_AI_CFG: i64   = 25
 pub const VIEW_FX_RATES: i64      = 26
+pub const VIEW_THEMES: i64        = 27
 
 // External workers have their own render tree. React owns the inner stack.
 pub const VIEW_EXT_FORM: i64 = 35
@@ -95,6 +99,9 @@ pub const VIEW_EXT_STORE: i64 = 38
 pub const CMD_RAYCAST_STORE: i64 = 50
 pub const CMD_RAYCAST_EXTENSION: i64 = 51
 const ST_EXT_BODY: i64 = 160
+pub const ST_THEME_ID: i64 = 161
+pub const ST_THEME_PREV: i64 = 162
+pub const ST_PREF_THEME_SEL: i64 = 163
 
 // Root Item Kinds
 const IK_SECTION: i64  = 0
@@ -139,6 +146,7 @@ const CMD_SCHEDULE: i64    = 28
 const CMD_CREATE_EVENT: i64 = 29
 const CMD_CREATE_EXT: i64  = 30
 const CMD_FX_RATES: i64    = 31
+const CMD_THEMES: i64      = 32
 
 // ===========================================================================
 // State Slot Indices (allocated via ui.state_new in build_app — 100% Wasm32-safe!)
@@ -304,6 +312,7 @@ const ACT_HIDE_HUD: i64      = 12
 const ACT_AI_CONFIG: i64     = 13
 const ACT_AI_CLEAR: i64      = 14
 const ACT_FX_REFRESH: i64    = 15
+const ACT_OPEN_THEMES: i64   = 16
 const ACT_CLIP_COPY: i64     = 20
 const ACT_CLIP_PATH: i64     = 21
 const ACT_CLIP_REVEAL: i64   = 22
@@ -315,8 +324,9 @@ const ACT_CLIP_CLEAR: i64    = 24
 // ===========================================================================
 
 fn show_toast(style: i64, msg: str) {
-    // style: 0=emerald, 1=iris brand accent, 2=rose error, 3=amber
-    let col = if style == 0 { 0x1D9A7C } else if style == 1 { 0x5E6AD2 } else if style == 2 { 0xE05263 } else { 0xD9822B }
+    // style: 0=emerald, 1=active theme accent, 2=rose error, 3=amber
+    let acc = themes.accent(ui.state_get(ST_THEME_ID))
+    let col = if style == 0 { 0x1D9A7C } else if style == 1 { acc } else if style == 2 { 0xE05263 } else { 0xD9822B }
     let dot = ui.state_get(ST_TOAST_DOT)
     let lbl = ui.state_get(ST_TOAST_LBL)
     ui.set_bg(dot, col)
@@ -430,7 +440,7 @@ fn external(v: i64) -> i64 {
 fn view_uses_layout(v: i64) -> i64 {
     if external(v) == 1 { return 4 }
     // 0 = single list, 1 = split list+detail, 2 = 8-col grid, 3 = form/prefs
-    if v == VIEW_CLIPBOARD || v == VIEW_SNIPPETS || v == VIEW_FILE_SEARCH || v == VIEW_STORE || v == VIEW_DEV_TOOLS || v == VIEW_NOTES || v == VIEW_FOCUS || v == VIEW_OUTPUT || v == VIEW_AI_CHAT || v == VIEW_FX_RATES {
+    if v == VIEW_CLIPBOARD || v == VIEW_SNIPPETS || v == VIEW_FILE_SEARCH || v == VIEW_STORE || v == VIEW_DEV_TOOLS || v == VIEW_NOTES || v == VIEW_FOCUS || v == VIEW_OUTPUT || v == VIEW_AI_CHAT || v == VIEW_FX_RATES || v == VIEW_THEMES {
         return 1
     }
     if v == VIEW_EMOJI { return 2 }
@@ -541,6 +551,8 @@ fn search_hint(v: i64) -> str {
         return "Search upcoming meetings & schedule..."
     } else if v == VIEW_FX_RATES {
         return "Filter currencies (USD, 美元, 欧元, 日元, HKD)..."
+    } else if v == VIEW_THEMES {
+        return "Search 8 studio themes..."
     } else {
         return "Fill form below and press Submit..."
     }
@@ -580,8 +592,8 @@ fn apply_pane_visibility(v: i64) {
         ui.set_visible(ui.state_get(ST_DET_BODY), 1)
     }
 
-    // Use clean proportional typography for Store/AI/Focus/Notes, monospace for Code/Clipboard/Output
-    let use_mono = if v == VIEW_CLIPBOARD || v == VIEW_DEV_TOOLS || v == VIEW_OUTPUT || v == VIEW_SNIPPETS { 1 } else { 0 }
+    // Use clean proportional typography for Store/AI/Focus/Notes, monospace for Code/Clipboard/Output/Themes
+    let use_mono = if v == VIEW_CLIPBOARD || v == VIEW_DEV_TOOLS || v == VIEW_OUTPUT || v == VIEW_SNIPPETS || v == VIEW_THEMES { 1 } else { 0 }
     ui.set_mono(ui.state_get(ST_DET_BODY), use_mono)
 
     // Show extra quick buttons in split detail only for DevTools / Focus / Notes / AI Chat / FX Rates
@@ -684,6 +696,9 @@ pub fn push_view(new_v: i64) {
     ui.set_text(ui.state_get(ST_SEARCH), "")
     ui.state_set(ST_IN_SUPPRESS, 0)
     configure_header_for_view(new_v)
+    if new_v == VIEW_THEMES {
+        ui.state_set(ST_THEME_PREV, ui.state_get(ST_THEME_ID))
+    }
     if new_v == VIEW_KILL_PROC { refresh_processes() }
     if new_v == VIEW_EXT_RUN {
         let ph = ui.state_get(ST_PLUG_H)
@@ -699,6 +714,13 @@ pub fn push_view(new_v: i64) {
 fn pop_view() {
     leave_clipboard()
     close_popover()
+    if ui.state_get(ST_CUR_VIEW) == VIEW_THEMES {
+        let prev_t = ui.state_get(ST_THEME_PREV)
+        ui.state_set(ST_THEME_PREV, -1)
+        if prev_t >= 0 && prev_t != ui.state_get(ST_THEME_ID) {
+            apply_theme(prev_t, 0, 0)
+        }
+    }
     if external(ui.state_get(ST_CUR_VIEW)) == 1 {
         if ext.back() == 1 { return }
         ext.close()
@@ -1615,6 +1637,29 @@ fn rebuild_fx_rates(q: str) {
     set_footer("Exchange Rates", "Copy Conversion")
 }
 
+fn rebuild_themes(q: str) {
+    let lw = ui.state_get(ST_SPLIT_LIST)
+    let ql = ui.str_lower_slot(0, q)
+    let saved_tid = if ui.state_get(ST_THEME_PREV) >= 0 { ui.state_get(ST_THEME_PREV) } else { ui.state_get(ST_THEME_ID) }
+    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Studio Themes", "", "", "", -1)
+    var active_row: i64 = -1
+    var pos: i64 = 0
+    while pos < THEME_COUNT {
+        let tid = themes.order_id(pos)
+        let nm = themes.name(tid)
+        let kw = themes.keywords(tid)
+        if str.len(ql) == 0 || tools.fuzzy_match(ql, nm) > 0 || tools.fuzzy_match(ql, kw) > 0 {
+            let row_idx = ui.state_get(ST_ROW_CNT)
+            let acc = if tid == saved_tid { "Active" } else { themes.mode_label(tid) }
+            row_push(lw, NUI_RITEM_ROW, IK_CMD, tid, "@palette", nm, "", acc, "", themes.accent(tid))
+            if str.len(ql) == 0 && tid == saved_tid { active_row = row_idx }
+        }
+        pos += 1
+    }
+    if active_row >= 0 { ui.state_set(ST_ROW_SEL, active_row) }
+    set_footer("Switch Theme", "Apply Theme")
+}
+
 fn rebuild_active_view() {
     let v = ui.state_get(ST_CUR_VIEW)
     if view_uses_layout(v) >= 3 { return }
@@ -1641,6 +1686,7 @@ fn rebuild_active_view() {
     else if v == VIEW_AI_CHAT { rebuild_ai_chat() }
     else if v == VIEW_SCHEDULE { rebuild_schedule(q) }
     else if v == VIEW_FX_RATES { rebuild_fx_rates(q) }
+    else if v == VIEW_THEMES { rebuild_themes(q) }
 
     let sel = ui.state_get(ST_ROW_SEL)
     if sel >= 0 {
@@ -1745,7 +1791,7 @@ fn update_selection_detail() {
     let bdg = ui.state_get(ST_DET_BADGE)
     let body = ui.state_get(ST_DET_BODY)
     let meta = ui.state_get(ST_DET_META)
-    if v != VIEW_CLIPBOARD { ui.set_visible(sw, 0) }
+    if v != VIEW_CLIPBOARD && v != VIEW_THEMES { ui.set_visible(sw, 0) }
 
     if v == VIEW_CLIPBOARD {
         clipboard_detail(idx)
@@ -1899,6 +1945,20 @@ fn update_selection_detail() {
         } else {
             ui.set_text(meta, "Offline reference rates  •  Click Refresh Live to sync")
         }
+    } else if v == VIEW_THEMES {
+        let saved_tid = if ui.state_get(ST_THEME_PREV) >= 0 { ui.state_get(ST_THEME_PREV) } else { ui.state_get(ST_THEME_ID) }
+        ui.set_visible(sw, 1)
+        ui.set_bg(sw, themes.accent(idx))
+        ui.set_text(ttl, themes.name(idx))
+        ui.set_text(bdg, themes.mode_label(idx))
+        ui.state_set(ST_IN_SUPPRESS, 1)
+        ui.set_text(body, themes.detail_text(idx))
+        ui.state_set(ST_IN_SUPPRESS, 0)
+        ui.str_state_set(SSTR_CUR_VAL, themes.name(idx))
+        ui.set_text(meta, themes.meta_line(idx, saved_tid))
+        if ui.state_get(ST_THEME_ID) != idx {
+            apply_theme(idx, 0, 0)
+        }
     }
 }
 
@@ -1931,6 +1991,7 @@ fn execute_builtin_cmd(act: i64) {
     if act == CMD_CREATE_EVENT { push_view(VIEW_FORM_EVENT); return }
     if act == CMD_CREATE_EXT { push_view(VIEW_FORM_EXT); return }
     if act == CMD_FX_RATES { push_view(VIEW_FX_RATES); return }
+    if act == CMD_THEMES { push_view(VIEW_THEMES); return }
     if act == CMD_CONFETTI {
         ui.trigger_confetti(ui.state_get(ST_WIN))
         show_toast(1, "Confetti!")
@@ -2097,6 +2158,10 @@ fn execute_selected(secondary: i64) {
     } else if v == VIEW_FX_RATES {
         let cv = ui.str_state_get(SSTR_CUR_VAL)
         if str.len(cv) > 0 { copy_and_notify(cv, ui.str_concat("Copied Rate: ", cv)) }
+    } else if v == VIEW_THEMES {
+        ui.state_set(ST_THEME_PREV, -1)
+        apply_theme(idx, 1, 1)
+        pop_view()
     } else if v == VIEW_SCRIPTS {
         execute_script_idx(idx)
     } else if v == VIEW_STORE {
@@ -2291,13 +2356,28 @@ fn submit_active_form() {
     }
 }
 
+fn apply_theme(tid: i64, persist: i64, toast: i64) {
+    let t = if tid < 0 || tid >= THEME_COUNT { NUI_THEME_DARK } else { tid }
+    let dk = ui.theme_is_dark(t)
+    ui.state_set(ST_THEME_ID, t)
+    ui.state_set(ST_DARK, dk)
+    ui.set_theme(ui.state_get(ST_WIN), t)
+    let dt = ui.state_get(ST_PREF_DARK_T)
+    if dt > 0 { ui.set_checked(dt, dk) }
+    let ts = ui.state_get(ST_PREF_THEME_SEL)
+    if ts > 0 { ui.set_selected(ts, themes.pos_of(t)) }
+    if persist == 1 {
+        store.pref_set_i64("theme", t)
+        store.pref_set_i64("dark", dk)
+    }
+    if toast == 1 {
+        show_toast(1, ui.str_concat("Theme applied · ", themes.name(t)))
+    }
+}
+
 fn toggle_theme() {
-    let nd = 1 - ui.state_get(ST_DARK)
-    ui.state_set(ST_DARK, nd)
-    ui.set_theme(ui.state_get(ST_WIN), nd)
-    ui.set_checked(ui.state_get(ST_PREF_DARK_T), nd)
-    store.pref_set_i64("dark", nd)
-    show_toast(1, if nd == 1 { "Switched to Dark Mode" } else { "Switched to Light Mode" })
+    let next_t = themes.toggle_pair(ui.state_get(ST_THEME_ID))
+    apply_theme(next_t, 1, 1)
 }
 
 // ===========================================================================
@@ -2400,6 +2480,9 @@ fn rebuild_action_panel() {
             }
         }
     }
+    if v != VIEW_THEMES {
+        pop_push(al, ACT_OPEN_THEMES, "@palette", "Switch Theme...", "", 0xC42B22, fq)
+    }
     pop_push(al, ACT_TOGGLE_THEME, "@theme", "Toggle Dark / Light Mode", "", 0x6366F1, fq)
     pop_push(al, ACT_CONFETTI, "@party", "Trigger Confetti", "", 0xFB7185, fq)
     pop_push(al, ACT_OPEN_PREFS, "@settings", "IchorCast Preferences", "⌘ ,", 0x9CA3AF, fq)
@@ -2487,7 +2570,8 @@ fn run_popover_action(idx: i64) {
         rebuild_active_view()
     } else if aid == ACT_FX_REFRESH {
         fx_refresh_live(0)
-    } else if aid == ACT_TOGGLE_THEME { toggle_theme() }
+    } else if aid == ACT_OPEN_THEMES { push_view(VIEW_THEMES) }
+    else if aid == ACT_TOGGLE_THEME { toggle_theme() }
     else if aid == ACT_CONFETTI { ui.trigger_confetti(ui.state_get(ST_WIN)); show_toast(1, "Confetti!") }
     else if aid == ACT_OPEN_PREFS { push_view(VIEW_PREFS) }
     else if aid == ACT_HIDE_HUD { ui.hide_window(ui.state_get(ST_WIN)) }
@@ -2845,6 +2929,11 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
 
     // Preferences Events
     if ev_id == RC_EV_PREF_THEME { toggle_theme(); return }
+    if ev_id == RC_EV_PREF_THEME_SEL {
+        apply_theme(themes.order_id(val), 1, 1)
+        return
+    }
+    if ev_id == RC_EV_MNU_THEMES { push_view(VIEW_THEMES); return }
     if ev_id == RC_EV_PREF_BLUR {
         ui.state_set(ST_HIDE_BLUR, val)
         store.pref_set_i64("hide_blur", val)
@@ -2879,21 +2968,25 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
 // ===========================================================================
 
 pub fn build_app() -> i64 {
-    let dark_pref = store.pref_get_i64("dark", 1)
+    let saved_theme = store.pref_get_i64("theme", -1)
+    let init_theme = if saved_theme >= 0 && saved_theme < THEME_COUNT { saved_theme } else { store.pref_get_i64("dark", 1) }
+    let dark_pref = ui.theme_is_dark(init_theme)
     let blur_pref = store.pref_get_i64("hide_blur", 0)
     let comp_pref = store.pref_get_i64("compact", 0)
     let hud_h = if comp_pref == 1 { 390 } else { 475 }
 
     // Exact 750 x 475 Borderless Floating Glass HUD Window (IchorCast)
     let win = ui.hud_window("IchorCast", 750, hud_h)
-    ui.set_theme(win, dark_pref)
+    ui.set_theme(win, init_theme)
 
     var si: i64 = 0
-    while si <= ST_EXT_BODY { let _ = ui.state_new(0); si += 1 }
+    while si <= ST_PREF_THEME_SEL { let _ = ui.state_new(0); si += 1 }
     var ss: i64 = 0
     while ss <= 6 { let _ = ui.str_state_new(""); ss += 1 }
 
     ui.state_set(ST_WIN, win)
+    ui.state_set(ST_THEME_ID, init_theme)
+    ui.state_set(ST_THEME_PREV, -1)
     let cctx = calc.new_ctx()
     calc.fx_set_base_code(cctx, store.pref_get_str("fx_base", "CNY"))
     let fx_blob = store.load_fx_rates()
@@ -2999,6 +3092,7 @@ pub fn build_app() -> i64 {
     reg_cmd("My Schedule", "Upcoming meetings, calendar & 1-click Join", "calendar schedule meeting event zoom meet", "@calendar", 0xD94E5C, CMD_SCHEDULE, "cal")
     reg_cmd("Search Files", "Spotlight & fast local filesystem search", "file search folder finder mdfind path", "@folder", 0x2F80ED, CMD_FILE_SEARCH, "fs")
     reg_cmd("IchorCast Store", "Browse & install @raycast/api extensions", "store plugin extension install market", "@store", 0x5E6AD2, CMD_STORE, "st")
+    reg_cmd("Switch Theme", "8 studio themes — Ichor, Tahoe, Tokyo Night, Catppuccin, Nord, Gruvbox", "theme ichor appearance skin palette color dark light tokyo catppuccin nord gruvbox", "@palette", 0xC42B22, CMD_THEMES, "th")
     ext.register_store()
     reg_cmd("Search Snippets", "Dynamic text expansion ({date}, {uuid})", "snippet macro template expand", "@scissors", 0x1D9A7C, CMD_SNIPPETS, "sn")
     reg_cmd("Quicklinks", "Parameterized web search & links", "quicklink browser search url", "@link", 0x3B82F6, CMD_QUICKLINKS, "ql")
@@ -3267,9 +3361,25 @@ pub fn build_app() -> i64 {
 
     // Preferences Panel (inside Layout D)
     let pref_box = ui.vstack(p_form)
-    ui.set_gap(pref_box, 5)
+    ui.set_gap(pref_box, 4)
     ui.set_visible(pref_box, 0)
-    let p_t1 = ui.toggle(pref_box, "Dark Glass Appearance (IchorCast Obsidian)", dark_pref, RC_EV_PREF_THEME)
+    let p_th_row = ui.hstack(pref_box)
+    ui.set_align(p_th_row, NUI_ALIGN_CENTER)
+    ui.set_gap(p_th_row, 10)
+    let p_th_lbl = ui.label(p_th_row, "Studio Theme")
+    ui.set_min_size(p_th_lbl, 110, 24)
+    let p_th_sel = ui.select(p_th_row, RC_EV_PREF_THEME_SEL)
+    ui.set_size(p_th_sel, 220, 28)
+    var thi: i64 = 0
+    while thi < THEME_COUNT {
+        ui.select_add(p_th_sel, themes.name(themes.order_id(thi)))
+        thi += 1
+    }
+    ui.set_selected(p_th_sel, themes.pos_of(init_theme))
+    ui.state_set(ST_PREF_THEME_SEL, p_th_sel)
+    let p_th_btn = ui.button(p_th_row, "Live Preview...", RC_EV_MNU_THEMES)
+    ui.set_size(p_th_btn, 120, 28)
+    let p_t1 = ui.toggle(pref_box, "Dark Appearance (Pairs Ichor ↔ Archival & Tahoe Dark ↔ Light)", dark_pref, RC_EV_PREF_THEME)
     let p_t2 = ui.toggle(pref_box, "Auto-Hide Floating HUD When Clicking Outside", blur_pref, RC_EV_PREF_BLUR)
     let p_t3 = ui.toggle(pref_box, "Compact HUD Height (390px vs 475px)", comp_pref, RC_EV_PREF_COMPACT)
     let exclude = ui.toggle(pref_box, "Ignore clipboard changes from these apps", clip.exclusions_enabled(), RC_EV_CLIP_EXCLUDE)
@@ -3279,9 +3389,8 @@ pub fn build_app() -> i64 {
     ui.set_text(apps, clip.exclusions())
     ui.state_set(ST_CLIP_APPS, apps)
     let _ = ui.separator(pref_box)
-    let _ = ui.label(pref_box, "Global Hotkey:  Option/Alt + Space   ·   Action Panel: Cmd/Ctrl + K   ·   Quick AI: Tab")
-    let _ = ui.label(pref_box, ui.str_concat("Persistence:    SQLite WAL / localStorage   ·   ", ui.host_info()))
-    let _ = ui.label(pref_box, ui.str_concat("Plugin Paths:   ", ui.str_concat(ui.home_dir(), "/.ichorcast/{scripts,extensions}")))
+    let _ = ui.label(pref_box, "Hotkey: Option/Alt+Space  ·  Actions: Cmd/Ctrl+K  ·  Themes: ~th  ·  Quick AI: Tab")
+    let _ = ui.label(pref_box, ui.str_concat("Persistence: SQLite WAL / localStorage  ·  ", ui.host_info()))
     let p_row = ui.hstack(pref_box)
     ui.set_align(p_row, NUI_ALIGN_CENTER)
     let p_clr = ui.danger_button(p_row, "Clear History", RC_EV_PREF_CLR)
@@ -3403,6 +3512,7 @@ pub fn build_app() -> i64 {
     // Native OS Menu Bar (macOS App Menu for Cmd+Q / Cmd+,)
     let m_app = ui.menu(win, "IchorCast")
     ui.menu_item(m_app, "Preferences...", ",", RC_EV_MNU_PREFS)
+    ui.menu_item(m_app, "Switch Theme...", "", RC_EV_MNU_THEMES)
     ui.menu_item(m_app, "Toggle Dark/Light Theme", "t", RC_EV_PREF_THEME)
     ui.menu_item(m_app, "Quit IchorCast", "q", RC_EV_MNU_QUIT)
 
