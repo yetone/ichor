@@ -1,0 +1,56 @@
+// tests/nui_wasm_array_test.ichor — bounded NUI array regression for native and Wasm32
+
+use std.nui as ui
+
+fn portable_array_probe() -> i64 {
+    let h = ui.arr_new(2)
+    if h < 0 { return 1 }
+    ui.arr_set(h, 0, 11)
+    ui.arr_set(h, 1, 22)
+    if ui.arr_get(h, 0) != 11 || ui.arr_get(h, 1) != 22 { return 2 }
+    if ui.arr_get(h, -1) != 0 || ui.arr_get(h, 2) != 0 || ui.arr_get(-1, 0) != 0 { return 3 }
+    ui.arr_set(h, -1, 99)
+    ui.arr_set(h, 2, 99)
+    if ui.arr_get(h, 0) != 11 || ui.arr_get(h, 1) != 22 { return 4 }
+    let sh = ui.sarr_new(1)
+    if sh < 0 { return 5 }
+    ui.sarr_set(sh, 0, "kept")
+    if ui.str_eq(ui.sarr_get(sh, 0), "kept") != 1 { return 6 }
+    0
+}
+
+pub fn wasm_array_probe() -> i64 {
+    if ui.arr_new(1152921504606846976) != -1 { return 1 }
+    let first = ui.arr_new(1)
+    if first < 0 { return 2 }
+    ui.arr_set(first, 0, 111)
+    let live = ui.arr_new(1)
+    if live < 0 { return 3 }
+    ui.arr_set(live, 0, 222)
+    let texts = ui.sarr_new(1)
+    if texts < 0 { return 4 }
+    ui.sarr_set(texts, 0, "kept")
+    if ui.str_eq(ui.sarr_get(texts, 0), "kept") != 1 { return 5 }
+
+    var i: i64 = 0
+    var overflow: i64 = 0
+    while i < 253 {
+        let h = ui.arr_new(1)
+        if h < 0 { return 6 }
+        i += 1
+    }
+    overflow = ui.arr_new(1)
+    if overflow != -1 || ui.arr_get(first, 0) != 111 || ui.arr_get(live, 0) != 222 { return 7 }
+
+    if ui.arr_new(-1) != -1 { return 8 }
+    if ui.arr_get(live, 0) != 222 || ui.arr_get(-1, 0) != 0 || ui.arr_get(9999, 0) != 0 { return 9 }
+    ui.arr_set(-1, 0, 999)
+    if ui.arr_get(live, 0) != 222 { return 10 }
+    0
+}
+
+test "NUI array handles stay bounded" {
+    assert portable_array_probe() == 0
+}
+
+pub fn main() -> i64 { portable_array_probe() }

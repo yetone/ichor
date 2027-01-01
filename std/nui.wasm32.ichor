@@ -135,6 +135,7 @@ const BASE_ARR_HDR: i64  = 2097152
 const BASE_ARR_DATA: i64 = 2105344
 const BASE_STR_PERM: i64 = 3145728
 const BASE_KV_TBL: i64   = 6291456 // 512 x 16B (key_packed, val_packed)
+const ARR_SLOT_COUNT: i64 = 256
 
 // Binary Native-DOM Opcodes (u32 words)
 const WOP_WINDOW: i64       = 1   // (wid, w, h, title_ptr, title_len)
@@ -606,10 +607,14 @@ fn persist_str(s: str) -> i64 {
 
 pub fn arr_new(cap: i64) -> i64 {
     ensure_init()
+    if cap < 0 { return -1 }
     let id = mem.load(REG_ARR_CNT)
-    mem.store(REG_ARR_CNT, id + 1)
+    if id < 0 || id >= ARR_SLOT_COUNT { return -1 }
     let base = mem.load(REG_ARR_POS)
-    let hdr = BASE_ARR_HDR + (id & 255) * 16
+    let avail = BASE_STR_PERM - base
+    if base < BASE_ARR_DATA || avail < 0 || cap > avail / 8 { return -1 }
+    mem.store(REG_ARR_CNT, id + 1)
+    let hdr = BASE_ARR_HDR + id * 16
     mem.store(hdr, base)
     mem.store(hdr + 8, cap)
     var i: i64 = 0
@@ -619,14 +624,18 @@ pub fn arr_new(cap: i64) -> i64 {
 }
 
 pub fn arr_get(h: i64, idx: i64) -> i64 {
-    let hdr = BASE_ARR_HDR + (h & 255) * 16
+    let count = mem.load(REG_ARR_CNT)
+    if h < 0 || h >= count || h >= ARR_SLOT_COUNT { return 0 }
+    let hdr = BASE_ARR_HDR + h * 16
     let cap = mem.load(hdr + 8)
     if idx < 0 || idx >= cap { return 0 }
     mem.load(mem.load(hdr) + idx * 8)
 }
 
 pub fn arr_set(h: i64, idx: i64, v: i64) {
-    let hdr = BASE_ARR_HDR + (h & 255) * 16
+    let count = mem.load(REG_ARR_CNT)
+    if h < 0 || h >= count || h >= ARR_SLOT_COUNT { return }
+    let hdr = BASE_ARR_HDR + h * 16
     let cap = mem.load(hdr + 8)
     if idx < 0 || idx >= cap { return }
     mem.store(mem.load(hdr) + idx * 8, v)
