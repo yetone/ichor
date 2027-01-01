@@ -7,10 +7,12 @@
 //
 // Wasm32 Linear Memory Map (768 pages = 48 MiB):
 //   [512 .. 2047]            NUI Engine Registers (cmd cursor, next wid, handler fn idx, theme, ...)
+//                            1024..1055 reserved by std.nui_updater, 1800..1819 integer formatting
 //   [2048 .. 10239]          Reactive i64 State Slots (1024 x 8B)
 //   [10240 .. 18431]         Reactive str State Slots (1024 x 8B packed ptr|len)
 //   [18432 .. 34815]         Reactive Bindings Table (256 x 64B)
 //   [34816 .. 59391]         Widget Metadata Table (512 x 48B: kind, val, checked, sel, text_str, ev_id)
+//   [59392 .. 63487]         Widget extension pointers (512 x 8B)
 //   [65536 .. 131071]        Compiler Struct Bump Heap
 //   [131072 .. 524287]       Compiler Static UTF-8 String Data Segment
 //   [524288 .. 2097151]      Binary NUI-DOM Command Stream
@@ -19,7 +21,7 @@
 //   [6291456 .. 6356991]     KV table (4096 pairs of packed strings)
 //   [6356992 .. 14680063]    Dynamic UTF-8 formatting arena
 //   [14680064 .. 23068671]   Host-to-Wasm sync buffer
-//   [23068672 .. 50331647]   Reusable KV and clipboard strings
+//   [23068672 .. 50331647]   Coalescing heap for owned strings, widget models and animation slots
 
 const WASM_PAGES: i64 = 768
 
@@ -46,6 +48,37 @@ pub const NUI_EV_TABLE_SORT: i64   = 19
 pub const NUI_EV_TREE_TOGGLE: i64  = 20
 pub const NUI_EV_CANVAS_CLICK: i64 = 21
 pub const NUI_EV_IME: i64          = 22
+pub const NUI_EV_LINK: i64         = 23
+pub const NUI_EV_SPLIT_RESIZE: i64 = 24
+pub const NUI_EV_CELL_EDIT: i64    = 25
+pub const NUI_EV_ANIM: i64         = 26
+
+pub const WK_RICHTEXT: i64 = 34
+pub const NUI_RT_BOLD: i64 = 1
+pub const NUI_RT_ITALIC: i64 = 2
+pub const NUI_RT_MONO: i64 = 4
+pub const NUI_RT_UNDERLINE: i64 = 8
+pub const NUI_RT_STRIKE: i64 = 16
+pub const NUI_RT_CODE: i64 = 32
+pub const NUI_RT_LINK: i64 = 64
+
+pub const NUI_EASE_LINEAR: i64 = 0
+pub const NUI_EASE_IN: i64 = 1
+pub const NUI_EASE_OUT: i64 = 2
+pub const NUI_EASE_IN_OUT: i64 = 3
+pub const NUI_EASE_CUBIC_OUT: i64 = 4
+pub const NUI_EASE_SPRING: i64 = 5
+pub const NUI_ANIM_CUSTOM: i64 = 0
+pub const NUI_ANIM_OPACITY: i64 = 1
+pub const NUI_ANIM_VALUE: i64 = 2
+pub const NUI_ANIM_WIDTH: i64 = 3
+pub const NUI_ANIM_HEIGHT: i64 = 4
+pub const NUI_ANIM_SPLIT: i64 = 5
+
+pub const NUI_SCROLL_AUTO: i64 = 0
+pub const NUI_SCROLL_ALWAYS: i64 = 1
+pub const NUI_SCROLL_HIDDEN: i64 = 2
+pub const NUI_SCROLL_THIN: i64 = 3
 
 pub const NUI_CANVAS_CLEAR: i64    = 1
 pub const NUI_CANVAS_RECT: i64     = 2
@@ -156,11 +189,8 @@ const REG_FREE_WID: i64  = 816
 const REG_LIVE_WIDS: i64 = 824
 const REG_OPEN_WINS: i64 = 832
 const REG_DROP_STR: i64  = 840
-const REG_TBL_ROWS: i64  = 848
-const REG_TBL_COLS: i64  = 856
-const REG_TBL_SORT_C: i64 = 864
-const REG_TBL_SORT_A: i64 = 872
-const REG_TBL_DATA: i64  = 880
+const REG_ANIM_POOL: i64 = 848
+const REG_PATCH_TEXT: i64 = 856
 const REG_TR_CNT: i64    = 888
 const REG_TR_SEL: i64    = 896
 const REG_TR_VIS: i64    = 904
@@ -179,6 +209,7 @@ const BASE_ST_I64: i64   = 2048
 const BASE_ST_STR: i64   = 10240
 const BASE_BINDS: i64    = 18432
 const BASE_WIDGETS: i64  = 34816
+const BASE_WIDGET_AUX: i64 = 59392
 const BASE_CMD: i64      = 524288
 const BASE_ARR_HDR: i64  = 2097152
 const BASE_ARR_DATA: i64 = 2105344
@@ -244,6 +275,19 @@ const WOP_TREE_EXP: i64     = 52  // (wid, node_id, expanded)
 const WOP_CANVAS_CLEAR: i64 = 53  // (wid, rgb)
 const WOP_CANVAS_DRAW: i64  = 54  // (wid, op, a, b, c, d, e, rgb, alpha, text)
 const WOP_CANVAS_COMMIT: i64 = 55 // (wid)
+const OP_RT_CLEAR: i64 = 56
+const OP_RT_SPAN: i64 = 57
+const OP_RT_COMMIT: i64 = 58
+const OP_SPLIT_CFG: i64 = 59
+const OP_SPLIT_RATIO_BP: i64 = 60
+const OP_TABLE_MULTI: i64 = 61
+const OP_TABLE_SEL_SYNC: i64 = 62
+const OP_TABLE_EDITABLE: i64 = 63
+const OP_TABLE_EDIT_BEGIN: i64 = 64
+const OP_TABLE_EDIT_END: i64 = 65
+const OP_SET_OPACITY: i64 = 66
+const OP_ANIM_ACTIVE: i64 = 67
+const OP_SCROLL_STYLE: i64 = 69
 
 // Widget Kind Tags (matching ui/layout.ichor!)
 const W_WINDOW: i64      = 1
@@ -338,7 +382,46 @@ fn emit_str(s: str) {
     emit_u32(str.len(s))
 }
 
+// The host reads pointers after the entire patch returns. A later clear,
+// edit or recycled widget can invalidate a model string before then. Keep
+// snapshots of those strings until the next patch, outside the fmt arena.
+fn emit_retained(s: str) {
+    let n = str.len(s)
+    if n == 0 || str.ptr(s) < BASE_OWNED { emit_str(s); return }
+    let p = reserve_string(n + 8)
+    if p == 0 { emit_str(s); return }
+    mem.store(p, mem.load(REG_PATCH_TEXT))
+    mem.store(REG_PATCH_TEXT, p)
+    var i: i64 = 0
+    while i < n { mem.store8(p + 8 + i, str.byte_at(s, i)); i += 1 }
+    emit_u32(p + 8); emit_u32(n)
+}
+
 fn wmeta(wid: i64) -> i64 { BASE_WIDGETS + (wid & 511) * 48 }
+
+// Common fields: opacity deficit, width, height, scrollbar style. The tail is
+// specific to the widget kind. A recycled id always receives a zeroed record.
+fn widget_aux(id: i64) -> i64 {
+    if id <= 0 || id >= 512 { return 0 }
+    mem.load(BASE_WIDGET_AUX + id * 8)
+}
+
+fn widget_model(id: i64, kind: i64) -> i64 {
+    if mem.load(wmeta(id)) != kind { return 0 }
+    widget_aux(id)
+}
+
+fn new_widget_aux(kind: i64) -> i64 {
+    var size: i64 = 32
+    if kind == WK_RICHTEXT { size = 56 }
+    if kind == W_HSPLIT || kind == W_VSPLIT { size = 72 }
+    if kind == W_TABLE { size = 168 }
+    let p = reserve_string(size)
+    if p == 0 { return 0 }
+    var i: i64 = 0
+    while i < size { mem.store(p + i, 0); i += 8 }
+    p
+}
 
 // ===========================================================================
 // Wasm32 Host Bridge Exports (called by generic browser DOM runner)
@@ -353,6 +436,13 @@ pub fn cmd_bytes() -> i64 {
 
 pub fn begin_patch() {
     ensure_init()
+    var p = mem.load(REG_PATCH_TEXT)
+    while p != 0 {
+        let next = mem.load(p)
+        release_string(p)
+        p = next
+    }
+    mem.store(REG_PATCH_TEXT, 0)
     mem.store(REG_CMD_POS, BASE_CMD)
     if mem.load(REG_STR_POS) > BASE_STR + 393216 {
         mem.store(REG_STR_POS, BASE_STR)
@@ -383,7 +473,7 @@ pub fn sync_state(wid: i64, val: i64, checked: i64, selected: i64) {
     let m = wmeta(wid)
     mem.store(m + 8, val)
     mem.store(m + 16, checked)
-    mem.store(m + 24, selected)
+    sync_selected(wid, selected)
 }
 
 pub fn sync_clock(epoch_sec: i64) {
@@ -591,6 +681,11 @@ pub fn kv_keys(prefix: str, out_sarr: i64, max_n: i64) -> i64 {
 pub fn dispatch(ev_kind: i64, ev_id: i64, wid: i64, val: i64) {
     ensure_init()
     begin_patch()
+    emit_event(ev_kind, ev_id, wid, val)
+}
+
+// Internal callbacks append to the same patch as the change that fired them.
+fn emit_event(ev_kind: i64, ev_id: i64, wid: i64, val: i64) {
     mem.store(REG_LAST_EVK, ev_kind)
     if mem.load(REG_HAS_HND) == 1 && ev_id != 0 {
         mem.call_fn3(mem.load(REG_HANDLER), ev_id, wid, val)
@@ -1090,12 +1185,16 @@ pub fn bind_str(wid: i64, slot: i64, prefix: str, suffix: str) {
 fn alloc_wid(kind: i64, ev_id: i64, init_txt: str) -> i64 {
     ensure_init()
     var id = mem.load(REG_FREE_WID)
+    if id == 0 && mem.load(REG_NEXT_WID) >= 512 { return 0 }
+    let aux = new_widget_aux(kind)
+    if aux == 0 { return 0 }
     if id > 0 {
         mem.store(REG_FREE_WID, mem.load(wmeta(id) + 8))
     } else {
         id = mem.load(REG_NEXT_WID)
         mem.store(REG_NEXT_WID, id + 1)
     }
+    mem.store(BASE_WIDGET_AUX + id * 8, aux)
     mem.store(REG_LIVE_WIDS, mem.load(REG_LIVE_WIDS) + 1)
     if kind == W_WINDOW {
         mem.store(REG_OPEN_WINS, mem.load(REG_OPEN_WINS) + 1)
@@ -1118,6 +1217,7 @@ fn alloc_wid(kind: i64, ev_id: i64, init_txt: str) -> i64 {
 fn create_node(parent: i64, kind: i64, text: str, ph: str, ev_id: i64) -> i64 {
     ensure_aux_tables()
     let id = alloc_wid(kind, ev_id, text)
+    if id == 0 { return 0 }
     arr_set(mem.load(REG_AUX_PAR), id & 511, parent)
     emit_u32(WOP_CREATE)
     emit_u32(id)
@@ -1189,16 +1289,251 @@ pub fn scroll(parent: i64) -> i64 { create_node(parent, W_SCROLL, "", "", 0) }
 pub fn tabs(parent: i64, ev_id: i64) -> i64 { create_node(parent, W_TABS, "", "", ev_id) }
 pub fn tab_page(tabs_id: i64, title: str) -> i64 { create_node(tabs_id, W_TAB_PAGE, title, "", 0) }
 
-pub fn hsplit(parent: i64, ratio_pct: i64) -> i64 {
-    let id = create_node(parent, W_HSPLIT, "", "", 0)
-    emit_style(id, SP_SPLIT, ratio_pct, 0)
+// RichText owns a growable array of [packed text, fg, bg, flags, link id].
+// The published prefix survives across patches until an explicit clear.
+const RT_DATA: i64 = 32
+const RT_COUNT: i64 = 40
+const RT_SENT: i64 = 48
+const RT_STRIDE: i64 = 40
+
+pub fn richtext(parent: i64, on_link_ev: i64) -> i64 {
+    create_node(parent, WK_RICHTEXT, "", "", on_link_ev)
+}
+
+fn free_spans(p: i64) {
+    let data = mem.load(p + RT_DATA)
+    var i = mem.load(p + RT_COUNT)
+    while i > 0 {
+        i -= 1
+        release_string(mem.load(data + i * RT_STRIDE) >> 32)
+    }
+    release_string(data)
+    mem.store(p + RT_DATA, 0)
+    mem.store(p + RT_COUNT, 0)
+    mem.store(p + RT_SENT, 0)
+}
+
+pub fn richtext_clear(id: i64) {
+    let p = widget_model(id, WK_RICHTEXT)
+    if p == 0 { return }
+    free_spans(p)
+    emit_u32(OP_RT_CLEAR); emit_u32(id)
+}
+
+pub fn richtext_span(id: i64, text: str, fg_rgb: i64, bg_rgb: i64, flags: i64, link_id: i64) {
+    let p = widget_model(id, WK_RICHTEXT)
+    if p == 0 { return }
+    let n = mem.load(p + RT_COUNT)
+    var data = mem.load(p + RT_DATA)
+    if data == 0 || (n + 1) * RT_STRIDE + 16 > mem.load(data - 16) {
+        let next = reserve_string(if n == 0 { 8 * RT_STRIDE } else { n * 2 * RT_STRIDE })
+        if next == 0 { return }
+        var i: i64 = 0
+        while i < n * RT_STRIDE { mem.store(next + i, mem.load(data + i)); i += 8 }
+        release_string(data)
+        data = next
+        mem.store(p + RT_DATA, data)
+    }
+    let span = data + n * RT_STRIDE
+    mem.store(span, 0)
+    if store_owned(span, text) == 0 { return }
+    mem.store(span + 8, fg_rgb)
+    mem.store(span + 16, bg_rgb)
+    mem.store(span + 24, flags)
+    mem.store(span + 32, link_id)
+    mem.store(p + RT_COUNT, n + 1)
+}
+
+pub fn richtext_newline(id: i64) { richtext_span(id, "\n", -1, -1, 0, 0) }
+
+pub fn richtext_commit(id: i64) {
+    let p = widget_model(id, WK_RICHTEXT)
+    if p == 0 { return }
+    let n = mem.load(p + RT_COUNT)
+    var i = mem.load(p + RT_SENT)
+    if mem.load(REG_CMD_POS) + (n - i) * 32 + 8 > BASE_ARR_HDR { return }
+    while i < n {
+        let span = mem.load(p + RT_DATA) + i * RT_STRIDE
+        emit_u32(OP_RT_SPAN); emit_u32(id); emit_u32(mem.load(span + 8)); emit_u32(mem.load(span + 16))
+        emit_u32(mem.load(span + 24)); emit_u32(mem.load(span + 32)); emit_retained(kv_unpack(mem.load(span)))
+        i += 1
+    }
+    mem.store(p + RT_SENT, n)
+    emit_u32(OP_RT_COMMIT); emit_u32(id)
+}
+
+pub fn richtext_span_count(id: i64) -> i64 {
+    let p = widget_model(id, WK_RICHTEXT)
+    if p == 0 { return 0 }
+    mem.load(p + RT_COUNT)
+}
+
+fn span_field(id: i64, idx: i64, offset: i64, fallback: i64) -> i64 {
+    let p = widget_model(id, WK_RICHTEXT)
+    if p == 0 || idx < 0 || idx >= mem.load(p + RT_COUNT) { return fallback }
+    mem.load(mem.load(p + RT_DATA) + idx * RT_STRIDE + offset)
+}
+
+pub fn richtext_span_text(id: i64, idx: i64) -> str { kv_unpack(span_field(id, idx, 0, 0)) }
+pub fn richtext_span_fg(id: i64, idx: i64) -> i64 { span_field(id, idx, 8, -1) }
+pub fn richtext_span_bg(id: i64, idx: i64) -> i64 { span_field(id, idx, 16, -1) }
+pub fn richtext_span_flags(id: i64, idx: i64) -> i64 { span_field(id, idx, 24, 0) }
+pub fn richtext_span_link(id: i64, idx: i64) -> i64 { span_field(id, idx, 32, 0) }
+
+pub fn richtext_plain_text(id: i64) -> str {
+    let p = widget_model(id, WK_RICHTEXT)
+    if p == 0 { return "" }
+    let start = mem.load(REG_STR_POS)
+    var i: i64 = 0
+    while i < mem.load(p + RT_COUNT) {
+        arena_str(kv_unpack(mem.load(mem.load(p + RT_DATA) + i * RT_STRIDE)))
+        i += 1
+    }
+    str.from_parts(start, mem.load(REG_STR_POS) - start)
+}
+
+pub fn richtext_click_link(id: i64, link_id: i64) {
+    if widget_model(id, WK_RICHTEXT) == 0 { return }
+    emit_event(NUI_EV_LINK, mem.load(wmeta(id) + 40), id, link_id)
+}
+
+pub fn nui_handle_link_click(id: i64, link_id: i64) {
+    begin_patch()
+    richtext_click_link(id, link_id)
+}
+
+// SplitPane: retain basis points even for the legacy percent interface.
+const S_RATIO: i64 = 32
+const S_MIN: i64 = 40
+const S_MAX: i64 = 48
+const S_RESIZABLE: i64 = 56
+const S_EVENT: i64 = 64
+
+fn split_model(id: i64) -> i64 {
+    let kind = mem.load(wmeta(id))
+    if kind != W_HSPLIT && kind != W_VSPLIT { return 0 }
+    widget_aux(id)
+}
+
+fn clamp_int(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+fn create_split(parent: i64, kind: i64, ratio_pct: i64) -> i64 {
+    let id = create_node(parent, kind, "", "", 0)
+    let p = widget_aux(id)
+    if p == 0 { return 0 }
+    mem.store(p + S_MIN, 1000)
+    mem.store(p + S_MAX, 9000)
+    set_split_ratio(id, ratio_pct)
     id
 }
 
+pub fn hsplit(parent: i64, ratio_pct: i64) -> i64 {
+    create_split(parent, W_HSPLIT, ratio_pct)
+}
+
 pub fn vsplit(parent: i64, ratio_pct: i64) -> i64 {
-    let id = create_node(parent, W_VSPLIT, "", "", 0)
-    emit_style(id, SP_SPLIT, ratio_pct, 0)
-    id
+    create_split(parent, W_VSPLIT, ratio_pct)
+}
+
+pub fn set_split_ratio(id: i64, ratio_pct: i64) {
+    let p = split_model(id)
+    if p == 0 { return }
+    let pct = clamp_int(ratio_pct, 0, 100)
+    mem.store(p + S_RATIO, pct * 100)
+    emit_style(id, SP_SPLIT, pct, 0)
+}
+
+fn emit_split_config(id: i64, p: i64) {
+    emit_u32(OP_SPLIT_CFG); emit_u32(id); emit_u32(mem.load(p + S_RESIZABLE))
+    emit_u32(mem.load(p + S_MIN)); emit_u32(mem.load(p + S_MAX)); emit_u32(mem.load(p + S_EVENT))
+}
+
+pub fn set_split_resizable(id: i64, on: i64) {
+    let p = split_model(id)
+    if p == 0 { return }
+    mem.store(p + S_RESIZABLE, if on != 0 { 1 } else { 0 })
+    emit_split_config(id, p)
+}
+
+pub fn split_is_resizable(id: i64) -> i64 {
+    let p = split_model(id)
+    if p == 0 { return 0 }
+    mem.load(p + S_RESIZABLE)
+}
+
+pub fn set_split_limits(id: i64, min_bp: i64, max_bp: i64) {
+    let p = split_model(id)
+    if p == 0 { return }
+    let a = clamp_int(min_bp, 500, 9500)
+    let b = clamp_int(max_bp, 500, 9500)
+    mem.store(p + S_MIN, if a < b { a } else { b })
+    mem.store(p + S_MAX, if a < b { b } else { a })
+    emit_split_config(id, p)
+    let bp = mem.load(p + S_RATIO)
+    if bp < mem.load(p + S_MIN) || bp > mem.load(p + S_MAX) { set_split_ratio_bp(id, bp) }
+}
+
+pub fn split_min_bp(id: i64) -> i64 {
+    let p = split_model(id)
+    if p == 0 { return 1000 }
+    mem.load(p + S_MIN)
+}
+
+pub fn split_max_bp(id: i64) -> i64 {
+    let p = split_model(id)
+    if p == 0 { return 9000 }
+    mem.load(p + S_MAX)
+}
+
+pub fn set_split_ratio_bp(id: i64, bp: i64) {
+    let p = split_model(id)
+    if p == 0 { return }
+    let ratio = clamp_int(bp, mem.load(p + S_MIN), mem.load(p + S_MAX))
+    mem.store(p + S_RATIO, ratio)
+    emit_u32(OP_SPLIT_RATIO_BP); emit_u32(id); emit_u32(ratio)
+}
+
+pub fn split_ratio_bp(id: i64) -> i64 {
+    let p = split_model(id)
+    if p == 0 { return 5000 }
+    mem.load(p + S_RATIO)
+}
+
+pub fn set_split_on_resize(id: i64, ev_id: i64) {
+    let p = split_model(id)
+    if p == 0 { return }
+    mem.store(p + S_EVENT, ev_id)
+    emit_split_config(id, p)
+}
+
+pub fn split_drag_to(id: i64, bp: i64) {
+    let p = split_model(id)
+    if p == 0 || mem.load(p + S_RESIZABLE) == 0 { return }
+    set_split_ratio_bp(id, bp)
+    emit_event(NUI_EV_SPLIT_RESIZE, mem.load(p + S_EVENT), id, mem.load(p + S_RATIO))
+}
+
+pub fn nui_handle_split_drag(id: i64, bp: i64) {
+    begin_patch()
+    split_drag_to(id, bp)
+}
+
+pub fn set_scrollbar_style(id: i64, style: i64) {
+    let p = widget_aux(id)
+    if p == 0 { return }
+    let mode = clamp_int(style, NUI_SCROLL_AUTO, NUI_SCROLL_THIN)
+    mem.store(p + 24, mode)
+    emit_u32(OP_SCROLL_STYLE); emit_u32(id); emit_u32(mode)
+}
+
+pub fn scrollbar_style(id: i64) -> i64 {
+    let p = widget_aux(id)
+    if p == 0 { return NUI_SCROLL_AUTO }
+    mem.load(p + 24)
 }
 
 pub fn heading(parent: i64, text: str) -> i64 { create_node(parent, W_HEADING, text, "", 0) }
@@ -1273,9 +1608,15 @@ pub fn set_padding(wid: i64, p: i64) { emit_style(wid, SP_PAD, p, p) }
 pub fn set_padding_xy(wid: i64, px: i64, py: i64) { emit_style(wid, SP_PAD, px, py) }
 pub fn set_gap(wid: i64, g: i64) { emit_style(wid, SP_GAP, g, 0) }
 pub fn set_flex(wid: i64, f: i64) { emit_style(wid, SP_FLEX, f, 0) }
-pub fn set_size(wid: i64, w: i64, h: i64) { emit_style(wid, SP_SIZE, w, h) }
-pub fn set_width(wid: i64, w: i64) { emit_style(wid, SP_SIZE, w, -1) }
-pub fn set_height(wid: i64, h: i64) { emit_style(wid, SP_SIZE, -1, h) }
+pub fn set_size(wid: i64, w: i64, h: i64) {
+    let p = widget_aux(wid)
+    if p == 0 { return }
+    if w >= 0 { mem.store(p + 8, w) }
+    if h >= 0 { mem.store(p + 16, h) }
+    emit_style(wid, SP_SIZE, w, h)
+}
+pub fn set_width(wid: i64, w: i64) { set_size(wid, w, -1) }
+pub fn set_height(wid: i64, h: i64) { set_size(wid, -1, h) }
 pub fn set_min_size(wid: i64, mw: i64, mh: i64) { emit_style(wid, SP_MIN_SZ, mw, mh) }
 pub fn set_align(wid: i64, a: i64) { emit_style(wid, SP_ALIGN, a, 0) }
 pub fn set_justify(wid: i64, j: i64) { emit_style(wid, SP_JUSTIFY, j, 0) }
@@ -1331,8 +1672,16 @@ pub fn set_checked(wid: i64, on: i64) {
 
 pub fn get_checked(wid: i64) -> i64 { mem.load(wmeta(wid) + 16) }
 
+fn sync_selected(wid: i64, idx: i64) {
+    let p = widget_model(wid, W_TABLE)
+    if p != 0 {
+        if idx < 0 { clear_selection(wid, p) }
+        else if idx < mem.load(p + T_ROWS) { select_rows(wid, p, idx, idx, 1) }
+    } else { mem.store(wmeta(wid) + 24, idx) }
+}
+
 pub fn set_selected(wid: i64, idx: i64) {
-    mem.store(wmeta(wid) + 24, idx)
+    sync_selected(wid, idx)
     emit_u32(WOP_SET_SELECTED); emit_u32(wid); emit_u32(idx)
 }
 
@@ -1406,8 +1755,16 @@ pub fn begin_update() {}
 pub fn end_update() {}
 pub fn rect_x(wid: i64) -> i64 { let _ = wid; 0 }
 pub fn rect_y(wid: i64) -> i64 { let _ = wid; 0 }
-pub fn rect_w(wid: i64) -> i64 { let _ = wid; 0 }
-pub fn rect_h(wid: i64) -> i64 { let _ = wid; 0 }
+pub fn rect_w(wid: i64) -> i64 {
+    let p = widget_aux(wid)
+    if p == 0 { return 0 }
+    mem.load(p + 8)
+}
+pub fn rect_h(wid: i64) -> i64 {
+    let p = widget_aux(wid)
+    if p == 0 { return 0 }
+    mem.load(p + 16)
+}
 pub fn native_handle(wid: i64) -> i64 { wid }
 pub fn widget_count() -> i64 { ensure_init(); mem.load(REG_NEXT_WID) - 1 }
 pub fn layout_passes() -> i64 { 0 }
@@ -1570,7 +1927,8 @@ pub fn live_widget_count() -> i64 { ensure_init(); mem.load(REG_LIVE_WIDS) }
 
 pub fn destroy_widget(wid: i64) {
     ensure_init(); ensure_aux_tables()
-    if wid <= 0 { return }
+    let p = widget_aux(wid)
+    if p == 0 { return }
     let m = wmeta(wid)
     let k = mem.load(m)
     if k == 0 { return }
@@ -1586,6 +1944,14 @@ pub fn destroy_widget(wid: i64) {
         ci += 1
     }
     arr_set(pars, wid & 511, 0)
+    anim_cancel_widget(wid)
+    if k == WK_RICHTEXT { free_spans(p) }
+    if k == W_TABLE {
+        clear_table_rows(p)
+        release_string(mem.load(p + T_DATA))
+    }
+    release_string(p)
+    mem.store(BASE_WIDGET_AUX + wid * 8, 0)
     if k == W_WINDOW {
         let ow = mem.load(REG_OPEN_WINS)
         if ow > 0 { mem.store(REG_OPEN_WINS, ow - 1) }
@@ -1636,7 +2002,9 @@ pub fn set_wrap(wid: i64, on: i64) { emit_style(wid, SP_WRAP, if on != 0 { 1 } e
 pub fn set_max_size(wid: i64, mw: i64, mh: i64) { emit_style(wid, SP_MAX_SZ, mw, mh) }
 
 fn ensure_aux_tables() {
-    if mem.load(REG_AUX_EV2) == 0 {
+    // The first array handle can be zero. Reinitializing here would orphan
+    // the first child and prevent clear_children from reclaiming its model.
+    if mem.load(REG_AUX_PAR) == 0 {
         mem.store(REG_AUX_EV2, arr_new(512))
         mem.store(REG_AUX_DROP, arr_new(512))
         mem.store(REG_AUX_PAR, arr_new(512))
@@ -1702,61 +2070,101 @@ pub fn context_menu_show(win: i64, x: i64, y: i64) {
     emit_u32(WOP_CTX_SHOW); emit_u32(win); emit_u32(x); emit_u32(y)
 }
 
-// The virtual table owns its packed strings. Grow the slot buffer independently
-// of the small UI array arena and reuse it when a filter repopulates the table.
-fn table_slot(row: i64) -> i64 { mem.load(REG_TBL_DATA) + row * 8 }
+// Each virtual table owns a growable block of packed row strings followed
+// by one selection byte per slot. Keep it across clears for filter updates.
+const T_ROWS: i64 = 32
+const T_COLS: i64 = 40
+const T_SORT_COL: i64 = 48
+const T_SORT_ASC: i64 = 56
+const T_DATA: i64 = 64
+const T_CAP: i64 = 72
+const T_MULTI: i64 = 80
+const T_SELECTED: i64 = 88
+const T_EDIT_MASK: i64 = 96
+const T_EDIT_EV: i64 = 104
+const T_EDIT_ROW: i64 = 112
+const T_EDIT_COL: i64 = 120
+const T_LAST_ROW: i64 = 128
+const T_LAST_COL: i64 = 136
+const T_LAST_TEXT: i64 = 144
+const T_SCAN_ROW: i64 = 152
+const T_SCAN_IDX: i64 = 160
 
-fn clear_table_rows() {
-    var i = mem.load(REG_TBL_ROWS)
+fn table_slot(p: i64, row: i64) -> i64 { mem.load(p + T_DATA) + row * 8 }
+fn selection_mask(p: i64) -> i64 { table_slot(p, mem.load(p + T_CAP)) }
+
+fn clear_table_rows(p: i64) {
+    var i = mem.load(p + T_ROWS)
     while i > 0 {
         i -= 1
-        release_string((mem.load(table_slot(i)) >> 32) & 4294967295)
+        release_string(mem.load(table_slot(p, i)) >> 32)
     }
-    mem.store(REG_TBL_ROWS, 0)
+    mem.store(p + T_ROWS, 0)
+    mem.store(p + T_SELECTED, 0)
+    mem.store(p + T_SCAN_IDX, -1)
+    mem.store(p + T_EDIT_ROW, -1)
+    mem.store(p + T_EDIT_COL, -1)
+    mem.store(p + T_LAST_ROW, -1)
+    mem.store(p + T_LAST_COL, -1)
+    let _ = store_owned(p + T_LAST_TEXT, "")
 }
 
 pub fn table(parent: i64, ev_sel: i64, ev_sort: i64) -> i64 {
     ensure_init(); ensure_aux_tables()
     let id = create_node(parent, W_TABLE, "", "", ev_sel)
+    let p = widget_aux(id)
+    if p == 0 { return 0 }
     arr_set(mem.load(REG_AUX_EV2), id & 511, ev_sort)
-    clear_table_rows()
-    mem.store(REG_TBL_COLS, 0)
-    mem.store(REG_TBL_SORT_C, -1)
-    mem.store(REG_TBL_SORT_A, 1)
+    clear_table_rows(p)
+    mem.store(wmeta(id) + 24, -1)
+    mem.store(p + T_SORT_COL, -1)
+    mem.store(p + T_SORT_ASC, 1)
     id
 }
 
 pub fn table_add_col(wid: i64, title: str, weight: i64) -> i64 {
-    let c = mem.load(REG_TBL_COLS)
-    mem.store(REG_TBL_COLS, c + 1)
+    let p = widget_model(wid, W_TABLE)
+    if p == 0 { return -1 }
+    let c = mem.load(p + T_COLS)
+    mem.store(p + T_COLS, c + 1)
     emit_u32(WOP_TABLE_COL); emit_u32(wid); emit_u32(if weight > 0 { weight } else { 1 }); emit_str(title)
     c
 }
 
 pub fn table_clear(wid: i64) {
-    clear_table_rows()
+    let p = widget_model(wid, W_TABLE)
+    if p == 0 { return }
+    table_cancel_edit(wid)
+    clear_table_rows(p)
+    mem.store(wmeta(wid) + 24, -1)
     emit_u32(WOP_TABLE_CLEAR); emit_u32(wid)
 }
 
 pub fn table_add_row(wid: i64, cells_tab: str) -> i64 {
-    let r = mem.load(REG_TBL_ROWS)
-    let data = mem.load(REG_TBL_DATA)
-    // reserve_string stores the block size including its 16-byte header.
-    if data == 0 || (r + 1) * 8 + 16 > mem.load(data - 16) {
-        let next = reserve_string(if r == 0 { 8192 } else { r * 16 })
+    let p = widget_model(wid, W_TABLE)
+    if p == 0 { return -1 }
+    let r = mem.load(p + T_ROWS)
+    if r == mem.load(p + T_CAP) {
+        let cap = if r == 0 { 128 } else { r * 2 }
+        let next = reserve_string(cap * 9)
         if next == 0 { return -1 }
+        let data = mem.load(p + T_DATA)
+        let mask = selection_mask(p)
         var i: i64 = 0
         while i < r {
-            mem.store(next + i * 8, mem.load(table_slot(i)))
+            mem.store(next + i * 8, mem.load(data + i * 8))
+            mem.store8(next + cap * 8 + i, mem.load8(mask + i))
             i += 1
         }
-        mem.store(REG_TBL_DATA, next)
+        mem.store(p + T_DATA, next)
+        mem.store(p + T_CAP, cap)
         release_string(data)
     }
-    mem.store(table_slot(r), 0)
-    if store_owned(table_slot(r), cells_tab) == 0 { return -1 }
-    mem.store(REG_TBL_ROWS, r + 1)
-    emit_u32(WOP_TABLE_ROW); emit_u32(wid); emit_str(cells_tab)
+    mem.store(table_slot(p, r), 0)
+    if store_owned(table_slot(p, r), cells_tab) == 0 { return -1 }
+    mem.store8(selection_mask(p) + r, 0)
+    mem.store(p + T_ROWS, r + 1)
+    emit_u32(WOP_TABLE_ROW); emit_u32(wid); emit_retained(cells_tab)
     r
 }
 
@@ -1777,30 +2185,52 @@ fn wasm_tab_slice(raw: str, col: i64) -> str {
 }
 
 pub fn table_cell(wid: i64, row: i64, col: i64) -> str {
-    let _ = wid
-    if row < 0 || row >= mem.load(REG_TBL_ROWS) { return "" }
-    wasm_tab_slice(kv_unpack(mem.load(table_slot(row))), col)
+    let p = widget_model(wid, W_TABLE)
+    if p == 0 || row < 0 || row >= mem.load(p + T_ROWS) { return "" }
+    wasm_tab_slice(kv_unpack(mem.load(table_slot(p, row))), col)
+}
+
+// Splice just the target field, preserving empty and unlabelled trailing cells.
+fn replace_cell(p: i64, row: i64, col: i64, val: str) -> i64 {
+    let slot = table_slot(p, row)
+    let raw = kv_unpack(mem.load(slot))
+    let n = str.len(raw)
+    var start: i64 = 0
+    var curr: i64 = 0
+    while start < n && curr < col {
+        if str.byte_at(raw, start) == 9 { curr += 1 }
+        start += 1
+    }
+    var end = start
+    while end < n && str.byte_at(raw, end) != 9 { end += 1 }
+    let mark = mem.load(REG_STR_POS)
+    if col > BASE_SYNC - mark || n - (end - start) + col - curr + str.len(val) > BASE_SYNC - mark { return 0 }
+    arena_str(str_slice(raw, 0, start))
+    while curr < col { arena_byte(9); curr += 1 }
+    arena_str(val)
+    arena_str(str_slice(raw, end, n))
+    let ok = store_owned(slot, str.from_parts(mark, mem.load(REG_STR_POS) - mark))
+    mem.store(REG_STR_POS, mark)
+    ok
 }
 
 pub fn table_set_cell(wid: i64, row: i64, col: i64, val: str) {
-    if row < 0 || row >= mem.load(REG_TBL_ROWS) || col < 0 { return }
-    let raw = kv_unpack(mem.load(table_slot(row)))
-    let cols = mem.load(REG_TBL_COLS)
-    let lim = if col + 1 > cols { col + 1 } else { cols }
-    fmt_begin()
-    var c: i64 = 0
-    while c < lim {
-        if c > 0 { fmt_byte(9) }
-        if c == col { fmt_str(val) } else { fmt_str(wasm_tab_slice(raw, c)) }
-        c += 1
+    let p = widget_model(wid, W_TABLE)
+    if p == 0 || row < 0 || row >= mem.load(p + T_ROWS) || col < 0 { return }
+    if replace_cell(p, row, col, val) == 1 {
+        emit_u32(WOP_TABLE_CELL); emit_u32(wid); emit_u32(row); emit_u32(col); emit_retained(table_cell(wid, row, col))
     }
-    if store_owned(table_slot(row), fmt_end()) == 0 { return }
-    emit_u32(WOP_TABLE_CELL); emit_u32(wid); emit_u32(row); emit_u32(col); emit_str(val)
 }
 
-pub fn table_row_count(wid: i64) -> i64 { let _ = wid; mem.load(REG_TBL_ROWS) }
-pub fn table_sort_col(wid: i64) -> i64 { let _ = wid; mem.load(REG_TBL_SORT_C) }
-pub fn table_sort_asc(wid: i64) -> i64 { let _ = wid; mem.load(REG_TBL_SORT_A) }
+fn table_field(id: i64, offset: i64, fallback: i64) -> i64 {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 { return fallback }
+    mem.load(p + offset)
+}
+
+pub fn table_row_count(wid: i64) -> i64 { table_field(wid, T_ROWS, 0) }
+pub fn table_sort_col(wid: i64) -> i64 { table_field(wid, T_SORT_COL, -1) }
+pub fn table_sort_asc(wid: i64) -> i64 { table_field(wid, T_SORT_ASC, 1) }
 
 fn wasm_cmp_ci(a: str, b: str) -> i64 {
     let an = str.len(a); let bn = str.len(b)
@@ -1820,26 +2250,30 @@ fn wasm_cmp_ci(a: str, b: str) -> i64 {
 }
 
 pub fn table_sort(wid: i64, col: i64, asc: i64) {
-    mem.store(REG_TBL_SORT_C, col)
-    mem.store(REG_TBL_SORT_A, if asc != 0 { 1 } else { 0 })
-    let lim = mem.load(REG_TBL_ROWS)
+    let p = widget_model(wid, W_TABLE)
+    if p == 0 || col < 0 { return }
+    table_cancel_edit(wid)
+    clear_selection(wid, p)
+    mem.store(p + T_SORT_COL, col)
+    mem.store(p + T_SORT_ASC, if asc != 0 { 1 } else { 0 })
+    let lim = mem.load(p + T_ROWS)
     var gap = lim / 2
     while gap > 0 {
         var j = gap
         while j < lim {
-            let tmp = mem.load(table_slot(j))
+            let tmp = mem.load(table_slot(p, j))
             let tk = wasm_tab_slice(kv_unpack(tmp), col)
             var k = j
             while k >= gap {
-                let prev = mem.load(table_slot(k - gap))
+                let prev = mem.load(table_slot(p, k - gap))
                 let pk = wasm_tab_slice(kv_unpack(prev), col)
                 let c = wasm_cmp_ci(pk, tk)
                 let sw = if asc != 0 { if c > 0 { 1 } else { 0 } } else { if c < 0 { 1 } else { 0 } }
                 if sw == 0 { break }
-                mem.store(table_slot(k), prev)
+                mem.store(table_slot(p, k), prev)
                 k -= gap
             }
-            mem.store(table_slot(k), tmp)
+            mem.store(table_slot(p, k), tmp)
             j += 1
         }
         gap = gap / 2
@@ -1848,6 +2282,246 @@ pub fn table_sort(wid: i64, col: i64, asc: i64) {
 }
 
 pub fn table_commit(wid: i64) { let _ = wid }
+
+// Selection changes are sent as one command per operation, including ranges.
+pub fn table_is_multi_select(id: i64) -> i64 { table_field(id, T_MULTI, 0) }
+pub fn table_selected_count(id: i64) -> i64 { table_field(id, T_SELECTED, 0) }
+
+pub fn table_is_selected(id: i64, row: i64) -> i64 {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 || row < 0 || row >= mem.load(p + T_ROWS) { return 0 }
+    mem.load8(selection_mask(p) + row)
+}
+
+pub fn table_selected_at(id: i64, idx: i64) -> i64 {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 || idx < 0 || idx >= mem.load(p + T_SELECTED) { return -1 }
+    if mem.load(p + T_SELECTED) == mem.load(p + T_ROWS) { return idx }
+    let mask = selection_mask(p)
+    // Retain a cursor so enumerating the selected rows takes a single scan.
+    var rank = mem.load(p + T_SCAN_IDX)
+    var row = mem.load(p + T_SCAN_ROW)
+    if rank < 0 || idx < rank { rank = 0; row = 0 }
+    while row < mem.load(p + T_ROWS) {
+        if mem.load8(mask + row) != 0 {
+            if rank == idx {
+                mem.store(p + T_SCAN_IDX, idx)
+                mem.store(p + T_SCAN_ROW, row)
+                return row
+            }
+            rank += 1
+        }
+        row += 1
+    }
+    return -1
+}
+
+fn clear_selection(id: i64, p: i64) {
+    let mask = selection_mask(p)
+    let current = get_selected(id)
+    if mem.load(p + T_SELECTED) == 1 && current >= 0 {
+        mem.store8(mask + current, 0)
+    } else if mem.load(p + T_SELECTED) > 0 {
+        var i = mem.load(p + T_ROWS)
+        while i > 0 { i -= 1; mem.store8(mask + i, 0) }
+    }
+    mem.store(p + T_SELECTED, 0)
+    mem.store(p + T_SCAN_IDX, -1)
+    mem.store(wmeta(id) + 24, -1)
+}
+
+pub fn table_set_multi_select(id: i64, on: i64) {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 { return }
+    let multi = if on != 0 { 1 } else { 0 }
+    if multi != mem.load(p + T_MULTI) { clear_selection(id, p) }
+    mem.store(p + T_MULTI, multi)
+    emit_u32(OP_TABLE_MULTI); emit_u32(id); emit_u32(multi)
+}
+
+fn select_rows(id: i64, p: i64, lo: i64, hi: i64, on: i64) {
+    let mask = selection_mask(p)
+    var row = lo
+    if mem.load(p + T_MULTI) == 0 && on == 1 {
+        clear_selection(id, p)
+        row = hi
+    }
+    var count = mem.load(p + T_SELECTED)
+    while row <= hi {
+        count += on - mem.load8(mask + row)
+        mem.store8(mask + row, on)
+        row += 1
+    }
+    mem.store(p + T_SELECTED, count)
+    mem.store(p + T_SCAN_IDX, -1)
+    if on == 1 { mem.store(wmeta(id) + 24, hi) }
+    else if get_selected(id) >= lo && get_selected(id) <= hi {
+        mem.store(wmeta(id) + 24, table_selected_at(id, 0))
+    }
+}
+
+fn emit_selection(id: i64, mode: i64, a: i64, b: i64) {
+    emit_u32(OP_TABLE_SEL_SYNC); emit_u32(id); emit_u32(mode); emit_u32(a); emit_u32(b)
+}
+
+pub fn table_select_row(id: i64, row: i64, on: i64) {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 || row < 0 || row >= mem.load(p + T_ROWS) { return }
+    let flag = if on != 0 { 1 } else { 0 }
+    select_rows(id, p, row, row, flag)
+    emit_selection(id, 1, row, flag)
+}
+
+pub fn table_toggle_row(id: i64, row: i64) {
+    table_select_row(id, row, 1 - table_is_selected(id, row))
+}
+
+pub fn table_select_range(id: i64, from_row: i64, to_row: i64) {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 { return }
+    var lo = if from_row < to_row { from_row } else { to_row }
+    var hi = if from_row < to_row { to_row } else { from_row }
+    if lo < 0 { lo = 0 }
+    if hi >= mem.load(p + T_ROWS) { hi = mem.load(p + T_ROWS) - 1 }
+    if lo > hi { return }
+    select_rows(id, p, lo, hi, 1)
+    emit_selection(id, 2, lo, hi)
+}
+
+pub fn table_select_all(id: i64) {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 { return }
+    let rows = mem.load(p + T_ROWS)
+    if rows > 0 { select_rows(id, p, 0, rows - 1, 1) }
+    emit_selection(id, 3, 0, 0)
+}
+
+pub fn table_clear_selection(id: i64) {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 { return }
+    clear_selection(id, p)
+    emit_selection(id, 0, 0, 0)
+}
+
+pub fn nui_handle_table_sel(id: i64, mode: i64, a: i64, b: i64) {
+    begin_patch()
+    if widget_model(id, W_TABLE) == 0 { return }
+    if mode == 0 { table_clear_selection(id) }
+    else if mode == 1 {
+        if a < 0 || a >= table_row_count(id) { return }
+        table_select_row(id, a, b)
+    } else if mode == 2 { table_select_range(id, a, b) }
+    else if mode == 3 { table_select_all(id) }
+    else { return }
+    emit_event(NUI_EV_SELECT, mem.load(wmeta(id) + 40), id, get_selected(id))
+}
+
+pub fn table_editing_row(id: i64) -> i64 { table_field(id, T_EDIT_ROW, -1) }
+pub fn table_editing_col(id: i64) -> i64 { table_field(id, T_EDIT_COL, -1) }
+pub fn table_last_edit_row(id: i64) -> i64 { table_field(id, T_LAST_ROW, -1) }
+pub fn table_last_edit_col(id: i64) -> i64 { table_field(id, T_LAST_COL, -1) }
+pub fn table_last_edit_text(id: i64) -> str { kv_unpack(table_field(id, T_LAST_TEXT, 0)) }
+
+fn emit_editable(id: i64, p: i64) {
+    emit_u32(OP_TABLE_EDITABLE); emit_u32(id); emit_u32(mem.load(p + T_EDIT_MASK)); emit_u32(mem.load(p + T_EDIT_EV))
+}
+
+pub fn table_set_editable(id: i64, col_mask: i64) {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 { return }
+    mem.store(p + T_EDIT_MASK, col_mask)
+    if table_is_col_editable(id, mem.load(p + T_EDIT_COL)) == 0 { table_cancel_edit(id) }
+    emit_editable(id, p)
+}
+
+pub fn table_is_col_editable(id: i64, col: i64) -> i64 {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 || col < 0 || col >= mem.load(p + T_COLS) { return 0 }
+    let mask = mem.load(p + T_EDIT_MASK)
+    if mask == -1 { return 1 }
+    if col >= 64 { return 0 }
+    (mask >> col) & 1
+}
+
+pub fn table_set_edit_event(id: i64, ev_id: i64) {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 { return }
+    mem.store(p + T_EDIT_EV, ev_id)
+    emit_editable(id, p)
+}
+
+fn start_edit(id: i64, row: i64, col: i64) -> i64 {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 || row < 0 || row >= mem.load(p + T_ROWS) || table_is_col_editable(id, col) == 0 { return 0 }
+    table_cancel_edit(id)
+    mem.store(p + T_EDIT_ROW, row)
+    mem.store(p + T_EDIT_COL, col)
+    1
+}
+
+pub fn table_begin_edit(id: i64, row: i64, col: i64) -> i64 {
+    if start_edit(id, row, col) == 0 { return 0 }
+    emit_u32(OP_TABLE_EDIT_BEGIN); emit_u32(id); emit_u32(row); emit_u32(col)
+    1
+}
+
+fn end_edit(id: i64, p: i64, committed: i64) {
+    let row = mem.load(p + T_EDIT_ROW)
+    let col = mem.load(p + T_EDIT_COL)
+    mem.store(p + T_EDIT_ROW, -1)
+    mem.store(p + T_EDIT_COL, -1)
+    emit_u32(OP_TABLE_EDIT_END); emit_u32(id); emit_u32(committed); emit_u32(row); emit_u32(col)
+    if committed == 1 {
+        emit_retained(kv_unpack(mem.load(p + T_LAST_TEXT)))
+        emit_event(NUI_EV_CELL_EDIT, mem.load(p + T_EDIT_EV), id, row * 256 + col)
+    } else { emit_u32(0); emit_u32(0) }
+}
+
+pub fn table_cancel_edit(id: i64) {
+    let p = widget_model(id, W_TABLE)
+    if p != 0 && mem.load(p + T_EDIT_ROW) >= 0 { end_edit(id, p, 0) }
+}
+
+pub fn table_commit_edit(id: i64, new_text: str) -> i64 {
+    let p = widget_model(id, W_TABLE)
+    if p == 0 { return 0 }
+    let row = mem.load(p + T_EDIT_ROW)
+    let col = mem.load(p + T_EDIT_COL)
+    if row < 0 || row >= mem.load(p + T_ROWS) || table_is_col_editable(id, col) == 0 { return 0 }
+    // Stage before replacing the TSV in case the caller passed a slice of it.
+    // A tab inside an editor must never insert a new column.
+    let n = str.len(new_text)
+    let dst = if n > 0 { reserve_string(n) } else { 0 }
+    if dst == 0 && n > 0 { return 0 }
+    var i: i64 = 0
+    while i < n {
+        let ch = str.byte_at(new_text, i)
+        mem.store8(dst + i, if ch == 9 { 32 } else { ch })
+        i += 1
+    }
+    if replace_cell(p, row, col, str.from_parts(dst, n)) == 0 {
+        release_string(dst)
+        return 0
+    }
+    release_string(mem.load(p + T_LAST_TEXT) >> 32)
+    mem.store(p + T_LAST_TEXT, (dst << 32) | n)
+    mem.store(p + T_LAST_ROW, row)
+    mem.store(p + T_LAST_COL, col)
+    end_edit(id, p, 1)
+    1
+}
+
+// Web editors supply their UTF-8 value via sync_text(id, ptr, len) immediately
+// before committing. Reject stale callbacks for a different active cell.
+pub fn nui_handle_table_edit(id: i64, row: i64, col: i64, committed: i64) {
+    begin_patch()
+    if table_editing_row(id) < 0 {
+        if committed == 0 || start_edit(id, row, col) == 0 { return }
+    }
+    if table_editing_row(id) != row || table_editing_col(id) != col { return }
+    if committed != 0 { let _ = table_commit_edit(id, get_text(id)) }
+    else { table_cancel_edit(id) }
+}
 
 // TreeView (WK_TREE) on Wasm32
 fn ensure_tr_data() {
@@ -1985,4 +2659,259 @@ pub fn simulate_tree_toggle(wid: i64, node_id: i64) {
 pub fn simulate_canvas_click(wid: i64, x: i64, y: i64) {
     let ev = mem.load(wmeta(wid) + 40)
     if ev > 0 { dispatch(NUI_EV_CANVAS_CLICK, ev, wid, (x << 16) | (y & 65535)) }
+}
+
+pub fn set_opacity(id: i64, permille: i64) {
+    let p = widget_aux(id)
+    if p == 0 { return }
+    let v = if permille < 0 { 0 } else if permille > 1000 { 1000 } else { permille }
+    mem.store(p, 1000 - v)
+    emit_u32(OP_SET_OPACITY); emit_u32(id); emit_u32(v)
+}
+pub fn get_opacity(id: i64) -> i64 {
+    let p = widget_aux(id)
+    if p == 0 { return 1000 }
+    1000 - mem.load(p)
+}
+fn anim_resize(id: i64, prop: i64, pixels: i64) {
+    if prop == NUI_ANIM_WIDTH { set_size(id, pixels, -1) }
+    else { set_size(id, -1, pixels) }
+}
+fn backend_anim_sync(active: i64) {
+    emit_u32(OP_ANIM_ACTIVE); emit_u32(active)
+}
+pub fn nui_anim_tick(dt_ms: i64) -> i64 {
+    begin_patch()
+    anim_step(dt_ms)
+}
+
+// One persistent allocation from the owned heap, independent of app arrays.
+fn anim_init() -> i64 {
+    ensure_init()
+    if mem.load(REG_ANIM_POOL) != 0 { return 1 }
+    let p = reserve_string(65 * AN_STRIDE * 8)
+    if p == 0 { return 0 }
+    var i: i64 = 0
+    while i < 65 * AN_STRIDE { mem.store(p + i * 8, 0); i += 1 }
+    mem.store(REG_ANIM_POOL, p)
+    anim_init_free_list()
+    1
+}
+fn anim_read(index: i64) -> i64 {
+    let p = mem.load(REG_ANIM_POOL)
+    if p == 0 { return 0 }
+    mem.load(p + index * 8)
+}
+fn anim_write(index: i64, value: i64) {
+    mem.store(mem.load(REG_ANIM_POOL) + index * 8, value)
+}
+
+// Fixed-point timeline shared with the other std.nui target. Slot zero holds
+// the pool header. Live slots have next = -1, free slots link to the next
+// available slot (0 terminates). Preserve the final value until slot reuse.
+const AN_HEAD: i64 = 0
+const AN_COUNT: i64 = 1
+const AN_GENERATION: i64 = 2
+
+const AN_STRIDE: i64 = 14
+const AN_NEXT: i64 = 0
+const AN_ID: i64 = 1
+const AN_TARGET: i64 = 2
+const AN_PROP: i64 = 3
+const AN_FROM: i64 = 4
+const AN_TO: i64 = 5
+const AN_VALUE: i64 = 6
+const AN_DONE: i64 = 7
+const AN_TIME: i64 = 8
+const AN_DURATION: i64 = 9
+const AN_CURVE: i64 = 10
+const AN_DAMPING: i64 = 11
+const AN_POSITION: i64 = 12
+const AN_VELOCITY: i64 = 13
+
+fn anim_init_free_list() {
+    var s: i64 = 1
+    while s < 64 { anim_write(s * AN_STRIDE + AN_NEXT, s + 1); s += 1 }
+    anim_write(AN_HEAD, 1)
+}
+
+fn anim_slot(id: i64) -> i64 {
+    if id <= 0 { return 0 }
+    let b = (((id - 1) & 63) + 1) * AN_STRIDE
+    if anim_read(b + AN_ID) != id { return 0 }
+    b
+}
+
+pub fn anim_value(anim_id: i64) -> i64 {
+    let b = anim_slot(anim_id)
+    if b == 0 { return 0 }
+    anim_read(b + AN_VALUE)
+}
+pub fn anim_is_running(anim_id: i64) -> i64 {
+    let b = anim_slot(anim_id)
+    if b > 0 && anim_read(b + AN_NEXT) == -1 { return 1 }
+    0
+}
+pub fn anim_active_count() -> i64 { anim_read(AN_COUNT) }
+
+fn anim_free(b: i64) {
+    anim_write(b + AN_NEXT, anim_read(AN_HEAD))
+    anim_write(AN_HEAD, b / AN_STRIDE)
+    anim_write(AN_COUNT, anim_active_count() - 1)
+}
+
+pub fn anim_cancel(anim_id: i64) {
+    let b = anim_slot(anim_id)
+    if b == 0 || anim_read(b + AN_NEXT) != -1 { return }
+    anim_free(b)
+    backend_anim_sync(anim_active_count())
+}
+
+pub fn anim_cancel_widget(target_id: i64) {
+    let old = anim_active_count()
+    if old == 0 { return }
+    var b = AN_STRIDE
+    while b <= 64 * AN_STRIDE {
+        if anim_read(b + AN_NEXT) == -1 && anim_read(b + AN_TARGET) == target_id { anim_free(b) }
+        b += AN_STRIDE
+    }
+    if old != anim_active_count() { backend_anim_sync(anim_active_count()) }
+}
+
+fn anim_apply(target: i64, prop: i64, v: i64) {
+    if target <= 0 { return }
+    if prop == NUI_ANIM_OPACITY { set_opacity(target, v) }
+    else if prop == NUI_ANIM_VALUE { set_value(target, v / 1000) }
+    else if prop == NUI_ANIM_WIDTH || prop == NUI_ANIM_HEIGHT { anim_resize(target, prop, v / 1000) }
+    else if prop == NUI_ANIM_SPLIT { set_split_ratio_bp(target, v) }
+}
+
+fn anim_start(target: i64, prop: i64, start: i64, goal: i64, duration: i64, curve: i64, damping: i64, ev: i64) -> i64 {
+    if anim_init() == 0 { return 0 }
+    let old = anim_active_count()
+    if old > 0 && target > 0 && prop != NUI_ANIM_CUSTOM {
+        var j = AN_STRIDE
+        while j <= 64 * AN_STRIDE {
+            if anim_read(j + AN_NEXT) == -1 && anim_read(j + AN_TARGET) == target && anim_read(j + AN_PROP) == prop {
+                anim_free(j)
+                break
+            }
+            j += AN_STRIDE
+        }
+    }
+    let s = anim_read(AN_HEAD)
+    if s == 0 { return 0 }
+    let b = s * AN_STRIDE
+    let gen = anim_read(AN_GENERATION)
+    let id = gen * 64 + s
+    anim_write(AN_GENERATION, gen + 1)
+    anim_write(AN_HEAD, anim_read(b + AN_NEXT))
+    anim_write(AN_COUNT, anim_active_count() + 1)
+    anim_write(b + AN_NEXT, -1)
+    anim_write(b + AN_ID, id)
+    anim_write(b + AN_TARGET, target)
+    anim_write(b + AN_PROP, prop)
+    anim_write(b + AN_FROM, start)
+    anim_write(b + AN_TO, goal)
+    anim_write(b + AN_VALUE, start)
+    anim_write(b + AN_DONE, ev)
+    anim_write(b + AN_TIME, 0)
+    anim_write(b + AN_DURATION, duration)
+    anim_write(b + AN_CURVE, curve)
+    anim_write(b + AN_DAMPING, damping)
+    anim_write(b + AN_POSITION, start * 1000)
+    anim_write(b + AN_VELOCITY, 0)
+    anim_apply(target, prop, start)
+    if old != anim_active_count() { backend_anim_sync(anim_active_count()) }
+    id
+}
+
+pub fn anim_tween(target_id: i64, prop: i64, from_fp: i64, to_fp: i64, duration_ms: i64, easing: i64, on_done_ev: i64) -> i64 {
+    if easing == NUI_EASE_SPRING {
+        return anim_spring(target_id, prop, from_fp, to_fp, 180, 20, on_done_ev)
+    }
+    let duration = if duration_ms < 1 { 1 } else { duration_ms }
+    anim_start(target_id, prop, from_fp, to_fp, duration, easing, 0, on_done_ev)
+}
+
+pub fn anim_spring(target_id: i64, prop: i64, from_fp: i64, to_fp: i64, stiffness: i64, damping: i64, on_done_ev: i64) -> i64 {
+    // Duration zero selects integration, with stiffness in the curve field.
+    anim_start(target_id, prop, from_fp, to_fp, 0, stiffness, damping, on_done_ev)
+}
+
+fn anim_ease(curve: i64, t: i64) -> i64 {
+    let u = 1000 - t
+    if curve == NUI_EASE_IN { return t * t / 1000 }
+    if curve == NUI_EASE_OUT { return 1000 - u * u / 1000 }
+    if curve == NUI_EASE_IN_OUT {
+        if t < 500 { return 2 * t * t / 1000 }
+        return 1000 - 2 * u * u / 1000
+    }
+    if curve == NUI_EASE_CUBIC_OUT { return 1000 - u * u * u / 1000000 }
+    t
+}
+
+// Keep three extra decimal places in position and velocity so slow springs
+// don't stall near the target. Advance velocity before position (Euler-Cromer).
+fn anim_integrate(b: i64, dt: i64) -> i64 {
+    let goal = anim_read(b + AN_TO) * 1000
+    let k = anim_read(b + AN_CURVE)
+    let d = anim_read(b + AN_DAMPING)
+    var x = anim_read(b + AN_POSITION)
+    var v = anim_read(b + AN_VELOCITY)
+    var left = dt
+    while left > 0 {
+        let ms = if left > 16 { 16 } else { left }
+        v += (k * (goal - x) - d * v) * ms / 1000
+        x += v * ms / 1000
+        left -= ms
+        if x >= goal - 2000 && x <= goal + 2000 && v >= -5000 && v <= 5000 { return 1 }
+    }
+    anim_write(b + AN_POSITION, x)
+    anim_write(b + AN_VELOCITY, v)
+    anim_write(b + AN_VALUE, x / 1000)
+    0
+}
+
+fn anim_advance(b: i64, dt: i64) {
+    let elapsed = anim_read(b + AN_TIME) + dt
+    anim_write(b + AN_TIME, elapsed)
+    let duration = anim_read(b + AN_DURATION)
+    let goal = anim_read(b + AN_TO)
+    var done: i64 = 0
+    if duration == 0 {
+        if elapsed >= 5000 { done = 1 }
+        else { done = anim_integrate(b, dt) }
+    } else if elapsed >= duration { done = 1 }
+    else {
+        let t = anim_ease(anim_read(b + AN_CURVE), elapsed * 1000 / duration)
+        let start = anim_read(b + AN_FROM)
+        anim_write(b + AN_VALUE, start + (goal - start) * t / 1000)
+    }
+    let target = anim_read(b + AN_TARGET)
+    let ev = anim_read(b + AN_DONE)
+    if done == 1 { anim_write(b + AN_VALUE, goal) }
+    let id = anim_read(b + AN_ID)
+    anim_apply(target, anim_read(b + AN_PROP), anim_read(b + AN_VALUE))
+    if done == 1 && anim_is_running(id) == 1 {
+        anim_free(b)
+        backend_anim_sync(anim_active_count())
+        if ev != 0 { emit_event(NUI_EV_ANIM, ev, target, goal) }
+    }
+}
+
+pub fn anim_step(dt_ms: i64) -> i64 {
+    if anim_active_count() == 0 { return 0 }
+    let dt = if dt_ms < 1 { 1 } else if dt_ms > 100 { 100 } else { dt_ms }
+    // A callback may cancel or replace any slot. Newly started animations
+    // get their first step next frame, regardless of which slot they reuse.
+    let cutoff = anim_read(AN_GENERATION) * 64
+    begin_update()
+    var b = AN_STRIDE
+    while b <= 64 * AN_STRIDE && anim_active_count() > 0 {
+        if anim_read(b + AN_NEXT) == -1 && anim_read(b + AN_ID) <= cutoff { anim_advance(b, dt) }
+        b += AN_STRIDE
+    }
+    end_update()
+    anim_active_count()
 }

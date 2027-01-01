@@ -38,6 +38,39 @@ pub const WK_IMAGE: i64       = 30
 pub const WK_TABLE: i64       = 31
 pub const WK_TREE: i64        = 32
 pub const WK_CANVAS: i64      = 33
+pub const WK_RICHTEXT: i64    = 34
+
+pub const NUI_EV_LINK: i64         = 23
+pub const NUI_EV_SPLIT_RESIZE: i64 = 24
+pub const NUI_EV_CELL_EDIT: i64    = 25
+pub const NUI_EV_ANIM: i64         = 26
+
+pub const NUI_RT_BOLD: i64      = 1
+pub const NUI_RT_ITALIC: i64    = 2
+pub const NUI_RT_MONO: i64      = 4
+pub const NUI_RT_UNDERLINE: i64 = 8
+pub const NUI_RT_STRIKE: i64    = 16
+pub const NUI_RT_CODE: i64      = 32
+pub const NUI_RT_LINK: i64      = 64
+
+pub const NUI_EASE_LINEAR: i64    = 0
+pub const NUI_EASE_IN: i64        = 1
+pub const NUI_EASE_OUT: i64       = 2
+pub const NUI_EASE_IN_OUT: i64    = 3
+pub const NUI_EASE_CUBIC_OUT: i64 = 4
+pub const NUI_EASE_SPRING: i64    = 5
+
+pub const NUI_ANIM_CUSTOM: i64  = 0
+pub const NUI_ANIM_OPACITY: i64 = 1
+pub const NUI_ANIM_VALUE: i64   = 2
+pub const NUI_ANIM_WIDTH: i64   = 3
+pub const NUI_ANIM_HEIGHT: i64  = 4
+pub const NUI_ANIM_SPLIT: i64   = 5
+
+pub const NUI_SCROLL_AUTO: i64   = 0
+pub const NUI_SCROLL_ALWAYS: i64 = 1
+pub const NUI_SCROLL_HIDDEN: i64 = 2
+pub const NUI_SCROLL_THIN: i64   = 3
 
 // Retained 2D Canvas draw opcodes
 pub const CANVAS_CLEAR: i64   = 1
@@ -110,7 +143,11 @@ static mut g_max_h: Vec = 0
 static mut g_wrap: Vec = 0
 static mut g_align: Vec = 0
 static mut g_justify: Vec = 0
-static mut g_split_pct: Vec = 0
+static mut g_split_bp: Vec = 0
+static mut g_split_min_bp: Vec = 0
+static mut g_split_max_bp: Vec = 0
+static mut g_split_resizable: Vec = 0
+static mut g_split_on_resize: Vec = 0
 static mut g_active_tab: Vec = 0
 static mut g_visible: Vec = 0
 static mut g_enabled: Vec = 0
@@ -131,6 +168,30 @@ static mut g_tbl_row_cells: StrVec = 0
 static mut g_tbl_sort_col: Vec = 0
 static mut g_tbl_sort_asc: Vec = 0
 static mut g_tbl_row_cnt: Vec = 0
+static mut g_tbl_multi: Vec = 0
+static mut g_tbl_selected_cnt: Vec = 0
+static mut g_tbl_editable: Vec = 0
+static mut g_tbl_edit_ev: Vec = 0
+static mut g_tbl_edit_row: Vec = 0
+static mut g_tbl_edit_col: Vec = 0
+static mut g_tbl_last_row: Vec = 0
+static mut g_tbl_last_col: Vec = 0
+static mut g_tbl_last_text: StrVec = 0
+
+// Sparse 64-row selection words and a cursor for sequential selected_at reads.
+static mut g_tbl_masks: Map = 0
+static mut g_sel_cursor_id: i64 = 0
+static mut g_sel_cursor_idx: i64 = 0
+static mut g_sel_cursor_row: i64 = 0
+
+// RichText spans share recyclable slots, indexed by (widget, span index).
+static mut g_rt_slots: Map = 0
+static mut g_rt_free: Vec = 0
+static mut g_rt_text: StrVec = 0
+static mut g_rt_fg: Vec = 0
+static mut g_rt_bg: Vec = 0
+static mut g_rt_flags: Vec = 0
+static mut g_rt_link: Vec = 0
 
 // TreeView (WK_TREE) retained hierarchical model + visible flattened cache
 static mut g_tr_owner: Vec = 0
@@ -178,6 +239,10 @@ static mut g_borderless: Vec = 0
 static mut g_surface: Vec = 0
 static mut g_grid_cols: Vec = 0
 static mut g_loading: Vec = 0
+static mut g_opacity: Vec = 0
+static mut g_scrollbar: Vec = 0
+static mut g_rt_count: Vec = 0
+static mut g_rt_plain: StrVec = 0
 
 // Native OS handles (stored as i64 raw pointers for zero-overhead cross-backend storage)
 static mut g_native_h: Vec = 0
@@ -255,7 +320,11 @@ pub fn ensure_init() {
     g_wrap = Vec.with_capacity(256)
     g_align = Vec.with_capacity(256)
     g_justify = Vec.with_capacity(256)
-    g_split_pct = Vec.with_capacity(256)
+    g_split_bp = Vec.with_capacity(256)
+    g_split_min_bp = Vec.with_capacity(256)
+    g_split_max_bp = Vec.with_capacity(256)
+    g_split_resizable = Vec.with_capacity(256)
+    g_split_on_resize = Vec.with_capacity(256)
     g_active_tab = Vec.with_capacity(256)
     g_visible = Vec.with_capacity(256)
     g_enabled = Vec.with_capacity(256)
@@ -274,6 +343,24 @@ pub fn ensure_init() {
     g_tbl_sort_col = Vec.with_capacity(256)
     g_tbl_sort_asc = Vec.with_capacity(256)
     g_tbl_row_cnt = Vec.with_capacity(256)
+    g_tbl_multi = Vec.with_capacity(256)
+    g_tbl_selected_cnt = Vec.with_capacity(256)
+    g_tbl_editable = Vec.with_capacity(256)
+    g_tbl_edit_ev = Vec.with_capacity(256)
+    g_tbl_edit_row = Vec.with_capacity(256)
+    g_tbl_edit_col = Vec.with_capacity(256)
+    g_tbl_last_row = Vec.with_capacity(256)
+    g_tbl_last_col = Vec.with_capacity(256)
+    g_tbl_last_text = StrVec.with_capacity(256)
+    g_tbl_masks = Map.with_capacity(32)
+    g_sel_cursor_id = 0
+    g_rt_slots = Map.with_capacity(64)
+    g_rt_free = Vec.with_capacity(64)
+    g_rt_text = StrVec.with_capacity(64)
+    g_rt_fg = Vec.with_capacity(64)
+    g_rt_bg = Vec.with_capacity(64)
+    g_rt_flags = Vec.with_capacity(64)
+    g_rt_link = Vec.with_capacity(64)
     g_tr_owner = Vec.with_capacity(128)
     g_tr_parent = Vec.with_capacity(128)
     g_tr_icon = StrVec.with_capacity(128)
@@ -315,6 +402,10 @@ pub fn ensure_init() {
     g_surface = Vec.with_capacity(256)
     g_grid_cols = Vec.with_capacity(256)
     g_loading = Vec.with_capacity(256)
+    g_opacity = Vec.with_capacity(256)
+    g_scrollbar = Vec.with_capacity(256)
+    g_rt_count = Vec.with_capacity(256)
+    g_rt_plain = StrVec.with_capacity(256)
     g_native_h = Vec.with_capacity(256)
     g_aux_h = Vec.with_capacity(256)
     g_aux2_h = Vec.with_capacity(256)
@@ -375,7 +466,11 @@ fn reset_slot(id: i64, kind: i64, parent: i64, text: str, ph: str, ev_id: i64) {
     g_wrap[id] = 0
     g_align[id] = ALIGN_STRETCH
     g_justify[id] = JUSTIFY_START
-    g_split_pct[id] = 30
+    g_split_bp[id] = 5000
+    g_split_min_bp[id] = 1000
+    g_split_max_bp[id] = 9000
+    g_split_resizable[id] = 0
+    g_split_on_resize[id] = 0
     g_active_tab[id] = 0
     g_visible[id] = 1
     g_enabled[id] = 1
@@ -389,6 +484,15 @@ fn reset_slot(id: i64, kind: i64, parent: i64, text: str, ph: str, ev_id: i64) {
     g_tbl_sort_col[id] = -1
     g_tbl_sort_asc[id] = 1
     g_tbl_row_cnt[id] = 0
+    g_tbl_multi[id] = 0
+    g_tbl_selected_cnt[id] = 0
+    g_tbl_editable[id] = 0
+    g_tbl_edit_ev[id] = 0
+    g_tbl_edit_row[id] = -1
+    g_tbl_edit_col[id] = -1
+    g_tbl_last_row[id] = -1
+    g_tbl_last_col[id] = -1
+    g_tbl_last_text.set(id, "")
     g_tr_sel_node[id] = -1
     g_cv_bg[id] = 0x0B0C14
     g_text.set(id, text)
@@ -411,6 +515,10 @@ fn reset_slot(id: i64, kind: i64, parent: i64, text: str, ph: str, ev_id: i64) {
     g_surface[id] = 0
     g_grid_cols[id] = 8
     g_loading[id] = 0
+    g_opacity[id] = 1000
+    g_scrollbar[id] = NUI_SCROLL_AUTO
+    g_rt_count[id] = 0
+    g_rt_plain.set(id, "")
     g_native_h[id] = 0
     g_aux_h[id] = 0
     g_aux2_h[id] = 0
@@ -457,7 +565,11 @@ fn push_slot(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
     g_wrap.push(0)
     g_align.push(ALIGN_STRETCH)
     g_justify.push(JUSTIFY_START)
-    g_split_pct.push(30)
+    g_split_bp.push(5000)
+    g_split_min_bp.push(1000)
+    g_split_max_bp.push(9000)
+    g_split_resizable.push(0)
+    g_split_on_resize.push(0)
     g_active_tab.push(0)
     g_visible.push(1)
     g_enabled.push(1)
@@ -471,6 +583,15 @@ fn push_slot(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
     g_tbl_sort_col.push(-1)
     g_tbl_sort_asc.push(1)
     g_tbl_row_cnt.push(0)
+    g_tbl_multi.push(0)
+    g_tbl_selected_cnt.push(0)
+    g_tbl_editable.push(0)
+    g_tbl_edit_ev.push(0)
+    g_tbl_edit_row.push(-1)
+    g_tbl_edit_col.push(-1)
+    g_tbl_last_row.push(-1)
+    g_tbl_last_col.push(-1)
+    g_tbl_last_text.push("")
     g_tr_sel_node.push(-1)
     g_cv_bg.push(0x0B0C14)
     g_text.push(text)
@@ -493,6 +614,10 @@ fn push_slot(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
     g_surface.push(0)
     g_grid_cols.push(8)
     g_loading.push(0)
+    g_opacity.push(1000)
+    g_scrollbar.push(NUI_SCROLL_AUTO)
+    g_rt_count.push(0)
+    g_rt_plain.push("")
     g_native_h.push(0)
     g_aux_h.push(0)
     g_aux2_h.push(0)
@@ -541,6 +666,7 @@ pub fn create(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
         g_win_open[id] = 1
         g_open_win_cnt += 1
     }
+    if kind == WK_TABLE { g_selected[id] = -1 }
     // Sensible defaults per widget kind (matching native OS + Web CSS defaults)
     if kind == WK_CARD {
         g_pad_l[id] = 16; g_pad_t[id] = 16; g_pad_r[id] = 16; g_pad_b[id] = 16
@@ -636,6 +762,7 @@ fn destroy_subtree_rec(id: i64) {
     let k = g_kind[id]
     if k == WK_TABLE { table_clear_all(id) }
     else if k == WK_TREE { tree_clear(id) }
+    else if k == WK_RICHTEXT { richtext_clear(id) }
     else if k == WK_CANVAS { canvas_clear(id, 0) }
     else if k == WK_WINDOW {
         if g_win_open[id] == 1 {
@@ -731,6 +858,86 @@ pub fn find_focusable(win: i64, cur: i64, dir: i64) -> i64 {
 }
 
 // ===========================================================================
+// RichText. The model owns copies, including when text came from a scratch
+// formatter. Readback borrows a span until clear or the plain text until append.
+// ===========================================================================
+
+fn own_text(s: str) -> str {
+    if str.len(s) == 0 { return "" }
+    str.concat(s, "")
+}
+
+fn release_owned_text(s: str) with sys.Ffi {
+    if str.len(s) > 0 { __raw.free(__raw.add(s, -16)) }
+}
+
+fn richtext_slot(id: i64, idx: i64) -> i64 {
+    if kind(id) != WK_RICHTEXT || idx < 0 || idx >= g_rt_count[id] { return -1 }
+    g_rt_slots.get_or((id << 32) | idx, -1)
+}
+
+pub fn richtext_clear(id: i64) {
+    if kind(id) != WK_RICHTEXT { return }
+    var i: i64 = 0
+    while i < g_rt_count[id] {
+        let slot = richtext_slot(id, i)
+        release_owned_text(g_rt_text.get(slot))
+        g_rt_text.set(slot, "")
+        g_rt_free.push(slot)
+        let _ = g_rt_slots.remove((id << 32) | i)
+        i += 1
+    }
+    g_rt_count[id] = 0
+    release_owned_text(g_rt_plain.get(id))
+    g_rt_plain.set(id, "")
+}
+
+pub fn richtext_span(id: i64, text: str, fg_rgb: i64, bg_rgb: i64, flags: i64, link_id: i64) {
+    if kind(id) != WK_RICHTEXT { return }
+    var slot = g_rt_text.len()
+    if g_rt_free.len() > 0 {
+        slot = g_rt_free.pop()
+    } else {
+        g_rt_text.push("")
+        g_rt_fg.push(-1)
+        g_rt_bg.push(-1)
+        g_rt_flags.push(0)
+        g_rt_link.push(0)
+    }
+    g_rt_text.set(slot, own_text(text))
+    g_rt_fg[slot] = fg_rgb
+    g_rt_bg[slot] = bg_rgb
+    g_rt_flags[slot] = flags
+    g_rt_link[slot] = link_id
+    g_rt_slots.insert((id << 32) | g_rt_count[id], slot)
+    g_rt_count[id] = g_rt_count[id] + 1
+    release_owned_text(g_rt_plain.get(id))
+    g_rt_plain.set(id, "")
+}
+
+pub fn richtext_newline(id: i64) { richtext_span(id, "\n", -1, -1, 0, 0) }
+pub fn richtext_span_count(id: i64) -> i64 { if kind(id) != WK_RICHTEXT { return 0 }; g_rt_count[id] }
+pub fn richtext_span_text(id: i64, idx: i64) -> str { let s = richtext_slot(id, idx); if s < 0 { "" } else { g_rt_text.get(s) } }
+pub fn richtext_span_fg(id: i64, idx: i64) -> i64 { let s = richtext_slot(id, idx); if s < 0 { -1 } else { g_rt_fg[s] } }
+pub fn richtext_span_bg(id: i64, idx: i64) -> i64 { let s = richtext_slot(id, idx); if s < 0 { -1 } else { g_rt_bg[s] } }
+pub fn richtext_span_flags(id: i64, idx: i64) -> i64 { let s = richtext_slot(id, idx); if s < 0 { 0 } else { g_rt_flags[s] } }
+pub fn richtext_span_link(id: i64, idx: i64) -> i64 { let s = richtext_slot(id, idx); if s < 0 { 0 } else { g_rt_link[s] } }
+
+pub fn richtext_plain_text(id: i64) -> str {
+    if richtext_span_count(id) == 0 { return "" }
+    if str.len(g_rt_plain.get(id)) == 0 {
+        var sb = StringBuilder.with_capacity(128)
+        var i: i64 = 0
+        while i < g_rt_count[id] {
+            sb.push_str(richtext_span_text(id, i))
+            i += 1
+        }
+        g_rt_plain.set(id, sb.finish())
+    }
+    g_rt_plain.get(id)
+}
+
+// ===========================================================================
 // TableView (WK_TABLE) Retained Data Model & Sorting
 // ===========================================================================
 
@@ -784,6 +991,12 @@ pub fn table_col_weight(wid: i64, col: i64) -> i64 {
 
 pub fn table_clear(wid: i64) {
     if valid(wid) == 0 { return }
+    table_clear_selection(wid)
+    table_cancel_edit(wid)
+    g_tbl_last_row[wid] = -1
+    g_tbl_last_col[wid] = -1
+    release_owned_text(g_tbl_last_text.get(wid))
+    g_tbl_last_text.set(wid, "")
     var wr: i64 = 0
     var rd: i64 = 0
     let n = g_tbl_row_owner.len()
@@ -794,6 +1007,8 @@ pub fn table_clear(wid: i64) {
                 g_tbl_row_cells.set(wr, g_tbl_row_cells.get(rd))
             }
             wr += 1
+        } else {
+            release_owned_text(g_tbl_row_cells.get(rd))
         }
         rd += 1
     }
@@ -828,10 +1043,11 @@ fn table_clear_all(wid: i64) {
 }
 
 pub fn table_add_row(wid: i64, cells_tab: str) -> i64 {
-    if valid(wid) == 0 { return -1 }
+    if kind(wid) != WK_TABLE { return -1 }
     let r = g_tbl_row_cnt[wid]
     g_tbl_row_owner.push(wid)
-    g_tbl_row_cells.push(cells_tab)
+    // Incoming text can be a scratch formatter slot or a previous edit.
+    g_tbl_row_cells.push(own_text(cells_tab))
     g_tbl_row_cnt[wid] = r + 1
     r
 }
@@ -888,16 +1104,23 @@ pub fn table_set_cell(wid: i64, row: i64, col: i64, val: str) {
     let slot = table_row_slot(wid, row)
     if slot < 0 || col < 0 { return }
     let raw = g_tbl_row_cells.get(slot)
-    let cols = max2(table_col_count(wid), col + 1)
+    // Copy untouched fields verbatim, including trailing empty cells. Extending
+    // a short row needs only the missing separators before the edited column.
     var sb = StringBuilder.with_capacity(str.len(raw) + str.len(val) + 8)
     var c: i64 = 0
-    while c < cols {
-        if c > 0 { sb.push_byte(9) }
-        if c == col { sb.push_str(val) }
-        else { sb.push_str(tab_cell_slice(raw, c)) }
-        c += 1
+    var i: i64 = 0
+    while i < str.len(raw) && c < col {
+        let b = str.byte_at(raw, i)
+        sb.push_byte(b)
+        if b == 9 { c += 1 }
+        i += 1
     }
+    while c < col { sb.push_byte(9); c += 1 }
+    sb.push_str(val)
+    while i < str.len(raw) && str.byte_at(raw, i) != 9 { i += 1 }
+    while i < str.len(raw) { sb.push_byte(str.byte_at(raw, i)); i += 1 }
     g_tbl_row_cells.set(slot, sb.finish())
+    release_owned_text(raw)
 }
 
 fn cmp_str_ci(a: str, b: str) -> i64 {
@@ -921,6 +1144,8 @@ fn cmp_str_ci(a: str, b: str) -> i64 {
 
 pub fn table_sort(wid: i64, col: i64, asc: i64) {
     if valid(wid) == 0 || col < 0 { return }
+    table_clear_selection(wid)
+    table_cancel_edit(wid)
     g_tbl_sort_col[wid] = col
     g_tbl_sort_asc[wid] = if asc != 0 { 1 } else { 0 }
     let slots = Vec.with_capacity(g_tbl_row_cnt[wid])
@@ -957,6 +1182,183 @@ pub fn table_sort(wid: i64, col: i64, asc: i64) {
 
 pub fn table_sort_col(wid: i64) -> i64 { if valid(wid) == 0 { return -1 }; g_tbl_sort_col[wid] }
 pub fn table_sort_asc(wid: i64) -> i64 { if valid(wid) == 0 { return 1 }; g_tbl_sort_asc[wid] }
+
+// Selection is indexed by logical row. Interleaving appends to two tables
+// cannot affect the mask or the cost of a lookup in either table.
+fn mask_key(id: i64, row: i64) -> i64 { (id << 32) | (row >> 6) }
+
+pub fn table_is_multi_select(id: i64) -> i64 { if kind(id) != WK_TABLE { return 0 }; g_tbl_multi[id] }
+pub fn table_selected_count(id: i64) -> i64 { if kind(id) != WK_TABLE { return 0 }; g_tbl_selected_cnt[id] }
+
+pub fn table_is_selected(id: i64, row: i64) -> i64 {
+    if kind(id) != WK_TABLE || row < 0 || row >= g_tbl_row_cnt[id] { return 0 }
+    (g_tbl_masks.get_or(mask_key(id, row), 0) >> (row & 63)) & 1
+}
+
+pub fn table_selected_at(id: i64, idx: i64) -> i64 {
+    let count = table_selected_count(id)
+    if idx < 0 || idx >= count { return -1 }
+    if count == g_tbl_row_cnt[id] { return idx }
+    var row: i64 = 0
+    var seen: i64 = 0
+    if g_sel_cursor_id == id && g_sel_cursor_idx <= idx {
+        row = g_sel_cursor_row
+        seen = g_sel_cursor_idx
+    }
+    while row < g_tbl_row_cnt[id] {
+        let word = g_tbl_masks.get_or(mask_key(id, row), 0)
+        let end = (row | 63) + 1
+        if word == 0 { row = end }
+        while row < end {
+            if ((word >> (row & 63)) & 1) == 1 {
+                if seen == idx {
+                    g_sel_cursor_id = id
+                    g_sel_cursor_idx = idx
+                    g_sel_cursor_row = row
+                    return row
+                }
+                seen += 1
+            }
+            row += 1
+        }
+    }
+    return -1
+}
+
+pub fn table_clear_selection(id: i64) {
+    if kind(id) != WK_TABLE { return }
+    if g_tbl_selected_cnt[id] == 1 {
+        let _ = g_tbl_masks.remove(mask_key(id, g_selected[id]))
+    } else if g_tbl_selected_cnt[id] > 1 {
+        var row: i64 = 0
+        while row < g_tbl_row_cnt[id] {
+            let _ = g_tbl_masks.remove(mask_key(id, row))
+            row += 64
+        }
+    }
+    g_tbl_selected_cnt[id] = 0
+    g_selected[id] = -1
+    g_sel_cursor_id = 0
+}
+
+pub fn table_set_multi_select(id: i64, on: i64) {
+    if kind(id) != WK_TABLE { return }
+    let multi = if on != 0 { 1 } else { 0 }
+    if g_tbl_multi[id] != multi {
+        table_clear_selection(id)
+        g_tbl_multi[id] = multi
+    }
+}
+
+pub fn table_select_row(id: i64, row: i64, on: i64) {
+    if kind(id) != WK_TABLE || row < 0 || row >= g_tbl_row_cnt[id] { return }
+    if on != 0 && g_tbl_multi[id] == 0 && row != g_selected[id] { table_clear_selection(id) }
+    let key = mask_key(id, row)
+    let word = g_tbl_masks.get_or(key, 0)
+    let bit = 1 << (row & 63)
+    if on != 0 {
+        g_selected[id] = row
+        if (word & bit) != 0 { return }
+        g_tbl_masks.insert(key, word | bit)
+        g_tbl_selected_cnt[id] = g_tbl_selected_cnt[id] + 1
+        g_sel_cursor_id = 0
+    } else if (word & bit) != 0 {
+        if word == bit { let _ = g_tbl_masks.remove(key) }
+        else { g_tbl_masks.insert(key, word ^ bit) }
+        g_tbl_selected_cnt[id] = g_tbl_selected_cnt[id] - 1
+        g_sel_cursor_id = 0
+        if g_selected[id] == row { g_selected[id] = table_selected_at(id, 0) }
+    }
+}
+
+pub fn table_toggle_row(id: i64, row: i64) { table_select_row(id, row, 1 - table_is_selected(id, row)) }
+
+pub fn table_select_range(id: i64, from_row: i64, to_row: i64) {
+    if kind(id) != WK_TABLE || g_tbl_row_cnt[id] == 0 { return }
+    var lo = if from_row < to_row { from_row } else { to_row }
+    var hi = if from_row < to_row { to_row } else { from_row }
+    if lo < 0 { lo = 0 }
+    if hi >= g_tbl_row_cnt[id] { hi = g_tbl_row_cnt[id] - 1 }
+    if lo > hi { return }
+    if g_tbl_multi[id] == 0 { table_select_row(id, hi, 1); return }
+    // One map write per word. Count only bits that were previously clear.
+    while lo <= hi {
+        let key = mask_key(id, lo)
+        let word = g_tbl_masks.get_or(key, 0)
+        let end = lo | 63
+        var mask = -1 << (lo & 63)
+        if hi < end { mask = mask & ((1 << ((hi & 63) + 1)) - 1) }
+        var added = (word | mask) ^ word
+        if added != 0 {
+            g_tbl_masks.insert(key, word | mask)
+            while added != 0 {
+                added = added & (added - 1)
+                g_tbl_selected_cnt[id] = g_tbl_selected_cnt[id] + 1
+            }
+        }
+        lo = end + 1
+    }
+    g_selected[id] = hi
+    g_sel_cursor_id = 0
+}
+
+pub fn table_select_all(id: i64) { table_select_range(id, 0, table_row_count(id) - 1) }
+
+pub fn table_editable(id: i64) -> i64 { if kind(id) != WK_TABLE { return 0 }; g_tbl_editable[id] }
+pub fn table_edit_event(id: i64) -> i64 { if kind(id) != WK_TABLE { return 0 }; g_tbl_edit_ev[id] }
+pub fn table_set_edit_event(id: i64, ev_id: i64) { if kind(id) == WK_TABLE { g_tbl_edit_ev[id] = ev_id } }
+pub fn table_editing_row(id: i64) -> i64 { if kind(id) != WK_TABLE { return -1 }; g_tbl_edit_row[id] }
+pub fn table_editing_col(id: i64) -> i64 { if kind(id) != WK_TABLE { return -1 }; g_tbl_edit_col[id] }
+pub fn table_last_edit_row(id: i64) -> i64 { if kind(id) != WK_TABLE { return -1 }; g_tbl_last_row[id] }
+pub fn table_last_edit_col(id: i64) -> i64 { if kind(id) != WK_TABLE { return -1 }; g_tbl_last_col[id] }
+pub fn table_last_edit_text(id: i64) -> str { if kind(id) != WK_TABLE { return "" }; g_tbl_last_text.get(id) }
+
+pub fn table_is_col_editable(id: i64, col: i64) -> i64 {
+    if kind(id) != WK_TABLE || col < 0 || col >= table_col_count(id) { return 0 }
+    if g_tbl_editable[id] == -1 { return 1 }
+    if col >= 64 { return 0 }
+    (g_tbl_editable[id] >> col) & 1
+}
+
+pub fn table_cancel_edit(id: i64) {
+    if kind(id) != WK_TABLE { return }
+    g_tbl_edit_row[id] = -1
+    g_tbl_edit_col[id] = -1
+}
+
+pub fn table_set_editable(id: i64, col_mask: i64) {
+    if kind(id) != WK_TABLE { return }
+    g_tbl_editable[id] = col_mask
+    if table_is_col_editable(id, g_tbl_edit_col[id]) == 0 { table_cancel_edit(id) }
+}
+
+pub fn table_begin_edit(id: i64, row: i64, col: i64) -> i64 {
+    if row < 0 || row >= table_row_count(id) || table_is_col_editable(id, col) == 0 { return 0 }
+    g_tbl_edit_row[id] = row
+    g_tbl_edit_col[id] = col
+    1
+}
+
+pub fn table_commit_edit(id: i64, new_text: str) -> i64 {
+    let row = table_editing_row(id)
+    let col = table_editing_col(id)
+    if row < 0 || col < 0 { return 0 }
+    // Own the edited value and prevent a pasted tab from moving other cells.
+    var sb = StringBuilder.with_capacity(str.len(new_text) + 1)
+    var i: i64 = 0
+    while i < str.len(new_text) {
+        let b = str.byte_at(new_text, i)
+        sb.push_byte(if b == 9 { 32 } else { b })
+        i += 1
+    }
+    release_owned_text(g_tbl_last_text.get(id))
+    g_tbl_last_text.set(id, sb.finish())
+    table_set_cell(id, row, col, g_tbl_last_text.get(id))
+    g_tbl_last_row[id] = row
+    g_tbl_last_col[id] = col
+    table_cancel_edit(id)
+    1
+}
 
 // ===========================================================================
 // TreeView (WK_TREE) Retained Hierarchical Model & Visible Row Cache
@@ -1184,7 +1586,11 @@ pub fn set_range(id: i64, lo: i64, hi: i64) { if valid(id) == 1 { g_min_val[id] 
 pub fn get_checked(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_checked[id] }
 pub fn set_checked(id: i64, v: i64) { if valid(id) == 1 { g_checked[id] = if v != 0 { 1 } else { 0 } } }
 pub fn get_selected(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_selected[id] }
-pub fn set_selected(id: i64, idx: i64) { if valid(id) == 1 { g_selected[id] = idx } }
+pub fn set_selected(id: i64, idx: i64) {
+    if kind(id) == WK_TABLE {
+        if idx < 0 { table_clear_selection(id) } else { table_select_row(id, idx, 1) }
+    } else if valid(id) == 1 { g_selected[id] = idx }
+}
 pub fn get_ev_id(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_ev_id[id] }
 pub fn set_ev_id(id: i64, ev: i64) { if valid(id) == 1 { g_ev_id[id] = ev } }
 pub fn get_visible(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_visible[id] }
@@ -1217,14 +1623,78 @@ pub fn get_loading(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_loading[i
 pub fn set_loading(id: i64, on: i64) { if valid(id) == 1 { g_loading[id] = if on != 0 { 1 } else { 0 } } }
 pub fn get_active_tab(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_active_tab[id] }
 pub fn set_active_tab(id: i64, idx: i64) { if valid(id) == 1 { g_active_tab[id] = idx } }
-pub fn get_split_pct(id: i64) -> i64 { if valid(id) == 0 { return 30 }; g_split_pct[id] }
+fn clamp(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+pub fn get_opacity(id: i64) -> i64 { if valid(id) == 0 { return 1000 }; g_opacity[id] }
+pub fn set_opacity(id: i64, permille: i64) { if valid(id) == 1 { g_opacity[id] = clamp(permille, 0, 1000) } }
+pub fn scrollbar_style(id: i64) -> i64 { if valid(id) == 0 { return NUI_SCROLL_AUTO }; g_scrollbar[id] }
+pub fn set_scrollbar_style(id: i64, style: i64) {
+    if valid(id) == 1 { g_scrollbar[id] = clamp(style, NUI_SCROLL_AUTO, NUI_SCROLL_THIN) }
+}
+
+fn is_split(id: i64) -> i64 {
+    let k = kind(id)
+    if k == WK_HSPLIT || k == WK_VSPLIT { 1 } else { 0 }
+}
+
+pub fn split_is_resizable(id: i64) -> i64 { if is_split(id) == 0 { return 0 }; g_split_resizable[id] }
+pub fn split_min_bp(id: i64) -> i64 { if is_split(id) == 0 { return 1000 }; g_split_min_bp[id] }
+pub fn split_max_bp(id: i64) -> i64 { if is_split(id) == 0 { return 9000 }; g_split_max_bp[id] }
+pub fn split_ratio_bp(id: i64) -> i64 { if is_split(id) == 0 { return 5000 }; g_split_bp[id] }
+pub fn split_on_resize(id: i64) -> i64 { if is_split(id) == 0 { return 0 }; g_split_on_resize[id] }
+pub fn set_split_on_resize(id: i64, ev_id: i64) { if is_split(id) == 1 { g_split_on_resize[id] = ev_id } }
+pub fn set_split_resizable(id: i64, on: i64) {
+    if is_split(id) == 1 { g_split_resizable[id] = if on != 0 { 1 } else { 0 } }
+}
+
+// Percent callers may still collapse a pane. Only basis-point updates and
+// interactive drags are constrained by the configured limits.
+pub fn get_split_pct(id: i64) -> i64 { split_ratio_bp(id) / 100 }
 pub fn set_split_pct(id: i64, p: i64) {
-    if valid(id) == 1 {
-        var v = p
-        if v < 10 { v = 10 }
-        if v > 90 { v = 90 }
-        g_split_pct[id] = v
-    }
+    if is_split(id) == 1 { g_split_bp[id] = clamp(p, 0, 100) * 100 }
+}
+pub fn set_split_ratio(id: i64, ratio_pct: i64) { set_split_pct(id, ratio_pct) }
+
+pub fn set_split_ratio_bp(id: i64, bp: i64) {
+    if is_split(id) == 1 { g_split_bp[id] = clamp(bp, g_split_min_bp[id], g_split_max_bp[id]) }
+}
+
+pub fn set_split_limits(id: i64, min_bp: i64, max_bp: i64) {
+    if is_split(id) == 0 { return }
+    let a = clamp(min_bp, 500, 9500)
+    let b = clamp(max_bp, 500, 9500)
+    g_split_min_bp[id] = if a <= b { a } else { b }
+    g_split_max_bp[id] = if a <= b { b } else { a }
+    set_split_ratio_bp(id, g_split_bp[id])
+}
+
+fn split_gap(id: i64) -> i64 { if g_split_resizable[id] == 1 { 6 } else { 1 } }
+fn split_first(id: i64, extent: i64) -> i64 {
+    max2(0, extent - split_gap(id)) * g_split_bp[id] / 10000
+}
+
+// Divider rectangles are local to the split, just like its child rectangles.
+pub fn split_divider_x(id: i64) -> i64 {
+    if kind(id) != WK_HSPLIT { return 0 }
+    split_first(id, rect_w(id))
+}
+pub fn split_divider_y(id: i64) -> i64 {
+    if kind(id) != WK_VSPLIT { return 0 }
+    split_first(id, rect_h(id))
+}
+pub fn split_divider_w(id: i64) -> i64 {
+    if is_split(id) == 0 { return 0 }
+    if kind(id) == WK_HSPLIT { return clamp(rect_w(id), 0, split_gap(id)) }
+    rect_w(id)
+}
+pub fn split_divider_h(id: i64) -> i64 {
+    if is_split(id) == 0 { return 0 }
+    if kind(id) == WK_VSPLIT { return clamp(rect_h(id), 0, split_gap(id)) }
+    rect_h(id)
 }
 
 pub fn set_padding(id: i64, p: i64) {
@@ -1495,15 +1965,46 @@ pub fn is_effectively_visible(id: i64) -> i64 {
 
 fn max2(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
 
-fn intrinsic_size(id: i64) {
+fn intrinsic_size(id: i64, available_w: i64) {
     let k = g_kind[id]
     let fs = get_font_sz(id)
     let tlen = str.len(g_text.get(id))
     let char_w = max2(7, (fs * 56) / 100)
+    // Propagate constraints before measuring height, including stacked cards
+    // and split panes. A negative available width means unconstrained.
+    var bound = available_w
+    if g_req_w[id] >= 0 && (bound < 0 || g_req_w[id] < bound) { bound = g_req_w[id] }
+    if g_max_w[id] > 0 && (bound < 0 || g_max_w[id] < bound) { bound = g_max_w[id] }
+    let inner_w = if bound < 0 { -1 } else { max2(0, bound - g_pad_l[id] - g_pad_r[id]) }
     var w: i64 = 0
     var h: i64 = 0
 
-    if k == WK_LABEL {
+    if k == WK_RICHTEXT {
+        // Match the label metrics. Count UTF-8 lead bytes, carrying the
+        // current line across style boundaries and preserving empty lines.
+        let text = richtext_plain_text(id)
+        let n = str.len(text)
+        let limit = if inner_w < 0 { n + 1 } else { max2(1, (inner_w - 8) / char_w) }
+        var lines: i64 = 1
+        var col: i64 = 0
+        var widest: i64 = 0
+        var i: i64 = 0
+        while i < n {
+            let b = str.byte_at(text, i)
+            if b == 10 {
+                lines += 1
+                col = 0
+            } else if (b & 192) != 128 && b != 13 {
+                if col == limit { lines += 1; col = 0 }
+                col += 1
+                if col > widest { widest = col }
+            }
+            i += 1
+        }
+        w = max2(32, widest * char_w + 8) + g_pad_l[id] + g_pad_r[id]
+        if bound >= 0 && w > bound { w = bound }
+        h = lines * max2(20, fs + 8) + 4 + g_pad_t[id] + g_pad_b[id]
+    } else if k == WK_LABEL {
         let raw_w = max2(32, tlen * char_w + 8)
         let line_h = max2(20, fs + 8)
         if g_wrap[id] == 1 && (g_req_w[id] > 0 || g_max_w[id] > 0) {
@@ -1570,12 +2071,12 @@ fn intrinsic_size(id: i64) {
         var ch = g_first_ch[id]
         while ch != 0 {
             if g_visible[ch] == 1 && (k != WK_WINDOW || g_kind[ch] != WK_POPOVER) {
-                measure(ch)
+                intrinsic_size(ch, inner_w)
                 if g_mw[ch] > max_w { max_w = g_mw[ch] }
                 sum_h += g_mh[ch]
                 vis_cnt += 1
             } else if k == WK_WINDOW && g_kind[ch] == WK_POPOVER && g_visible[ch] == 1 {
-                measure(ch)
+                intrinsic_size(ch, inner_w)
             }
             ch = g_next_sib[ch]
         }
@@ -1589,7 +2090,7 @@ fn intrinsic_size(id: i64) {
         var ch = g_first_ch[id]
         while ch != 0 {
             if g_visible[ch] == 1 {
-                measure(ch)
+                intrinsic_size(ch, inner_w)
                 sum_w += g_mw[ch]
                 if g_mh[ch] > max_h { max_h = g_mh[ch] }
                 vis_cnt += 1
@@ -1605,7 +2106,7 @@ fn intrinsic_size(id: i64) {
         var ch = g_first_ch[id]
         while ch != 0 {
             if g_visible[ch] == 1 {
-                measure(ch)
+                intrinsic_size(ch, inner_w)
                 if g_mw[ch] > max_w { max_w = g_mw[ch] }
                 if g_mh[ch] > max_h { max_h = g_mh[ch] }
             }
@@ -1618,7 +2119,7 @@ fn intrinsic_size(id: i64) {
         var max_h: i64 = 160
         var ch = g_first_ch[id]
         while ch != 0 {
-            measure(ch)
+            intrinsic_size(ch, inner_w)
             if g_mw[ch] > max_w { max_w = g_mw[ch] }
             if g_mh[ch] > max_h { max_h = g_mh[ch] }
             ch = g_next_sib[ch]
@@ -1629,15 +2130,17 @@ fn intrinsic_size(id: i64) {
         var sum_w: i64 = 0
         var max_h: i64 = 120
         var ch = g_first_ch[id]
+        let first_w = split_first(id, bound)
         while ch != 0 {
             if g_visible[ch] == 1 {
-                measure(ch)
+                let cw = if bound < 0 { -1 } else if ch == g_first_ch[id] { first_w } else { max2(0, bound - split_gap(id) - first_w) }
+                intrinsic_size(ch, cw)
                 sum_w += g_mw[ch]
                 if g_mh[ch] > max_h { max_h = g_mh[ch] }
             }
             ch = g_next_sib[ch]
         }
-        w = max2(240, sum_w + 1)
+        w = max2(240, sum_w + split_gap(id))
         h = max_h
     } else if k == WK_VSPLIT {
         var max_w: i64 = 200
@@ -1645,14 +2148,14 @@ fn intrinsic_size(id: i64) {
         var ch = g_first_ch[id]
         while ch != 0 {
             if g_visible[ch] == 1 {
-                measure(ch)
+                intrinsic_size(ch, inner_w)
                 if g_mw[ch] > max_w { max_w = g_mw[ch] }
                 sum_h += g_mh[ch]
             }
             ch = g_next_sib[ch]
         }
         w = max_w
-        h = max2(160, sum_h + 1)
+        h = max2(160, sum_h + split_gap(id))
     }
 
     if g_req_w[id] >= 0 { w = g_req_w[id] }
@@ -1667,7 +2170,7 @@ fn intrinsic_size(id: i64) {
 
 pub fn measure(id: i64) {
     if valid(id) == 0 { return }
-    intrinsic_size(id)
+    intrinsic_size(id, -1)
 }
 
 fn arrange_column(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64, tab_hdr_h: i64) {
@@ -1686,6 +2189,7 @@ fn arrange_column(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64, tab_hdr_h: i6
     while ch != 0 {
         if g_visible[ch] == 1 {
             vis_cnt += 1
+            if g_kind[ch] == WK_RICHTEXT && g_mw[ch] > inner_w { intrinsic_size(ch, inner_w) }
             if g_flex[ch] > 0 {
                 total_flex += g_flex[ch]
             } else {
@@ -1717,6 +2221,7 @@ fn arrange_column(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64, tab_hdr_h: i6
             if g_flex[ch] > 0 && flex_left > 0 {
                 let share = if g_flex[ch] == flex_left { flex_rem } else { (free_h * g_flex[ch]) / total_flex }
                 ch_h = max2(g_min_h[ch], share)
+                if g_max_h[ch] > 0 && ch_h > g_max_h[ch] { ch_h = g_max_h[ch] }
                 flex_rem = max2(0, flex_rem - share)
                 flex_left -= g_flex[ch]
             }
@@ -1726,6 +2231,7 @@ fn arrange_column(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64, tab_hdr_h: i6
             } else if ch_w > inner_w {
                 ch_w = inner_w
             }
+            if g_max_w[ch] > 0 && ch_w > g_max_w[ch] { ch_w = g_max_w[ch] }
             var ch_x = pl
             if al == ALIGN_CENTER { ch_x = pl + max2(0, (inner_w - ch_w) / 2) }
             else if al == ALIGN_END { ch_x = pl + max2(0, inner_w - ch_w) }
@@ -1751,6 +2257,7 @@ fn arrange_row_wrap(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64) {
             var ch_w = g_mw[ch]
             if g_max_w[ch] > 0 && ch_w > g_max_w[ch] { ch_w = g_max_w[ch] }
             if ch_w > inner_w { ch_w = inner_w }
+            if g_kind[ch] == WK_RICHTEXT && ch_w < g_mw[ch] { intrinsic_size(ch, ch_w) }
             var ch_h = g_mh[ch]
             if g_max_h[ch] > 0 && ch_h > g_max_h[ch] { ch_h = g_max_h[ch] }
             if cur_x > pl && cur_x - pl + ch_w > inner_w {
@@ -1818,6 +2325,7 @@ fn arrange_row(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64) {
                 flex_rem = max2(0, flex_rem - share)
                 flex_left -= g_flex[ch]
             }
+            if g_kind[ch] == WK_RICHTEXT && ch_w < g_mw[ch] { intrinsic_size(ch, ch_w) }
             var ch_h = g_mh[ch]
             if g_req_h[ch] < 0 && al == ALIGN_STRETCH {
                 ch_h = inner_h
@@ -1856,7 +2364,7 @@ pub fn arrange(id: i64, x: i64, y: i64, w: i64, h: i64, abs_x: i64, abs_y: i64) 
             }
             ch0 = g_next_sib[ch0]
         }
-        if flow_cnt == 1 && first_flow != 0 && g_visible[first_flow] == 1 {
+        if flow_cnt == 1 && first_flow != 0 && g_visible[first_flow] == 1 && g_kind[first_flow] != WK_RICHTEXT {
             arrange(first_flow, 0, 0, w, h, abs_x, abs_y)
         } else {
             arrange_column(id, w, h, abs_x, abs_y, 0)
@@ -1892,26 +2400,29 @@ pub fn arrange(id: i64, x: i64, y: i64, w: i64, h: i64, abs_x: i64, abs_y: i64) 
             arrange(ch, 0, hdr, w, body_h, abs_x, abs_y + hdr)
             ch = g_next_sib[ch]
         }
+    } else if k == WK_RICHTEXT {
+        if g_ch[id] < g_min_h[id] { g_ch[id] = g_min_h[id] }
+        if g_max_h[id] > 0 && g_ch[id] > g_max_h[id] { g_ch[id] = g_max_h[id] }
     } else if k == WK_HSPLIT {
         let c1 = g_first_ch[id]
         let c2 = if c1 != 0 { g_next_sib[c1] } else { 0 }
-        let w1 = max2(0, ((w - 1) * g_split_pct[id]) / 100)
-        let w2 = max2(0, w - 1 - w1)
+        let w1 = split_first(id, w)
+        let x2 = w1 + clamp(w, 0, split_gap(id))
         if c1 != 0 { arrange(c1, 0, 0, w1, h, abs_x, abs_y) }
-        if c2 != 0 { arrange(c2, w1 + 1, 0, w2, h, abs_x + w1 + 1, abs_y) }
+        if c2 != 0 { arrange(c2, x2, 0, max2(0, w - x2), h, abs_x + x2, abs_y) }
     } else if k == WK_VSPLIT {
         let c1 = g_first_ch[id]
         let c2 = if c1 != 0 { g_next_sib[c1] } else { 0 }
-        let h1 = max2(0, ((h - 1) * g_split_pct[id]) / 100)
-        let h2 = max2(0, h - 1 - h1)
+        let h1 = split_first(id, h)
+        let y2 = h1 + clamp(h, 0, split_gap(id))
         if c1 != 0 { arrange(c1, 0, 0, w, h1, abs_x, abs_y) }
-        if c2 != 0 { arrange(c2, 0, h1 + 1, w, h2, abs_x, abs_y + h1 + 1) }
+        if c2 != 0 { arrange(c2, 0, y2, w, max2(0, h - y2), abs_x, abs_y + y2) }
     }
 }
 
 pub fn solve(win_id: i64, w: i64, h: i64) {
     if valid(win_id) == 0 { return }
-    measure(win_id)
+    intrinsic_size(win_id, w)
     arrange(win_id, 0, 0, w, h, 0, 0)
 }
 
