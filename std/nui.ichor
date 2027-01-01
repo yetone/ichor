@@ -255,7 +255,7 @@ fn ensure_runtime() with sys.Ffi, fs.Read {
     }
 }
 
-fn backend_create(wid: i64) with sys.Ffi {
+fn backend_create(wid: i64) with sys.Ffi, fs.Read {
     if g_backend_ok == 0 { return }
     let os_id = __raw.target_os()
     if os_id == 1 { mac.create_widget(wid) }
@@ -2021,7 +2021,7 @@ pub fn clipboard_get_file_paths() -> str with sys.Ffi {
     if __raw.target_os() == 1 { return mac.clipboard_get_file_paths() }
     ""
 }
-pub fn clipboard_capture_image() -> str with sys.Ffi {
+pub fn clipboard_capture_image() -> str with sys.Ffi, fs.Read, fs.Write {
     if __raw.target_os() == 1 { return mac.clipboard_capture_image(clipboard_media_dir()) }
     ""
 }
@@ -2033,7 +2033,7 @@ pub fn clipboard_image_height() -> i64 with sys.Ffi {
     if __raw.target_os() == 1 { return mac.clipboard_image_height() }
     0
 }
-pub fn clipboard_set_image_path(path: str) -> i64 with sys.Ffi {
+pub fn clipboard_set_image_path(path: str) -> i64 with sys.Ffi, fs.Read {
     if __raw.target_os() == 1 { return mac.clipboard_set_image_path(path) }
     0
 }
@@ -2042,12 +2042,12 @@ pub fn clipboard_set_file_path(paths: str) -> i64 with sys.Ffi {
     clipboard_set(paths)
     g_backend_ok
 }
-pub fn file_size_bytes(path: str) -> i64 with sys.Ffi {
+pub fn file_size_bytes(path: str) -> i64 with sys.Ffi, fs.Read {
     if __raw.target_os() == 1 { return mac.file_size_bytes(path) }
     if os.stat_kind(path) == 0 { return -1 }
     os.stat_size(path)
 }
-pub fn clipboard_file_preview(path: str) -> str with sys.Ffi {
+pub fn clipboard_file_preview(path: str) -> str with sys.Ffi, fs.Read {
     if __raw.target_os() == 1 { return mac.clipboard_file_preview(path) }
     ""
 }
@@ -2069,12 +2069,12 @@ pub fn paste_image_path(path: str) -> i64 {
     if clipboard_set_image_path(path) == 0 { return -1 }
     clipboard_paste_active()
 }
-pub fn clipboard_private_board(enable: i64) -> i64 with sys.Ffi {
+pub fn clipboard_private_board(enable: i64) -> i64 with sys.Ffi, fs.Read {
     ensure_runtime()
     if __raw.target_os() == 1 { return mac.clipboard_private_board(enable) }
     0
 }
-pub fn clipboard_set_tiff_path(path: str) -> i64 with sys.Ffi {
+pub fn clipboard_set_tiff_path(path: str) -> i64 with sys.Ffi, fs.Read {
     if __raw.target_os() == 1 { return mac.clipboard_set_tiff_path(path) }
     0
 }
@@ -2099,7 +2099,7 @@ pub fn clipboard_heap_bytes() -> i64 with sys.Ffi {
     __raw.load64(stats, 8)
 }
 
-pub fn clipboard_image_bytes_match(path: str) -> i64 with sys.Ffi {
+pub fn clipboard_image_bytes_match(path: str) -> i64 with sys.Ffi, fs.Read {
     if __raw.target_os() == 1 { return mac.clipboard_image_bytes_match(path) }
     0
 }
