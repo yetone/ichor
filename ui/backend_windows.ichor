@@ -23,6 +23,30 @@ const WIN_EV_BLUR: i64     = 12
 const WIN_EV_TRAY: i64     = 13
 const WIN_EV_ACTIVATE: i64 = 14
 
+const WIN_EV_DROP: i64 = 16
+const WIN_EV_CTX_MENU: i64 = 17
+const WIN_EV_POST: i64 = 18
+const WIN_EV_CANVAS_CLICK: i64 = 21
+
+const WM_PAINT: i64 = 0x000F
+const WM_ERASEBKGND: i64 = 0x0014
+const WM_DRAWITEM: i64 = 0x002B
+const WM_MEASUREITEM: i64 = 0x002C
+const WM_IME_STARTCOMPOSITION: i64 = 0x010D
+const WM_IME_ENDCOMPOSITION: i64 = 0x010E
+const WM_DROPFILES: i64 = 0x0233
+const WM_DPICHANGED: i64 = 0x02E0
+const WM_PRINTCLIENT: i64 = 0x0318
+const WM_NUI_POST: i64 = 0x8065
+const WM_NUI_TRAY: i64 = 0x8066
+const WM_NUI_POPUP: i64 = 0x8067
+const WM_NUI_SELECT: i64 = 0x8068
+const LB_SETTOPINDEX: i64 = 0x0197
+const LB_SETITEMHEIGHT: i64 = 0x01A0
+const LBS_OWNERDRAWFIXED: i64 = 0x0010
+const LBS_HASSTRINGS: i64 = 0x0040
+const LBS_NOTIFY: i64 = 1
+
 const WIN_KEY_UP: i64        = 1
 const WIN_KEY_DOWN: i64      = 2
 const WIN_KEY_ENTER: i64     = 3
@@ -88,20 +112,52 @@ const EM_SETCUEBANNER: i64     = 0x1501
 
 static mut g_win_ready: i64 = 0
 static mut g_headless: i64 = 0
+static mut g_running: i64 = 0
 static mut g_active_win: i64 = 0
-static mut g_win_visible: i64 = 1
-static mut g_hotkey_ev: i64 = 0
 static mut g_prev_hwnd: i64 = 0
 static mut g_hinst: i64 = 0
-static mut g_font_ui: i64 = 0
-static mut g_font_bold: i64 = 0
-static mut g_font_head: i64 = 0
-static mut g_font_mono: i64 = 0
-static mut g_brush_bg: i64 = 0
-static mut g_brush_card: i64 = 0
-static mut g_menu_bar: i64 = 0
 static mut g_in_sync: i64 = 0
-static mut g_is_dark: i64 = 1
+static mut g_post_msg: i64 = 0
+static mut g_get_dpi: i64 = 0
+static mut g_begin_paint: i64 = 0
+static mut g_end_paint: i64 = 0
+static mut g_draw_text: i64 = 0
+static mut g_fill_rect: i64 = 0
+static mut g_set_prop: i64 = 0
+static mut g_remove_prop: i64 = 0
+static mut g_notify_event: i64 = 0
+static mut g_load_icon: i64 = 0
+static mut g_track_popup: i64 = 0
+static mut g_destroy_menu: i64 = 0
+static mut g_client_screen: i64 = 0
+static mut g_get_menu: i64 = 0
+static mut g_get_ctl_id: i64 = 0
+static mut g_get_stock: i64 = 0
+static mut g_set_brush_color: i64 = 0
+static mut g_select_obj: i64 = 0
+static mut g_compat_dc: i64 = 0
+static mut g_compat_bmp: i64 = 0
+static mut g_delete_dc: i64 = 0
+static mut g_bitblt: i64 = 0
+static mut g_set_subclass: i64 = 0
+static mut g_def_subclass: i64 = 0
+static mut g_notify_icon: i64 = 0
+static mut g_drag_accept: i64 = 0
+static mut g_drag_query: i64 = 0
+static mut g_drag_finish: i64 = 0
+static mut g_ime_ctx: i64 = 0
+static mut g_ime_rel: i64 = 0
+static mut g_ime_str: i64 = 0
+static mut g_lock_ex: i64 = 0
+static mut g_unlock_ex: i64 = 0
+
+static mut g_popup: i64 = 0
+static mut g_popup_win: i64 = 0
+static mut g_drop_text: str = ""
+static mut g_a11y_name_key: i64 = 0
+static mut g_a11y_role_key: i64 = 0
+static mut g_post_lock: i64 = 0
+static mut g_post_windows: Vec = 0
 
 static mut g_dispatch_fn: fn(i64, i64, i64, i64) = 0
 static mut g_has_dispatch: i64 = 0
@@ -320,11 +376,32 @@ fn ffi_load32_addr(addr: i64, off: i64) -> i64 with sys.Ffi { __raw.load32(__raw
 
 fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
     let m32 = msg & 0xFFFFFFFF
+    if m32 == WM_ERASEBKGND { return erase_window(hwnd, wparam) }
+    if m32 == WM_MEASUREITEM { return measure_list(lparam) }
+    if m32 == WM_DRAWITEM { return draw_list(lparam) }
+    if m32 == WM_DPICHANGED {
+        dpi_changed(L.find_by_native_h(hwnd), hwnd, wparam & 65535, lparam)
+        return 0
+    }
+    if m32 == WM_NUI_POST { drain_posts(L.find_by_native_h(hwnd), hwnd, 0); return 0 }
+    if m32 == WM_NUI_POPUP {
+        emit_event(L.find_by_native_h(hwnd), WIN_EV_CTX_MENU, wparam, 1)
+        return 0
+    }
+    if m32 == WM_NUI_TRAY {
+        let win = L.find_by_native_h(hwnd)
+        let action = lparam & 65535
+        if action == 0x0202 || action == 0x0205 || action == 0x0400 || action == 0x0401 {
+            emit_event(win, WIN_EV_TRAY, win_value(win, W_TRAY_EV), 1)
+        }
+        return 0
+    }
+    if m32 == WM_DROPFILES { handle_drop(L.find_by_native_h(hwnd), wparam); return 0 }
     if m32 == WM_SIZE {
         let wid = L.find_by_native_h(hwnd)
         if L.valid(wid) == 1 && L.kind(wid) == WK_WINDOW {
-            let rw = lparam & 0xFFFF
-            let rh = (lparam >> 16) & 0xFFFF
+            let rw = logical(wid, lparam & 0xFFFF)
+            let rh = logical(wid, (lparam >> 16) & 0xFFFF)
             if rw > 0 && rh > 0 {
                 L.set_size(wid, rw, rh)
                 L.begin_update()
@@ -339,12 +416,12 @@ fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
         if g_in_sync == 1 { return 0 }
         let ctl_id = wparam & 0xFFFF
         let code = (wparam >> 16) & 0xFFFF
-        if ctl_id >= 30000 {
-            emit_event(g_active_win, WIN_EV_MENU, ctl_id - 30000, 0)
+        if lparam == 0 && ctl_id >= 30000 {
+            emit_event(L.find_by_native_h(hwnd), WIN_EV_MENU, ctl_id - 30000, 0)
             return 0
         }
-        let wid = ctl_id
-        if L.valid(wid) == 1 {
+        let wid = if lparam != 0 { ffi_c1_i64(g_get_ctl_id, lparam) } else { ctl_id }
+        if L.valid(wid) == 1 && L.get_native_h(wid) == lparam && lparam != 0 {
             let k = L.kind(wid)
             let eid = L.get_ev_id(wid)
             let ch_hwnd = L.get_native_h(wid)
@@ -356,17 +433,15 @@ fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
                 L.set_checked(wid, on)
                 emit_event(wid, WIN_EV_CHANGE, eid, on)
             } else if (k == WK_INPUT || k == WK_PASSWORD || k == WK_TEXTAREA) && code == 0x0300 {
-                let txt = read_hwnd_text(ch_hwnd)
-                L.set_text(wid, txt)
-                if wid == g_clip_search { clip_replace_query(txt) }
-                emit_event(wid, WIN_EV_CHANGE, eid, str.len(txt))
+                if is_ime_composing(wid) == 1 { L.set_aux2_h(wid, 1) }
+                else { edit_changed(wid, ch_hwnd) }
             } else if k == WK_SELECT && code == 1 {
                 let idx = ffi_c4_i64(g_send_msg, ch_hwnd, CB_GETCURSEL, 0, 0)
                 if idx >= 0 {
                     L.set_selected(wid, idx)
                     emit_event(wid, WIN_EV_SELECT, eid, idx)
                 }
-            } else if k == WK_LIST && code == 1 {
+            } else if (k == WK_LIST || k == WK_GRID) && code == 1 {
                 let idx = ffi_c4_i64(g_send_msg, ch_hwnd, LB_GETCURSEL, 0, 0)
                 if idx >= 0 {
                     L.set_selected(wid, idx)
@@ -406,26 +481,27 @@ fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
         return 0
     }
     if m32 == WM_TIMER {
-        let slot = (wparam & 0xFFFF) - 1
-        if slot >= 0 && slot < g_timer_evs.len() {
+        let slot = wparam - 1
+        if slot >= 0 && slot < g_timer_evs.len() && L.get_native_h(g_timer_wins[slot]) == hwnd {
             emit_event(g_timer_wins[slot], WIN_EV_TIMER, g_timer_evs[slot], slot + 1)
         }
         return 0
     }
-    if m32 == WM_CTLCOLORSTATIC || m32 == WM_CTLCOLORBTN {
+    if m32 == WM_CTLCOLORSTATIC || m32 == WM_CTLCOLORBTN || m32 == WM_CTLCOLOREDIT || m32 == 0x0134 {
         let hdc = wparam
         let wid = L.find_by_native_h(lparam)
-        let fg = if L.valid(wid) == 1 && L.get_fg(wid) >= 0 { L.get_fg(wid) } else { if g_is_dark == 1 { 0xECEFF4 } else { 0x1A1D24 } }
-        let bg = if L.valid(wid) == 1 && L.get_bg(wid) >= 0 { L.get_bg(wid) } else { if g_is_dark == 1 { 0x141720 } else { 0xF5F6F8 } }
+        let fg = if L.get_fg(wid) >= 0 { L.get_fg(wid) } else { palette(wid, 1) }
+        let bg = if L.get_bg(wid) >= 0 { L.get_bg(wid) } else { palette(wid, 0) }
         let _ = ffi_c2_i64(g_set_txt_col, hdc, rgb_to_bgr(fg))
         let _ = ffi_c2_i64(g_set_bk_col, hdc, rgb_to_bgr(bg))
         let _ = ffi_c2_i64(g_set_bk_mode, hdc, 2) // OPAQUE
-        return g_brush_bg
+        return dc_brush(hdc, bg)
     }
     if m32 == WM_HOTKEY {
         let fg = if g_get_fg_win != 0 { ffi_c0_i64(g_get_fg_win) } else { 0 }
         if fg != 0 && fg != hwnd { g_prev_hwnd = fg }
-        if g_hotkey_ev != 0 { emit_event(g_active_win, WIN_EV_HOTKEY, g_hotkey_ev, 1) }
+        let win = L.find_by_native_h(hwnd)
+        emit_event(win, WIN_EV_HOTKEY, win_value(win, W_HOTKEY), 1)
         return 0
     }
     if m32 == WM_ACTIVATE {
@@ -434,15 +510,13 @@ fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
             if L.valid(wid) == 1 && L.get_hud(wid) == 1 {
                 emit_event(wid, WIN_EV_BLUR, L.get_ev_id(wid), 0)
             }
+        } else {
+            let win = L.find_by_native_h(hwnd)
+            if win > 0 { g_active_win = win }
         }
-        return 0
     }
     if m32 == WM_DESTROY {
-        let wid = L.find_by_native_h(hwnd)
-        if L.valid(wid) == 1 {
-            emit_event(wid, WIN_EV_CLOSE, L.get_ev_id(wid), 0)
-        }
-        let _ = ffi_c1_i64(g_post_quit, 0)
+        window_destroyed(L.find_by_native_h(hwnd), hwnd)
         return 0
     }
     ffi_c4_i64(g_def_wndproc, hwnd, msg, wparam, lparam)
@@ -469,14 +543,60 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     if str.eq(hl, "1") == 1 { g_headless = 1 } else { g_headless = 0 }
 
     let h_u32 = __libc.win_load_lib("user32.dll")
+    if __raw.is_null(h_u32) == 1 { return 0 }
+    // Set this before loading controls or shell extensions. Hosts can have
+    // already fixed process awareness, so also opt the UI thread into PMv2.
+    let awareness = wproc(h_u32, "SetProcessDpiAwarenessContext")
+    if awareness == 0 || __raw.call_c1_i32(awareness, -4) == 0 {
+        let legacy = wproc(h_u32, "SetProcessDPIAware")
+        if legacy != 0 { let _ = __raw.call_c0_i64(legacy) }
+    }
+    let thread_dpi = wproc(h_u32, "SetThreadDpiAwarenessContext")
+    if thread_dpi != 0 { let _ = __raw.call_c1_i64(thread_dpi, -4) }
     let h_gdi = __libc.win_load_lib("gdi32.dll")
     let h_k32 = __libc.win_load_lib("kernel32.dll")
     let h_cc = __libc.win_load_lib("comctl32.dll")
     let h_dwm = __libc.win_load_lib("dwmapi.dll")
+    let h_shell = __libc.win_load_lib("shell32.dll")
+    let h_imm = __libc.win_load_lib("imm32.dll")
     let h_cdlg = __libc.win_load_lib("comdlg32.dll")
-    if __raw.is_null(h_u32) == 1 || __raw.is_null(h_gdi) == 1 || __raw.is_null(h_k32) == 1 {
+    if __raw.is_null(h_gdi) == 1 || __raw.is_null(h_k32) == 1 {
         return 0
     }
+
+    g_post_msg = wproc(h_u32, "PostMessageW")
+    g_get_dpi = wproc(h_u32, "GetDpiForWindow")
+    g_begin_paint = wproc(h_u32, "BeginPaint")
+    g_end_paint = wproc(h_u32, "EndPaint")
+    g_draw_text = wproc(h_u32, "DrawTextW")
+    g_fill_rect = wproc(h_u32, "FillRect")
+    g_set_prop = wproc(h_u32, "SetPropW")
+    g_remove_prop = wproc(h_u32, "RemovePropW")
+    g_notify_event = wproc(h_u32, "NotifyWinEvent")
+    g_load_icon = wproc(h_u32, "LoadIconW")
+    g_track_popup = wproc(h_u32, "TrackPopupMenuEx")
+    g_destroy_menu = wproc(h_u32, "DestroyMenu")
+    g_client_screen = wproc(h_u32, "ClientToScreen")
+    g_get_menu = wproc(h_u32, "GetMenu")
+    g_get_ctl_id = wproc(h_u32, "GetDlgCtrlID")
+    g_get_stock = wproc(h_gdi, "GetStockObject")
+    g_set_brush_color = wproc(h_gdi, "SetDCBrushColor")
+    g_select_obj = wproc(h_gdi, "SelectObject")
+    g_compat_dc = wproc(h_gdi, "CreateCompatibleDC")
+    g_compat_bmp = wproc(h_gdi, "CreateCompatibleBitmap")
+    g_delete_dc = wproc(h_gdi, "DeleteDC")
+    g_bitblt = wproc(h_gdi, "BitBlt")
+    g_set_subclass = wproc(h_cc, "SetWindowSubclass")
+    g_def_subclass = wproc(h_cc, "DefSubclassProc")
+    g_notify_icon = wproc(h_shell, "Shell_NotifyIconW")
+    g_drag_accept = wproc(h_shell, "DragAcceptFiles")
+    g_drag_query = wproc(h_shell, "DragQueryFileW")
+    g_drag_finish = wproc(h_shell, "DragFinish")
+    g_ime_ctx = wproc(h_imm, "ImmGetContext")
+    g_ime_rel = wproc(h_imm, "ImmReleaseContext")
+    g_ime_str = wproc(h_imm, "ImmGetCompositionStringW")
+    g_lock_ex = wproc(h_k32, "AcquireSRWLockExclusive")
+    g_unlock_ex = wproc(h_k32, "ReleaseSRWLockExclusive")
 
     g_reg_cls = wproc(h_u32, "RegisterClassExW")
     g_create_win = wproc(h_u32, "CreateWindowExW")
@@ -519,6 +639,10 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_get_cli_rect = wproc(h_u32, "GetClientRect")
     g_get_key_st = wproc(h_u32, "GetKeyState")
 
+    cv_pen = wproc(h_gdi, "CreatePen")
+    cv_move = wproc(h_gdi, "MoveToEx")
+    cv_line = wproc(h_gdi, "LineTo")
+    cv_round = wproc(h_gdi, "RoundRect")
     g_create_font = wproc(h_gdi, "CreateFontW")
     g_create_brush = wproc(h_gdi, "CreateSolidBrush")
     g_del_obj = wproc(h_gdi, "DeleteObject")
@@ -536,7 +660,26 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_get_open_fn = wproc(h_cdlg, "GetOpenFileNameW")
     g_get_save_fn = wproc(h_cdlg, "GetSaveFileNameW")
 
-    if g_reg_cls == 0 || g_create_win == 0 || g_def_wndproc == 0 { return 0 }
+    // Core window, font, and drawing entry points are required. All
+    // extension DLLs and optional drawing paths are checked at point of use.
+    if g_reg_cls == 0 || g_create_win == 0 || g_def_wndproc == 0 || g_destroy_win == 0 ||
+       g_send_msg == 0 || g_post_quit == 0 || g_get_msg == 0 || g_trans_msg == 0 || g_disp_msg == 0 ||
+       g_get_mod_h == 0 || g_load_cursor == 0 || g_show_win == 0 || g_update_win == 0 || g_move_win == 0 ||
+       g_set_wtext == 0 || g_enable_win == 0 || g_set_focus == 0 || g_inval_rect == 0 ||
+       g_create_font == 0 || g_create_brush == 0 || g_del_obj == 0 || g_set_txt_col == 0 ||
+       g_set_bk_col == 0 || g_set_bk_mode == 0 { return 0 }
+
+    if g_begin_paint == 0 || g_end_paint == 0 || g_select_obj == 0 || g_get_stock == 0 || g_set_brush_color == 0 ||
+       g_draw_text == 0 || g_fill_rect == 0 || g_get_cli_rect == 0 || g_get_ctl_id == 0 { return 0 }
+    init_views(h_u32)
+    g_a11y_name_key = utf16_alloc("Ichor.AccessibleName")
+    g_a11y_role_key = utf16_alloc("Ichor.AccessibleRole")
+    g_post_windows = Vec.with_capacity(8)
+    if g_lock_ex != 0 && g_unlock_ex != 0 && g_post_msg != 0 {
+        let lock = __raw.alloc(8)
+        __raw.store64(lock, 0, 0)
+        g_post_lock = __raw.ptr_to_i64(lock)
+    }
 
     // Initialize ComCtl32 controls (trackbar, progressbar, tab control)
     if g_init_cc != 0 {
@@ -547,12 +690,6 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     }
 
     g_hinst = __raw.call_c1_i64(g_get_mod_h, 0)
-    g_font_ui = make_font(16, 400, "Segoe UI")
-    g_font_bold = make_font(16, 700, "Segoe UI")
-    g_font_head = make_font(22, 700, "Segoe UI")
-    g_font_mono = make_font(15, 400, "Consolas")
-    g_brush_bg = __raw.call_c1_i64(g_create_brush, rgb_to_bgr(0x141720))
-    g_brush_card = __raw.call_c1_i64(g_create_brush, rgb_to_bgr(0x1E222D))
 
     // Register WNDCLASSEXW with native Win64 Ichor WndProc
     let wcls_name = utf16_alloc("IchorNuiWindowClass")
@@ -564,11 +701,16 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     __raw.store64(wc, 24, g_hinst)
     let cur = __raw.call_c2_i64(g_load_cursor, 0, 32512) // IDC_ARROW
     __raw.store64(wc, 40, cur)
-    __raw.store64(wc, 48, g_brush_bg)
     __raw.store64(wc, 64, wcls_name)
-    let _ = __raw.call_c1_i64(g_reg_cls, __raw.ptr_to_i64(wc))
+    let top_class = __raw.call_c1_i64(g_reg_cls, __raw.ptr_to_i64(wc))
+    let view_name = utf16_alloc("IchorNuiSurface")
+    __raw.store64(wc, 8, __raw.ptr_to_i64(__raw.fn_ptr(surface_wndproc)))
+    __raw.store64(wc, 64, view_name)
+    let surface_class = __raw.call_c1_i64(g_reg_cls, __raw.ptr_to_i64(wc))
+    utf16_free(view_name)
     __raw.free(wc)
     utf16_free(wcls_name)
+    if top_class == 0 || surface_class == 0 { return 0 }
 
     g_timer_evs = Vec.with_capacity(16)
     g_timer_wins = Vec.with_capacity(16)
@@ -586,15 +728,23 @@ fn create_ctl(ex_style: i64, cls_name: str, text: str, style: i64, x: i64, y: i6
     let hwnd = __raw.call_c12_i64(g_create_win, ex_style, wc, wt, style, x, y, w, h, parent_hwnd, cid, g_hinst, 0)
     utf16_free(wc)
     utf16_free(wt)
+    if hwnd != 0 && cid > 0 && str.eq(cls_name, "IchorNuiSurface") == 0 && g_set_subclass != 0 && g_def_subclass != 0 {
+        let _ = __raw.call_c4_i64(g_set_subclass, hwnd, __raw.ptr_to_i64(__raw.fn_ptr(control_proc)), 1, 0)
+    }
     hwnd
 }
 
 fn apply_ctl_font(hwnd: i64, wid: i64) with sys.Ffi {
     if hwnd == 0 { return }
-    var f = g_font_ui
-    if L.kind(wid) == WK_HEADING { f = g_font_head }
-    else if L.get_mono(wid) == 1 { f = g_font_mono }
-    else if L.get_bold(wid) == 1 { f = g_font_bold }
+    let win = L.window_of(wid)
+    let k = L.kind(wid)
+    var f = ui_font(wid, L.get_bold(wid))
+    if k == WK_HEADING { f = win_value(win, W_HEAD) }
+    else if L.get_mono(wid) == 1 { f = win_value(win, W_MONO) }
+    else if k == WK_BADGE { f = win_value(win, W_SMALL) }
+    if k == WK_LIST || k == WK_GRID {
+        let _ = __raw.call_c4_i64(g_send_msg, hwnd, LB_SETITEMHEIGHT, 0, row_height(wid))
+    }
     if f != 0 { let _ = __raw.call_c4_i64(g_send_msg, hwnd, WM_SETFONT, f, 1) }
 }
 
@@ -618,11 +768,31 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         }
         let ex_st = if is_hud == 1 { WS_EX_TOPMOST } else { 0 }
         let st = if is_hud == 1 { WS_POPUP | WS_CLIPCHILDREN } else { WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN }
-        let hwnd = create_ctl(ex_st, "IchorNuiWindowClass", txt, st, wx, wy, w, h, 0, 0)
+        let owner = L.get_native_h(L.modal_parent(wid))
+        let hwnd = create_ctl(ex_st, "IchorNuiWindowClass", txt, st, wx, wy, w, h, owner, 0)
+        if hwnd == 0 { L.mark_window_closed(wid); return }
         L.set_native_h(wid, hwnd)
         g_active_win = wid
-        g_win_visible = 1
+        attach_window(wid, hwnd)
+        init_gdiplus()
+        var dpi: i64 = 96
+        if g_get_dpi != 0 {
+            let actual = __raw.call_c1_i32(g_get_dpi, hwnd)
+            if actual > 0 { dpi = actual }
+        }
+        reset_fonts(wid, dpi)
+        if dpi != 96 && g_set_win_pos != 0 {
+            let width = scaled(wid, w)
+            let height = scaled(wid, h)
+            if is_hud == 1 && g_get_sys_met != 0 {
+                wx = (__raw.call_c1_i32(g_get_sys_met, 0) - width) / 2
+                wy = (__raw.call_c1_i32(g_get_sys_met, 1) - height) / 3
+            }
+            let _ = __raw.call_c7_i64(g_set_win_pos, hwnd, 0, wx, wy, width, height, 0x14)
+        }
+        if owner != 0 { let _ = __raw.call_c2_i64(g_enable_win, owner, 0) }
         set_theme(wid, L.get_dark(wid))
+        if g_running != 0 && g_headless == 0 { win_show_hwnd(hwnd) }
         return
     }
 
@@ -666,9 +836,19 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         return
     }
 
-    // The Win32 STATIC image control only accepts GDI bitmaps. Show the
-    // source path as plain Unicode text when no PNG decoder is available.
-    if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE || k == WK_IMAGE {
+    if k == WK_IMAGE || k == WK_CANVAS || k == WK_TABLE || k == WK_TREE {
+        let scroll = if k == WK_TABLE || k == WK_TREE { WS_VSCROLL } else { 0 }
+        let tabstop = if k == WK_IMAGE { 0 } else { WS_TABSTOP }
+        let hwnd = create_ctl(0, "IchorNuiSurface", "", WS_CHILD | WS_VISIBLE | scroll | tabstop, 0, 0, 160, 100, p_hwnd, wid)
+        L.set_native_h(wid, hwnd)
+        if hwnd != 0 {
+            if k == WK_IMAGE { load_image(wid, txt) }
+            if scroll != 0 { update_view(wid) }
+        }
+        return
+    }
+
+    if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE {
         let hwnd = create_ctl(0, "STATIC", txt, WS_CHILD | WS_VISIBLE | 0x0100, 0, 0, 120, 24, p_hwnd, wid)
         apply_ctl_font(hwnd, wid)
         L.set_native_h(wid, hwnd)
@@ -736,7 +916,8 @@ pub fn create_widget(wid: i64) with sys.Ffi {
     }
 
     if k == WK_LIST || k == WK_GRID {
-        let hwnd = create_ctl(WS_EX_CLIENTEDGE, "LISTBOX", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | WS_VSCROLL | 0x0001, 0, 0, 200, 140, p_hwnd, wid) // LBS_NOTIFY
+        let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | 0x0100 // LBS_NOINTEGRALHEIGHT
+        let hwnd = create_ctl(0, "LISTBOX", "", style, 0, 0, 200, 140, p_hwnd, wid)
         apply_ctl_font(hwnd, wid)
         L.set_native_h(wid, hwnd)
         return
@@ -768,29 +949,8 @@ pub fn add_select_item(wid: i64, item: str) with sys.Ffi {
         }
         utf16_free(wi)
     } else if k == WK_LIST || k == WK_GRID {
-        let idx = L.item_count(wid) - 1
-        let rk = L.item_kind(wid, idx)
-        let ic = L.item_icon(wid, idx)
-        let sub = L.item_sub(wid, idx)
-        let acc = L.item_acc(wid, idx)
-        var display = item
-        if rk == RITEM_SECTION {
-            display = str.concat("-- ", str.concat(item, " --"))
-        } else if rk == RITEM_CALC {
-            display = str.concat(sub, str.concat("  ->  ", item))
-        } else {
-            var sb = StringBuilder.with_capacity(96)
-            if str.len(ic) > 0 && str.byte_at(ic, 0) != 64 { sb.push_str(ic); sb.push_str("  ") }
-            sb.push_str(item)
-            if str.len(sub) > 0 { sb.push_str("  -  "); sb.push_str(sub) }
-            if str.len(acc) > 0 {
-                sb.push_str("  [")
-                if str.byte_at(acc, 0) == 126 { sb.push_str(str.slice(acc, 1, str.len(acc))) } else { sb.push_str(acc) }
-                sb.push_str("]")
-            }
-            display = sb.finish()
-        }
-        let wi = utf16_alloc(display)
+        // Preserve native type-ahead and accessible item names.
+        let wi = utf16_alloc(item)
         let _ = __raw.call_c4_i64(g_send_msg, h, LB_ADDSTRING, 0, wi)
         utf16_free(wi)
     }
@@ -807,7 +967,10 @@ pub fn clear_items(wid: i64) with sys.Ffi {
     }
 }
 
-pub fn sync_items(wid: i64) { let _ = wid }
+pub fn sync_items(wid: i64) with sys.Ffi {
+    let h = L.get_native_h(wid)
+    if h != 0 { let _ = __raw.call_c3_i64(g_inval_rect, h, 0, 1) }
+}
 
 fn apply_layout_rec(wid: i64) with sys.Ffi {
     if L.valid(wid) == 0 { return }
@@ -818,7 +981,14 @@ fn apply_layout_rec(wid: i64) with sys.Ffi {
         let _ = __raw.call_c2_i64(g_show_win, h, if vis == 1 { 5 } else { 0 })
         if vis == 1 {
             let rh = if k == WK_TABS { 32 } else if k == WK_SELECT { 200 } else { L.rect_h(wid) }
-            let _ = __raw.call_c6_i64(g_move_win, h, L.abs_x(wid), L.abs_y(wid), L.rect_w(wid), rh, 1)
+            let x = L.abs_x(wid)
+            let y = L.abs_y(wid)
+            let dpi = dpi_of(wid)
+            let left = x * dpi / 96
+            let top = y * dpi / 96
+            let width = (x + L.rect_w(wid)) * dpi / 96 - left
+            let height = (y + rh) * dpi / 96 - top
+            let _ = __raw.call_c6_i64(g_move_win, h, left, top, width, height, 1)
         }
     }
     var ch = L.first_child(wid)
@@ -841,6 +1011,10 @@ pub fn set_text(wid: i64, s: str) with sys.Ffi {
     if g_win_ready == 0 { return }
     let h = L.get_native_h(wid)
     if h == 0 { return }
+    if L.kind(wid) == WK_IMAGE {
+        load_image(wid, s)
+        return
+    }
     let ws = utf16_alloc(s)
     g_in_sync = 1
     let _ = __raw.call_c2_i64(g_set_wtext, h, ws)
@@ -888,6 +1062,9 @@ pub fn set_selected(wid: i64, idx: i64) with sys.Ffi {
         let _ = __raw.call_c4_i64(g_send_msg, h, CB_SETCURSEL, idx, 0)
     } else if L.kind(wid) == WK_LIST || L.kind(wid) == WK_GRID {
         let _ = __raw.call_c4_i64(g_send_msg, h, LB_SETCURSEL, idx, 0)
+    } else if L.kind(wid) == WK_TABLE || L.kind(wid) == WK_TREE {
+        if L.kind(wid) == WK_TREE { L.tree_set_selected_node(wid, L.tree_vis_node(wid, idx)) }
+        reveal_selection(wid)
     } else if L.kind(wid) == WK_TABS {
         let _ = __raw.call_c4_i64(g_send_msg, h, TCM_SETCURSEL, idx, 0)
     }
@@ -904,7 +1081,16 @@ pub fn set_placeholder(wid: i64, ph: str) with sys.Ffi {
     }
 }
 
-pub fn scroll_to_selected(wid: i64) { let _ = wid }
+pub fn scroll_to_selected(wid: i64) with sys.Ffi {
+    let h = L.get_native_h(wid)
+    if h == 0 { return }
+    let k = L.kind(wid)
+    if k == WK_TABLE || k == WK_TREE { reveal_selection(wid); return }
+    let idx = L.get_selected(wid)
+    if (k == WK_LIST || k == WK_GRID) && idx >= 0 && idx < L.item_count(wid) {
+        let _ = __raw.call_c4_i64(g_send_msg, h, LB_SETTOPINDEX, idx, 0)
+    }
+}
 
 pub fn set_enabled(wid: i64, en: i64) with sys.Ffi {
     if g_win_ready == 0 { return }
@@ -921,24 +1107,15 @@ pub fn set_style(wid: i64) with sys.Ffi {
 }
 
 pub fn set_theme(win: i64, theme: i64) with sys.Ffi {
-    g_is_dark = if theme == 0 || theme == 3 { 0 } else { 1 }
     if g_win_ready == 0 { return }
     let hwnd = L.get_native_h(win)
     if hwnd == 0 { return }
-    let bg_rgb = if theme == 0 { 0xF5F6F8 }
-        else if theme == 2 { 0x0B0C14 }
-        else if theme == 3 { 0xF2ECE0 }
-        else if theme == 4 { 0x1A1B26 }
-        else if theme == 5 { 0x1E1E2E }
-        else if theme == 6 { 0x2E3440 }
-        else if theme == 7 { 0x282828 }
-        else { 0x141720 }
-    if g_brush_bg != 0 { let _ = __raw.call_c1_i64(g_del_obj, g_brush_bg) }
-    g_brush_bg = __raw.call_c1_i64(g_create_brush, rgb_to_bgr(bg_rgb))
+    let dark = if theme == 0 || theme == 3 { 0 } else { 1 }
+    refresh_controls(win, 0)
     // Windows 11 native immersive dark titlebar + HUD rounded corners & Acrylic backdrop
     if g_dwm_set_attr != 0 {
         let val = __raw.stack_alloc(8)
-        __raw.store32(val, 0, g_is_dark)
+        __raw.store32(val, 0, dark)
         let _ = __raw.call_c4_i64(g_dwm_set_attr, hwnd, 20, __raw.ptr_to_i64(val), 4)
         if L.get_hud(win) == 1 {
             __raw.store32(val, 0, 2) // DWMWCP_ROUND
@@ -958,19 +1135,21 @@ pub fn add_menu(win: i64, title: str) -> i64 with sys.Ffi {
     if g_win_ready == 0 { return 0 }
     let hwnd = L.get_native_h(win)
     if hwnd == 0 { return 0 }
-    if g_menu_bar == 0 {
-        g_menu_bar = __raw.call_c0_i64(g_create_menu)
-        let _ = __raw.call_c2_i64(g_set_menu, hwnd, g_menu_bar)
+    if g_get_menu == 0 || g_create_menu == 0 || g_create_popup == 0 || g_append_menu == 0 || g_set_menu == 0 { return 0 }
+    var menu_bar = __raw.call_c1_i64(g_get_menu, hwnd)
+    if menu_bar == 0 {
+        menu_bar = __raw.call_c0_i64(g_create_menu)
+        let _ = __raw.call_c2_i64(g_set_menu, hwnd, menu_bar)
     }
     let sub = __raw.call_c0_i64(g_create_popup)
     let wt = utf16_alloc(title)
-    let _ = __raw.call_c4_i64(g_append_menu, g_menu_bar, 0x0010, sub, wt) // MF_POPUP
+    let _ = __raw.call_c4_i64(g_append_menu, menu_bar, 0x0010, sub, wt) // MF_POPUP
     utf16_free(wt)
     sub
 }
 
 pub fn add_menu_item(menu_h: i64, label: str, shortcut: str, ev_id: i64) with sys.Ffi {
-    if g_win_ready == 0 || menu_h == 0 { return }
+    if g_win_ready == 0 || menu_h == 0 || g_append_menu == 0 { return }
     let full = if str.len(shortcut) > 0 { str.concat(label, str.concat("\tCtrl+", shortcut)) } else { label }
     let wl = utf16_alloc(full)
     let _ = __raw.call_c4_i64(g_append_menu, menu_h, 0, 30000 + ev_id, wl) // MF_STRING
@@ -978,7 +1157,7 @@ pub fn add_menu_item(menu_h: i64, label: str, shortcut: str, ev_id: i64) with sy
 }
 
 pub fn alert(win: i64, title: str, msg: str) with sys.Ffi {
-    if g_win_ready == 0 || g_headless == 1 { return }
+    if g_win_ready == 0 || g_headless == 1 || g_msg_box == 0 { return }
     let wt = utf16_alloc(title)
     let wm = utf16_alloc(msg)
     let _ = __raw.call_c4_i64(g_msg_box, L.get_native_h(win), wm, wt, 0x00000040)
@@ -1028,12 +1207,15 @@ pub fn clipboard_change_count() -> i64 with sys.Ffi {
 }
 
 pub fn clipboard_set(text: str) with sys.Ffi {
-    if g_win_ready == 0 || g_open_clip == 0 { return }
+    if g_win_ready == 0 || g_open_clip == 0 || g_close_clip == 0 || g_empty_clip == 0 ||
+       g_glob_alloc == 0 || g_glob_lock == 0 || g_glob_unlock == 0 || g_set_clip == 0 { return }
     let hwnd = if g_active_win > 0 { L.get_native_h(g_active_win) } else { 0 }
     if __raw.call_c1_i32(g_open_clip, hwnd) == 0 { return }
     let _ = __raw.call_c0_i64(g_empty_clip)
     let w16 = utf16_alloc(text)
-    let nbytes = (str.len(text) + 2) * 2
+    var nbytes: i64 = 2
+    let wide = __raw.i64_to_ptr(w16)
+    while __raw.load8(wide, nbytes - 2) != 0 || __raw.load8(wide, nbytes - 1) != 0 { nbytes += 2 }
     let hmem = __raw.call_c2_i64(g_glob_alloc, 0x0002, nbytes) // GMEM_MOVEABLE
     if hmem != 0 {
         let dst = __raw.call_c1_i64(g_glob_lock, hmem)
@@ -1048,7 +1230,8 @@ pub fn clipboard_set(text: str) with sys.Ffi {
 }
 
 pub fn clipboard_get() -> str with sys.Ffi {
-    if g_win_ready == 0 || g_open_clip == 0 { return "" }
+    if g_win_ready == 0 || g_open_clip == 0 || g_close_clip == 0 || g_get_clip == 0 ||
+       g_glob_lock == 0 || g_glob_unlock == 0 { return "" }
     let hwnd = if g_active_win > 0 { L.get_native_h(g_active_win) } else { 0 }
     if __raw.call_c1_i32(g_open_clip, hwnd) == 0 { return "" }
     var res = ""
@@ -1065,24 +1248,32 @@ pub fn clipboard_get() -> str with sys.Ffi {
 }
 
 pub fn set_timer(win: i64, interval_ms: i64, ev_id: i64) -> i64 with sys.Ffi {
-    if g_win_ready == 0 { return 0 }
+    let hwnd = L.get_native_h(win)
+    if g_win_ready == 0 || hwnd == 0 || g_set_timer == 0 { return 0 }
     let tid = g_timer_evs.len() + 1
+    if __raw.call_c4_i64(g_set_timer, hwnd, tid, interval_ms, 0) == 0 { return 0 }
     g_timer_evs.push(ev_id)
     g_timer_wins.push(win)
-    let _ = __raw.call_c4_i64(g_set_timer, L.get_native_h(win), tid, interval_ms, 0)
     tid
 }
 
 pub fn stop_timer(tid: i64) with sys.Ffi {
     if g_win_ready == 0 || tid <= 0 || tid > g_timer_wins.len() { return }
-    let _ = __raw.call_c2_i64(g_kill_timer, L.get_native_h(g_timer_wins[tid - 1]), tid)
+    let hwnd = L.get_native_h(g_timer_wins[tid - 1])
+    g_timer_wins[tid - 1] = 0
+    g_timer_evs[tid - 1] = 0
+    if hwnd != 0 && g_kill_timer != 0 { let _ = __raw.call_c2_i64(g_kill_timer, hwnd, tid) }
 }
 
 fn pump_messages() with sys.Ffi {
     if g_win_ready == 0 || g_peek_msg == 0 { return }
     let msg = __raw.alloc(48)
     var guard: i64 = 0
-    while __raw.call_c5_i64(g_peek_msg, __raw.ptr_to_i64(msg), 0, 0, 0, 1) != 0 && guard < 256 {
+    while guard < 256 && __raw.call_c5_i64(g_peek_msg, __raw.ptr_to_i64(msg), 0, 0, 0, 1) != 0 {
+        if __raw.load32(msg, 8) == 0x12 {
+            let _ = __raw.call_c1_i64(g_post_quit, __raw.load64(msg, 16))
+            break
+        }
         let _ = __raw.call_c1_i64(g_trans_msg, __raw.ptr_to_i64(msg))
         let _ = __raw.call_c1_i64(g_disp_msg, __raw.ptr_to_i64(msg))
         guard += 1
@@ -1096,8 +1287,12 @@ fn win_show_hwnd(hwnd: i64) with sys.Ffi {
 }
 
 fn win_msg_alloc() -> i64 with sys.Ffi { __raw.ptr_to_i64(__raw.alloc(48)) }
-fn win_msg_free(mp: i64) with sys.Ffi { __raw.free(__raw.i64_to_ptr(mp)) }
-fn win_msg_get(mp: i64) -> i64 with sys.Ffi { __raw.call_c4_i64(g_get_msg, mp, 0, 0, 0) }
+fn free_buffer(mp: i64) with sys.Ffi { __raw.free(__raw.i64_to_ptr(mp)) }
+fn win_msg_get(mp: i64) -> i64 with sys.Ffi {
+    let status = __raw.call_c4_i64(g_get_msg, mp, 0, 0, 0) & 0xFFFFFFFF
+    if status == 0xFFFFFFFF { return 0 }
+    status
+}
 fn win_msg_u32(mp: i64, off: i64) -> i64 with sys.Ffi { __raw.load32(__raw.i64_to_ptr(mp), off) & 0xFFFFFFFF }
 fn win_msg_u64(mp: i64, off: i64) -> i64 with sys.Ffi { __raw.load64(__raw.i64_to_ptr(mp), off) }
 fn win_msg_dispatch(mp: i64) with sys.Ffi {
@@ -1112,8 +1307,17 @@ pub fn run(win: i64) -> i64 {
         pump_messages()
         return 0
     }
-    let hwnd = L.get_native_h(win)
-    if hwnd != 0 { win_show_hwnd(hwnd) }
+    if g_running != 0 || L.open_window_count() == 0 { return 0 }
+    g_running = 1
+    var i: i64 = 1
+    while i <= L.count() {
+        if L.is_window_open(i) == 1 && win_value(i, W_VISIBLE) == 1 {
+            if i != win { L.request_layout(i) }
+            let hwnd = L.get_native_h(i)
+            if hwnd != 0 { win_show_hwnd(hwnd) }
+        }
+        i += 1
+    }
     let mp = win_msg_alloc()
     while win_msg_get(mp) > 0 {
         let mcode = win_msg_u32(mp, 8)
@@ -1122,7 +1326,7 @@ pub fn run(win: i64) -> i64 {
             let mhwnd = win_msg_u64(mp, 0)
             let vk = win_msg_u64(mp, 16) & 0xFFFF
             let mwid = L.find_by_native_h(mhwnd)
-            if L.valid(mwid) == 1 && (L.kind(mwid) == WK_INPUT || L.kind(mwid) == WK_PASSWORD) {
+            if L.valid(mwid) == 1 && is_ime_composing(mwid) == 0 && (L.kind(mwid) == WK_INPUT || L.kind(mwid) == WK_PASSWORD) {
                 let ctrl = if g_get_key_st != 0 && (ffi_c1_i64(g_get_key_st, 0x11) & 0x8000) != 0 { 1 } else { 0 }
                 if vk == 0x0D {
                     if ctrl == 1 {
@@ -1155,15 +1359,14 @@ pub fn run(win: i64) -> i64 {
         }
         if handled == 0 { win_msg_dispatch(mp) }
     }
-    win_msg_free(mp)
+    free_buffer(mp)
+    g_running = 0
     0
 }
 
 pub fn quit(win: i64) with sys.Ffi {
     if g_win_ready == 0 { return }
-    let hwnd = L.get_native_h(win)
-    if hwnd != 0 { let _ = __raw.call_c1_i64(g_destroy_win, hwnd) }
-    let _ = __raw.call_c1_i64(g_post_quit, 0)
+    close_window(win)
 }
 
 // Programmatic Win32 native message triggers (dispatched through REAL WndProc!)
@@ -1205,7 +1408,9 @@ pub fn simulate_select(wid: i64, idx: i64) with sys.Ffi {
     if k == WK_SELECT {
         let _ = __raw.call_c4_i64(g_send_msg, h, CB_SETCURSEL, idx, 0)
         let _ = __raw.call_c4_i64(g_send_msg, L.get_native_h(win), WM_COMMAND, (1 << 16) | wid, h)
-    } else if k == WK_LIST {
+    } else if k == WK_TABLE || k == WK_TREE {
+        let _ = __raw.call_c4_i64(g_send_msg, h, WM_NUI_SELECT, idx, 0)
+    } else if k == WK_LIST || k == WK_GRID {
         let _ = __raw.call_c4_i64(g_send_msg, h, LB_SETCURSEL, idx, 0)
         let _ = __raw.call_c4_i64(g_send_msg, L.get_native_h(win), WM_COMMAND, (1 << 16) | wid, h)
     } else if k == WK_TABS {
@@ -1223,7 +1428,10 @@ pub fn simulate_select(wid: i64, idx: i64) with sys.Ffi {
 pub fn focus(wid: i64) with sys.Ffi {
     if g_win_ready == 0 || g_set_focus == 0 { return }
     let h = L.get_native_h(wid)
-    if h != 0 { let _ = __raw.call_c1_i64(g_set_focus, h) }
+    if h != 0 {
+        L.set_focused_wid(L.window_of(wid), wid)
+        let _ = __raw.call_c1_i64(g_set_focus, h)
+    }
 }
 
 pub fn simulate_key(wid: i64, key_code: i64) {
@@ -1237,7 +1445,8 @@ pub fn simulate_key(wid: i64, key_code: i64) {
 pub fn show_window(win: i64) with sys.Ffi {
     if g_win_ready == 0 { return }
     let hwnd = L.get_native_h(win)
-    g_win_visible = 1
+    win_store(win, W_VISIBLE, 1)
+    sync_modal_owner(L.modal_parent(win))
     if hwnd != 0 && g_headless == 0 {
         let _ = __raw.call_c2_i64(g_show_win, hwnd, 5)
         if g_set_fg_win != 0 { let _ = __raw.call_c1_i64(g_set_fg_win, hwnd) }
@@ -1247,11 +1456,12 @@ pub fn show_window(win: i64) with sys.Ffi {
 pub fn hide_window(win: i64) with sys.Ffi {
     if g_win_ready == 0 { return }
     let hwnd = L.get_native_h(win)
-    g_win_visible = 0
+    win_store(win, W_VISIBLE, 0)
+    sync_modal_owner(L.modal_parent(win))
     if hwnd != 0 && g_headless == 0 { let _ = __raw.call_c2_i64(g_show_win, hwnd, 0) }
 }
 
-pub fn is_window_visible(win: i64) -> i64 { g_win_visible }
+pub fn is_window_visible(win: i64) -> i64 { win_value(win, W_VISIBLE) }
 
 pub fn set_window_height(win: i64, h: i64) with sys.Ffi {
     if g_win_ready == 0 { return }
@@ -1259,7 +1469,7 @@ pub fn set_window_height(win: i64, h: i64) with sys.Ffi {
     let w = if L.req_w(win) > 0 { L.req_w(win) } else { 750 }
     L.set_size(win, w, h)
     if hwnd != 0 && g_set_win_pos != 0 {
-        let _ = __raw.call_c7_i64(g_set_win_pos, hwnd, 0, 0, 0, w, h, 0x0002 | 0x0004) // SWP_NOMOVE | SWP_NOZORDER
+        let _ = __raw.call_c7_i64(g_set_win_pos, hwnd, 0, 0, 0, scaled(win, w), scaled(win, h), 0x0002 | 0x0004) // SWP_NOMOVE | SWP_NOZORDER
         // Lay out inside the menu bar and frame, also when the size did not
         // change and no WM_SIZE came.
         if g_get_cli_rect != 0 {
@@ -1268,14 +1478,13 @@ pub fn set_window_height(win: i64, h: i64) with sys.Ffi {
             let _ = __raw.call_c2_i64(g_get_cli_rect, hwnd, __raw.ptr_to_i64(rc))
             let cw = __raw.load32(rc, 8) & 0xFFFFFFFF
             let ch = __raw.load32(rc, 12) & 0xFFFFFFFF
-            if cw > 0 && ch > 0 { L.set_size(win, cw, ch) }
+            if cw > 0 && ch > 0 { L.set_size(win, logical(win, cw), logical(win, ch)) }
         }
     }
 }
 
 pub fn register_hotkey(win: i64, mods: i64, keycode: i64, ev_id: i64) -> i64 with sys.Ffi {
     if g_win_ready == 0 || g_headless == 1 || g_reg_hotkey == 0 { return 0 }
-    g_hotkey_ev = ev_id
     let hwnd = L.get_native_h(win)
     if hwnd == 0 { return 0 }
     var wm: i64 = 0
@@ -1284,10 +1493,11 @@ pub fn register_hotkey(win: i64, mods: i64, keycode: i64, ev_id: i64) -> i64 wit
     if (mods & 8) != 0 { wm = wm | 0x0004 } // MOD_SHIFT
     if (mods & 2) != 0 { wm = wm | 0x0008 } // MOD_WIN
     let vk = if keycode == 49 { 0x20 } else { keycode }
-    if __raw.call_c4_i64(g_reg_hotkey, hwnd, 1, wm, vk) != 0 { 1 } else { 0 }
+    if __raw.call_c4_i64(g_reg_hotkey, hwnd, 1, wm, vk) == 0 { return 0 }
+    win_store(win, W_HOTKEY, ev_id)
+    1
 }
 
-pub fn set_tray(win: i64, title: str, ev_id: i64) { let _ = win; let _ = title; let _ = ev_id }
 pub fn trigger_confetti(win: i64) { let _ = win }
 
 pub fn tile_window(layout_id: i64) -> str with sys.Ffi {
@@ -1321,19 +1531,1322 @@ pub fn tile_window(layout_id: i64) -> str with sys.Ffi {
     "Window tiled via Win32 SetWindowPos"
 }
 
-// ===========================================================================
-// Production NUI Backend Hooks (Implemented by Windows Production Thread)
-// ===========================================================================
-pub fn destroy_widget(wid: i64) with sys.Ffi { let _ = wid }
-pub fn close_window(win: i64) with sys.Ffi { let _ = win }
-pub fn post_event(win: i64, ev_id: i64, val: i64) with sys.Ffi { let _ = win; let _ = ev_id; let _ = val }
-pub fn set_a11y(wid: i64) with sys.Ffi { let _ = wid }
-pub fn enable_drop(wid: i64) with sys.Ffi { let _ = wid }
-pub fn drop_paths() -> str with sys.Ffi { "" }
-pub fn context_menu_begin(win: i64) with sys.Ffi { let _ = win }
-pub fn context_menu_add(label: str, shortcut: str, ev_id: i64) with sys.Ffi { let _ = label; let _ = shortcut; let _ = ev_id }
-pub fn context_menu_show(win: i64, x: i64, y: i64) with sys.Ffi { let _ = win; let _ = x; let _ = y }
-pub fn sync_table(wid: i64) with sys.Ffi { let _ = wid }
-pub fn sync_tree(wid: i64) with sys.Ffi { let _ = wid }
-pub fn sync_canvas(wid: i64) with sys.Ffi { let _ = wid }
-pub fn is_ime_composing(wid: i64) -> i64 with sys.Ffi { let _ = wid; 0 }
+
+// A top-level window owns its DPI, font set and shell state. Only the
+// HWND and FIFO fields are shared with producers, under the SRW lock.
+const W_HWND: i64 = 0
+const W_FIRST: i64 = 8
+const W_LAST: i64 = 16
+const W_DPI: i64 = 24
+const W_UI: i64 = 32
+const W_BOLD: i64 = 40
+const W_HEAD: i64 = 48
+const W_MONO: i64 = 56
+const W_SMALL: i64 = 64
+const W_VISIBLE: i64 = 72
+const W_TRAY_EV: i64 = 80
+const W_TRAY_ADDED: i64 = 88
+const W_HOTKEY: i64 = 96
+const W_DRAINING: i64 = 104
+const W_STATE_BYTES: i64 = 112
+
+fn win_value(win: i64, field: i64) -> i64 with sys.Ffi {
+    let state = L.get_aux_h(win)
+    if state == 0 || L.kind(win) != WK_WINDOW { return 0 }
+    ffi_load64_addr(state, field)
+}
+
+fn win_store(win: i64, field: i64, value: i64) with sys.Ffi {
+    let state = L.get_aux_h(win)
+    if state != 0 && L.kind(win) == WK_WINDOW {
+        __raw.store64(__raw.i64_to_ptr(state), field, value)
+    }
+}
+
+fn attach_window(win: i64, hwnd: i64) with sys.Ffi {
+    let state = __raw.alloc(W_STATE_BYTES)
+    __raw.memset(state, 0, W_STATE_BYTES)
+    __raw.store64(state, W_HWND, hwnd)
+    __raw.store64(state, W_VISIBLE, 1)
+    L.set_aux_h(win, __raw.ptr_to_i64(state))
+    if g_post_lock != 0 {
+        let _ = __raw.call_c1_i64(g_lock_ex, g_post_lock)
+        while g_post_windows.len() <= win { g_post_windows.push(0) }
+        g_post_windows[win] = __raw.ptr_to_i64(state)
+        let _ = __raw.call_c1_i64(g_unlock_ex, g_post_lock)
+    }
+}
+
+// Never touch layout vectors on a worker. One wakeup per non-empty batch
+// avoids the per-thread posted-message quota during large bursts.
+pub fn post_event(win: i64, ev_id: i64, val: i64) with sys.Ffi {
+    if g_post_lock == 0 || win <= 0 { return }
+    let _ = __raw.call_c1_i64(g_lock_ex, g_post_lock)
+    if win < g_post_windows.len() && g_post_windows[win] != 0 {
+        let state = __raw.i64_to_ptr(g_post_windows[win])
+        let tail = __raw.load64(state, W_LAST)
+        if tail != 0 || __raw.call_c4_i64(g_post_msg, __raw.load64(state, W_HWND), WM_NUI_POST, 0, 0) != 0 {
+            let node = __raw.alloc(24)
+            __raw.store64(node, 0, 0)
+            __raw.store64(node, 8, ev_id)
+            __raw.store64(node, 16, val)
+            if tail == 0 { __raw.store64(state, W_FIRST, __raw.ptr_to_i64(node)) }
+            else { __raw.store64(__raw.i64_to_ptr(tail), 0, __raw.ptr_to_i64(node)) }
+            __raw.store64(state, W_LAST, __raw.ptr_to_i64(node))
+        }
+    }
+    let _ = __raw.call_c1_i64(g_unlock_ex, g_post_lock)
+}
+
+fn detach_posts(win: i64, closing: i64) -> i64 with sys.Ffi {
+    if g_post_lock == 0 || win <= 0 { return 0 }
+    let _ = __raw.call_c1_i64(g_lock_ex, g_post_lock)
+    var next: i64 = 0
+    if win < g_post_windows.len() && g_post_windows[win] != 0 {
+        let state = __raw.i64_to_ptr(g_post_windows[win])
+        next = __raw.load64(state, W_FIRST)
+        __raw.store64(state, W_FIRST, 0)
+        __raw.store64(state, W_LAST, 0)
+        if closing == 1 { g_post_windows[win] = 0 }
+    }
+    let _ = __raw.call_c1_i64(g_unlock_ex, g_post_lock)
+    next
+}
+
+fn drain_posts(win: i64, hwnd: i64, closing: i64) {
+    // A popup or a simulated action can pump messages inside a handler.
+    // Defer a nested wake until this FIFO batch has completely drained.
+    if closing == 0 {
+        if win_value(win, W_DRAINING) != 0 { win_store(win, W_DRAINING, 2); return }
+        win_store(win, W_DRAINING, 1)
+    }
+    var next = detach_posts(win, closing)
+    while next != 0 {
+        let node = next
+        next = ffi_load64_addr(node, 0)
+        if closing == 0 && L.get_native_h(win) == hwnd {
+            emit_event(win, WIN_EV_POST, ffi_load64_addr(node, 8), ffi_load64_addr(node, 16))
+        }
+        free_buffer(node)
+    }
+    if closing == 0 && L.get_native_h(win) == hwnd {
+        let again = win_value(win, W_DRAINING)
+        win_store(win, W_DRAINING, 0)
+        if again == 2 && g_post_msg != 0 { let _ = ffi_c4_i64(g_post_msg, hwnd, WM_NUI_POST, 0, 0) }
+    }
+}
+
+fn dpi_of(wid: i64) -> i64 {
+    let dpi = win_value(L.window_of(wid), W_DPI)
+    if dpi > 0 { dpi } else { 96 }
+}
+
+fn scaled(wid: i64, px: i64) -> i64 { (px * dpi_of(wid)) / 96 }
+fn logical(wid: i64, px: i64) -> i64 {
+    let dpi = dpi_of(wid)
+    return (px * 96 + dpi / 2) / dpi
+}
+
+fn ui_font(wid: i64, bold: i64) -> i64 {
+    win_value(L.window_of(wid), if bold != 0 { W_BOLD } else { W_UI })
+}
+
+fn refresh_controls(wid: i64, fonts: i64) with sys.Ffi {
+    let h = L.get_native_h(wid)
+    let k = L.kind(wid)
+    if h != 0 {
+        if fonts == 1 && k != WK_WINDOW {
+            if k == WK_TREE || k == WK_TABLE { update_view(wid) }
+            else if k != WK_CANVAS && k != WK_IMAGE { apply_ctl_font(h, wid) }
+        }
+        let _ = __raw.call_c3_i64(g_inval_rect, h, 0, 1)
+    }
+    var ch = L.first_child(wid)
+    while ch != 0 {
+        refresh_controls(ch, fonts)
+        ch = L.next_sibling(ch)
+    }
+}
+
+fn reset_fonts(win: i64, dpi: i64) with sys.Ffi {
+    let state = L.get_aux_h(win)
+    if state == 0 { return }
+    let old = __raw.stack_alloc(40)
+    __raw.memcpy(old, __raw.i64_to_ptr(state + W_UI), 40)
+    if dpi > 0 {
+        win_store(win, W_DPI, dpi)
+        win_store(win, W_UI, make_font(16 * dpi / 96, 400, "Segoe UI"))
+        win_store(win, W_BOLD, make_font(16 * dpi / 96, 700, "Segoe UI"))
+        win_store(win, W_HEAD, make_font(22 * dpi / 96, 700, "Segoe UI"))
+        win_store(win, W_MONO, make_font(15 * dpi / 96, 400, "Consolas"))
+        win_store(win, W_SMALL, make_font(13 * dpi / 96, 400, "Segoe UI"))
+        refresh_controls(win, 1)
+    }
+    // Release old fonts only after all the controls have switched.
+    var off: i64 = 0
+    while off < 40 {
+        let f = __raw.load64(old, off)
+        if f != 0 { let _ = __raw.call_c1_i64(g_del_obj, f) }
+        off += 8
+    }
+}
+
+fn dpi_changed(win: i64, hwnd: i64, dpi: i64, rect: i64) {
+    if dpi <= 0 || win <= 0 { return }
+    L.begin_update()
+    reset_fonts(win, dpi)
+    apply_suggested_bounds(win, hwnd, rect)
+    L.request_layout(win)
+    L.end_update()
+}
+
+fn apply_suggested_bounds(win: i64, hwnd: i64, rect: i64) with sys.Ffi {
+    if rect != 0 && g_set_win_pos != 0 {
+        let x = ffi_load32_addr(rect, 0)
+        let y = ffi_load32_addr(rect, 4)
+        let w = ffi_load32_addr(rect, 8) - x
+        let h = ffi_load32_addr(rect, 12) - y
+        let _ = __raw.call_c7_i64(g_set_win_pos, hwnd, 0, x, y, w, h, 0x14)
+    }
+    let rc = __raw.stack_alloc(16)
+    if __raw.call_c2_i64(g_get_cli_rect, hwnd, __raw.ptr_to_i64(rc)) != 0 {
+        L.set_size(win, logical(win, __raw.load32(rc, 8)), logical(win, __raw.load32(rc, 12)))
+    }
+}
+
+// GDI+ flat API. The window owns its paint DC, the image widget owns its
+// GpImage, and each paint owns all transient graphics, brushes and pens.
+static mut gp_token: i64 = 0
+static mut gp_start: i64 = 0
+static mut gp_stop: i64 = 0
+static mut gp_from_dc: i64 = 0
+static mut gp_delete_graphics: i64 = 0
+static mut gp_load: i64 = 0
+static mut gp_dispose: i64 = 0
+static mut gp_width: i64 = 0
+static mut gp_height: i64 = 0
+static mut gp_draw: i64 = 0
+static mut gp_interpolation: i64 = 0
+static mut gp_pixel_offset: i64 = 0
+static mut gp_smoothing: i64 = 0
+static mut gp_brush: i64 = 0
+static mut gp_delete_brush: i64 = 0
+static mut gp_rect: i64 = 0
+static mut gp_ellipse: i64 = 0
+static mut gp_path: i64 = 0
+static mut gp_arc: i64 = 0
+static mut gp_fill_path: i64 = 0
+static mut gp_delete_path: i64 = 0
+static mut gp_pen: i64 = 0
+static mut gp_delete_pen: i64 = 0
+static mut gp_line: i64 = 0
+static mut gp_call: i64 = 0
+static mut cv_pen: i64 = 0
+static mut cv_move: i64 = 0
+static mut cv_line: i64 = 0
+static mut cv_round: i64 = 0
+static mut gp_resolved: i64 = 0
+
+fn init_gdiplus() with sys.Ffi {
+    if gp_token != 0 { return }
+    if gp_resolved == 0 {
+        gp_resolved = 1
+        let gp = __libc.win_load_lib("gdiplus.dll")
+        gp_start = wproc(gp, "GdiplusStartup")
+        gp_stop = wproc(gp, "GdiplusShutdown")
+        gp_from_dc = wproc(gp, "GdipCreateFromHDC")
+        gp_delete_graphics = wproc(gp, "GdipDeleteGraphics")
+        gp_load = wproc(gp, "GdipLoadImageFromFile")
+        gp_dispose = wproc(gp, "GdipDisposeImage")
+        gp_width = wproc(gp, "GdipGetImageWidth")
+        gp_height = wproc(gp, "GdipGetImageHeight")
+        gp_draw = wproc(gp, "GdipDrawImageRectI")
+        gp_interpolation = wproc(gp, "GdipSetInterpolationMode")
+        gp_pixel_offset = wproc(gp, "GdipSetPixelOffsetMode")
+        gp_smoothing = wproc(gp, "GdipSetSmoothingMode")
+        gp_brush = wproc(gp, "GdipCreateSolidFill")
+        gp_delete_brush = wproc(gp, "GdipDeleteBrush")
+        gp_rect = wproc(gp, "GdipFillRectangleI")
+        gp_ellipse = wproc(gp, "GdipFillEllipseI")
+        gp_path = wproc(gp, "GdipCreatePath")
+        gp_arc = wproc(gp, "GdipAddPathArcI")
+        gp_fill_path = wproc(gp, "GdipFillPath")
+        gp_delete_path = wproc(gp, "GdipDeletePath")
+        gp_pen = wproc(gp, "GdipCreatePen1")
+        gp_delete_pen = wproc(gp, "GdipDeletePen")
+        gp_line = wproc(gp, "GdipDrawLineI")
+        gp_call = wproc(__libc.win_load_lib("oleaut32.dll"), "DispCallFunc")
+    }
+    if gp_start == 0 || gp_stop == 0 || gp_from_dc == 0 || gp_delete_graphics == 0 { return }
+    let input = __raw.stack_alloc(24)
+    let token = __raw.stack_alloc(8)
+    __raw.memset(input, 0, 24)
+    __raw.store32(input, 0, 1)
+    if __raw.call_c3_i32(gp_start, __raw.ptr_to_i64(token), __raw.ptr_to_i64(input), 0) == 0 {
+        gp_token = __raw.load64(token, 0)
+    }
+}
+
+fn shutdown_gdiplus() with sys.Ffi {
+    if gp_token == 0 { return }
+    let _ = __raw.call_c1_i64(gp_stop, gp_token)
+    gp_token = 0
+}
+
+fn gp_graphics(dc: i64) -> i64 with sys.Ffi {
+    if gp_token == 0 { return 0 }
+    let out = __raw.stack_alloc(8)
+    if __raw.call_c2_i32(gp_from_dc, dc, __raw.ptr_to_i64(out)) != 0 { return 0 }
+    __raw.load64(out, 0)
+}
+
+fn dispose_image(wid: i64) with sys.Ffi {
+    let img = L.get_aux_h(wid)
+    L.set_aux_h(wid, 0)
+    L.set_val(wid, 0)
+    if img != 0 && gp_dispose != 0 { let _ = __raw.call_c1_i32(gp_dispose, img) }
+}
+
+fn load_image(wid: i64, path: str) with sys.Ffi {
+    dispose_image(wid)
+    let h = L.get_native_h(wid)
+    if h != 0 && g_inval_rect != 0 { let _ = __raw.call_c3_i32(g_inval_rect, h, 0, 0) }
+    if gp_token == 0 || str.len(path) == 0 || gp_load == 0 || gp_dispose == 0 { return }
+    if gp_width == 0 || gp_height == 0 || gp_draw == 0 { return }
+    let name = utf16_alloc(path)
+    let out = __raw.stack_alloc(8)
+    __raw.store64(out, 0, 0)
+    let status = __raw.call_c2_i32(gp_load, name, __raw.ptr_to_i64(out))
+    utf16_free(name)
+    let img = __raw.load64(out, 0)
+    if status == 0 && img != 0 {
+        L.set_aux_h(wid, img)
+        L.set_val(wid, 1)
+    }
+}
+
+fn paint_image(wid: i64, dc: i64, w: i64, h: i64) with sys.Ffi {
+    let img = L.get_aux_h(wid)
+    if img == 0 || w <= 0 || h <= 0 { return }
+    let size = __raw.stack_alloc(8)
+    if __raw.call_c2_i32(gp_width, img, __raw.ptr_to_i64(size)) != 0 { return }
+    if __raw.call_c2_i32(gp_height, img, __raw.ptr_to_i64(size) + 4) != 0 { return }
+    let iw = __raw.load32(size, 0) & 0xFFFFFFFF
+    let ih = __raw.load32(size, 4) & 0xFFFFFFFF
+    if iw == 0 || ih == 0 { return }
+    var dw = w
+    var dh = h
+    if iw * h > ih * w { dh = w * ih / iw } else { dw = h * iw / ih }
+    if dw < 1 { dw = 1 }
+    if dh < 1 { dh = 1 }
+    let gfx = gp_graphics(dc)
+    if gfx == 0 { return }
+    if gp_interpolation != 0 {
+        // High-quality bicubic for previews. Preserve pixels at extreme zoom.
+        let mode = if dw >= iw * 8 { 5 } else { 7 }
+        let _ = __raw.call_c2_i32(gp_interpolation, gfx, mode)
+    }
+    if gp_pixel_offset != 0 { let _ = __raw.call_c2_i32(gp_pixel_offset, gfx, 4) }
+    let _ = __raw.call_c6_i64(gp_draw, gfx, img, (w - dw) / 2, (h - dh) / 2, dw, dh)
+    let _ = __raw.call_c1_i32(gp_delete_graphics, gfx)
+}
+
+// GdipCreatePen1(ARGB, REAL, Unit, GpPen**) takes a float32 in XMM1.
+// Use the system ABI marshaller for this one mixed signature. The four
+// VARIANTARGs occupy 24 bytes each on Win64, with payloads at offset 8.
+fn canvas_pen(argb: i64, width: i64) -> i64 with sys.Ffi {
+    if gp_call == 0 || gp_pen == 0 || gp_delete_pen == 0 || gp_line == 0 { return 0 }
+    let types = __raw.stack_alloc(8)
+    __raw.store32(types, 0, 3 | (4 << 16))  // VT_I4, VT_R4
+    __raw.store32(types, 4, 3 | (20 << 16)) // VT_I4, VT_I8
+    let args = __raw.stack_alloc(96)
+    let ptrs = __raw.stack_alloc(32)
+    let result = __raw.stack_alloc(24)
+    let pen = __raw.stack_alloc(8)
+    __raw.memset(args, 0, 96)
+    __raw.store64(pen, 0, 0)
+    var i: i64 = 0
+    while i < 4 {
+        __raw.store8(args, i * 24, __raw.load8(types, i * 2))
+        __raw.store64(ptrs, i * 8, __raw.ptr_to_i64(args) + i * 24)
+        i += 1
+    }
+    // Positive integral widths have the same leading mantissa in binary64
+    // and binary32. Adjust the exponent bias and keep 23 fraction bits.
+    let real = (os.f64_to_bits(width as f64) >> 29) - (896 << 23)
+    __raw.store32(args, 8, argb)
+    __raw.store32(args, 32, real)
+    __raw.store32(args, 56, 2) // UnitPixel
+    __raw.store64(args, 80, __raw.ptr_to_i64(pen))
+    let hr = __raw.call_c8_i64(gp_call, 0, gp_pen, 4, 3, 4, __raw.ptr_to_i64(types), __raw.ptr_to_i64(ptrs), __raw.ptr_to_i64(result))
+    if (hr & 0xFFFFFFFF) != 0 || __raw.load32(result, 8) != 0 { return 0 }
+    __raw.load64(pen, 0)
+}
+
+fn canvas_round_path(gfx: i64, brush: i64, x: i64, y: i64, w: i64, h: i64, diameter: i64) -> i64 with sys.Ffi {
+    if gp_path == 0 || gp_arc == 0 || gp_fill_path == 0 || gp_delete_path == 0 { return 0 }
+    let out = __raw.stack_alloc(8)
+    if __raw.call_c2_i32(gp_path, 0, __raw.ptr_to_i64(out)) != 0 { return 0 }
+    let path = __raw.load64(out, 0)
+    // The two REAL angles are stack arguments on x64. Fill a single closed
+    // figure so transparent corners never overlap the body of the rectangle.
+    let q = 0x42B40000 // 90.0f
+    let d = diameter
+    let r = x + w - d
+    let b = y + h - d
+    let _ = __raw.call_c7_i64(gp_arc, path, x, y, d, d, 0x43340000, q) // 180
+    let _ = __raw.call_c7_i64(gp_arc, path, r, y, d, d, 0x43870000, q) // 270
+    let _ = __raw.call_c7_i64(gp_arc, path, r, b, d, d, 0, q)
+    let _ = __raw.call_c7_i64(gp_arc, path, x, b, d, d, q, q)
+    let status = __raw.call_c3_i32(gp_fill_path, gfx, brush, path)
+    let _ = __raw.call_c1_i32(gp_delete_path, path)
+    if status == 0 { 1 } else { 0 }
+}
+
+fn canvas_shape(gfx: i64, op: i64, x: i64, y: i64, w: i64, h: i64, d: i64, argb: i64) -> i64 with sys.Ffi {
+    if gfx == 0 { return 0 }
+    if op == CANVAS_LINE {
+        let pen = canvas_pen(argb, d)
+        if pen == 0 { return 0 }
+        let status = __raw.call_c6_i64(gp_line, gfx, pen, x, y, w, h)
+        let _ = __raw.call_c1_i32(gp_delete_pen, pen)
+        return if (status & 0xFFFFFFFF) == 0 { 1 } else { 0 }
+    }
+    if gp_brush == 0 || gp_delete_brush == 0 { return 0 }
+    let out = __raw.stack_alloc(8)
+    if __raw.call_c2_i32(gp_brush, argb, __raw.ptr_to_i64(out)) != 0 { return 0 }
+    let brush = __raw.load64(out, 0)
+    var ok: i64 = 0
+    if op == CANVAS_RRECT && d > 0 {
+        ok = canvas_round_path(gfx, brush, x, y, w, h, d)
+    } else {
+        let proc = if op == CANVAS_CIRCLE { gp_ellipse } else { gp_rect }
+        if proc != 0 && (__raw.call_c6_i64(proc, gfx, brush, x, y, w, h) & 0xFFFFFFFF) == 0 { ok = 1 }
+    }
+    let _ = __raw.call_c1_i32(gp_delete_brush, brush)
+    ok
+}
+
+// Opaque GDI fallback for unavailable GDI+ procedures.
+fn canvas_gdi(dc: i64, op: i64, x: i64, y: i64, w: i64, h: i64, d: i64, rgb: i64) with sys.Ffi {
+    if op == CANVAS_LINE {
+        if cv_pen == 0 || cv_move == 0 || cv_line == 0 { return }
+        let pen = __raw.call_c3_i64(cv_pen, 0, d, rgb_to_bgr(rgb))
+        if pen == 0 { return }
+        let old = __raw.call_c2_i64(g_select_obj, dc, pen)
+        let _ = __raw.call_c4_i64(cv_move, dc, x, y, 0)
+        let _ = __raw.call_c3_i64(cv_line, dc, w, h)
+        let _ = __raw.call_c2_i64(g_select_obj, dc, old)
+        let _ = __raw.call_c1_i64(g_del_obj, pen)
+    } else if d > 0 && cv_round != 0 && g_get_stock != 0 {
+        let brush = __raw.call_c1_i64(g_create_brush, rgb_to_bgr(rgb))
+        if brush == 0 { return }
+        let old = __raw.call_c2_i64(g_select_obj, dc, brush)
+        let old_pen = __raw.call_c2_i64(g_select_obj, dc, __raw.call_c1_i64(g_get_stock, 8))
+        let _ = __raw.call_c7_i64(cv_round, dc, x, y, x + w, y + h, d, d)
+        let _ = __raw.call_c2_i64(g_select_obj, dc, old_pen)
+        let _ = __raw.call_c2_i64(g_select_obj, dc, old)
+        let _ = __raw.call_c1_i64(g_del_obj, brush)
+    } else {
+        fill_rect(dc, x, y, w, h, rgb)
+    }
+}
+
+fn paint_canvas(wid: i64, dc: i64, w: i64, h: i64) with sys.Ffi {
+    fill_rect(dc, 0, 0, w, h, L.canvas_bg(wid))
+    let count = L.canvas_cmd_count(wid)
+    var gfx: i64 = 0
+    var i: i64 = 0
+    while i < count {
+        let op = L.canvas_cmd_op(wid, i)
+        let rgb = L.canvas_cmd_rgb(wid, i)
+        var x = scaled(wid, L.canvas_cmd_a(wid, i))
+        var y = scaled(wid, L.canvas_cmd_b(wid, i))
+        var cw = scaled(wid, L.canvas_cmd_c(wid, i))
+        var ch = scaled(wid, L.canvas_cmd_d(wid, i))
+        var d = scaled(wid, L.canvas_cmd_e(wid, i))
+        let alpha = L.canvas_cmd_alpha(wid, i)
+        if op == CANVAS_TEXT {
+            // Return the HDC to GDI before drawing ClearType text in order.
+            if gfx != 0 { let _ = __raw.call_c1_i32(gp_delete_graphics, gfx); gfx = 0 }
+            if cw < 1 { cw = 1 }
+            let font = make_font(cw, 400, "Segoe UI")
+            draw_text(dc, L.canvas_cmd_text(wid, i), x, y, w - x, cw * 4 / 3, font, rgb, 0)
+            if font != 0 { let _ = __raw.call_c1_i64(g_del_obj, font) }
+        } else if alpha > 0 && op >= CANVAS_RECT && op <= CANVAS_LINE {
+            if op == CANVAS_CIRCLE {
+                x -= cw
+                y -= cw
+                cw *= 2
+                ch = cw
+                d = cw
+            } else if op == CANVAS_RRECT {
+                d *= 2
+                if d > cw { d = cw }
+                if d > ch { d = ch }
+            } else if op == CANVAS_LINE && d < 1 { d = 1 }
+            if gfx == 0 {
+                gfx = gp_graphics(dc)
+                if gfx != 0 && gp_smoothing != 0 { let _ = __raw.call_c2_i32(gp_smoothing, gfx, 4) }
+            }
+            let a = if alpha >= 100 { 255 } else { (alpha * 255 + 50) / 100 }
+            let argb = (a << 24) | (rgb & 0xFFFFFF)
+            if canvas_shape(gfx, op, x, y, cw, ch, d, argb) == 0 {
+                if gfx != 0 { let _ = __raw.call_c1_i32(gp_delete_graphics, gfx); gfx = 0 }
+                canvas_gdi(dc, op, x, y, cw, ch, d, rgb)
+            }
+        }
+        i += 1
+    }
+    if gfx != 0 { let _ = __raw.call_c1_i32(gp_delete_graphics, gfx) }
+}
+
+// Tables and trees share a native vertical scrollbar. The model owns the rows.
+// aux_h is the first visible row and aux2_h retains fractional wheel deltas.
+const WIN_EV_TABLE_SORT: i64 = 19
+const WIN_EV_TREE_TOGGLE: i64 = 20
+static mut g_view_set_scroll: i64 = 0
+static mut g_view_get_scroll: i64 = 0
+
+fn init_views(user: Ptr) with sys.Ffi {
+    g_view_set_scroll = wproc(user, "SetScrollInfo")
+    g_view_get_scroll = wproc(user, "GetScrollInfo")
+}
+
+fn view_count(wid: i64) -> i64 {
+    if L.kind(wid) == WK_TABLE { return L.table_row_count(wid) }
+    L.tree_vis_count(wid)
+}
+
+fn view_header(wid: i64) -> i64 {
+    if L.kind(wid) == WK_TABLE { return scaled(wid, 32) }
+    0
+}
+
+fn view_row_height(wid: i64) -> i64 {
+    let height = scaled(wid, 30)
+    if height > 0 { height } else { 1 }
+}
+
+fn view_extent(hwnd: i64, offset: i64) -> i64 with sys.Ffi {
+    if hwnd == 0 || g_get_cli_rect == 0 { return 0 }
+    let rc = __raw.stack_alloc(16)
+    if __raw.call_c2_i64(g_get_cli_rect, hwnd, __raw.ptr_to_i64(rc)) == 0 { return 0 }
+    __raw.load32(rc, offset)
+}
+
+fn view_page(wid: i64) -> i64 {
+    let space = view_extent(L.get_native_h(wid), 12) - view_header(wid)
+    let rows = space / view_row_height(wid)
+    if rows > 0 { rows } else { 1 }
+}
+
+fn view_scroll(wid: i64, target: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(wid)
+    if hwnd == 0 { return }
+    let count = view_count(wid)
+    let page = view_page(wid)
+    var top = target
+    if top > count - page { top = count - page }
+    if top < 0 { top = 0 }
+    L.set_aux_h(wid, top)
+    if g_view_set_scroll != 0 {
+        let si = __raw.stack_alloc(28)
+        __raw.memset(si, 0, 28)
+        __raw.store32(si, 0, 28)
+        __raw.store32(si, 4, 7) // SIF_RANGE | SIF_PAGE | SIF_POS
+        if count > 0 { __raw.store32(si, 12, count - 1) }
+        __raw.store32(si, 16, page)
+        __raw.store32(si, 20, top)
+        let _ = __raw.call_c4_i64(g_view_set_scroll, hwnd, 1, __raw.ptr_to_i64(si), 1)
+    }
+    if g_inval_rect != 0 { let _ = __raw.call_c3_i64(g_inval_rect, hwnd, 0, 0) }
+}
+
+fn update_view(wid: i64) { view_scroll(wid, L.get_aux_h(wid)) }
+
+// An externally expanded branch can move the selected node. Resolve a stale
+// row only on navigation, never in the paint loop.
+fn selected_view_row(wid: i64) -> i64 {
+    let row = L.get_selected(wid)
+    if L.kind(wid) != WK_TREE { return row }
+    let node = L.tree_selected_node(wid)
+    if node < 0 { return -1 }
+    if L.tree_vis_node(wid, row) == node { return row }
+    let n = L.tree_vis_count(wid)
+    var i: i64 = 0
+    while i < n {
+        if L.tree_vis_node(wid, i) == node { L.set_selected(wid, i); return i }
+        i += 1
+    }
+    return -1
+}
+
+fn reveal_selection(wid: i64) {
+    let row = selected_view_row(wid)
+    let page = view_page(wid)
+    var top = L.get_aux_h(wid)
+    if row < top { top = row }
+    else if row >= top + page { top = row - page + 1 }
+    view_scroll(wid, top)
+}
+
+// Use the same cumulative boundaries for painting and hit testing so that
+// fractional widths never leave an unclickable strip at the right edge.
+fn view_column_edges(wid: i64, width: i64, cols: i64, edges: Vec) {
+    var total: i64 = 0
+    var c: i64 = 0
+    edges.push(0)
+    while c < cols {
+        total += L.table_col_weight(wid, c)
+        edges.push(total)
+        c += 1
+    }
+    if total > 0 {
+        while c > 0 {
+            edges[c] = edges[c] * width / total
+            c -= 1
+        }
+    }
+}
+
+fn paint_table(wid: i64, dc: i64, w: i64, h: i64) {
+    let cols = L.table_col_count(wid)
+    let edges = Vec.with_capacity(cols + 1)
+    view_column_edges(wid, w, cols, edges)
+    let head = view_header(wid)
+    let rh = view_row_height(wid)
+    let pad = scaled(wid, 9)
+    let font = ui_font(wid, 0)
+    let bold = ui_font(wid, 1)
+    let fg = palette(wid, 1)
+    let muted = palette(wid, 2)
+    let accent = palette(wid, 3)
+    fill_rect(dc, 0, 0, w, head, palette(wid, 5))
+    var c: i64 = 0
+    while c < cols {
+        let x = edges[c]
+        let width = edges[c + 1] - x
+        if c > 0 { fill_rect(dc, x, pad, 1, head - pad * 2, muted) }
+        var available = width - pad * 2
+        if L.table_sort_col(wid) == c && available >= pad * 2 {
+            available -= pad * 2
+            let arrow = if L.table_sort_asc(wid) == 1 { "▴" } else { "▾" }
+            draw_text(dc, arrow, x + pad + available, 0, pad * 2, head, bold, accent, 1)
+        }
+        if available > 0 {
+            draw_text(dc, L.table_col_title(wid, c), x + pad, 0, available, head, bold, fg, 0)
+        }
+        c += 1
+    }
+    let n = L.table_row_count(wid)
+    var row = L.get_aux_h(wid)
+    var y = head
+    while row < n && y < h {
+        let selected = if L.get_selected(wid) == row { 1 } else { 0 }
+        if selected == 1 {
+            fill_rect(dc, 0, y, w, rh, palette(wid, 4))
+            fill_rect(dc, 0, y, scaled(wid, 3), rh, accent)
+        }
+        // One model lookup per visible row. Parse its tab separators once.
+        let cells = L.table_row_raw(wid, row)
+        let len = str.len(cells)
+        var start: i64 = 0
+        c = 0
+        while c < cols && start < len {
+            var stop = start
+            while stop < len && str.byte_at(cells, stop) != 9 { stop += 1 }
+            let width = edges[c + 1] - edges[c] - pad * 2
+            if width > 0 && stop > start {
+                let cell = str.slice(cells, start, stop)
+                let color = if selected == 1 { palette(wid, 6) } else { fg }
+                draw_text(dc, cell, edges[c] + pad, y, width, rh, font, color, 0)
+            }
+            start = stop + 1
+            c += 1
+        }
+        row += 1
+        y += rh
+    }
+}
+
+fn tree_indent(wid: i64, node: i64) -> i64 {
+    scaled(wid, 4 + L.tree_node_depth(wid, node) * 18)
+}
+
+fn paint_view(wid: i64, dc: i64, w: i64, h: i64) {
+    if L.kind(wid) == WK_TABLE { paint_table(wid, dc, w, h); return }
+    let rh = view_row_height(wid)
+    let slot = scaled(wid, 22)
+    let font = ui_font(wid, 0)
+    let n = L.tree_vis_count(wid)
+    var row = L.get_aux_h(wid)
+    var y: i64 = 0
+    while row < n && y < h {
+        let node = L.tree_vis_node(wid, row)
+        let selected = if L.tree_selected_node(wid) == node { 1 } else { 0 }
+        let fg = if selected == 1 { palette(wid, 6) } else { palette(wid, 1) }
+        if selected == 1 {
+            fill_rect(dc, 0, y, w, rh, palette(wid, 4))
+            fill_rect(dc, 0, y, scaled(wid, 3), rh, palette(wid, 3))
+        }
+        var x = tree_indent(wid, node)
+        if L.tree_node_expandable(wid, node) == 1 {
+            let arrow = if L.tree_is_expanded(wid, node) == 1 { "▾" } else { "▸" }
+            let color = if selected == 1 { fg } else { palette(wid, 2) }
+            draw_text(dc, arrow, x, y, slot, rh, font, color, 1)
+        }
+        x += slot
+        let icon = L.tree_node_icon(wid, node)
+        if str.len(icon) > 0 {
+            let color = if selected == 1 { fg } else { palette(wid, 3) }
+            draw_text(dc, icon, x, y, slot, rh, font, color, 1)
+            x += slot + scaled(wid, 4)
+        }
+        if x < w { draw_text(dc, L.tree_node_label(wid, node), x, y, w - x, rh, font, fg, 0) }
+        y += rh
+        row += 1
+    }
+}
+
+fn select_view_row(wid: i64, row: i64) {
+    if row < 0 || row >= view_count(wid) { return }
+    var value = row
+    if L.kind(wid) == WK_TREE {
+        value = L.tree_vis_node(wid, row)
+        L.tree_set_selected_node(wid, value)
+    }
+    L.set_selected(wid, row)
+    reveal_selection(wid)
+    emit_event(wid, WIN_EV_SELECT, L.get_ev_id(wid), value)
+}
+
+fn toggle_view_node(wid: i64, row: i64, node: i64) {
+    L.tree_set_expanded(wid, node, 1 - L.tree_is_expanded(wid, node))
+    L.tree_set_selected_node(wid, node)
+    L.set_selected(wid, row)
+    reveal_selection(wid)
+    emit_event(wid, WIN_EV_TREE_TOGGLE, L.get_ev2_id(wid), node)
+}
+
+fn view_click(wid: i64, hwnd: i64, x: i64, y: i64) {
+    let head = view_header(wid)
+    if y < head {
+        let cols = L.table_col_count(wid)
+        let edges = Vec.with_capacity(cols + 1)
+        view_column_edges(wid, view_extent(hwnd, 8), cols, edges)
+        var c: i64 = 0
+        while c < cols {
+            if x < edges[c + 1] {
+                let asc = if L.table_sort_col(wid) == c { 1 - L.table_sort_asc(wid) } else { 1 }
+                L.table_sort(wid, c, asc)
+                view_scroll(wid, 0)
+                emit_event(wid, WIN_EV_TABLE_SORT, L.get_ev2_id(wid), c)
+                return
+            }
+            c += 1
+        }
+        return
+    }
+    let row = L.get_aux_h(wid) + (y - head) / view_row_height(wid)
+    if L.kind(wid) == WK_TREE {
+        let node = L.tree_vis_node(wid, row)
+        let left = tree_indent(wid, node)
+        if x >= left && x < left + scaled(wid, 22) && L.tree_node_expandable(wid, node) == 1 {
+            toggle_view_node(wid, row, node)
+            return
+        }
+    }
+    select_view_row(wid, row)
+}
+
+fn view_key(wid: i64, key: i64) -> i64 {
+    let n = view_count(wid)
+    if n == 0 { return 0 }
+    var row = selected_view_row(wid)
+    if L.kind(wid) == WK_TREE && row >= 0 {
+        let node = L.tree_selected_node(wid)
+        if (key == 0x25 || key == 0x27) && L.tree_node_expandable(wid, node) == 1 {
+            let expand = if key == 0x27 { 1 } else { 0 }
+            if L.tree_is_expanded(wid, node) != expand { toggle_view_node(wid, row, node) }
+            return 1
+        }
+    }
+    if key == 0x26 { row -= 1 }
+    else if key == 0x28 { row += 1 }
+    else if key == 0x21 { row -= view_page(wid) }
+    else if key == 0x22 { row += view_page(wid) }
+    else if key == 0x24 { row = 0 }
+    else if key == 0x23 { row = n - 1 }
+    else { return 0 }
+    if row < 0 { row = 0 }
+    if row >= n { row = n - 1 }
+    select_view_row(wid, row)
+    1
+}
+
+fn view_message(wid: i64, hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64 {
+    if msg == WM_SIZE { update_view(wid); return 1 }
+    if msg == WM_NUI_SELECT { select_view_row(wid, wp); return 1 }
+    if msg == 0x0201 { // WM_LBUTTONDOWN
+        view_click(wid, hwnd, lp & 65535, (lp >> 16) & 65535)
+        return 1
+    }
+    if msg == 0x0100 { return view_key(wid, wp & 65535) }
+    if msg != 0x020A && msg != 0x0115 { return 0 }
+    scroll_message(wid, hwnd, msg, wp)
+}
+
+fn scroll_message(wid: i64, hwnd: i64, msg: i64, wp: i64) -> i64 with sys.Ffi {
+    var top = L.get_aux_h(wid)
+    if msg == 0x020A { // WM_MOUSEWHEEL
+        var delta = (wp >> 16) & 65535
+        if delta >= 32768 { delta -= 65536 }
+        delta += L.get_aux2_h(wid)
+        let steps = delta / 120
+        L.set_aux2_h(wid, delta - steps * 120)
+        if steps != 0 { view_scroll(wid, top - steps * 3) }
+        return 1
+    }
+    // WM_VSCROLL
+    let cmd = wp & 65535
+    if cmd == 0 { top -= 1 }
+    else if cmd == 1 { top += 1 }
+    else if cmd == 2 { top -= view_page(wid) }
+    else if cmd == 3 { top += view_page(wid) }
+    else if cmd == 4 || cmd == 5 {
+        // WM_VSCROLL truncates thumb positions to 16 bits. Ask for nTrackPos.
+        top = (wp >> 16) & 65535
+        if g_view_get_scroll != 0 {
+            let si = __raw.stack_alloc(28)
+            __raw.memset(si, 0, 28)
+            __raw.store32(si, 0, 28)
+            __raw.store32(si, 4, 16)
+            if __raw.call_c3_i64(g_view_get_scroll, hwnd, 1, __raw.ptr_to_i64(si)) != 0 {
+                top = __raw.load32(si, 24)
+            }
+        }
+    } else if cmd == 6 { top = 0 }
+    else if cmd == 7 { top = view_count(wid) }
+    else { return 1 }
+    view_scroll(wid, top)
+    1
+}
+
+// Studio palette order is background, text, muted, accent, selection,
+// header, selected text, section heading. Each window can use its own theme.
+fn studio_color(part: i64, bg: i64, fg: i64, muted: i64, accent: i64, sel: i64, header: i64, section: i64) -> i64 {
+    if part == 0 { return bg }
+    if part == 2 { return muted }
+    if part == 3 { return accent }
+    if part == 4 { return sel }
+    if part == 5 { return header }
+    if part == 7 { return section }
+    fg
+}
+
+fn palette(wid: i64, part: i64) -> i64 {
+    let t = L.get_dark(L.window_of(wid))
+    if t == 0 { return studio_color(part, 0xF5F6F8, 0x18181B, 0x686B75, 0x5E6AD2, 0xDFE4FC, 0xFFFFFF, 0x565C72) }
+    if t == 2 { return studio_color(part, 0x0B0C14, 0xEAE0CC, 0xA69F93, 0xC42B22, 0x381417, 0x131624, 0xC8A258) }
+    if t == 3 { return studio_color(part, 0xF2ECE0, 0x0B0C14, 0x686460, 0xA6211A, 0xE7CFC4, 0xFAF5EA, 0x956D26) }
+    if t == 4 { return studio_color(part, 0x1A1B26, 0xC0CAF5, 0x9298B6, 0x7AA2F7, 0x2C354E, 0x24283B, 0xBB9AF7) }
+    if t == 5 { return studio_color(part, 0x1E1E2E, 0xCDD6F4, 0xA6ADC8, 0xCBA6F7, 0x3F3854, 0x313244, 0xF5C2E7) }
+    if t == 6 { return studio_color(part, 0x2E3440, 0xECEFF4, 0xA8B4C9, 0x88C0D0, 0x3F4F5B, 0x3B4252, 0x81A1C1) }
+    if t == 7 { return studio_color(part, 0x282828, 0xEBDBB2, 0xBDAF99, 0xFE8019, 0x513925, 0x32302F, 0xFABD2F) }
+    studio_color(part, 0x141720, 0xF5F5F7, 0xA0A4AE, 0x7986ED, 0x30364E, 0x1E222D, 0xA0A8C1)
+}
+
+fn dc_brush(dc: i64, rgb: i64) -> i64 with sys.Ffi {
+    let _ = __raw.call_c2_i64(g_set_brush_color, dc, rgb_to_bgr(rgb))
+    __raw.call_c1_i64(g_get_stock, 18) // DC_BRUSH belongs to GDI
+}
+
+fn fill_rect(dc: i64, x: i64, y: i64, w: i64, h: i64, rgb: i64) with sys.Ffi {
+    if w <= 0 || h <= 0 { return }
+    let rc = __raw.stack_alloc(16)
+    __raw.store32(rc, 0, x)
+    __raw.store32(rc, 4, y)
+    __raw.store32(rc, 8, x + w)
+    __raw.store32(rc, 12, y + h)
+    let _ = __raw.call_c3_i64(g_fill_rect, dc, __raw.ptr_to_i64(rc), dc_brush(dc, rgb))
+}
+
+fn draw_text(dc: i64, s: str, x: i64, y: i64, w: i64, h: i64, font: i64, rgb: i64, flags: i64) with sys.Ffi {
+    if w <= 0 || h <= 0 || str.len(s) == 0 { return }
+    let rc = __raw.stack_alloc(16)
+    __raw.store32(rc, 0, x)
+    __raw.store32(rc, 4, y)
+    __raw.store32(rc, 8, x + w)
+    __raw.store32(rc, 12, y + h)
+    let old = __raw.call_c2_i64(g_select_obj, dc, font)
+    let mode = __raw.call_c2_i64(g_set_bk_mode, dc, 1)
+    let col = __raw.call_c2_i64(g_set_txt_col, dc, rgb_to_bgr(rgb))
+    let ws = utf16_alloc(s)
+    let _ = __raw.call_c5_i64(g_draw_text, dc, ws, -1, __raw.ptr_to_i64(rc), flags | 0x8824)
+    utf16_free(ws)
+    let _ = __raw.call_c2_i64(g_set_txt_col, dc, col)
+    let _ = __raw.call_c2_i64(g_set_bk_mode, dc, mode)
+    if old != 0 { let _ = __raw.call_c2_i64(g_select_obj, dc, old) }
+}
+
+fn row_height(wid: i64) -> i64 { scaled(wid, 48) }
+
+fn measure_list(info: i64) -> i64 with sys.Ffi {
+    if info == 0 || ffi_load32_addr(info, 0) != 2 { return 0 } // ODT_LISTBOX
+    let wid = ffi_load32_addr(info, 4)
+    __raw.store32(__raw.i64_to_ptr(info), 16, row_height(wid))
+    1
+}
+
+fn icon_glyph(icon: str) -> str {
+    if str.len(icon) == 0 || str.byte_at(icon, 0) != 64 { return icon }
+    if str.eq(icon, "@search") == 1 { return "⌕" }
+    if str.eq(icon, "@folder") == 1 { return "▰" }
+    if str.eq(icon, "@star") == 1 { return "★" }
+    if str.eq(icon, "@gear") == 1 || str.eq(icon, "@settings") == 1 { return "⚙" }
+    if str.eq(icon, "@calc") == 1 { return "±" }
+    if str.eq(icon, "@clipboard") == 1 { return "▤" }
+    if str.eq(icon, "@terminal") == 1 { return ">_" }
+    if str.eq(icon, "@palette") == 1 { return "◉" }
+    "◆"
+}
+
+// Win64 DRAWITEMSTRUCT has two aligned pointers at 24 and 32, then rcItem.
+fn draw_list(info: i64) -> i64 with sys.Ffi {
+    if info == 0 || ffi_load32_addr(info, 0) != 2 { return 0 }
+    let wid = ffi_load32_addr(info, 4)
+    let idx = ffi_load32_addr(info, 8) & 0xFFFFFFFF
+    let dc = ffi_load64_addr(info, 32)
+    let x = ffi_load32_addr(info, 40)
+    let y = ffi_load32_addr(info, 44)
+    let w = ffi_load32_addr(info, 48) - x
+    let h = ffi_load32_addr(info, 52) - y
+    let sel = ffi_load32_addr(info, 16) & 1
+    let pad = scaled(wid, 10)
+    let bold = ui_font(wid, 1)
+    let small = win_value(L.window_of(wid), W_SMALL)
+    fill_rect(dc, x, y, w, h, palette(wid, if sel == 1 { 4 } else { 0 }))
+    if idx >= L.item_count(wid) { return 1 }
+    if sel == 1 { fill_rect(dc, x, y, scaled(wid, 3), h, palette(wid, 3)) }
+    let title = L.item_text(wid, idx)
+    if L.item_kind(wid, idx) == RITEM_SECTION {
+        draw_text(dc, title, x + pad, y, w - pad * 2, h, bold, palette(wid, 7), 0)
+        return 1
+    }
+    var left = x + pad
+    var right = x + w - pad
+    let glyph = icon_glyph(L.item_icon(wid, idx))
+    if str.len(glyph) > 0 {
+        let color = L.item_color(wid, idx)
+        let badge = if color >= 0 { color } else { palette(wid, 3) }
+        let light = ((badge >> 16) & 255) * 3 + ((badge >> 8) & 255) * 6 + (badge & 255)
+        let side = scaled(wid, 30)
+        let top = y + (h - side) / 2
+        fill_rect(dc, left, top, side, side, badge)
+        draw_text(dc, glyph, left, top, side, side, bold, if light > 1500 { 0x10121A } else { 0xFFFFFF }, 1)
+        left += side + pad
+    }
+    let acc = L.item_acc(wid, idx)
+    if str.len(acc) > 0 {
+        let aw = if w / 3 < scaled(wid, 150) { w / 3 } else { scaled(wid, 150) }
+        if str.byte_at(acc, 0) == 126 {
+            let label = str.slice(acc, 1, str.len(acc))
+            draw_text(dc, label, right - aw, y, aw, h, small, palette(wid, 7), 2)
+        } else {
+            draw_text(dc, acc, right - aw, y, aw, h, small, palette(wid, 2), 2)
+        }
+        right -= aw + pad
+    }
+    let sub = L.item_sub(wid, idx)
+    let th = if str.len(sub) == 0 { h } else { h / 2 }
+    draw_text(dc, title, left, y, right - left, th, bold, palette(wid, 1), 0)
+    draw_text(dc, sub, left, y + th, right - left, h - th, small, palette(wid, 2), 0)
+    1
+}
+
+fn paint_surface(wid: i64, hwnd: i64, target: i64) with sys.Ffi {
+    let rc = __raw.stack_alloc(16)
+    if target == 0 || __raw.call_c2_i64(g_get_cli_rect, hwnd, __raw.ptr_to_i64(rc)) == 0 { return }
+    let w = __raw.load32(rc, 8)
+    let h = __raw.load32(rc, 12)
+    if w <= 0 || h <= 0 { return }
+    var mem: i64 = 0
+    var bmp: i64 = 0
+    var old: i64 = 0
+    if g_compat_dc != 0 && g_compat_bmp != 0 && g_delete_dc != 0 && g_bitblt != 0 {
+        mem = __raw.call_c1_i64(g_compat_dc, target)
+        if mem != 0 { bmp = __raw.call_c3_i64(g_compat_bmp, target, w, h) }
+        if bmp != 0 { old = __raw.call_c2_i64(g_select_obj, mem, bmp) }
+    }
+    let dc = if old != 0 { mem } else { target }
+    let k = L.kind(wid)
+    if k == WK_CANVAS { paint_canvas(wid, dc, w, h) }
+    else {
+        fill_rect(dc, 0, 0, w, h, palette(wid, 0))
+        if k == WK_IMAGE { paint_image(wid, dc, w, h) }
+        else { paint_view(wid, dc, w, h) }
+    }
+    if old != 0 {
+        let _ = __raw.call_c9_i64(g_bitblt, target, 0, 0, w, h, dc, 0, 0, 0x00CC0020) // SRCCOPY
+        let _ = __raw.call_c2_i64(g_select_obj, dc, old)
+    }
+    if bmp != 0 { let _ = __raw.call_c1_i64(g_del_obj, bmp) }
+    if mem != 0 { let _ = __raw.call_c1_i64(g_delete_dc, mem) }
+}
+
+fn paint_client(wid: i64, hwnd: i64, provided_dc: i64) with sys.Ffi {
+    let ps = __raw.stack_alloc(72)
+    var dc = provided_dc
+    if dc == 0 { dc = __raw.call_c2_i64(g_begin_paint, hwnd, __raw.ptr_to_i64(ps)) }
+    paint_surface(wid, hwnd, dc)
+    if provided_dc == 0 { let _ = __raw.call_c2_i64(g_end_paint, hwnd, __raw.ptr_to_i64(ps)) }
+}
+
+fn surface_wndproc(hwnd: i64, message: i64, wp: i64, lp: i64) -> i64 {
+    let msg = message & 0xFFFFFFFF
+    if msg == WM_ERASEBKGND { return 1 }
+    let wid = ffi_c1_i64(g_get_ctl_id, hwnd)
+    if wid > 0 && L.get_native_h(wid) == hwnd {
+        if msg == WM_PAINT || msg == WM_PRINTCLIENT {
+            paint_client(wid, hwnd, if msg == WM_PAINT { 0 } else { wp })
+            return 0
+        }
+        if msg == WM_DROPFILES { handle_drop(wid, wp); return 0 }
+        if msg == 7 { L.set_focused_wid(L.window_of(wid), wid) }
+        let k = L.kind(wid)
+        if msg == 0x0201 && k != WK_IMAGE {
+            let _ = ffi_c1_i64(g_set_focus, hwnd)
+            if L.get_native_h(wid) != hwnd { return 0 }
+            if k == WK_CANVAS {
+                let x = logical(wid, lp & 65535)
+                let y = logical(wid, (lp >> 16) & 65535)
+                emit_event(wid, WIN_EV_CANVAS_CLICK, L.get_ev_id(wid), (x << 16) | (y & 65535))
+                return 0
+            }
+        }
+        if (k == WK_TABLE || k == WK_TREE) && view_message(wid, hwnd, msg, wp, lp) == 1 { return 0 }
+    }
+    ffi_c4_i64(g_def_wndproc, hwnd, msg, wp, lp)
+}
+
+pub fn sync_table(wid: i64) { update_view(wid) }
+pub fn sync_tree(wid: i64) { update_view(wid) }
+pub fn sync_canvas(wid: i64) with sys.Ffi {
+    let h = L.get_native_h(wid)
+    if h != 0 { let _ = __raw.call_c3_i64(g_inval_rect, h, 0, 0) }
+}
+
+// Edit controls defer change notification until the IME has committed.
+// The standard subclass chain also tracks focus and accepts child HDROPs.
+fn is_edit(wid: i64) -> i64 {
+    let k = L.kind(wid)
+    if k == WK_INPUT || k == WK_PASSWORD || k == WK_TEXTAREA { 1 } else { 0 }
+}
+
+pub fn is_ime_composing(wid: i64) -> i64 with sys.Ffi {
+    if is_edit(wid) == 0 { return 0 }
+    if L.get_aux_h(wid) != 0 { return 1 }
+    let hwnd = L.get_native_h(wid)
+    if hwnd == 0 || g_ime_ctx == 0 || g_ime_rel == 0 || g_ime_str == 0 { return 0 }
+    let ctx = __raw.call_c1_i64(g_ime_ctx, hwnd)
+    if ctx == 0 { return 0 }
+    let bytes = __raw.call_c4_i64(g_ime_str, ctx, 8, 0, 0) & 0xFFFFFFFF // GCS_COMPSTR
+    let _ = __raw.call_c2_i64(g_ime_rel, hwnd, ctx)
+    if bytes > 0 && bytes < 0x80000000 { 1 } else { 0 }
+}
+
+fn edit_changed(wid: i64, hwnd: i64) {
+    let txt = read_hwnd_text(hwnd)
+    if str.eq(txt, L.get_text(wid)) == 1 { return }
+    L.set_text(wid, txt)
+    if wid == g_clip_search { clip_replace_query(txt) }
+    emit_event(wid, WIN_EV_CHANGE, L.get_ev_id(wid), str.len(txt))
+}
+
+fn control_proc(hwnd: i64, message: i64, wp: i64, lp: i64, subclass: i64, data: i64) -> i64 {
+    let msg = message & 0xFFFFFFFF
+    if msg == 7 || msg == WM_DROPFILES || msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_ENDCOMPOSITION {
+        let wid = ffi_c1_i64(g_get_ctl_id, hwnd)
+        if wid > 0 && L.get_native_h(wid) == hwnd {
+            if msg == 7 { L.set_focused_wid(L.window_of(wid), wid) }
+            else if msg == WM_DROPFILES { handle_drop(wid, wp); return 0 }
+            else if is_edit(wid) == 1 {
+                if msg == WM_IME_STARTCOMPOSITION { L.set_aux_h(wid, 1) }
+                else {
+                    let result = ffi_c4_i64(g_def_subclass, hwnd, msg, wp, lp)
+                    if L.get_native_h(wid) == hwnd {
+                        let dirty = L.get_aux2_h(wid)
+                        L.set_aux_h(wid, 0)
+                        L.set_aux2_h(wid, 0)
+                        if dirty != 0 { edit_changed(wid, hwnd) }
+                    }
+                    return result
+                }
+            }
+        }
+    }
+    ffi_c4_i64(g_def_subclass, hwnd, msg, wp, lp)
+}
+
+fn set_metadata(hwnd: i64, key: i64, text: str) with sys.Ffi {
+    if g_set_prop == 0 || g_remove_prop == 0 || hwnd == 0 { return }
+    let old = __raw.call_c2_i64(g_remove_prop, hwnd, key)
+    utf16_free(old)
+    if str.len(text) > 0 {
+        let ptr = utf16_alloc(text)
+        if __raw.call_c3_i64(g_set_prop, hwnd, key, ptr) == 0 { utf16_free(ptr) }
+    }
+}
+
+pub fn set_a11y(wid: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(wid)
+    if hwnd == 0 { return }
+    let name = L.get_a11y_label(wid)
+    set_metadata(hwnd, g_a11y_name_key, name)
+    set_metadata(hwnd, g_a11y_role_key, L.get_a11y_role(wid))
+    // Custom surfaces have no caption. Never replace an edit value or a
+    // visible control caption with an accessibility label.
+    let k = L.kind(wid)
+    if k == WK_IMAGE || k == WK_CANVAS || k == WK_TABLE || k == WK_TREE {
+        let text = utf16_alloc(name)
+        let _ = __raw.call_c2_i64(g_set_wtext, hwnd, text)
+        utf16_free(text)
+    }
+    if g_notify_event != 0 {
+        let _ = __raw.call_c4_i64(g_notify_event, 0x800C, hwnd, -4, 0) // EVENT_OBJECT_NAMECHANGE, OBJID_CLIENT
+    }
+}
+
+pub fn enable_drop(wid: i64) with sys.Ffi {
+    let h = L.get_native_h(wid)
+    if h != 0 && g_drag_accept != 0 && g_drag_query != 0 && g_drag_finish != 0 {
+        let _ = __raw.call_c2_i64(g_drag_accept, h, if L.get_drop_ev(wid) != 0 { 1 } else { 0 })
+    }
+}
+
+fn handle_drop(wid: i64, drop: i64) {
+    if receive_drop(wid, drop) == 1 { emit_event(wid, WIN_EV_DROP, L.get_drop_ev(wid), str.len(g_drop_text)) }
+}
+
+fn receive_drop(wid: i64, drop: i64) -> i64 with sys.Ffi {
+    if drop == 0 || g_drag_finish == 0 { return 0 }
+    if g_drag_query == 0 || L.get_drop_ev(wid) == 0 {
+        let _ = __raw.call_c1_i64(g_drag_finish, drop)
+        return 0
+    }
+    let count = __raw.call_c4_i64(g_drag_query, drop, 0xFFFFFFFF, 0, 0) & 0xFFFFFFFF
+    var paths = StringBuilder.with_capacity(256)
+    var i: i64 = 0
+    while i < count {
+        let n = __raw.call_c4_i64(g_drag_query, drop, i, 0, 0) & 0xFFFFFFFF
+        if n > 0 {
+            let buf = __raw.alloc((n + 1) * 2)
+            let len = __raw.call_c4_i64(g_drag_query, drop, i, __raw.ptr_to_i64(buf), n + 1) & 0xFFFFFFFF
+            if len > 0 {
+                if paths.len() > 0 { paths.push_byte(10) }
+                let path = utf16_read(__raw.ptr_to_i64(buf), len)
+                paths.push_str(path)
+                if str.len(path) > 0 { __raw.free(__raw.add(path, -16)) }
+            }
+            __raw.free(buf)
+        }
+        i += 1
+    }
+    let _ = __raw.call_c1_i64(g_drag_finish, drop)
+    if str.len(g_drop_text) > 0 { __raw.free(__raw.add(g_drop_text, -16)) }
+    g_drop_text = paths.finish()
+    1
+}
+
+pub fn drop_paths() -> str { g_drop_text }
+
+fn clear_popup() with sys.Ffi {
+    if g_popup != 0 { let _ = __raw.call_c1_i64(g_destroy_menu, g_popup) }
+    g_popup = 0
+    g_popup_win = 0
+}
+
+pub fn context_menu_begin(win: i64) with sys.Ffi {
+    clear_popup()
+    if g_headless == 1 || g_create_popup == 0 || g_append_menu == 0 || g_track_popup == 0 || g_destroy_menu == 0 { return }
+    if L.get_native_h(win) == 0 { return }
+    g_popup = __raw.call_c0_i64(g_create_popup)
+    g_popup_win = win
+}
+
+pub fn context_menu_add(label: str, shortcut: str, ev_id: i64) with sys.Ffi {
+    if g_popup == 0 { return }
+    var sb = StringBuilder.with_capacity(64)
+    sb.push_str(label)
+    if str.len(shortcut) > 0 { sb.push_str("\t"); sb.push_str(shortcut) }
+    let full = sb.finish()
+    let text = utf16_alloc(full)
+    let flags = if str.len(label) == 0 { 0x800 } else { 0 }
+    let _ = __raw.call_c4_i64(g_append_menu, g_popup, flags, ev_id, text)
+    utf16_free(text)
+}
+
+pub fn context_menu_show(win: i64, x: i64, y: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(win)
+    if g_popup == 0 || g_popup_win != win || hwnd == 0 { return }
+    let menu = g_popup
+    g_popup = 0
+    g_popup_win = 0
+    let pt = __raw.stack_alloc(8)
+    __raw.store32(pt, 0, scaled(win, x))
+    __raw.store32(pt, 4, scaled(win, y))
+    if g_client_screen != 0 { let _ = __raw.call_c2_i64(g_client_screen, hwnd, __raw.ptr_to_i64(pt)) }
+    let cmd = __raw.call_c6_i64(g_track_popup, menu, 0x0182, __raw.load32(pt, 0), __raw.load32(pt, 4), hwnd, 0) & 0xFFFFFFFF
+    let _ = __raw.call_c1_i64(g_destroy_menu, menu)
+    if cmd != 0 && L.get_native_h(win) == hwnd { let _ = __raw.call_c4_i64(g_send_msg, hwnd, WM_NUI_POPUP, cmd, 0) }
+}
+
+pub fn set_tray(win: i64, title: str, ev_id: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(win)
+    if g_headless == 1 || g_notify_icon == 0 || hwnd == 0 || g_load_icon == 0 { return }
+    win_store(win, W_TRAY_EV, ev_id)
+    let nid = __raw.stack_alloc(976) // NOTIFYICONDATAW on Win64
+    __raw.memset(nid, 0, 976)
+    __raw.store32(nid, 0, 976)
+    __raw.store64(nid, 8, hwnd)
+    __raw.store32(nid, 16, 1)
+    let added = win_value(win, W_TRAY_ADDED)
+    if ev_id == 0 {
+        if added != 0 { let _ = __raw.call_c2_i64(g_notify_icon, 2, __raw.ptr_to_i64(nid)) } // NIM_DELETE
+        win_store(win, W_TRAY_ADDED, 0)
+        return
+    }
+    __raw.store32(nid, 20, 7) // NIF_MESSAGE | NIF_ICON | NIF_TIP
+    __raw.store32(nid, 24, WM_NUI_TRAY)
+    __raw.store64(nid, 32, __raw.call_c2_i64(g_load_icon, 0, 32512))
+    let text = utf16_alloc(title)
+    var n: i64 = 0
+    while n < 127 && (__raw.load8(__raw.i64_to_ptr(text), n * 2) != 0 || __raw.load8(__raw.i64_to_ptr(text), n * 2 + 1) != 0) { n += 1 }
+    if n == 127 && (__raw.load8(__raw.i64_to_ptr(text), 253) & 0xFC) == 0xD8 { n -= 1 }
+    __raw.memcpy(__raw.add(nid, 40), __raw.i64_to_ptr(text), n * 2)
+    utf16_free(text)
+    // NIM_ADD or NIM_MODIFY. Explorer can have restarted since the last call.
+    var ok = __raw.call_c2_i32(g_notify_icon, added, __raw.ptr_to_i64(nid))
+    if ok == 0 && added == 1 { ok = __raw.call_c2_i32(g_notify_icon, 0, __raw.ptr_to_i64(nid)) }
+    if ok != 0 { win_store(win, W_TRAY_ADDED, 1) }
+}
+
+// std.nui owns the layout slots. Release native resources before it unlinks
+// the subtree. WM_DESTROY also covers a system close or owner destruction.
+fn remove_controls(wid: i64, destroy_hwnd: i64) with sys.Ffi {
+    var ch = L.first_child(wid)
+    while ch != 0 {
+        let next = L.next_sibling(ch)
+        remove_controls(ch, destroy_hwnd)
+        ch = next
+    }
+    if L.kind(wid) == WK_WINDOW { return }
+    let hwnd = L.get_native_h(wid)
+    let win = L.window_of(wid)
+    if L.get_focused_wid(win) == wid { L.set_focused_wid(win, 0) }
+    if wid == g_clip_search { g_clip_search = 0; clip_replace_query("") }
+    if L.kind(wid) == WK_IMAGE {
+        dispose_image(wid)
+        if destroy_hwnd == 1 {
+            let path = L.get_text(wid)
+            L.set_text(wid, "")
+            if str.len(path) > 0 { __raw.free(__raw.add(path, -16)) }
+        }
+    }
+    L.set_aux_h(wid, 0)
+    L.set_aux2_h(wid, 0)
+    if hwnd != 0 {
+        set_metadata(hwnd, g_a11y_name_key, "")
+        set_metadata(hwnd, g_a11y_role_key, "")
+        L.set_native_h(wid, 0)
+        if destroy_hwnd == 1 { let _ = __raw.call_c1_i64(g_destroy_win, hwnd) }
+    }
+}
+
+fn sync_modal_owner(owner: i64) with sys.Ffi {
+    let parent = L.get_native_h(owner)
+    if parent == 0 { return }
+    var enabled = L.get_enabled(owner)
+    var i: i64 = 1
+    while i <= L.count() {
+        if L.modal_parent(i) == owner && L.is_window_open(i) == 1 && win_value(i, W_VISIBLE) == 1 {
+            enabled = 0
+            break
+        }
+        i += 1
+    }
+    let _ = __raw.call_c2_i64(g_enable_win, parent, enabled)
+}
+
+fn window_destroyed(win: i64, hwnd: i64) {
+    if L.kind(win) != WK_WINDOW || L.get_native_h(win) != hwnd { return }
+    drain_posts(win, hwnd, 1)
+    var timer: i64 = 0
+    while timer < g_timer_wins.len() {
+        if g_timer_wins[timer] == win { stop_timer(timer + 1) }
+        timer += 1
+    }
+    if g_popup_win == win { clear_popup() }
+    if win_value(win, W_TRAY_ADDED) != 0 { set_tray(win, "", 0) }
+    remove_controls(win, 0)
+    set_metadata(hwnd, g_a11y_name_key, "")
+    set_metadata(hwnd, g_a11y_role_key, "")
+    reset_fonts(win, 0)
+    let state = L.get_aux_h(win)
+    if state != 0 { free_buffer(state) }
+    L.set_aux_h(win, 0)
+    L.set_native_h(win, 0)
+    L.mark_window_closed(win)
+    L.drop_layout(win)
+    let owner = L.modal_parent(win)
+    sync_modal_owner(owner)
+    if g_active_win == win {
+        g_active_win = owner
+        var i: i64 = 1
+        while i <= L.count() && L.is_window_open(g_active_win) == 0 {
+            if L.is_window_open(i) == 1 { g_active_win = i }
+            i += 1
+        }
+    }
+    emit_event(win, WIN_EV_CLOSE, L.get_ev_id(win), 0)
+    if L.open_window_count() <= 0 {
+        shutdown_gdiplus()
+        let _ = ffi_c1_i64(g_post_quit, 0)
+    }
+}
+
+pub fn close_window(win: i64) with sys.Ffi {
+    if L.kind(win) != WK_WINDOW || L.is_window_open(win) == 0 { return }
+    let hwnd = L.get_native_h(win)
+    if hwnd != 0 { let _ = __raw.call_c1_i64(g_destroy_win, hwnd) }
+    else { L.mark_window_closed(win) }
+}
+
+pub fn destroy_widget(wid: i64) with sys.Ffi {
+    if L.kind(wid) == WK_TAB_PAGE {
+        let tab = L.parent(wid)
+        let h = L.get_native_h(tab)
+        var slot: i64 = 0
+        var page = L.first_child(tab)
+        while page != 0 && page != wid { page = L.next_sibling(page); slot += 1 }
+        var active = L.get_active_tab(tab)
+        if slot < active { active -= 1 }
+        if active >= L.child_count(tab) - 1 { active = L.child_count(tab) - 2 }
+        if active < 0 { active = 0 }
+        L.set_active_tab(tab, active)
+        if h != 0 {
+            let _ = __raw.call_c4_i64(g_send_msg, h, 0x1308, slot, 0) // TCM_DELETEITEM
+            let _ = __raw.call_c4_i64(g_send_msg, h, TCM_SETCURSEL, active, 0)
+        }
+    }
+    remove_controls(wid, 1)
+    if L.kind(wid) == WK_WINDOW { close_window(wid) }
+}
+
+fn erase_window(hwnd: i64, dc: i64) -> i64 with sys.Ffi {
+    let rc = __raw.stack_alloc(16)
+    if __raw.call_c2_i64(g_get_cli_rect, hwnd, __raw.ptr_to_i64(rc)) == 0 { return 0 }
+    fill_rect(dc, 0, 0, __raw.load32(rc, 8), __raw.load32(rc, 12), palette(L.find_by_native_h(hwnd), 0))
+    1
+}

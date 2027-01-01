@@ -1,0 +1,570 @@
+// Windows 11 x64. Run with a temporary USERPROFILE and ICHOR_NUI_HEADLESS=0.
+// Use hidden HWNDs and memory DCs. Headless mode would bypass native post_event.
+use std.nui as ui
+
+extern "user32.dll" {
+    fn IsWindow(hwnd: i64) -> i64
+    fn IsWindowEnabled(hwnd: i64) -> i64
+    fn GetWindow(hwnd: i64, cmd: i64) -> i64
+    fn GetWindowLongW(hwnd: i64, index: i64) -> i64
+    fn GetPropA(hwnd: i64, key: str) -> i64
+    fn GetWindowRect(hwnd: i64, rect: i64) -> i64
+    fn GetClientRect(hwnd: i64, rect: i64) -> i64
+    fn GetWindowDpiAwarenessContext(hwnd: i64) -> i64
+    fn AreDpiAwarenessContextsEqual(a: i64, b: i64) -> i64
+    fn GetDpiForWindow(hwnd: i64) -> i64
+    fn SendMessageW(hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64
+    fn PostMessageW(hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64
+    fn PeekMessageW(msg: i64, hwnd: i64, lo: i64, hi: i64, flags: i64) -> i64
+    fn DispatchMessageW(msg: i64) -> i64
+    fn GetDC(hwnd: i64) -> i64
+    fn ReleaseDC(hwnd: i64, dc: i64) -> i64
+    fn GetGuiResources(process: i64, kind: i64) -> i64
+    fn SetTimer(hwnd: i64, id: i64, ms: i64, callback: i64) -> i64
+    fn KillTimer(hwnd: i64, id: i64) -> i64
+    fn EndMenu() -> i64
+}
+extern "gdi32.dll" {
+    fn GetObjectW(obj: i64, bytes: i64, buf: i64) -> i64
+    fn CreateCompatibleDC(dc: i64) -> i64
+    fn CreateCompatibleBitmap(dc: i64, w: i64, h: i64) -> i64
+    fn SelectObject(dc: i64, obj: i64) -> i64
+    fn GetPixel(dc: i64, x: i64, y: i64) -> i64
+    fn DeleteObject(obj: i64) -> i64
+    fn DeleteDC(dc: i64) -> i64
+}
+extern "kernel32.dll" {
+    fn GetCurrentProcess() -> i64
+    fn GlobalAlloc(flags: i64, size: i64) -> i64
+    fn GlobalLock(mem: i64) -> i64
+    fn GlobalUnlock(mem: i64) -> i64
+}
+
+const POST_ID: i64 = 0x100000123
+static mut main_tid: i64 = 0
+static mut last_id: i64 = 0
+static mut last_wid: i64 = 0
+static mut last_val: i64 = 0
+static mut edits: i64 = 0
+static mut posts: i64 = 0
+static mut drops: i64 = 0
+
+fn expect_num(label: str, got: i64, want: i64) {
+    if got != want {
+        let expected = str.concat(" expected ", str.from_i64(want))
+        let actual = str.concat(", got ", str.from_i64(got))
+        eprintln(str.concat(label, str.concat(expected, actual)))
+        assert 0
+    }
+}
+
+fn on_event(ev: i64, wid: i64, val: i64) {
+    assert thread.current_id() == main_tid
+    last_id = ev
+    last_wid = wid
+    last_val = val
+    if ui.last_event_kind() == NUI_EV_CHANGE { edits += 1 }
+    if ui.last_event_kind() == NUI_EV_POST {
+        assert ev == POST_ID && val == 0x200000000 + posts
+        posts += 1
+        if posts == 1 {
+            // A nested menu pump must not move a new post ahead of the
+            // already queued worker events.
+            ui.post_event(wid, POST_ID, 0x200000040)
+            pump(0)
+        }
+    }
+    if ui.last_event_kind() == NUI_EV_DROP {
+        let paths = ui.drop_paths()
+        if drops == 0 { assert str.eq(paths, "C:\\文\nD:\\🐱") == 1 }
+        else { assert str.eq(paths, "one.txt\ntwo.txt") == 1 }
+        drops += 1
+    }
+}
+
+fn expect_event(kind: i64, ev: i64, wid: i64, val: i64) {
+    expect_num("event kind", ui.last_event_kind(), kind)
+    expect_num("event ID", last_id, ev)
+    expect_num("event widget", last_wid, wid)
+    expect_num("event payload", last_val, val)
+    last_id = 0
+}
+
+fn pump(expect_quit: i64) with sys.Ffi {
+    let msg = __raw.stack_alloc(48)
+    let addr = __raw.ptr_to_i64(msg)
+    var quits: i64 = 0
+    var count: i64 = 0
+    while PeekMessageW(addr, 0, 0, 0, 1) != 0 {
+        if __raw.load32(msg, 8) == 0x12 { quits += 1 }
+        else { let _ = DispatchMessageW(addr) }
+        count += 1
+        assert count < 1000
+    }
+    expect_num("WM_QUIT count", quits, expect_quit)
+}
+
+fn test_windows(win: i64, root: i64) {
+    let hud = ui.hud_window("HUD", 320, 180)
+    let modal = ui.modal_window(win, "Owned", 240, 140)
+    let hm = ui.native_handle(modal)
+    assert ui.window_count() == 3 && IsWindow(ui.native_handle(hud)) != 0
+    assert GetWindow(hm, 4) == ui.native_handle(win) // GW_OWNER
+    assert IsWindowEnabled(ui.native_handle(win)) == 0
+    ui.post_event(modal, POST_ID, 99) // Pending work must not reach a closed window.
+    ui.close_window(modal)
+    ui.close_window(modal)
+    assert ui.window_count() == 2 && IsWindow(hm) == 0 && IsWindowEnabled(ui.native_handle(win)) != 0
+    ui.close_window(hud)
+    ui.destroy_widget(modal)
+    ui.destroy_widget(hud)
+    assert ui.window_count() == 1 && IsWindow(ui.native_handle(win)) != 0
+    pump(0)
+    // DefWindowProc also destroys owned windows on a system close.
+    let owner = ui.window("Secondary", 320, 240)
+    let owned = ui.modal_window(owner, "Owned", 160, 120)
+    let child = ui.input(owned, "Dismissed", 0)
+    let ho = ui.native_handle(owner)
+    let hw = ui.native_handle(owned)
+    let he = ui.native_handle(child)
+    assert ui.window_count() == 3 && IsWindow(he) != 0
+    let _ = SendMessageW(ho, 0x0010, 0, 0) // WM_CLOSE
+    assert IsWindow(ho) == 0 && IsWindow(hw) == 0 && IsWindow(he) == 0
+    assert ui.native_handle(owned) == 0 && ui.native_handle(child) == 0
+    assert ui.window_count() == 1 && IsWindow(ui.native_handle(win)) != 0
+    ui.destroy_widget(owned)
+    ui.destroy_widget(owner)
+    pump(0)
+    let live = ui.live_widget_count()
+    var i: i64 = 0
+    while i < 1000 {
+        let card = ui.card(root)
+        let btn = ui.button(card, "Recycle", 0)
+        let hc = ui.native_handle(card)
+        let hb = ui.native_handle(btn)
+        assert IsWindow(hc) != 0 && IsWindow(hb) != 0
+        ui.destroy_widget(card)
+        assert IsWindow(hc) == 0 && IsWindow(hb) == 0
+        assert ui.live_widget_count() == live
+        i += 1
+    }
+    println("PASS  3 windows, modal ownership, WM_CLOSE cascade, 1000 subtree create/destroy cycles")
+}
+
+fn test_posts(win: i64) {
+    let worker = thread.spawn(|id: i64| -> i64 {
+        var n: i64 = 0
+        while n < 64 {
+            ui.post_event(id, POST_ID, 0x200000000 + n)
+            n += 1
+        }
+        thread.current_id()
+    }, win)
+    assert worker != 0
+    let tid = thread.join(worker)
+    assert tid != 0 && tid != main_tid && posts == 0
+    pump(0)
+    expect_num("posted event count", posts, 65)
+    expect_event(NUI_EV_POST, POST_ID, win, 0x200000040)
+    println("PASS  64 worker posts, nested pump FIFO, 64-bit payloads, UI thread dispatch")
+}
+
+fn check_dpi(hwnd: i64, edit: i64) with sys.Ffi {
+    let context = GetWindowDpiAwarenessContext(hwnd)
+    let v2 = AreDpiAwarenessContextsEqual(context, -4)
+    if v2 == 0 { eprintln(str.concat("window DPI context ", str.from_i64(context))) }
+    expect_num("DPI awareness v2", v2, 1)
+    let dpi = GetDpiForWindow(hwnd)
+    if dpi <= 0 { eprintln(str.concat("GetDpiForWindow ", str.from_i64(dpi))) }
+    assert dpi > 0
+    let rect = __raw.stack_alloc(16)
+    let child = __raw.stack_alloc(16)
+    let font = __raw.stack_alloc(92)
+    expect_num("GetWindowRect window", GetWindowRect(hwnd, __raw.ptr_to_i64(rect)), 1)
+    var d: i64 = 96
+    var height: i64 = 0
+    while d <= 192 {
+        let _ = SendMessageW(hwnd, 0x02E0, (d << 16) | d, __raw.ptr_to_i64(rect))
+        expect_num("GetWindowRect edit", GetWindowRect(edit, __raw.ptr_to_i64(child)), 1)
+        expect_num("edit width", __raw.load32(child, 8) - __raw.load32(child, 0), 160 * d / 96)
+        let hf = SendMessageW(edit, 0x0031, 0, 0) // WM_GETFONT
+        if hf == 0 { eprintln("WM_GETFONT returned NULL") }
+        expect_num("GetObjectW LOGFONTW", GetObjectW(hf, 92, __raw.ptr_to_i64(font)), 92)
+        expect_num("LOGFONTW.lfQuality", __raw.load8(font, 26), 5) // CLEARTYPE_QUALITY
+        let h = (0 - __raw.load32(font, 0)) & 0xFFFFFFFF
+        if d == 96 { height = h; expect_num("96 DPI font height", height, 16) }
+        else { expect_num("192 DPI font height", h, height * 2) }
+        d += 96
+    }
+    let _ = SendMessageW(hwnd, 0x02E0, (dpi << 16) | dpi, __raw.ptr_to_i64(rect))
+}
+
+fn check_edit_metadata(hwnd: i64, key: str, expected: str) with sys.Ffi {
+    let addr = GetPropA(hwnd, key)
+    assert addr != 0
+    let p = __raw.i64_to_ptr(addr)
+    var i: i64 = 0
+    while i < str.len(expected) {
+        assert __raw.load8(p, 2 * i) == str.byte_at(expected, i) && __raw.load8(p, 2 * i + 1) == 0
+        i += 1
+    }
+    assert __raw.load8(p, 2 * i) == 0 && __raw.load8(p, 2 * i + 1) == 0
+}
+
+fn test_edit(win: i64, root: i64) {
+    let row = ui.hstack(root)
+    ui.set_size(row, 210, 90)
+    let edit = ui.input(row, "Query", 11)
+    let btn = ui.button(row, "Next", 12)
+    ui.set_width(edit, 160)
+    ui.set_width(btn, 120)
+    ui.set_wrap(row, 1)
+    ui.set_max_size(btn, 85, 30)
+    assert ui.rect_y(btn) > ui.rect_y(edit) && ui.rect_w(btn) == 85 && ui.rect_h(btn) == 30
+    assert ui.focus_next(win) == edit && ui.focus_next(win) == btn && ui.focus_prev(win) == edit
+    check_dpi(ui.native_handle(win), ui.native_handle(edit))
+    ui.set_text(edit, "Seed")
+    ui.set_a11y_label(edit, "Search files")
+    ui.set_a11y_role(edit, "searchbox")
+    assert str.eq(ui.get_a11y_label(edit), "Search files") == 1
+    assert str.eq(ui.get_a11y_role(edit), "searchbox") == 1 && str.eq(ui.get_text(edit), "Seed") == 1
+    check_edit_metadata(ui.native_handle(edit), "Ichor.AccessibleName", "Search files")
+    check_edit_metadata(ui.native_handle(edit), "Ichor.AccessibleRole", "searchbox")
+    assert ui.is_ime_composing(edit) == 0
+    let _ = SendMessageW(ui.native_handle(edit), 0x010D, 0, 0)
+    expect_num("WM_IME_STARTCOMPOSITION", ui.is_ime_composing(edit), 1)
+    ui.simulate_text(edit, "中文")
+    expect_num("changes during composition", edits, 0)
+    let _ = SendMessageW(ui.native_handle(edit), 0x010E, 0, 0)
+    expect_num("WM_IME_ENDCOMPOSITION", ui.is_ime_composing(edit), 0)
+    expect_num("committed changes", edits, 1)
+    expect_event(NUI_EV_CHANGE, 11, edit, str.len("中文"))
+    assert str.eq(ui.get_text(edit), "中文") == 1
+    println("PASS  DPI v2, 96/192 DPI layout and ClearType, wrap/max, focus, a11y, IME")
+}
+
+// Build an actual HDROP. The offsets include a 20-byte DROPFILES header,
+// two UTF-16 paths (one containing a surrogate pair), then a second NUL.
+fn send_drop(hwnd: i64) with sys.Ffi {
+    let mem = GlobalAlloc(0x42, 44) // GMEM_MOVEABLE | GMEM_ZEROINIT
+    let addr = GlobalLock(mem)
+    assert addr != 0
+    let p = __raw.i64_to_ptr(addr)
+    __raw.store32(p, 0, 20)
+    __raw.store32(p, 16, 1)
+    __raw.store32(p, 20, 0x003A0043)
+    __raw.store32(p, 24, 0x6587005C)
+    __raw.store32(p, 28, 0x00440000)
+    __raw.store32(p, 32, 0x005C003A)
+    __raw.store32(p, 36, 0xDC31D83D)
+    let _ = GlobalUnlock(mem)
+    let _ = SendMessageW(hwnd, 0x0233, mem, 0) // WM_DROPFILES transfers ownership
+}
+
+fn cancel_popup(hwnd: i64, msg: i64, id: i64, tick: i64) -> i64 {
+    let _ = KillTimer(hwnd, id)
+    let _ = EndMenu()
+    0
+}
+
+fn arm_popup_timeout(hwnd: i64) with sys.Ffi {
+    let cb = __raw.ptr_to_i64(__raw.fn_ptr(cancel_popup))
+    assert SetTimer(hwnd, 999, 500, cb) != 0
+}
+
+fn tray_present(hwnd: i64) -> i64 with sys.Ffi {
+    let shell = __libc.win_load_lib("shell32.dll")
+    if __raw.is_null(shell) == 1 { return 0 }
+    let query = __raw.ptr_to_i64(__libc.win_get_proc(shell, "Shell_NotifyIconGetRect"))
+    if query == 0 { return 0 }
+    let ident = __raw.stack_alloc(40)
+    let rc = __raw.stack_alloc(16)
+    __raw.memset(ident, 0, 40)
+    __raw.store32(ident, 0, 40)
+    __raw.store64(ident, 8, hwnd)
+    __raw.store32(ident, 16, 1)
+    let hr = __raw.call_c2_i32(query, __raw.ptr_to_i64(ident), __raw.ptr_to_i64(rc))
+    if hr == 0 || hr == 1 { 1 } else { 0 }
+}
+
+fn test_shell(win: i64) {
+    let hwnd = ui.native_handle(win)
+    ui.enable_drop(win, 21)
+    assert (GetWindowLongW(hwnd, -20) & 16) != 0 // WS_EX_ACCEPTFILES
+    send_drop(hwnd)
+    assert last_id == 21 && last_wid == win && drops == 1
+    assert str.eq(ui.drop_paths(), "C:\\文\nD:\\🐱") == 1
+    ui.simulate_drop(win, "one.txt\ntwo.txt")
+    assert drops == 2
+    ui.set_tray(win, "NUI verification", 22)
+    ui.set_tray(win, "Updated", 23)
+    if tray_present(hwnd) == 1 {
+        ui.set_tray(win, "", 0)
+        assert tray_present(hwnd) == 0
+        ui.set_tray(win, "NUI verification", 23)
+        println("PASS  Shell tray icon registered, removed and restored")
+    } else {
+        println("INFO  Explorer tray rectangle unavailable in this Windows session")
+    }
+    let _ = SendMessageW(hwnd, 0x8066, 1, 0x0202) // WM_LBUTTONUP
+    assert ui.last_event_kind() == NUI_EV_TRAY && last_id == 23 && last_wid == win
+    ui.context_menu_begin(win)
+    ui.context_menu_add("Inspect", "I", 24)
+    ui.context_menu_add("Open", "O", 25)
+    // Target only this HWND. EndMenu bounds the nested native menu loop if
+    // this Windows session has no interactive desktop to handle the keys.
+    arm_popup_timeout(hwnd)
+    let _ = PostMessageW(hwnd, 0x0100, 0x28, 1)
+    let _ = PostMessageW(hwnd, 0x0100, 0x0D, 1)
+    ui.context_menu_show(win, 10, 10)
+    let _ = KillTimer(hwnd, 999)
+    expect_event(NUI_EV_CTX_MENU, 24, win, 1)
+    println("PASS  context menu keyboard selection")
+    println("PASS  native UTF-16 HDROP, simulate_drop, tray callback")
+}
+
+fn click(wid: i64, x: i64, y: i64) {
+    let hwnd = ui.native_handle(wid)
+    let d = GetDpiForWindow(hwnd)
+    assert d > 0
+    let point = (((y * d + 95) / 96) << 16) | ((x * d + 95) / 96)
+    let _ = SendMessageW(hwnd, 0x0201, 1, point)
+    let _ = SendMessageW(hwnd, 0x0202, 0, point)
+}
+
+// Render through WM_PRINTCLIENT so assertions exercise real GDI/GDI+
+// drawing and COLORREF pixels, independent of occlusion or screen capture.
+fn pixel(wid: i64, x: i64, y: i64) -> i64 with sys.Ffi {
+    let h = ui.native_handle(wid)
+    let d = GetDpiForWindow(h)
+    let rc = __raw.stack_alloc(16)
+    assert GetClientRect(h, __raw.ptr_to_i64(rc)) != 0
+    let screen = GetDC(0)
+    let dc = CreateCompatibleDC(screen)
+    let bmp = CreateCompatibleBitmap(screen, __raw.load32(rc, 8), __raw.load32(rc, 12))
+    assert dc != 0 && bmp != 0
+    let old = SelectObject(dc, bmp)
+    let _ = SendMessageW(h, 0x0318, dc, 4)
+    let color = GetPixel(dc, x * d / 96, y * d / 96) & 0xFFFFFFFF
+    let _ = SelectObject(dc, old)
+    assert DeleteObject(bmp) != 0 && DeleteDC(dc) != 0
+    let _ = ReleaseDC(0, screen)
+    assert color != 0xFFFFFFFF
+    color
+}
+
+fn check_codec(image: i64, path: str, fixture: str) {
+    let bytes = enc.base64_decode(fixture)
+    assert fs.write_bytes(path, bytes) == 1
+    ui.image_set_path(image, path)
+    expect_num(path, ui.image_loaded(image), 1)
+    expect_num("decoded center", pixel(image, 40, 40), 0xCC6633)
+    ui.image_set_path(image, "")
+    assert ui.image_loaded(image) == 0 && os.unlink(path) == 0
+}
+
+fn test_image(win: i64, root: i64) {
+    // A 2 x 1 RGB PNG, both pixels #3366CC. Letterboxing in a square
+    // preview must leave the top and bottom margins free of image data.
+    let png = enc.base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEklEQVR4AQEHAPj/ADNmzDNmzAiYAss1mDEIAAAAAElFTkSuQmCC")
+    let name = str.concat("nui-win-", str.concat(str.from_i64(os.getpid()), ".png"))
+    let path = str.concat(ui.home_dir(), str.concat("\\", name))
+    assert fs.write_bytes(path, png) == 1
+    let image = ui.image(root, path)
+    ui.set_size(image, 80, 80)
+    ui.relayout(win)
+    let h = ui.native_handle(image)
+    assert IsWindow(h) != 0
+    expect_num("initial PNG load", ui.image_loaded(image), 1)
+    let center = pixel(image, 40, 40)
+    expect_num("PNG center", center, 0xCC6633)
+    assert pixel(image, 40, 4) != center
+    ui.image_set_path(image, str.concat(path, ".missing"))
+    assert ui.image_loaded(image) == 0 && os.unlink(path) == 0
+    // The same two pixels encoded as a 24-bit BMP and LZW TIFF.
+    check_codec(image, str.concat(path, ".bmp"), "Qk0+AAAAAAAAADYAAAAoAAAAAgAAAAEAAAABABgAAAAAAAAAAADEDgAAxA4AAAAAAAAAAAAAzGYzzGYzAAA=")
+    check_codec(image, str.concat(path, ".tiff"), "SUkqABAAAACADMzMwAQWAg8A/gAEAAEAAAAAAAAAAAEEAAEAAAACAAAAAQEEAAEAAAABAAAAAgEDAAMAAADKAAAAAwEDAAEAAAAFAAAABgEDAAEAAAACAAAAEQEEAAEAAAAIAAAAFQEDAAEAAAADAAAAFgEEAAEAAAABAAAAFwEEAAEAAAAIAAAAGgEFAAEAAADQAAAAGwEFAAEAAADYAAAAHAEDAAEAAAABAAAAKAEDAAEAAAACAAAAPQEDAAEAAAACAAAAAAAAAAgACAAIAAB3AQDoAwAAAHcBAOgDAAA=")
+    ui.image_set_path(image, "site/poster.jpg")
+    expect_num("JPEG load", ui.image_loaded(image), 1)
+    let _ = pixel(image, 40, 40)
+    assert fs.write_bytes(path, png) == 1
+    ui.image_set_path(image, path)
+    assert ui.image_loaded(image) == 1
+    ui.destroy_widget(image)
+    assert IsWindow(h) == 0 && os.unlink(path) == 0
+    println("PASS  PNG aspect fit, BMP/TIFF/JPEG, path replacement and disposal (file unlocked)")
+}
+
+fn populate_list(wid: i64, kind: i64) {
+    let _ = ui.add_rich_item(wid, NUI_RITEM_SECTION, "", "Section", "", "", "", 0)
+    var i: i64 = 1
+    while i < 60 {
+        let _ = ui.add_rich_item(wid, kind, "检", "Find", "Search files", "Ctrl+F", "", 0xC8A258)
+        i += 1
+    }
+    let hwnd = ui.native_handle(wid)
+    let flags = 0x00200000 | 0x51 // WS_VSCROLL | LBS_NOTIFY | OWNERDRAWFIXED | HASSTRINGS
+    assert (GetWindowLongW(hwnd, -16) & flags) == flags
+    expect_num("LB_GETCOUNT", SendMessageW(hwnd, 0x018B, 0, 0), 60)
+    ui.set_selected(wid, 30)
+    ui.scroll_to_selected(wid)
+    expect_num("LB_GETTOPINDEX", SendMessageW(hwnd, 0x018E, 0, 0), 30)
+}
+
+fn test_views(win: i64, root: i64) {
+    let list = ui.list(root, 31)
+    let grid = ui.grid(root, 3, 32)
+    let table = ui.table(root, 33, 34)
+    let tree = ui.tree(root, 35, 36)
+    let canvas = ui.canvas(root, 320, 120, 37)
+    ui.relayout(win)
+    populate_list(list, NUI_RITEM_ROW)
+    populate_list(grid, NUI_RITEM_GRID)
+    ui.simulate_select(grid, 2)
+    expect_event(NUI_EV_SELECT, 32, grid, 2)
+    ui.scroll_to_selected(grid)
+    ui.set_theme(win, NUI_THEME_ICHOR)
+    expect_num("list selected row", pixel(list, 5, 5), 0x171438)
+    expect_num("list badge", pixel(list, 12, 12), 0x58A2C8)
+    expect_num("grid selected row", pixel(grid, 5, 5), 0x171438)
+    expect_num("grid badge", pixel(grid, 12, 12), 0x58A2C8)
+    println("PASS  owner-draw list and grid selection and badge pixels, LB_SETTOPINDEX")
+
+    let _ = ui.table_add_col(table, "ID", 1)
+    let _ = ui.table_add_col(table, "Name", 3)
+    ui.begin_update()
+    var r: i64 = 0
+    while r < 10000 {
+        let _ = ui.table_add_row(table, str.concat(str.from_i64(19999 - r), "\tRow"))
+        r += 1
+    }
+    ui.end_update()
+    ui.table_commit(table)
+    assert ui.table_row_count(table) == 10000
+    // A point 40% across is in column 1 only if the 1:3 weights are honored.
+    click(table, ui.rect_w(table) * 2 / 5, 15)
+    expect_event(NUI_EV_TABLE_SORT, 34, table, 1)
+    click(table, 10, 15)
+    expect_event(NUI_EV_TABLE_SORT, 34, table, 0)
+    assert ui.table_sort_col(table) == 0 && ui.table_sort_asc(table) == 1
+    assert str.eq(ui.table_cell(table, 0, 0), "10000") == 1
+    assert str.eq(ui.table_cell(table, 9999, 0), "19999") == 1
+    let _ = SendMessageW(ui.native_handle(table), 0x0115, 7, 0) // WM_VSCROLL, SB_BOTTOM
+    click(table, 10, 45)
+    assert ui.get_selected(table) > 9800 && ui.get_selected(table) < 10000
+    expect_event(NUI_EV_SELECT, 33, table, ui.get_selected(table))
+    println("PASS  10000 rows, header sort, bottom scroll and selection")
+
+    let folder = ui.tree_add_node(tree, -1, "D", "Directory", 1)
+    let file = ui.tree_add_node(tree, folder, "F", "File", 0)
+    ui.tree_commit(tree)
+    assert ui.tree_vis_count(tree) == 1
+    click(tree, 14, 15)
+    expect_event(NUI_EV_TREE_TOGGLE, 36, tree, folder)
+    assert ui.tree_vis_count(tree) == 2 && ui.tree_is_expanded(tree, folder) == 1
+    click(tree, 65, 45)
+    expect_event(NUI_EV_SELECT, 35, tree, file)
+    assert ui.tree_selected_node(tree) == file
+    click(tree, 14, 15)
+    expect_event(NUI_EV_TREE_TOGGLE, 36, tree, folder)
+    assert ui.tree_vis_count(tree) == 1 && ui.tree_is_expanded(tree, folder) == 0
+    println("PASS  tree disclosure, selection, collapse")
+
+    ui.canvas_clear(canvas, 0)
+    ui.canvas_rect(canvas, 4, 4, 30, 30, 0xFF0000, 50)
+    ui.canvas_rrect(canvas, 40, 4, 30, 30, 8, 0x00FF00, 100)
+    ui.canvas_circle(canvas, 100, 19, 15, 0x0000FF, 100)
+    ui.canvas_line(canvas, 130, 19, 190, 19, 6, 0xFF0000, 50)
+    ui.canvas_text(canvas, 200, 8, "Ichor 测试", 14, 0xC8A258)
+    ui.canvas_commit(canvas)
+    let half_red = pixel(canvas, 15, 15)
+    if half_red != 127 { expect_num("red rectangle at 50%", half_red, 128) }
+    expect_num("round rect pixel", pixel(canvas, 55, 19), 0x00FF00)
+    expect_num("circle pixel", pixel(canvas, 100, 19), 0xFF0000)
+    let line_red = pixel(canvas, 150, 19)
+    if line_red != 127 { expect_num("red line at 50%", line_red, 128) }
+    click(canvas, 24, 32)
+    expect_event(NUI_EV_CANVAS_CLICK, 37, canvas, (24 << 16) | 32)
+    println("PASS  canvas primitives, alpha pixels, packed click coordinates")
+
+    // GetPixel returns Windows COLORREF (BGR).
+    let colors = Vec.with_capacity(8)
+    colors.push(0xF8F6F5); colors.push(0x201714)
+    colors.push(0x140C0B); colors.push(0xE0ECF2)
+    colors.push(0x261B1A); colors.push(0x2E1E1E)
+    colors.push(0x40342E); colors.push(0x282828)
+    let process = GetCurrentProcess()
+    var before: i64 = 0
+    var pass: i64 = 0
+    while pass < 2 {
+        var theme: i64 = 0
+        while theme < NUI_THEME_COUNT {
+            ui.set_theme(win, theme)
+            assert ui.get_theme(win) == theme
+            expect_num("tree background", pixel(tree, 4, 66), colors[theme])
+            if theme == NUI_THEME_ICHOR { expect_num("table accent", pixel(table, 1, 45), 0x222BC4) }
+            if theme == NUI_THEME_ICHOR_LIGHT { expect_num("table accent", pixel(table, 1, 45), 0x1A21A6) }
+            let _ = pixel(list, 2, 4)
+            let _ = pixel(grid, 2, 4)
+            let _ = pixel(canvas, 15, 15)
+            theme += 1
+        }
+        // Let GDI cache fonts on the first pass. Repeating identical paints
+        // must not increase the process's live GDI object count.
+        let objects = GetGuiResources(process, 0)
+        if pass == 0 { before = objects; assert before > 0 }
+        else { assert objects <= before }
+        pass += 1
+    }
+    println("PASS  eight themes, Ichor/Archival pixels, no GDI handle growth on repaint")
+}
+
+fn on_wake(ev: i64, wid: i64, val: i64) {
+    assert thread.current_id() == main_tid
+    assert ui.last_event_kind() == NUI_EV_POST && ev == POST_ID && val == -7
+    last_id = ev
+    ui.close_window(wid)
+}
+
+fn test_message_loop() {
+    // Start a second lifetime, this time blocking in the backend's GetMessageW.
+    let win = ui.window("Wake", 180, 120)
+    ui.hide_window(win)
+    let image = ui.image(win, "site/poster.jpg")
+    assert ui.image_loaded(image) == 1
+    last_id = 0
+    assert ui.set_timer(win, 5000, 777) != 0 // Fail on a missing wakeup.
+    let worker = thread.spawn(|id: i64| -> i64 {
+        thread.sleep_ms(50)
+        ui.post_event(id, POST_ID, -7)
+        1
+    }, win)
+    assert worker != 0 && ui.run(win, on_wake) == 0
+    assert thread.join(worker) == 1 && last_id == POST_ID
+    assert ui.window_count() == 0 && ui.image_loaded(image) == 0
+    ui.destroy_widget(win)
+    assert ui.live_widget_count() == 0
+    println("PASS  GDI+ restart, worker wakes GetMessageW, close inside handler")
+}
+
+pub fn main() -> i64 {
+    assert ui.platform() == NUI_PLAT_WINDOWS && ui.backend_active() == 1
+    assert ui.is_headless() == 0
+    main_tid = thread.current_id()
+    ui.set_handler(on_event)
+    let win = ui.window("NUI Windows production", 640, 880)
+    let root = ui.vstack(win)
+    test_windows(win, root)
+    test_posts(win)
+    test_edit(win, root)
+    test_shell(win)
+    test_image(win, root)
+    test_views(win, root)
+    ui.close_window(win)
+    ui.destroy_widget(win)
+    assert ui.live_widget_count() == 0 && ui.window_count() == 0
+    pump(1)
+    println("PASS  final close posts WM_QUIT, 0 live widgets, 0 windows")
+    test_message_loop()
+    0
+}
