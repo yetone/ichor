@@ -169,50 +169,75 @@ fn test_tls_crypto_and_x509() {
     println("  PASS  std.tls (X25519, AES-128-GCM, ChaCha20-Poly1305 tamper check, X.509 DER & RFC 6125)")
 }
 
-fn test_http_gzip_and_redirect() with net.Connect, sys.Exec {
+fn send_redirect(srv: i64, expected: str, location: str) with net.Connect {
+    let fd = net.tcp_accept(srv)
+    assert fd >= 0
+    let req = http.read_request(fd)
+    assert str.eq(req.path, expected) == 1
+    let header = str.concat("HTTP/1.1 302 Found\r\nLocation: ", location)
+    let response = str.concat(header, "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    let _ = net.tcp_send_str(fd, response)
+    let _ = net.tcp_close(fd)
+}
+
+fn serve_gzip_redirects(srv: i64) with net.Connect {
+    // ".." removes the empty segment after "child". The final "." keeps the trailing slash.
+    send_redirect(srv, "/a/start", "child//../gz/.")
+    let authority = str.concat("//127.0.0.1:", str.from_i64(net.tcp_local_port(srv)))
+    send_redirect(srv, "/a/child/gz/", str.concat(authority, "/cache/../next/."))
+    send_redirect(srv, "/next/", str.concat("http:", str.concat(authority, "/v//../file")))
+    send_redirect(srv, "/v/file", "?#client")
+    send_redirect(srv, "/v/file?", "/gz")
+    let fd = net.tcp_accept(srv)
+    assert fd >= 0
+    let req = http.read_request(fd)
+    assert str.eq(req.path, "/gz") == 1
+    let plain = Bytes.from_str("Hello over redirected gzip HTTP/1.1 from std.compress + std.http!")
+    let gz = compress.gzip_compress(plain)
+    var hdr = StringBuilder.with_capacity(160)
+    hdr.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: ")
+    hdr.push_i64(gz.len())
+    hdr.push_str("\r\nConnection: close\r\n\r\n")
+    var wire = Bytes.from_str(hdr.finish())
+    wire.append(gz)
+    let _ = net.tcp_send(fd, wire)
+    let _ = net.tcp_close(fd)
+    let _ = net.tcp_close(srv)
+}
+
+fn test_http_gzip_and_redirect() with net.Connect, sys.Exec, sys.Thread {
     let srv = net.tcp_listen("127.0.0.1", 0)
     assert srv >= 0
     let port = net.tcp_local_port(srv)
     assert port > 0
     let pid = sys.fork()
     if pid == 0 {
-        // Request 1: 302 redirect to /gz
-        let c1 = net.tcp_accept(srv)
-        if c1 >= 0 {
-            let _ = http.read_request(c1)
-            let r1 = "HTTP/1.1 302 Found\r\nLocation: /gz\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            let _ = net.tcp_send_str(c1, r1)
-            let _ = net.tcp_close(c1)
-        }
-        // Request 2: gzip-compressed response body
-        let c2 = net.tcp_accept(srv)
-        if c2 >= 0 {
-            let req2 = http.read_request(c2)
-            assert str.eq(req2.path, "/gz") == 1
-            let plain = Bytes.from_str("Hello over redirected gzip HTTP/1.1 from std.compress + std.http!")
-            let gz = compress.gzip_compress(plain)
-            var hdr = StringBuilder.with_capacity(160)
-            hdr.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: ")
-            hdr.push_i64(gz.len())
-            hdr.push_str("\r\nConnection: close\r\n\r\n")
-            var wire = Bytes.from_str(hdr.finish())
-            wire.append(gz)
-            let _ = net.tcp_send(c2, wire)
-            let _ = net.tcp_close(c2)
-        }
-        let _ = net.tcp_close(srv)
+        serve_gzip_redirects(srv)
         sys.exit_now(0)
     }
-    let _ = net.tcp_close(srv)
-    let url_s = str.concat("http://127.0.0.1:", str.concat(str.from_i64(port), "/start"))
+    var worker: i64 = 0
+    if pid < 0 {
+        // Windows has no fork. The server thread owns the shared listener.
+        worker = thread.spawn(|fd: i64| -> i64 {
+            serve_gzip_redirects(fd)
+            1
+        }, srv)
+        assert worker != 0
+    } else {
+        let _ = net.tcp_close(srv)
+    }
+    let url_s = str.concat("http://127.0.0.1:", str.concat(str.from_i64(port), "/a/start"))
     let resp = http.get(url_s)
-    let _ = sys.wait_pid(pid)
+    if pid > 0 { assert sys.wait_pid(pid) == 0 }
     assert resp.status_code() == 200
+    if pid < 0 {
+        assert thread.join(worker) == 1
+    }
     assert str.eq(resp.text(), "Hello over redirected gzip HTTP/1.1 from std.compress + std.http!") == 1
-    println("  PASS  std.http (302 redirect follow + Content-Encoding: gzip auto-decompression)")
+    println("  PASS  std.http (relative + absolute 302 redirects + Content-Encoding: gzip auto-decompression)")
 }
 
-pub fn main() -> i64 with net.Connect, sys.Exec {
+pub fn main() -> i64 with net.Connect, sys.Exec, sys.Thread {
     println("=== Ichor Stdlib TLS, URL, Compress, Regex & HTTP/Gzip Integration Suite ===")
     test_url()
     test_compress()

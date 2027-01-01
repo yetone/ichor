@@ -5,6 +5,7 @@ use std.hash
 use std.crypto
 use std.enc
 use std.json
+use std.url as url
 
 fn tail_sum(n: i64, acc: i64) -> i64 {
     if n == 0 { return acc }
@@ -92,4 +93,321 @@ test "hw_crypto_crc32c_sha256_base64_json" {
     let doc = json.parse("[{\"id\":1,\"ok\":true},{\"id\":2,\"ok\":false},{\"id\":3,\"tags\":[\"a\",\"b\"]}]")
     assert doc.is_valid() == 1
     assert doc.len() == 3
+}
+
+test "url_resolve_directory_references" {
+    let base = "https://example.org/a/b/page?old#frag"
+    assert str.eq(url.resolve(base, "."), "https://example.org/a/b/") == 1
+    assert str.eq(url.resolve(base, ".."), "https://example.org/a/") == 1
+    assert str.eq(url.resolve(base, "child/."), url.resolve(base, "child/")) == 1
+    assert str.eq(url.resolve(base, "child/..?q=/../#./"), "https://example.org/a/b/?q=/../#./") == 1
+    assert str.eq(url.resolve(base, "/a/b/.."), "https://example.org/a/") == 1
+    assert str.eq(url.resolve(base, "../../../.."), "https://example.org/") == 1
+    assert str.eq(url.resolve(base, "%2e/..x"), "https://example.org/a/b/%2e/..x") == 1
+}
+
+test "url_resolve_from_directory_dot_segments" {
+    let base = "https://example.org/a/b/..?old#frag"
+    assert str.eq(url.resolve(base, "child"), "https://example.org/a/child") == 1
+    assert str.eq(url.resolve(base, "../child?q#f"), "https://example.org/child?q#f") == 1
+    assert str.eq(url.resolve(base, "?rev"), "https://example.org/a/?rev") == 1
+    assert str.eq(url.resolve(base, "#new"), "https://example.org/a/?old#new") == 1
+    assert str.eq(url.resolve("https://example.org/a//..", "file"), "https://example.org/a/file") == 1
+    assert str.eq(url.resolve("https://example.org/a/.?#old", "#new"), "https://example.org/a/?#new") == 1
+    assert str.eq(url.resolve("file:///C:/docs/..", "image"), "file:///C:/image") == 1
+    assert str.eq(url.resolve("file://server/share/a/..?q=/../", "#x"), "file://server/share/?q=/../#x") == 1
+}
+
+test "url_resolve_authority_paths" {
+    let base = "https://example.org/a/page?old#old"
+    assert str.eq(url.resolve(base, "//cdn.test/x/../file"), "https://cdn.test/file") == 1
+    assert str.eq(url.resolve(base, "http://Other.test:80/a/./b?x=/../#./"), "http://Other.test:80/a/b?x=/../#./") == 1
+    assert str.eq(url.resolve(base, "//[::1]:8080/../../a//."), "https://[::1]:8080/a//") == 1
+    assert str.eq(url.resolve(base, "https://cdn.test/a//../%2e/..x"), "https://cdn.test/a/%2e/..x") == 1
+    assert str.eq(url.resolve(base, "//cdn.test?x=/../"), "https://cdn.test?x=/../") == 1
+    assert str.eq(url.resolve(base, "https://cdn.test#t/./x"), "https://cdn.test#t/./x") == 1
+    assert str.eq(url.resolve(base, "data:text/plain,a/../b"), "data:text/plain,a/../b") == 1
+}
+
+test "url_inherit_empty_authority_path" {
+    let base = "app://host?old=/dir#prev"
+    assert str.eq(url.resolve(base, "?next"), "app://host?next") == 1
+    assert str.eq(url.resolve(base, "#new"), "app://host?old=/dir#new") == 1
+    assert str.eq(url.resolve("app://host?#old", "#"), "app://host?#") == 1
+    assert str.eq(url.resolve("app://host", "?"), "app://host?") == 1
+    assert str.eq(url.resolve("app://", "?q"), "app://?q") == 1
+    assert str.eq(url.resolve("app://[::1]:42?q", "#next"), "app://[::1]:42?q#next") == 1
+    assert str.eq(url.resolve("app://host/", "?q"), "app://host/?q") == 1
+    assert str.eq(url.resolve(base, "next"), "app://host/next") == 1
+    assert str.eq(url.resolve("https://example.org", "?q"), "https://example.org/?q") == 1
+}
+
+test "url_resolve_without_authority" {
+    let base = "app:/docs/page?x=/old#f"
+    assert str.eq(url.resolve(base, "next"), "app:/docs/next") == 1
+    assert str.eq(url.resolve(base, "/styles/./base"), "app:/styles/base") == 1
+    assert str.eq(url.resolve(base, "?q=/../"), "app:/docs/page?q=/../") == 1
+    assert str.eq(url.resolve(base, "#new"), "app:/docs/page?x=/old#new") == 1
+    assert str.eq(url.resolve("app:/docs/page?#old", "#new"), "app:/docs/page?#new") == 1
+    assert str.eq(url.resolve(base, "//cdn.test/x"), "app://cdn.test/x") == 1
+    assert str.eq(url.resolve("app:///docs/page", "next"), "app:///docs/next") == 1
+    assert str.eq(url.resolve(base, "app:/docs/../img?q=/../#f"), "app:/img?q=/../#f") == 1
+    assert str.eq(url.resolve("https://example.org/", "APP+ui:/a/../b"), "APP+ui:/b") == 1
+    assert str.eq(url.resolve("app+ui:/a/..", "next"), "app+ui:/next") == 1
+    assert str.eq(url.resolve(base, "https:/a/../b"), "https:/a/../b") == 1
+}
+
+test "url_replace_fragment_on_opaque_base" {
+    assert str.eq(url.resolve("urn:example:Label", "#part"), "urn:example:Label#part") == 1
+    assert str.eq(url.resolve("data:text/plain,A/../B?x=/../#old", "#part"), "data:text/plain,A/../B?x=/../#part") == 1
+    assert str.eq(url.resolve("about:blank#old", "#"), "about:blank#") == 1
+    assert str.eq(url.resolve("data:,a%23b#c", "#d"), "data:,a%23b#d") == 1
+    assert str.eq(url.resolve("app+v1.2-x:Mixed/./Path?#first#last", "#a#b"), "app+v1.2-x:Mixed/./Path?#a#b") == 1
+    assert str.eq(url.resolve("app:", "#x"), "app:#x") == 1
+    assert str.eq(url.resolve("app:?#old", "#x"), "app:?#x") == 1
+    assert str.eq(url.resolve("https:example.org/page", "#x"), "https://example.org/page#x") == 1
+}
+
+test "url_replace_query_on_opaque_base" {
+    assert str.eq(url.resolve("urn:example:Label?old#prev", "?next"), "urn:example:Label?next") == 1
+    assert str.eq(url.resolve("data:text/plain,A/../B?x=/../#old", "?q=a?b#part"), "data:text/plain,A/../B?q=a?b#part") == 1
+    assert str.eq(url.resolve("about:blank#old?x", "?"), "about:blank?") == 1
+    assert str.eq(url.resolve("URN:ABC%3Fabc%23z", "?#"), "URN:ABC%3Fabc%23z?#") == 1
+    assert str.eq(url.resolve("app:", "?new"), "app:?new") == 1
+}
+
+test "url_parse_opaque_paths" {
+    assert str.eq(url.parse("app:").path, "") == 1
+    let urn = url.parse("urn:example:Label")
+    assert str.eq(urn.scheme, "urn") == 1
+    assert str.eq(urn.host, "") == 1
+    assert str.eq(urn.path, "example:Label") == 1
+    let data = url.parse("data:text/plain,A/../B?x=/../#old")
+    assert str.eq(data.host, "") == 1
+    assert str.eq(data.path, "text/plain,A/../B") == 1
+    assert str.eq(data.query, "x=/../") == 1
+    assert str.eq(data.fragment, "old") == 1
+}
+
+test "url_keep_double_slash_in_path_without_authority" {
+    let base = "app:/docs/page"
+    let path = url.resolve(base, "..//other/path")
+    assert str.eq(path, "app:/.//other/path") == 1
+    assert str.eq(url.resolve(path, "next"), "app:/.//other/next") == 1
+    assert str.eq(url.resolve(path, "#new"), "app:/.//other/path#new") == 1
+    assert str.eq(url.resolve(path, "?new"), "app:/.//other/path?new") == 1
+    assert str.eq(url.resolve(base, "app:/a/..//other/path"), path) == 1
+    assert str.eq(url.resolve(base, "app:a/../b"), "app:a/../b") == 1
+}
+
+test "url_resolve_ipv6_redirect_chain" {
+    let first = url.resolve("https://example.org/", "//[2001:db8::7]:8080/a/./page")
+    let next = url.resolve(first, "../file?#top")
+    assert str.eq(next, "https://[2001:db8::7]:8080/file?#top") == 1
+    let u = url.parse(next)
+    assert str.eq(u.host, "2001:db8::7") == 1
+    assert u.port == 8080
+    assert str.eq(url.origin(u), "https://[2001:db8::7]:8080") == 1
+    assert str.eq(url.host_header(u), "[2001:db8::7]:8080") == 1
+    assert str.eq(url.request_target(u), "/file?") == 1
+}
+
+test "url_ipv6_default_port_and_query_redirects" {
+    let base = "http://[::1]:80/a?old"
+    assert str.eq(url.host_header(url.parse(base)), "[::1]") == 1
+    assert str.eq(url.resolve(base, "?new"), "http://[::1]/a?new") == 1
+    assert str.eq(url.resolve(base, "#new"), "http://[::1]/a?old#new") == 1
+    assert str.eq(url.host_header(url.parse("http://127.0.0.1:8080")), "127.0.0.1:8080") == 1
+    assert str.eq(url.host_header(url.parse("https://example.org")), "example.org") == 1
+}
+
+test "url_explicit_zero_port" {
+    let base = "https://example.org:000/a?old"
+    let u = url.parse(base)
+    assert u.port == 0
+    assert str.eq(url.origin(u), "https://example.org:0") == 1
+    assert str.eq(url.host_header(u), "example.org:0") == 1
+    assert str.eq(url.resolve(base, "next"), "https://example.org:0/next") == 1
+    assert str.eq(url.resolve("http://[::1]:0/a", "?q"), "http://[::1]:0/a?q") == 1
+    assert str.eq(url.host_header(url.parse("http://[::1]:00")), "[::1]:0") == 1
+    assert str.eq(url.resolve("app://host:0", "#f"), "app://host:0#f") == 1
+    assert str.eq(url.host_header(url.parse("app://[::1]:000?x")), "[::1]:0") == 1
+    assert str.eq(url.origin(url.parse("app://host:bad:0")), "app://host") == 1
+    assert str.eq(url.origin(url.parse("app://host/a:0")), "app://host") == 1
+    assert str.eq(url.origin(url.parse("app://host?q=:0")), "app://host") == 1
+}
+
+test "url_port_boundaries" {
+    assert url.parse("http://host:").port == 80
+    assert url.parse("http://host:42abc").port == 80
+    assert url.parse("https://[::1]:bad").port == 443
+    assert url.parse("https://host:65535").port == 65535
+    assert url.parse("https://host:65536").port == 443
+    assert url.parse("http://host:18446744073709551617").port == 80
+    assert str.eq(url.host_header(url.parse("http://host:080")), "host") == 1
+}
+
+test "url_inherit_query_without_fragment" {
+    let base = "https://example.org/a//b?x=1#old"
+    assert str.eq(url.resolve(base, ""), "https://example.org/a//b?x=1") == 1
+    assert str.eq(url.resolve(base, "#"), "https://example.org/a//b?x=1#") == 1
+    let empty = url.resolve(base, "?")
+    assert str.eq(empty, "https://example.org/a//b?") == 1
+    assert str.eq(url.resolve(empty, "#new"), "https://example.org/a//b?#new") == 1
+    assert str.eq(url.resolve("https://example.org/a?#old", ""), "https://example.org/a?") == 1
+}
+
+test "url_empty_query_request_target" {
+    assert str.eq(url.request_target(url.parse("https://example.org?")), "/?") == 1
+    assert str.eq(url.request_target(url.parse("https://example.org/a?#")), "/a?") == 1
+    assert str.eq(url.request_target(url.parse("file:///a?#f")), "/a?") == 1
+    assert str.eq(url.request_target(url.parse("https://example.org/a?#b?c")), "/a?") == 1
+    assert str.eq(url.request_target(url.parse("https://example.org/a#b?")), "/a") == 1
+    assert str.eq(url.request_target(url.parse("https://example.org/a%3F")), "/a%3F") == 1
+    assert str.eq(url.request_target(url.parse("https://example.org/a?x?#f")), "/a?x?") == 1
+}
+
+test "url_resolve_file_query" {
+    let base = "file:///C:/docs/page?next=/drafts/item#old"
+    assert str.eq(url.resolve(base, "image.png"), "file:///C:/docs/image.png") == 1
+    assert str.eq(url.resolve(base, "?new"), "file:///C:/docs/page?new") == 1
+    assert str.eq(url.resolve(base, "#new"), "file:///C:/docs/page?next=/drafts/item#new") == 1
+    assert str.eq(url.resolve("file:///a%3Fb?", "?"), "file:///a%3Fb?") == 1
+    assert str.eq(url.resolve("file:/docs/page?q=/old", "next"), "file:///docs/next") == 1
+}
+
+test "url_keep_local_file_base_out_of_authority" {
+    let base = "file:docs/page?x=/old#f"
+    assert str.eq(url.resolve(base, "?new"), "file:///docs/page?new") == 1
+    assert str.eq(url.resolve(base, "#new"), "file:///docs/page?x=/old#new") == 1
+    assert str.eq(url.resolve("file:docs/dir/..", "child"), "file:///docs/child") == 1
+    assert str.eq(url.resolve("file:docs/dir/.", "child"), "file:///docs/dir/child") == 1
+    assert str.eq(url.resolve("file:docs\\page?", "#f"), "file:///docs/page?#f") == 1
+    assert str.eq(url.resolve("file:?x", "#f"), "file:///?x#f") == 1
+    assert str.eq(url.resolve("file:", "?new"), "file:///?new") == 1
+    assert str.eq(url.resolve("file://docs/page", "?new"), "file://docs/page?new") == 1
+}
+
+test "url_resolve_absolute_file_path" {
+    let base = "file://server/share/page"
+    assert str.eq(url.resolve(base, "file:/docs/../img?x=/../#./"), "file:///img?x=/../#./") == 1
+    assert str.eq(url.resolve(base, "file:/dir/..//share"), "file:////share") == 1
+    assert str.eq(url.resolve("file:///C:/page", "file:/docs"), "file:///docs") == 1
+    assert str.eq(url.resolve("https://example.org/", "file:/D:/dir/../../img"), "file:///D:/img") == 1
+    assert str.eq(url.resolve(base, "file:/"), "file:///") == 1
+}
+
+test "url_resolve_file_authority" {
+    let base = "file://server/share/docs/page"
+    assert str.eq(url.resolve(base, "../image.png"), "file://server/share/image.png") == 1
+    assert str.eq(url.resolve(base, "/other/file"), "file://server/other/file") == 1
+    assert str.eq(url.resolve(base, "../../../file"), "file://server/file") == 1
+    assert str.eq(url.resolve("file://server", "readme"), "file://server/readme") == 1
+    assert str.eq(url.resolve("file://", "readme"), "file:///readme") == 1
+    assert str.eq(url.resolve("file://server?x=/old", "dir/."), "file://server/dir/") == 1
+    assert str.eq(url.resolve(base, "//other/share/./file"), "file://other/share/file") == 1
+}
+
+test "url_resolve_file_drive_root" {
+    let base = "file:///C:/docs/page"
+    assert str.eq(url.resolve(base, "../.."), "file:///C:/") == 1
+    assert str.eq(url.resolve(base, "../../../image.png?q=/../#x"), "file:///C:/image.png?q=/../#x") == 1
+    assert str.eq(url.resolve(base, "/"), "file:///C:/") == 1
+    assert str.eq(url.resolve(base, "/icons/a"), "file:///C:/icons/a") == 1
+    assert str.eq(url.resolve("file:///C:", "readme"), "file:///C:/readme") == 1
+    assert str.eq(url.resolve(base, "/D:dir/image"), "file:///C:/D:dir/image") == 1
+    assert str.eq(url.resolve(base, "//other/share"), "file://other/share") == 1
+    assert str.eq(url.resolve(base, "/d:/../next"), "file:///d:/next") == 1
+    assert str.eq(url.resolve(base, "///d:/../next"), "file:///d:/next") == 1
+    assert str.eq(url.resolve("https://example.org/", "FiLe:///D:/../next"), "FiLe:///D:/next") == 1
+}
+
+test "url_file_drive_in_authority" {
+    let base = "file://C:/docs/page?q=/old#frag"
+    assert str.eq(url.resolve(base, "/D:/img"), "file:///D:/img") == 1
+    assert str.eq(url.resolve(base, "/C:/img"), "file:///C:/img") == 1
+    assert str.eq(url.resolve(base, "../../img"), "file:///C:/img") == 1
+    assert str.eq(url.resolve(base, "img"), "file:///C:/docs/img") == 1
+    assert str.eq(url.resolve(base, "?rev"), "file:///C:/docs/page?rev") == 1
+    assert str.eq(url.resolve(base, "#new"), "file:///C:/docs/page?q=/old#new") == 1
+    assert str.eq(url.resolve(base, "//d:/../next"), "file:///d:/next") == 1
+    assert str.eq(url.resolve(base, "//d:?q=/old#f"), "file:///d:?q=/old#f") == 1
+    assert str.eq(url.resolve("https://example.org/", "FiLe://d:/a#x"), "FiLe:///d:/a#x") == 1
+    assert str.eq(url.resolve(base, "//server/share/../img"), "file://server/img") == 1
+    assert str.eq(url.resolve(base, "http://x:80/a/../img"), "http://x:80/img") == 1
+}
+
+test "url_resolve_file_drive_without_slashes" {
+    let base = "file:C:/docs/page?q=/old#frag"
+    assert str.eq(url.resolve(base, "/img"), "file:///C:/img") == 1
+    assert str.eq(url.resolve(base, "?rev"), "file:///C:/docs/page?rev") == 1
+    assert str.eq(url.resolve(base, "#new"), "file:///C:/docs/page?q=/old#new") == 1
+    assert str.eq(url.resolve("file:C:", "readme"), "file:///C:/readme") == 1
+    assert str.eq(url.resolve("file://server/share/page", "file:d:/../../img?q=/../#x"), "file:///d:/img?q=/../#x") == 1
+    assert str.eq(url.resolve("https://example.org/", "FiLe:C:/a//b"), "FiLe:///C:/a//b") == 1
+    assert str.eq(url.resolve(base, "file:C:?q"), "file:///C:?q") == 1
+    assert str.eq(url.resolve(base, "file:C:notes"), "file:C:notes") == 1
+}
+
+test "url_resolve_file_backslashes" {
+    let base = "file:///C:\\docs\\sub\\page?old#f"
+    assert str.eq(url.resolve(base, "next"), "file:///C:/docs/sub/next") == 1
+    assert str.eq(url.resolve(base, "..\\img"), "file:///C:/docs/img") == 1
+    assert str.eq(url.resolve(base, "\\img"), "file:///C:/img") == 1
+    assert str.eq(url.resolve(base, "\\D:\\img"), "file:///D:/img") == 1
+    assert str.eq(url.resolve(base, "#new"), "file:///C:/docs/sub/page?old#new") == 1
+    assert str.eq(url.resolve(base, "..\\img?q=\\a#\\b"), "file:///C:/docs/img?q=\\a#\\b") == 1
+    assert str.eq(url.resolve(base, "\\\\server\\share\\img"), "file://server/share/img") == 1
+    assert str.eq(url.resolve("file://server/share\\sub\\page", "..\\img"), "file://server/share/img") == 1
+    assert str.eq(url.resolve("https://example.org/", "file:///C:\\dir\\..\\x"), "file:///C:/x") == 1
+    assert str.eq(url.resolve("file:\\\\server\\share\\page", "x"), "file://server/share/x") == 1
+    assert str.eq(url.resolve("file:///C:\\docs\\page?q=\\x", "#f"), "file:///C:/docs/page?q=\\x#f") == 1
+    assert str.eq(url.resolve(base, ""), "file:///C:\\docs\\sub\\page?old") == 1
+    let parsed = url.parse(base)
+    assert str.eq(parsed.path, "/C:\\docs\\sub\\page?old") == 1
+    assert str.eq(url.resolve("https://example.org/", "a\\b"), "https://example.org/a\\b") == 1
+}
+
+test "url_resolve_legacy_file_drives" {
+    let base = "file:///C|/docs/page?old#f"
+    assert str.eq(url.resolve(base, "../../img"), "file:///C:/img") == 1
+    assert str.eq(url.resolve(base, "/img"), "file:///C:/img") == 1
+    assert str.eq(url.resolve(base, "#new"), "file:///C:/docs/page?old#new") == 1
+    assert str.eq(url.resolve("file://C|/docs/page", "/d|/img"), "file:///d:/img") == 1
+    assert str.eq(url.resolve("file:C|\\docs\\page", "?new"), "file:///C:/docs/page?new") == 1
+    assert str.eq(url.resolve(base, "d|\\img?q=C|#D|"), "file:///d:/img?q=C|#D|") == 1
+    assert str.eq(url.resolve(base, "//d|/img"), "file:///d:/img") == 1
+    assert str.eq(url.resolve(base, "file:///d|/../img"), "file:///d:/img") == 1
+    assert str.eq(url.resolve(base, "file:d|/img"), "file:///d:/img") == 1
+}
+
+test "url_legacy_drive_only_at_file_root" {
+    let base = "file:///C:/docs/page"
+    assert str.eq(url.resolve(base, "/d|notes/img"), "file:///C:/d|notes/img") == 1
+    assert str.eq(url.resolve(base, "/7|/img"), "file:///C:/7|/img") == 1
+    assert str.eq(url.resolve(base, "/d%7C/img"), "file:///C:/d%7C/img") == 1
+    assert str.eq(url.resolve(base, "sub/d|/img"), "file:///C:/docs/sub/d|/img") == 1
+    assert str.eq(url.resolve("https://example.org/", "d|/img"), "https://example.org/d|/img") == 1
+    assert str.eq(url.resolve("file:///C|/a#b", ""), "file:///C|/a") == 1
+    assert str.eq(url.parse("file:///C|/a").path, "/C|/a") == 1
+}
+
+test "url_drive_only_at_file_root" {
+    assert str.eq(url.resolve("file:///data/D:/docs/page", "../../next"), "file:///data/next") == 1
+    assert str.eq(url.resolve("file:///C:dir/page", "../next"), "file:///next") == 1
+    assert str.eq(url.resolve("file:///7:/page", "../next"), "file:///next") == 1
+    assert str.eq(url.resolve("https://example.org/C:/page", "../next"), "https://example.org/next") == 1
+    assert str.eq(url.normalize_path("/C:/../next"), "/next") == 1
+}
+
+test "url_preserve_empty_path_segments" {
+    assert str.eq(url.normalize_path(""), "/") == 1
+    assert str.eq(url.normalize_path("/"), "/") == 1
+    assert str.eq(url.normalize_path("//a///b//"), "//a///b//") == 1
+    assert str.eq(url.normalize_path("/a//./b"), "/a//b") == 1
+    assert str.eq(url.normalize_path("/a//../b"), "/a/b") == 1
+    assert str.eq(url.normalize_path("a//b/.."), "/a//") == 1
+    let base = "https://example.org/a//page"
+    assert str.eq(url.resolve(base, "b//c"), "https://example.org/a//b//c") == 1
+    assert str.eq(url.resolve(base, "../c"), "https://example.org/a/c") == 1
 }

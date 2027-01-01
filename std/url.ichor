@@ -74,7 +74,7 @@ pub fn percent_encode(s: str) -> str {
     while i < n {
         let c = str.byte_at(s, i) & 255
         let unreserved = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
-                         (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126
+        (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126
         if unreserved {
             sb.push_byte(c)
         } else {
@@ -109,85 +109,154 @@ pub fn percent_decode(s: str) -> str {
 }
 
 pub fn normalize_path(path: str) -> str {
+    normalize_url_path(path, 0)
+}
+
+// File drives use a letter and a colon or legacy vertical bar as a complete segment.
+fn starts_drive(path: str, pos: i64) -> i64 {
+    let n = str.len(path)
+    if pos + 2 > n { return 0 }
+    let marker = str.byte_at(path, pos + 1)
+    if marker != 58 && marker != 124 { return 0 }
+    let c = str.byte_at(path, pos)
+    let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    if pos + 2 == n { return letter }
+    let next = str.byte_at(path, pos + 2)
+    letter && (next == 47 || next == 63 || next == 35)
+}
+
+fn normalize_url_path(path: str, is_file: i64) -> str {
     let n = str.len(path)
     if n == 0 { return "/" }
     var segs = StrVec.with_capacity(16)
-    var i: i64 = 0
-    let trailing_slash = if n > 0 && str.byte_at(path, n - 1) == 47 { 1 } else { 0 }
-    while i < n {
-        while i < n && str.byte_at(path, i) == 47 { i += 1 }
-        if i >= n { break }
+    // Each segment contributes one slash, including empty and trailing segments.
+    var i: i64 = if str.byte_at(path, 0) == 47 { 1 } else { 0 }
+    while i <= n {
         let start = i
         while i < n && str.byte_at(path, i) != 47 { i += 1 }
         let seg = str.slice(path, start, i)
-        if str.eq(seg, ".") == 1 {
-            continue
-        } else if str.eq(seg, "..") == 1 {
-            if segs.len() > 0 { let _ = segs.pop() }
+        let parent = str.eq(seg, "..")
+        if parent == 1 || str.eq(seg, ".") == 1 {
+            if parent == 1 && segs.len() > 0 {
+                // A file URL cannot climb above its drive root.
+                if is_file == 0 || segs.len() > 1 || starts_drive(segs.get(0), 0) == 0 {
+                    let _ = segs.pop()
+                }
+            }
+            // A final dot segment denotes a directory, just like a trailing slash.
+            if i == n { segs.push("") }
+        } else if is_file == 1 && segs.len() == 0 && starts_drive(seg, 0) == 1 && str.byte_at(seg, 1) == 124 {
+            segs.push(str.concat(str.slice(seg, 0, 1), ":"))
         } else {
             segs.push(seg)
         }
+        i += 1
     }
     var sb = StringBuilder.with_capacity(n + 8)
-    sb.push_byte(47)
     var k: i64 = 0
     while k < segs.len() {
-        if k > 0 { sb.push_byte(47) }
+        sb.push_byte(47)
         sb.push_str(segs.get(k))
         k += 1
     }
-    if trailing_slash == 1 && segs.len() > 0 { sb.push_byte(47) }
     sb.finish()
 }
 
-pub fn parse(raw_in: str) -> Url {
-    let s = trim_ws(raw_in)
+fn fragment_start(s: str, start: i64) -> i64 {
     let n = str.len(s)
-    var colon: i64 = -1
+    var i = start
+    while i < n && str.byte_at(s, i) != 35 { i += 1 }
+    i
+}
+
+fn starts_authority(s: str, start: i64) -> i64 {
+    start + 1 < str.len(s) && str.byte_at(s, start) == 47 && str.byte_at(s, start + 1) == 47
+}
+
+fn authority_end(s: str, start: i64) -> i64 {
+    let n = str.len(s)
+    var i = start
+    while i < n {
+        let c = str.byte_at(s, i)
+        if c == 47 || c == 63 || c == 35 { return i }
+        i += 1
+    }
+    n
+}
+
+pub fn parse(raw_in: str) -> Url {
+    parse_url(raw_in, 0)
+}
+
+// Return the colon after a valid scheme, or -1 for a relative reference.
+fn scheme_end(s: str) -> i64 {
+    let n = str.len(s)
     var i: i64 = 0
     while i < n {
         let c = str.byte_at(s, i)
-        if c == 58 { colon = i; break }
+        if c == 58 && i > 0 { return i }
         let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) ||
-                 (i > 0 && ((c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46))
+        (i > 0 && ((c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46))
         if ok == 0 { break }
         i += 1
     }
+    return -1
+}
+
+// The opaque path after a non-network scheme may be empty, as in app:.
+fn has_opaque_path(s: str, scheme: str) -> i64 {
+    if is_file_or_network_scheme(scheme) { return 0 }
+    let start = str.len(scheme) + 1
+    start >= str.len(s) || str.byte_at(s, start) != 47
+}
+
+// A port must be entirely decimal. Bound each step before a long input can wrap.
+fn parse_port(auth: str, start: i64, n: i64, fallback: i64) -> i64 {
+    if start >= n { return fallback }
+    var port: i64 = 0
+    var i = start
+    while i < n {
+        let c = str.byte_at(auth, i)
+        if c < 48 || c > 57 { return fallback }
+        port = port * 10 + (c - 48)
+        if port > 65535 { return fallback }
+        i += 1
+    }
+    port
+}
+
+fn parse_url(raw_in: str, resolving: i64) -> Url {
+    var s = trim_ws(raw_in)
+    let n = str.len(s)
+    let colon = scheme_end(s)
     var scheme = "https"
     var rest_start: i64 = 0
     if colon > 0 {
         scheme = lower_ascii(str.slice(s, 0, colon))
         rest_start = colon + 1
     }
-    var frag_pos = n
-    i = rest_start
-    while i < n {
-        if str.byte_at(s, i) == 35 { frag_pos = i; break }
-        i += 1
-    }
+    // Recognize mixed separators before deciding where the file authority ends.
+    if resolving == 1 && str.eq(scheme, "file") == 1 { s = file_slashes(s) }
+    let frag_pos = fragment_start(s, rest_start)
     let frag = if frag_pos < n { str.slice(s, frag_pos + 1, n) } else { "" }
+    if colon > 0 && has_opaque_path(s, scheme) {
+        let qpos = path_end(s, rest_start)
+        let path = str.slice(s, rest_start, qpos)
+        let query = if qpos < frag_pos { str.slice(s, qpos + 1, frag_pos) } else { "" }
+        return Url { scheme: scheme, userinfo: "", host: "", port: 0, path: path, query: query, fragment: frag, raw: s }
+    }
     let before_frag = str.slice(s, rest_start, frag_pos)
     let bn = str.len(before_frag)
+    let auth_start = if starts_authority(before_frag, 0) == 1 { 2 } else { 0 }
     if str.eq(scheme, "file") == 1 {
-        var fp = before_frag
-        if str.starts_with(fp, "//") == 1 { fp = str.slice(fp, 2, str.len(fp)) }
+        let fp = str.slice(before_frag, auth_start, bn)
         return Url { scheme: "file", userinfo: "", host: "", port: 0, path: fp, query: "", fragment: frag, raw: s }
     }
-    var auth_start: i64 = 0
-    if bn >= 2 && str.byte_at(before_frag, 0) == 47 && str.byte_at(before_frag, 1) == 47 {
-        auth_start = 2
-    }
-    var path_pos = bn
-    i = auth_start
-    while i < bn {
-        let c = str.byte_at(before_frag, i)
-        if c == 47 || c == 63 { path_pos = i; break }
-        i += 1
-    }
+    let path_pos = authority_end(before_frag, auth_start)
     var auth = str.slice(before_frag, auth_start, path_pos)
     let an = str.len(auth)
     var at_pos: i64 = -1
-    i = 0
+    var i: i64 = 0
     while i < an {
         if str.byte_at(auth, i) == 64 { at_pos = i }
         i += 1
@@ -209,8 +278,7 @@ pub fn parse(raw_in: str) -> Url {
         }
         host = lower_ascii(str.slice(auth, 1, rb))
         if rb + 2 < hn && str.byte_at(auth, rb + 1) == 58 {
-            let pv = str.to_i64(str.slice(auth, rb + 2, hn))
-            if pv > 0 && pv <= 65535 { port = pv }
+            port = parse_port(auth, rb + 2, hn, port)
         }
     } else {
         var pcol: i64 = -1
@@ -221,111 +289,239 @@ pub fn parse(raw_in: str) -> Url {
         }
         if pcol >= 0 {
             host = lower_ascii(str.slice(auth, 0, pcol))
-            let pv = str.to_i64(str.slice(auth, pcol + 1, hn))
-            if pv > 0 && pv <= 65535 { port = pv }
+            port = parse_port(auth, pcol + 1, hn, port)
         } else {
             host = lower_ascii(auth)
         }
     }
-    let pq = if path_pos < bn { str.slice(before_frag, path_pos, bn) } else { "/" }
-    let pqn = str.len(pq)
-    var qpos = pqn
-    i = 0
-    while i < pqn {
-        if str.byte_at(pq, i) == 63 { qpos = i; break }
-        i += 1
+    // authority_end stops at '/', '?' or the end. Only an absent path needs
+    // a default. During resolution, app://host and app://host/ are distinct.
+    let qpos = path_end(before_frag, path_pos)
+    let path = if path_pos == qpos && (resolving == 0 || auth_start == 0 || is_file_or_network_scheme(scheme)) {
+        "/"
+    } else {
+        str.slice(before_frag, path_pos, qpos)
     }
-    var path = if qpos == 0 { "/" } else { str.slice(pq, 0, qpos) }
-    let query = if qpos < pqn { str.slice(pq, qpos + 1, pqn) } else { "" }
-    if str.len(path) == 0 || str.byte_at(path, 0) != 47 {
-        path = str.concat("/", path)
-    }
+    let query = if qpos < bn { str.slice(before_frag, qpos + 1, bn) } else { "" }
     Url { scheme: scheme, userinfo: userinfo, host: host, port: port, path: path, query: query, fragment: frag, raw: s }
 }
 
-pub fn origin(u: Url) -> str {
-    var sb = StringBuilder.with_capacity(64)
-    sb.push_str(u.scheme)
-    sb.push_str("://")
+// For schemes without a default, Url.port uses zero for both absent and
+// explicit zero. Check only the authority, never the path, query or fragment.
+fn has_zero_port(u: Url) -> i64 {
+    let start = str.len(u.scheme) + 1
+    if str.len(u.host) == 0 || starts_authority(u.raw, start) == 0 { return 0 }
+    let n = str.len(u.raw)
+    var pos = start + 2 + str.len(u.userinfo)
+    if pos < n && str.byte_at(u.raw, pos) == 64 { pos += 1 }
+    if pos < n && str.byte_at(u.raw, pos) == 91 { pos += 2 }
+    pos += str.len(u.host)
+    if pos >= n || str.byte_at(u.raw, pos) != 58 { return 0 }
+    parse_port(u.raw, pos + 1, authority_end(u.raw, pos + 1), -1) == 0
+}
+
+// parse keeps IP literals unbracketed for the socket layer. Restore the
+// brackets when serializing so a subsequent parse can distinguish the port.
+fn format_authority(u: Url, include_scheme: i64) -> str {
+    let brackets = str.contains(u.host, ":") == 1
+    let def = default_port(u.scheme)
+    let show_port = u.port >= 0 && (u.port != def || (def == 0 && has_zero_port(u)))
+    if include_scheme == 0 && !brackets && !show_port { return u.host }
+    var sb = StringBuilder.with_capacity(str.len(u.host) + str.len(u.scheme) + 12)
+    if include_scheme == 1 {
+        sb.push_str(u.scheme)
+        sb.push_str("://")
+    }
+    if brackets { sb.push_byte(91) }
     sb.push_str(u.host)
-    let def_p = default_port(u.scheme)
-    if u.port != def_p && u.port > 0 {
+    if brackets { sb.push_byte(93) }
+    if show_port {
         sb.push_byte(58)
         sb.push_i64(u.port)
     }
     sb.finish()
 }
 
+pub fn origin(u: Url) -> str {
+    format_authority(u, 1)
+}
+
 pub fn host_header(u: Url) -> str {
-    let def_p = default_port(u.scheme)
-    if u.port != def_p && u.port > 0 {
-        var sb = StringBuilder.with_capacity(str.len(u.host) + 8)
-        sb.push_str(u.host)
-        sb.push_byte(58)
-        sb.push_i64(u.port)
-        return sb.finish()
-    }
-    u.host
+    format_authority(u, 0)
 }
 
 pub fn request_target(u: Url) -> str {
-    if str.len(u.query) == 0 { return u.path }
+    if str.len(u.query) == 0 {
+        // An empty query still has a '?' just before the fragment or end of input.
+        // File URLs already include any query delimiter in their path.
+        if str.eq(u.scheme, "file") == 1 { return u.path }
+        var end_pos = str.len(u.raw) - str.len(u.fragment)
+        if end_pos > 0 && str.byte_at(u.raw, end_pos - 1) == 35 { end_pos -= 1 }
+        if end_pos <= 0 || str.byte_at(u.raw, end_pos - 1) != 63 { return u.path }
+    }
     str.concat(u.path, str.concat("?", u.query))
 }
 
-pub fn resolve(base_str: str, rel_in: str) -> str {
-    let rel = trim_ws(rel_in)
-    let rn = str.len(rel)
-    if rn == 0 { return base_str }
-    var i: i64 = 0
-    while i < rn {
-        let c = str.byte_at(rel, i)
-        if c == 58 && i > 0 { return rel }
-        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) ||
-                 (i > 0 && ((c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46))
-        if ok == 0 { break }
+fn path_end(s: str, start: i64) -> i64 {
+    let n = str.len(s)
+    var i = start
+    while i < n {
+        let c = str.byte_at(s, i)
+        if c == 63 || c == 35 { return i }
         i += 1
     }
-    let b = parse(base_str)
-    if rn >= 2 && str.byte_at(rel, 0) == 47 && str.byte_at(rel, 1) == 47 {
-        return str.concat(b.scheme, str.concat(":", rel))
-    }
-    if str.byte_at(rel, 0) == 35 {
-        let base_no_frag = if str.len(b.query) > 0 {
-            str.concat(origin(b), str.concat(b.path, str.concat("?", b.query)))
-        } else {
-            str.concat(origin(b), b.path)
+    n
+}
+
+// Keep the original authority spelling, including explicit default ports.
+fn normalize_authority_path(s: str, auth_start: i64, is_file: i64) -> str {
+    // In file://C:/dir the drive starts the path, leaving the authority empty.
+    let drive = is_file == 1 && starts_drive(s, auth_start) == 1
+    if !drive && str.contains(s, "/.") == 0 && (is_file == 0 || str.contains(s, "|") == 0) { return s }
+    let path_start = if drive { auth_start } else { authority_end(s, auth_start) }
+    let end_pos = path_end(s, path_start)
+    if path_start == end_pos { return s }
+    let path = normalize_url_path(str.slice(s, path_start, end_pos), is_file)
+    let suffix = str.slice(s, end_pos, str.len(s))
+    str.concat(str.slice(s, 0, path_start), str.concat(path, suffix))
+}
+
+// Only file references accept Windows separators. Keep query and fragment bytes intact.
+fn file_slashes(s: str) -> str {
+    if str.contains(s, "\\") == 0 { return s }
+    let n = str.len(s)
+    var sb = StringBuilder.with_capacity(n)
+    var i = 0
+    while i < n {
+        let c = str.byte_at(s, i)
+        if c == 63 || c == 35 {
+            sb.push_str(str.slice(s, i, n))
+            break
         }
-        return str.concat(base_no_frag, rel)
-    }
-    if str.byte_at(rel, 0) == 63 {
-        return str.concat(origin(b), str.concat(b.path, rel))
-    }
-    var split_pos = rn
-    i = 0
-    while i < rn {
-        let c = str.byte_at(rel, i)
-        if c == 63 || c == 35 { split_pos = i; break }
+        sb.push_byte(if c == 92 { 47 } else { c })
         i += 1
     }
-    let rpath = str.slice(rel, 0, split_pos)
+    sb.finish()
+}
+
+fn is_file_or_network_scheme(scheme: str) -> i64 {
+    default_port(scheme) != 0 || str.eq(scheme, "file") == 1 || str.eq(scheme, "ftp") == 1
+}
+
+// A single slash in app:/path introduces a hierarchical path without an
+// authority. Keep the existing handling of file and network schemes.
+fn path_without_authority(s: str, scheme: str) -> i64 {
+    let start = str.len(scheme) + 1
+    if start >= str.len(s) || str.byte_at(s, start) != 47 || starts_authority(s, start) == 1 { return 0 }
+    is_file_or_network_scheme(scheme) == 0
+}
+
+fn join_resolved_path(prefix: str, path: str, suffix: str, no_authority: i64) -> str {
+    // After removing dot segments, a leading // must not become an authority.
+    let head = if no_authority && starts_authority(path, 0) == 1 { str.concat(prefix, "/.") } else { prefix }
+    str.concat(head, str.concat(path, suffix))
+}
+
+pub fn resolve(base_str: str, rel_in: str) -> str {
+    var rel = trim_ws(rel_in)
+    let rn = str.len(rel)
+    if rn == 0 {
+        // An empty reference inherits the base query but never its fragment.
+        let end_pos = fragment_start(base_str, 0)
+        if end_pos == str.len(base_str) { return base_str }
+        return str.slice(base_str, 0, end_pos)
+    }
+    let colon = scheme_end(rel)
+    if colon > 0 {
+        let scheme = lower_ascii(str.slice(rel, 0, colon))
+        let is_file = str.eq(scheme, "file")
+        if is_file { rel = file_slashes(rel) }
+        if starts_authority(rel, colon + 1) == 1 {
+            return normalize_authority_path(rel, colon + 3, is_file)
+        }
+        if is_file && colon + 1 < rn && (str.byte_at(rel, colon + 1) == 47 || starts_drive(rel, colon + 1) == 1) {
+            // Give file:/path and file:C:/path the same treatment as file:///path and file://C:/path.
+            let prefix = str.concat(str.slice(rel, 0, colon + 1), "//")
+            let absolute = str.concat(prefix, str.slice(rel, colon + 1, rn))
+            return normalize_authority_path(absolute, str.len(prefix), 1)
+        }
+        if path_without_authority(rel, scheme) == 1 {
+            let end_pos = path_end(rel, colon + 1)
+            let path = normalize_path(str.slice(rel, colon + 1, end_pos))
+            return join_resolved_path(str.slice(rel, 0, colon + 1), path, str.slice(rel, end_pos, rn), 1)
+        }
+        return rel
+    }
+    var b = parse_url(base_str, 1)
+    let first = str.byte_at(rel, 0)
+    if (first == 63 || first == 35) && has_opaque_path(b.raw, b.scheme) {
+        // Replace only the suffix. An opaque path has no authority and may
+        // contain colons, mixed case and literal dot segments.
+        let start = str.len(b.scheme) + 1
+        let end_pos = if first == 63 { start + str.len(b.path) } else { fragment_start(b.raw, start) }
+        return str.concat(str.slice(b.raw, 0, end_pos), rel)
+    }
+    let is_file = str.eq(b.scheme, "file")
+    if is_file { rel = file_slashes(rel) }
+    if starts_authority(rel, 0) == 1 {
+        return str.concat(b.scheme, str.concat(":", normalize_authority_path(rel, 2, is_file)))
+    }
+    let file_authority = is_file == 1 && starts_authority(b.raw, str.len(b.scheme) + 1) == 1
+    // A base like file:docs/page has no server. Root its path before normalizing
+    // dot segments or appending the path to the file:// prefix.
+    let local_file = is_file == 1 && (!file_authority || starts_drive(b.path, 0) == 1)
+    if local_file && (str.len(b.path) == 0 || str.byte_at(b.path, 0) != 47) {
+        b.path = str.concat("/", b.path)
+    }
+    // Normalize before taking the base directory or inheriting the path.
+    // Otherwise /a/b/.. loses the parent step and resolves child under /a/b/.
+    // A file URL may still have its server at the start of b.path.
+    if file_authority || (str.len(b.path) > 0 && str.byte_at(b.path, 0) == 47) {
+        b.path = normalize_authority_path(b.path, 0, is_file)
+    }
+    let no_authority = path_without_authority(b.raw, b.scheme)
+    var prefix = if no_authority { str.concat(b.scheme, ":") } else { origin(b) }
+    if first == 35 {
+        return join_resolved_path(prefix, request_target(b), rel, no_authority)
+    }
+    var bp = b.path
+    if is_file == 1 {
+        // File URLs keep the authority and query in Url.path. Only merge the path
+        // between them, so a query slash cannot change the base directory.
+        let start = if file_authority { authority_end(bp, 0) } else { 0 }
+        if start > 0 { prefix = str.concat(prefix, str.slice(bp, 0, start)) }
+        bp = str.slice(bp, start, path_end(bp, start))
+    }
+    if first == 63 {
+        return join_resolved_path(prefix, bp, rel, no_authority)
+    }
+    let split_pos = path_end(rel, 0)
+    var rpath = str.slice(rel, 0, split_pos)
+    // A bare d|/ reference selects a drive just like /d:/.
+    if is_file == 1 && starts_drive(rpath, 0) == 1 { rpath = str.concat("/", rpath) }
     let rsuf = str.slice(rel, split_pos, rn)
-    var full_path = ""
+    let has_drive = is_file == 1 && starts_drive(bp, 1) == 1 && str.byte_at(bp, 0) == 47
+    var merged = rpath
     if str.len(rpath) > 0 && str.byte_at(rpath, 0) == 47 {
-        full_path = normalize_path(rpath)
+        // A rooted reference inherits the drive unless it supplies its own.
+        if has_drive && starts_drive(rpath, 1) == 0 {
+            merged = str.concat(str.slice(bp, 0, 3), rpath)
+        }
+    } else if has_drive && str.len(bp) == 3 {
+        merged = str.concat(bp, str.concat("/", rpath))
     } else {
-        var last_sl: i64 = 0
-        let bp = b.path
+        var last_sl: i64 = -1
         let bpn = str.len(bp)
-        i = 0
+        var i: i64 = 0
         while i < bpn {
             if str.byte_at(bp, i) == 47 { last_sl = i }
             i += 1
         }
         let dir = str.slice(bp, 0, last_sl + 1)
-        full_path = normalize_path(str.concat(dir, rpath))
+        merged = str.concat(dir, rpath)
     }
-    str.concat(origin(b), str.concat(full_path, rsuf))
+    let full_path = normalize_url_path(merged, is_file)
+    join_resolved_path(prefix, full_path, rsuf, no_authority)
 }
 
 pub fn query_get(query: str, key: str) -> str {

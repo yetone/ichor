@@ -4,6 +4,18 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **URL ports** ([`std.url`](std/url.ichor)) now preserve an explicit `:0` in origins, Host headers and relative redirects, including bracketed IPv6 hosts. Invalid and out-of-range port strings use the scheme default without accepting a numeric prefix or wrapping a large integer.
+- **Empty URL paths** ([`std.url`](std/url.ichor)) stay empty when a query or fragment replaces the suffix of a custom URL with an authority. For example, resolving `?q` against `app://host` gives `app://host?q`, while `app://host/` keeps its slash.
+- **Opaque URL parsing** ([`std.url`](std/url.ichor)) now keeps non-network URI payloads such as `urn:` and `data:` in `Url.path` instead of interpreting their first segment as an authority. Query and fragment components remain available separately.
+- **URL path resolution** ([`std.url`](std/url.ichor)) now keeps the directory slash when a path ends in `.` or `..` and preserves empty segments between slashes. For example, resolving `child//../file` under `/a/` now yields `/a/child/file`. Relative links now use the directory denoted by the base path. For example, resolving `child` against `https://example.org/a/b/..` yields `https://example.org/a/child`. Absolute and scheme-relative URLs with an authority now follow the same path rules without rewriting the authority, query or fragment. Empty references now drop the base fragment. Fragment-only references and HTTP request targets preserve a trailing `?` for an explicitly empty query. Relative redirects and HTTP `Host` headers now retain IPv6 brackets so the next request preserves the host and port. A loopback test checks the request targets sent after redirects.
+- **URLs without an authority** ([`std.url`](std/url.ichor)) now retain the single slash in hierarchical addresses such as `app:/docs/page` when resolving relative links. Resolving `..//images/logo` against that address yields `app:/.//images/logo` so `images` stays in the path when parsed again.
+- **Query-only and fragment-only references** ([`std.url`](std/url.ichor)) preserve opaque paths, including empty ones. Resolving `?new` against `urn:example:Label?old#part` returns `urn:example:Label?new`. A fragment-only reference keeps the original query.
+- **File URL resolution** ([`std.url`](std/url.ichor)) now keeps the server name when resolving relative or rooted paths and ignores slashes in the base query when finding the directory. A query-only reference replaces the previous query. Resolving `?new` against `file:docs/page` yields `file:///docs/page?new`, keeping `docs` in the path. A leading drive segment such as `C:` survives `..` at the drive root and rooted references such as `/icons/a`. An explicit `/D:/` selects the new drive. Resolving `/D:/img` against `file://C:/docs/page` now yields `file:///D:/img` without treating `C:` as a server. A drive path such as `file:C:/docs/page` also works as a base or reference, with the same drive handling as `file:///C:/docs/page`. A single-slash reference such as `file:/docs/../img` resolves to `file:///img` without inheriting the base host or drive. File URL resolution accepts Windows backslashes and the legacy `C|` spelling of a leading drive segment. Resolving `../../img` against `file:///C|/docs/page` yields `file:///C:/img`. Query and fragment text stays intact.
+
 ## [0.28.0] - 2027-01-01
 
 ### Summary — `ivim`: Neovim v0.13.0 Parity Milestone (**313 / 492 Specs 100% PASS — 63.6%**, `+31` Net New Passing Specs, `0` Regressions, `0` OOMs)
