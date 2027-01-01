@@ -25,6 +25,12 @@ const MAC_EV_HOTKEY: i64   = 11
 const MAC_EV_BLUR: i64     = 12
 const MAC_EV_TRAY: i64     = 13
 const MAC_EV_ACTIVATE: i64 = 14
+const MAC_EV_DROP: i64 = 16
+const MAC_EV_CTX_MENU: i64 = 17
+const MAC_EV_POST: i64 = 18
+const MAC_EV_TABLE_SORT: i64 = 19
+const MAC_EV_TREE_TOGGLE: i64 = 20
+const MAC_EV_CANVAS_CLICK: i64 = 21
 
 const MAC_KEY_UP: i64        = 1
 const MAC_KEY_DOWN: i64      = 2
@@ -59,7 +65,7 @@ static mut g_main_menu: i64 = 0
 static mut g_running: i64 = 0
 static mut g_headless: i64 = 0
 static mut g_active_win: i64 = 0
-static mut g_win_visible: i64 = 1
+static mut g_confetti_win: i64 = 0
 static mut g_tray_item: i64 = 0
 static mut g_tray_ev: i64 = 0
 static mut g_proc_menu: i64 = 0
@@ -67,6 +73,7 @@ static mut g_proc_menu_open: i64 = 0
 static mut g_hotkey_ev: i64 = 0
 static mut g_hotkey_win: i64 = 0
 static mut g_hotkey_ref: i64 = 0
+static mut g_hotkey_handler: i64 = 0
 static mut g_prev_app_pid: i64 = 0
 static mut g_proc_shortcuts: Vec = 0
 static mut g_proc_shortcut_count: i64 = 0
@@ -76,7 +83,6 @@ static mut g_proc_ratio_h: i64 = 1
 static mut g_proc_inset: i64 = 0
 static mut g_proc_fill: i64 = 0
 static mut g_proc_detail: i64 = 0
-static mut g_primary_input: i64 = 0
 static mut g_last_sel_wid: i64 = 0
 static mut g_last_sel_idx: i64 = -1
 
@@ -84,6 +90,8 @@ static mut g_last_sel_idx: i64 = -1
 static mut g_carb_get_tgt: i64 = 0
 static mut g_carb_inst_hnd: i64 = 0
 static mut g_carb_reg_hk: i64 = 0
+static mut g_carb_unreg_hk: i64 = 0
+static mut g_carb_remove_hnd: i64 = 0
 static mut g_ax_trusted: i64 = 0
 static mut g_ax_create_app: i64 = 0
 static mut g_ax_copy_attr: i64 = 0
@@ -112,7 +120,8 @@ static mut g_clip_paste_timer: i64 = 0
 static mut g_clip_paste_pid: i64 = 0
 static mut g_clip_paste_serial: i64 = 0
 static mut g_clip_paste_retries: i64 = 0
-const MAC_CLIP_SLOTS: i64 = 7
+const MAC_DROP_SLOT: i64 = 7
+const MAC_CLIP_SLOTS: i64 = 8
 const MAC_ROW_STRIDE: i64 = 65536
 
 // Callback dispatch hook registered by std.nui (wid, ev_kind, ev_id, val)
@@ -334,7 +343,7 @@ fn cstr_read_wid_buf(wid: i64, addr: i64) -> str with sys.Ffi {
     read_utf8_slot(MAC_CLIP_SLOTS + wid, addr, ln)
 }
 
-// Slots 0..5 are clipboard getters, 6 is key input, the rest are text widgets.
+// Slots 0..5 are clipboard getters, 6 is key input, 7 is file drop, the rest are text widgets.
 fn read_utf8_slot(wid: i64, addr: i64, ln: i64) -> str with sys.Ffi {
     if addr == 0 || ln <= 0 { return "" }
     let p = __raw.i64_to_ptr(addr)
@@ -596,7 +605,8 @@ fn catx_commit() with sys.Ffi {
 }
 
 fn emit_event(wid: i64, ev_kind: i64, ev_id: i64, val: i64) {
-    if g_has_dispatch == 1 && ev_id != 0 {
+    // Windows have no required event ID. A close is still observable.
+    if g_has_dispatch == 1 && (ev_id != 0 || ev_kind == MAC_EV_CLOSE || ev_kind == MAC_EV_POST) {
         let cb = g_dispatch_fn
         cb(wid, ev_kind, ev_id, val)
     }
@@ -658,6 +668,10 @@ fn proc_shortcut_key(flags: i64, keycode: i64, ch: str) -> i64 {
 
 fn objc_perform_key_eq(self_p: i64, cmd_p: i64, ev_p: i64) -> i64 {
     if ev_p == 0 { return 0 }
+    let win = L.find_by_native_h(self_p)
+    if L.is_window_open(win) == 0 { return 0 }
+    let editor = msg0(self_p, "firstResponder")
+    if msg1(editor, "respondsToSelector:", sel("hasMarkedText")) != 0 && msg0(editor, "hasMarkedText") != 0 { return 0 }
     let flags = msg0(ev_p, "modifierFlags")
     let has_cmd = if (flags & 0x100000) != 0 { 1 } else { 0 }
     let has_ctrl = if (flags & 0x40000) != 0 { 1 } else { 0 }
@@ -665,8 +679,8 @@ fn objc_perform_key_eq(self_p: i64, cmd_p: i64, ev_p: i64) -> i64 {
     let key = msg0(ev_p, "charactersIgnoringModifiers")
     let ch = read_utf8_slot(6, msg0(key, "UTF8String"), msg1(key, "lengthOfBytesUsingEncoding:", 4))
     let keycode = msg0(ev_p, "keyCode")
-    let tgt = if L.valid(g_primary_input) == 1 { g_primary_input } else { g_active_win }
-    if L.valid(tgt) == 0 { return 0 }
+    let focused = L.get_focused_wid(win)
+    let tgt = if L.window_of(focused) == win { focused } else { win }
     let custom = proc_shortcut_key(flags, keycode, ch)
     if custom != 0 {
         emit_event(tgt, MAC_EV_KEY, L.get_ev_id(tgt), custom)
@@ -731,14 +745,14 @@ fn objc_proc_menu_action(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
 }
 
 fn objc_win_resign_key(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
-    if notif_p == 0 || g_proc_menu_open != 0 { return 0 }
+    if notif_p == 0 || g_proc_menu_open != 0 || g_ctx_tracking != 0 { return 0 }
     if g_proc_menu != 0 {
         let source = msg0(msg0(g_ns_app, "currentEvent"), "window")
         if source != 0 && source == msg0(msg0(g_tray_item, "button"), "window") { return 0 }
     }
     let nswin = msg0(notif_p, "object")
     let wid = L.find_by_native_h(nswin)
-    if L.valid(wid) == 1 && L.get_hud(wid) == 1 {
+    if L.is_window_open(wid) == 1 && L.get_hud(wid) == 1 {
         emit_event(wid, MAC_EV_BLUR, L.get_ev_id(wid), 0)
     }
     0
@@ -818,6 +832,7 @@ fn objc_on_action(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
         L.set_selected(wid, idx)
         emit_event(wid, MAC_EV_SELECT, eid, idx)
     } else if k == WK_INPUT || k == WK_PASSWORD {
+        if is_ime_composing(wid) != 0 { return 0 }
         let txt = from_nsstr_wid(wid, msg0(sender_p, "stringValue"))
         L.set_text(wid, txt)
         emit_event(wid, MAC_EV_SUBMIT, eid, str.len(txt))
@@ -832,6 +847,7 @@ fn objc_text_did_change(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     let tag = msg0(obj, "tag")
     let wid = if L.valid(tag) == 1 { tag } else { L.find_by_native_h(obj) }
     if L.valid(wid) == 0 { return 0 }
+    if is_ime_composing(wid) != 0 { return 0 }
     let txt = from_nsstr_wid(wid, msg0(obj, "stringValue"))
     L.set_text(wid, txt)
     emit_event(wid, MAC_EV_CHANGE, L.get_ev_id(wid), str.len(txt))
@@ -844,7 +860,8 @@ fn objc_tv_did_change(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     if obj == 0 { return 0 }
     let wid = L.find_by_native_h(obj)
     if L.valid(wid) == 0 || wid == g_clip_body || wid == g_proc_detail { return 0 }
-    let txt = from_nsstr(msg0(obj, "string"))
+    if is_ime_composing(wid) != 0 { return 0 }
+    let txt = from_nsstr_wid(wid, msg0(obj, "string"))
     L.set_text(wid, txt)
     emit_event(wid, MAC_EV_CHANGE, L.get_ev_id(wid), str.len(txt))
     0
@@ -894,15 +911,25 @@ fn objc_win_resize(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     0
 }
 
+fn objc_win_became_key(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
+    let win = L.find_by_native_h(msg0(notif_p, "object"))
+    if L.is_window_open(win) == 1 { g_active_win = win }
+    0
+}
+
+fn objc_edit_begin(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
+    let wid = L.find_by_native_h(msg0(notif_p, "object"))
+    L.set_focused_wid(L.window_of(wid), wid)
+    0
+}
+
 fn objc_win_close(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
-    if notif_p == 0 { return 0 }
-    let nswin = msg0(notif_p, "object")
-    let wid = L.find_by_native_h(nswin)
-    if L.valid(wid) == 1 {
-        emit_event(wid, MAC_EV_CLOSE, L.get_ev_id(wid), 0)
+    let win = L.find_by_native_h(msg0(notif_p, "object"))
+    if L.is_window_open(win) == 1 {
+        finish_window(win)
+        emit_event(win, MAC_EV_CLOSE, L.get_ev_id(win), 0)
+        stop_if_last_window()
     }
-    g_running = 0
-    let _ = msg1(g_ns_app, "stop:", 0)
     0
 }
 
@@ -920,9 +947,8 @@ fn objc_on_timer(self_p: i64, cmd_p: i64, timer_p: i64) -> i64 {
 }
 
 fn objc_list_scroll(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
-    if notif_p == 0 || g_in_list_sync == 1 { return 0 }
     let clip = msg0(notif_p, "object")
-    if clip == 0 { return 0 }
+    if clip == 0 || g_in_list_sync == 1 { return 0 }
     var i: i64 = 0
     let n = g_lv_clip.len()
     while i < n {
@@ -932,11 +958,13 @@ fn objc_list_scroll(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
         }
         i += 1
     }
+    data_scrolled(clip)
     0
 }
 
 fn objc_do_command(self_p: i64, cmd_p: i64, ctl_p: i64, tv_p: i64, sel_p: i64) -> i64 {
-    if ctl_p == 0 || sel_p == 0 { return 0 }
+    // Leave command handling to the input method until its marked range commits.
+    if ctl_p == 0 || sel_p == 0 || msg0(tv_p, "hasMarkedText") != 0 { return 0 }
     let tag = msg0(ctl_p, "tag")
     let wid = if L.valid(tag) == 1 { tag } else { L.find_by_native_h(ctl_p) }
     if L.valid(wid) == 0 { return 0 }
@@ -992,6 +1020,8 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
         g_carb_get_tgt = __raw.ptr_to_i64(__libc.dlsym(h_carb, "GetApplicationEventTarget"))
         g_carb_inst_hnd = __raw.ptr_to_i64(__libc.dlsym(h_carb, "InstallEventHandler"))
         g_carb_reg_hk = __raw.ptr_to_i64(__libc.dlsym(h_carb, "RegisterEventHotKey"))
+        g_carb_unreg_hk = __raw.ptr_to_i64(__libc.dlsym(h_carb, "UnregisterEventHotKey"))
+        g_carb_remove_hnd = __raw.ptr_to_i64(__libc.dlsym(h_carb, "RemoveEventHandler"))
     }
     if __raw.is_null(h_as) == 0 {
         g_cg_key_event = __raw.ptr_to_i64(__libc.dlsym(h_as, "CGEventCreateKeyboardEvent"))
@@ -1027,6 +1057,14 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_objc_reg_cls = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_registerClassPair"))
     if g_objc_msg == 0 || g_objc_alloc_cls == 0 { return 0 }
 
+    if __raw.is_null(h_sys) == 1 { return 0 }
+    // dispatch_get_main_queue() is an inline reference to this libdispatch object.
+    g_main_queue = __raw.ptr_to_i64(__libc.dlsym(h_sys, "_dispatch_main_q"))
+    g_dispatch_async = __raw.ptr_to_i64(__libc.dlsym(h_sys, "dispatch_async_f"))
+    if g_main_queue == 0 || g_dispatch_async == 0 { return 0 }
+    g_post_lock = sync.mutex_new()
+    if g_post_lock == 0 { return 0 }
+    g_posts = Vec.with_capacity(192)
     g_timer_ptrs = Vec.with_capacity(16)
     g_proc_shortcuts = Vec.with_capacity(16)
     g_timer_evs = Vec.with_capacity(16)
@@ -1183,10 +1221,15 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
         cstr_free(cs_f)
         if fc != 0 {
             add_objc_method(fc, "isFlipped", __raw.fn_ptr(objc_is_flipped), "c@:")
+            add_objc_method(fc, "draggingEntered:", __raw.fn_ptr(objc_drag_entered), "Q@:@")
+            add_objc_method(fc, "draggingUpdated:", __raw.fn_ptr(objc_drag_entered), "Q@:@")
+            add_objc_method(fc, "performDragOperation:", __raw.fn_ptr(objc_perform_drop), "c@:@")
             let _ = __raw.call_c1_i64(g_objc_reg_cls, fc)
         }
     }
     g_cls_flipped = if fc != 0 { fc } else { cls("NSView") }
+
+    register_canvas_class(h_app)
 
     // Register borderless key-capable HUD NSWindow subclass (`IchorNuiHudWindow`)
     var hc = cls("IchorNuiHudWindow")
@@ -1210,6 +1253,11 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
         tc = __raw.call_c3_i64(g_objc_alloc_cls, cls("NSObject"), cs_t, 0)
         cstr_free(cs_t)
         if tc != 0 {
+            register_data_methods(tc)
+            add_objc_method(tc, "onCtxMenu:", __raw.fn_ptr(objc_ctx_menu), "v@:@")
+            add_objc_method(tc, "windowDidBecomeKey:", __raw.fn_ptr(objc_win_became_key), "v@:@")
+            add_objc_method(tc, "controlTextDidBeginEditing:", __raw.fn_ptr(objc_edit_begin), "v@:@")
+            add_objc_method(tc, "textDidBeginEditing:", __raw.fn_ptr(objc_edit_begin), "v@:@")
             add_objc_method(tc, "onAction:", __raw.fn_ptr(objc_on_action), "v@:@")
             add_objc_method(tc, "onTray:", __raw.fn_ptr(objc_on_tray), "v@:@")
             add_objc_method(tc, "onProcMenu:", __raw.fn_ptr(objc_proc_menu_action), "v@:@")
@@ -1670,7 +1718,7 @@ fn bind_preview_image(wid: i64, iv: i64, path: str) with sys.Ffi, fs.Read {
 }
 
 pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
-    if g_mac_ready == 0 { return }
+    if g_mac_ready == 0 || L.valid(wid) == 0 { return }
     let k = L.kind(wid)
     let txt = L.get_text(wid)
     let ph = L.get_placeholder(wid)
@@ -1692,6 +1740,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(nswin, "setDelegate:", g_target)
         let _ = msg1(nswin, "setReleasedWhenClosed:", 0)
         let cv = alloc_init_frame(g_cls_flipped, 0, 0, w, h)
+        let _ = msg1(cv, "setAutoresizingMask:", 18)
         if is_hud == 1 {
             let _ = msg1(nswin, "setOpaque:", 0)
             let _ = msg1(nswin, "setBackgroundColor:", msg0(cls("NSColor"), "clearColor"))
@@ -1711,6 +1760,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
                 let _ = msg1(vev, "addSubview:", cv)
                 let _ = msg1(nswin, "setContentView:", vev)
                 L.set_aux2_h(wid, vev)
+                release_obj(vev)
             } else {
                 apply_layer_rgba(cv, 0x242527, 0.95, 20, 0xFFFFFF, 0.15)
                 let _ = msg1(nswin, "setContentView:", cv)
@@ -1718,27 +1768,46 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         } else {
             let _ = msg1(nswin, "setContentView:", cv)
         }
-        let _ = msg0(nswin, "center")
+        release_obj(cv)
+        let parent_win = L.modal_parent(wid)
+        if parent_win > 0 { let _ = msg1(nswin, "setLevel:", 3) }
+        let parent_h = L.get_native_h(parent_win)
+        if L.is_window_open(parent_win) == 1 && parent_h != 0 {
+            let frame = __raw.stack_alloc(32)
+            __raw.call_objc_get_rect(g_objc_msg, parent_h, sel("frame"), frame)
+            let x = __raw.load64(frame, 0) + (__raw.load64(frame, 16) - w) / 2
+            let y = __raw.load64(frame, 8) + (__raw.load64(frame, 24) - h) / 2
+            let _ = __raw.call_objc_set_frame(g_objc_msg, nswin, sel("setFrameOrigin:"), x, y, 0, 0)
+        } else {
+            let _ = msg0(nswin, "center")
+        }
         L.set_native_h(wid, nswin)
         L.set_aux_h(wid, cv)
-        g_active_win = wid
-        g_win_visible = 1
+        if g_active_win == 0 { g_active_win = wid }
         set_theme(wid, L.get_dark(wid))
         return
     }
 
+    // The AppKit hierarchy owns every view. Only NSWindow keeps its alloc retain.
     let pview = parent_container_view(wid)
+    if pview == 0 && k != WK_TAB_PAGE { return }
+    if k == WK_TABLE || k == WK_TREE || k == WK_CANVAS {
+        let v = if k == WK_CANVAS { create_canvas(wid) } else { create_data_view(wid) }
+        add_subview_owned(pview, v)
+        L.set_native_h(wid, v)
+        return
+    }
 
     if k == WK_VSTACK || k == WK_HSTACK || k == WK_HSPLIT || k == WK_VSPLIT {
         let v = alloc_init_frame(g_cls_flipped, 0, 0, 100, 100)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", v) }
+        add_subview_owned(pview, v)
         L.set_native_h(wid, v)
         if k == WK_HSPLIT {
             let win = L.window_of(wid)
             let dark = if win > 0 { L.get_dark(win) } else { 1 }
             let div = alloc_init_frame(g_cls_flipped, 0, 0, 1, 100)
             apply_layer_rgba(div, mt_border(dark), if dark == 2 { 0.14 } else { 0.08 }, 0, 0, 0.0)
-            let _ = msg1(v, "addSubview:", div)
+            add_subview_owned(v, div)
             L.set_aux_h(wid, div)
         }
         return
@@ -1749,7 +1818,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let win = L.window_of(wid)
         let dark = if win > 0 { L.get_dark(win) } else { 1 }
         apply_layer_style(v, mt_card_bg(dark), 10, if mt_is_dark(dark) == 1 { 0.22 } else { 0.14 })
-        if pview != 0 { let _ = msg1(pview, "addSubview:", v) }
+        add_subview_owned(pview, v)
         L.set_native_h(wid, v)
         return
     }
@@ -1762,7 +1831,8 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(sv, "setDrawsBackground:", 0)
         let doc = alloc_init_frame(g_cls_flipped, 0, 0, 200, 200)
         let _ = msg1(sv, "setDocumentView:", doc)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", sv) }
+        release_obj(doc)
+        add_subview_owned(pview, sv)
         L.set_native_h(wid, sv)
         L.set_aux_h(wid, doc)
         return
@@ -1771,22 +1841,23 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
     if k == WK_TABS {
         let tv = alloc_init_frame(cls("NSTabView"), 0, 0, 300, 200)
         let _ = msg1(tv, "setDelegate:", g_target)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", tv) }
+        add_subview_owned(pview, tv)
         L.set_native_h(wid, tv)
         return
     }
 
     if k == WK_TAB_PAGE {
-        let page = alloc_init_frame(g_cls_flipped, 0, 0, 300, 200)
         let p = L.parent(wid)
         let tv = L.get_native_h(p)
-        if tv != 0 {
-            let item = msg1(msg0(cls("NSTabViewItem"), "alloc"), "initWithIdentifier:", nsstr(str.from_i64(wid)))
-            let _ = msg1(item, "setLabel:", nsstr(txt))
-            let _ = msg1(item, "setView:", page)
-            let _ = msg1(tv, "addTabViewItem:", item)
-            L.set_aux_h(wid, item)
-        }
+        if tv == 0 { return }
+        let page = alloc_init_frame(g_cls_flipped, 0, 0, 300, 200)
+        let item = msg1(msg0(cls("NSTabViewItem"), "alloc"), "initWithIdentifier:", msg1(cls("NSNumber"), "numberWithInteger:", wid))
+        let _ = msg1(item, "setLabel:", nsstr(txt))
+        let _ = msg1(item, "setView:", page)
+        let _ = msg1(tv, "addTabViewItem:", item)
+        L.set_aux_h(wid, item)
+        release_obj(item)
+        release_obj(page)
         L.set_native_h(wid, page)
         return
     }
@@ -1804,12 +1875,12 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(tf, "setLineBreakMode:", 4)
         let _ = msg1(tf, "setTextColor:", nscolor_rgb(0xFFFFFF, 1.0))
         apply_font(tf, wid)
-        let _ = msg1(pill, "addSubview:", tf)
+        add_subview_owned(pill, tf)
         let iv = alloc_init_frame(cls("NSImageView"), 3, 3, 14, 14)
         let _ = msg1(iv, "setImageScaling:", 0)
         let _ = msg1(iv, "setHidden:", 1)
-        let _ = msg1(pill, "addSubview:", iv)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", pill) }
+        add_subview_owned(pill, iv)
+        add_subview_owned(pview, pill)
         L.set_native_h(wid, pill)
         L.set_aux_h(wid, tf)
         L.set_aux2_h(wid, iv)
@@ -1828,7 +1899,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(tf, "setSelectable:", 1)
         let _ = msg1(tf, "setLineBreakMode:", 4)
         apply_font(tf, wid)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", tf) }
+        add_subview_owned(pview, tf)
         L.set_native_h(wid, tf)
         return
     }
@@ -1870,7 +1941,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
                 let _ = msg1(btn, "setBezelColor:", nscolor_rgb(0xDC2626, 1.0))
             }
         }
-        if pview != 0 { let _ = msg1(pview, "addSubview:", btn) }
+        add_subview_owned(pview, btn)
         L.set_native_h(wid, btn)
         return
     }
@@ -1888,7 +1959,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(tf, "setAction:", sel("onAction:"))
         let _ = msg1(tf, "setTag:", wid)
         apply_font(tf, wid)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", tf) }
+        add_subview_owned(pview, tf)
         L.set_native_h(wid, tf)
         return
     }
@@ -1907,7 +1978,8 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(tv, "setDelegate:", g_target)
         apply_font(tv, wid)
         let _ = msg1(sv, "setDocumentView:", tv)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", sv) }
+        release_obj(tv)
+        add_subview_owned(pview, sv)
         L.set_native_h(wid, sv)
         L.set_aux_h(wid, tv)
         return
@@ -1921,7 +1993,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(cb, "setTarget:", g_target)
         let _ = msg1(cb, "setAction:", sel("onAction:"))
         let _ = msg1(cb, "setTag:", wid)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", cb) }
+        add_subview_owned(pview, cb)
         L.set_native_h(wid, cb)
         return
     }
@@ -1935,15 +2007,15 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let _ = msg1(sw, "setTarget:", g_target)
             let _ = msg1(sw, "setAction:", sel("onAction:"))
             let _ = msg1(sw, "setTag:", wid)
-            let _ = msg1(wrap, "addSubview:", sw)
+            add_subview_owned(wrap, sw)
             let lbl = alloc_init_frame(cls("NSTextField"), 48, 4, 120, 22)
             let _ = msg1(lbl, "setStringValue:", nsstr(txt))
             let _ = msg1(lbl, "setEditable:", 0)
             let _ = msg1(lbl, "setBezeled:", 0)
             let _ = msg1(lbl, "setDrawsBackground:", 0)
             apply_font(lbl, wid)
-            let _ = msg1(wrap, "addSubview:", lbl)
-            if pview != 0 { let _ = msg1(pview, "addSubview:", wrap) }
+            add_subview_owned(wrap, lbl)
+            add_subview_owned(pview, wrap)
             L.set_native_h(wid, wrap)
             L.set_aux_h(wid, sw)
             L.set_aux2_h(wid, lbl)
@@ -1955,7 +2027,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let _ = msg1(cb, "setTarget:", g_target)
             let _ = msg1(cb, "setAction:", sel("onAction:"))
             let _ = msg1(cb, "setTag:", wid)
-            if pview != 0 { let _ = msg1(pview, "addSubview:", cb) }
+            add_subview_owned(pview, cb)
             L.set_native_h(wid, cb)
             L.set_aux_h(wid, cb)
         }
@@ -1971,7 +2043,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(sl, "setTarget:", g_target)
         let _ = msg1(sl, "setAction:", sel("onAction:"))
         let _ = msg1(sl, "setTag:", wid)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", sl) }
+        add_subview_owned(pview, sl)
         L.set_native_h(wid, sl)
         return
     }
@@ -1983,7 +2055,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg_f64(pb, "setMinValue:", 0.0)
         let _ = msg_f64(pb, "setMaxValue:", L.get_max_val(wid) as f64)
         let _ = msg_f64(pb, "setDoubleValue:", L.get_val(wid) as f64)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", pb) }
+        add_subview_owned(pview, pb)
         L.set_native_h(wid, pb)
         return
     }
@@ -2003,7 +2075,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let bd = mt_border(dark)
             apply_layer_rgba(pop, bd, if mt_is_dark(dark) == 1 { 0.08 } else { 0.05 }, 6, bd, 0.13)
         }
-        if pview != 0 { let _ = msg1(pview, "addSubview:", pop) }
+        add_subview_owned(pview, pop)
         L.set_native_h(wid, pop)
         return
     }
@@ -2020,7 +2092,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let doc = alloc_init_frame(g_cls_flipped, 0, 0, 200, 140)
         let _ = msg1(sv, "setDocumentView:", doc)
         release_obj(doc)
-        if pview != 0 { add_subview_owned(pview, sv) }
+        add_subview_owned(pview, sv)
         L.set_native_h(wid, sv)
         L.set_aux_h(wid, doc)
         if k == WK_LIST {
@@ -2034,14 +2106,13 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let win = L.window_of(wid)
         let dark = if win > 0 { L.get_dark(win) } else { 1 }
         let _ = msg1(v, "setHidden:", 1)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", v) }
+        add_subview_owned(pview, v)
         apply_popover_chrome(v, dark)
         L.set_native_h(wid, v)
         return
     }
 
     if k == WK_IMAGE {
-        if pview == 0 { return }
         let iv = alloc_init_frame(g_c_iv, 0, 0, 200, 140)
         let _ = msg1(iv, "setImageScaling:", 3) // NSImageScaleProportionallyUpOrDown
         add_subview_owned(pview, iv)
@@ -2054,7 +2125,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let v = alloc_init_frame(g_cls_flipped, 0, 0, 20, 20)
         let bg = if L.get_bg(wid) >= 0 { L.get_bg(wid) } else { 0xFF6363 }
         apply_layer_rgba(v, bg, 1.0, 6, 0xFFFFFF, 0.18)
-        if pview != 0 { let _ = msg1(pview, "addSubview:", v) }
+        add_subview_owned(pview, v)
         L.set_native_h(wid, v)
         return
     }
@@ -2066,12 +2137,12 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let sep = alloc_init_frame(g_cls_flipped, 0, 0, 100, 1)
             let dark = if win > 0 { L.get_dark(win) } else { 1 }
             apply_layer_rgba(sep, mt_border(dark), if dark == 2 { 0.12 } else { 0.06 }, 0, 0, 0.0)
-            if pview != 0 { let _ = msg1(pview, "addSubview:", sep) }
+            add_subview_owned(pview, sep)
             L.set_native_h(wid, sep)
         } else {
             let sep = alloc_init_frame(cls("NSBox"), 0, 0, 100, 2)
             let _ = msg1(sep, "setBoxType:", 2) // NSBoxSeparator
-            if pview != 0 { let _ = msg1(pview, "addSubview:", sep) }
+            add_subview_owned(pview, sep)
             L.set_native_h(wid, sep)
         }
         return
@@ -2108,17 +2179,7 @@ fn find_or_add_lv(wid: i64) -> i64 with sys.Ffi {
     if ex >= 0 { return ex }
     let idx = g_lv_wid.len()
     let sv = L.get_native_h(wid)
-    var clip: i64 = 0
-    if sv != 0 {
-        clip = fmsg0(sv, g_s_content_view)
-        if clip != 0 && g_c_nc != 0 {
-            let _ = msg1(clip, "setPostsBoundsChangedNotifications:", 1)
-            let nc = msg0(g_c_nc, "defaultCenter")
-            if nc != 0 {
-                let _ = __raw.call_c6_i64(g_objc_msg, nc, sel("addObserver:selector:name:object:"), g_target, sel("onListScroll:"), nsstr("NSViewBoundsDidChangeNotification"), clip)
-            }
-        }
-    }
+    let clip = observe_scroll(sv)
     g_lv_wid.push(wid)
     g_lv_clip.push(clip)
     g_lv_last_w.push(-1)
@@ -3266,6 +3327,10 @@ pub fn apply_layout_rec(wid: i64) {
                 let tw = if L.rect_w(wid) > 16 { L.rect_w(wid) - 16 } else { 100 }
                 set_frame(tv, 0, 0, tw, L.rect_h(wid))
             }
+        } else if k == WK_TABLE || k == WK_TREE {
+            layout_data_view(wid)
+        } else if k == WK_CANVAS {
+            sync_canvas(wid)
         } else if k == WK_LIST {
             if L.items_queued(wid) == 0 && L.is_effectively_visible(wid) == 1 {
                 let lv = find_or_add_lv(wid)
@@ -3305,7 +3370,7 @@ pub fn apply_layout_rec(wid: i64) {
 }
 
 pub fn apply_layout(win: i64) {
-    if g_mac_ready == 0 { return }
+    if g_mac_ready == 0 || L.is_window_open(win) == 0 { return }
     apply_layout_rec(win)
 }
 
@@ -3404,6 +3469,8 @@ pub fn set_selected(wid: i64, idx: i64) {
     } else if k == WK_LIST {
         refresh_list_selection(wid)
         scroll_to_selected(wid)
+    } else if k == WK_TABLE {
+        sync_table(wid)
     } else if k == WK_GRID {
         refresh_grid_selection(wid)
         scroll_to_selected(wid)
@@ -3569,7 +3636,7 @@ pub fn set_style(wid: i64) {
 }
 
 pub fn set_theme(win: i64, theme: i64) {
-    if g_mac_ready == 0 { return }
+    if g_mac_ready == 0 || L.is_window_open(win) == 0 { return }
     let nswin = L.get_native_h(win)
     if nswin == 0 { return }
     let is_d = mt_is_dark(theme)
@@ -3591,8 +3658,11 @@ pub fn set_theme(win: i64, theme: i64) {
     let total = L.count()
     var i: i64 = 1
     while i <= total {
+        if L.valid(i) == 0 || L.window_of(i) != win { i += 1; continue }
         let k = L.kind(i)
-        if k == WK_CARD && L.get_bg(i) < 0 && L.get_surface(i) == 0 {
+        if k == WK_TABLE { sync_table(i) }
+        else if k == WK_TREE { sync_tree(i) }
+        else if k == WK_CARD && L.get_bg(i) < 0 && L.get_surface(i) == 0 {
             let cv = L.get_native_h(i)
             apply_layer_style(cv, mt_card_bg(theme), 10, if is_d == 1 { 0.22 } else { 0.14 })
         } else if k == WK_SELECT && is_hud == 1 {
@@ -3818,15 +3888,15 @@ pub fn clipboard_get() -> str {
 
 // Do not rely on file-url strings being UTF-8 paths. Let NSURL decode
 // percent escapes, and reject ambiguous newline-containing filenames.
-fn clip_file_list() -> i64 {
-    let types = msg0(g_pasteboard, "types")
+fn pasteboard_file_list(board: i64) -> i64 {
+    let types = msg0(board, "types")
     let is_url = msg1(types, "containsObject:", nsstr("public.file-url"))
     var items: i64 = 0
     if is_url != 0 {
         let classes = msg1(cls("NSArray"), "arrayWithObject:", cls("NSURL"))
-        items = msg2(g_pasteboard, "readObjectsForClasses:options:", classes, 0)
+        items = msg2(board, "readObjectsForClasses:options:", classes, 0)
     } else if msg1(types, "containsObject:", nsstr("NSFilenamesPboardType")) != 0 {
-        items = msg1(g_pasteboard, "propertyListForType:", nsstr("NSFilenamesPboardType"))
+        items = msg1(board, "propertyListForType:", nsstr("NSFilenamesPboardType"))
         if msg1(items, "isKindOfClass:", cls("NSArray")) == 0 { return 0 }
     }
     let count = fmsg0(items, g_s_count)
@@ -3851,7 +3921,7 @@ fn clip_file_list() -> i64 {
 pub fn clipboard_get_file_paths() -> str {
     if g_pasteboard == 0 { return "" }
     let pool = msg0(cls("NSAutoreleasePool"), "new")
-    clip_result(pool, 3, clip_file_list())
+    clip_result(pool, 3, pasteboard_file_list(g_pasteboard))
 }
 
 fn clip_urls(paths: str) -> i64 {
@@ -4117,7 +4187,7 @@ fn finish_clip_paste() with sys.Ffi {
     let pid = g_clip_paste_pid
     let app = msg0(g_ws, "frontmostApplication")
     let ready = if msg0(app, "processIdentifier") == pid { 1 } else { 0 }
-    let valid = if g_win_visible == 0 && g_clip_paste_serial == clipboard_change_count() { 1 } else { 0 }
+    let valid = if is_window_visible(g_active_win) == 0 && g_clip_paste_serial == clipboard_change_count() { 1 } else { 0 }
     g_clip_paste_retries -= 1
     if ready == 0 && valid != 0 && g_clip_paste_retries > 0 { return }
     let _ = msg0(g_clip_paste_timer, "invalidate")
@@ -4188,9 +4258,10 @@ pub fn stop_timer(tid: i64) {
 }
 
 pub fn run(win: i64) -> i64 {
-    if g_mac_ready == 0 { return 0 }
+    if g_mac_ready == 0 || L.is_window_open(win) == 0 { return 0 }
     apply_layout(win)
     if g_headless == 1 { return 0 }
+    L.set_visible(win, 1)
     let nswin = L.get_native_h(win)
     if nswin != 0 {
         let _ = msg1(nswin, "makeKeyAndOrderFront:", 0)
@@ -4202,11 +4273,7 @@ pub fn run(win: i64) -> i64 {
 }
 
 pub fn quit(win: i64) {
-    g_running = 0
-    if g_mac_ready == 0 { return }
-    let nswin = L.get_native_h(win)
-    if nswin != 0 { let _ = msg0(nswin, "close") }
-    let _ = msg1(g_ns_app, "stop:", 0)
+    close_window(win)
 }
 
 // Programmatic native OS control triggers (for real-control E2E verification!)
@@ -4269,7 +4336,7 @@ pub fn simulate_select(wid: i64, idx: i64) {
         L.set_active_tab(wid, idx)
         L.request_layout(L.window_of(wid))
         emit_event(wid, MAC_EV_TAB, L.get_ev_id(wid), idx)
-    } else if k == WK_LIST {
+    } else if k == WK_LIST || k == WK_TABLE {
         emit_event(wid, MAC_EV_SELECT, L.get_ev_id(wid), idx)
     }
     L.end_update()
@@ -4278,10 +4345,10 @@ pub fn simulate_select(wid: i64, idx: i64) {
 pub fn focus(wid: i64) {
     if g_mac_ready == 0 { return }
     let k = L.kind(wid)
-    if k == WK_INPUT || k == WK_PASSWORD { g_primary_input = wid }
-    let h = L.get_native_h(wid)
+    let h = if k == WK_TEXTAREA || k == WK_TOGGLE { L.get_aux_h(wid) } else { L.get_native_h(wid) }
     let win = L.window_of(wid)
-    if h != 0 && win > 0 {
+    if h != 0 && L.is_window_open(win) == 1 {
+        L.set_focused_wid(win, wid)
         let nswin = L.get_native_h(win)
         if nswin != 0 { let _ = msg1(nswin, "makeFirstResponder:", h) }
     }
@@ -4289,7 +4356,7 @@ pub fn focus(wid: i64) {
 
 pub fn simulate_key(wid: i64, key_code: i64) {
     if g_mac_ready == 0 { return }
-    if L.valid(wid) == 1 {
+    if L.valid(wid) == 1 && is_ime_composing(wid) == 0 {
         emit_event(wid, MAC_EV_KEY, L.get_ev_id(wid), key_code)
     }
 }
@@ -4302,7 +4369,9 @@ pub fn show_window(win: i64) {
     if g_mac_ready == 0 { return }
     let nswin = L.get_native_h(win)
     if nswin == 0 { return }
-    g_win_visible = 1
+    if L.is_window_open(win) == 0 { return }
+    L.set_visible(win, 1)
+    g_active_win = win
     if g_headless == 1 { return }
     let _ = msg_f64(nswin, "setAlphaValue:", 0.0)
     let _ = msg1(nswin, "makeKeyAndOrderFront:", 0)
@@ -4324,12 +4393,16 @@ pub fn show_window(win: i64) {
 pub fn hide_window(win: i64) {
     if g_mac_ready == 0 { return }
     let nswin = L.get_native_h(win)
-    g_win_visible = 0
+    L.set_visible(win, 0)
     if nswin == 0 || g_headless == 1 { return }
     let _ = msg1(nswin, "orderOut:", 0)
 }
 
-pub fn is_window_visible(win: i64) -> i64 { g_win_visible }
+pub fn is_window_visible(win: i64) -> i64 {
+    if L.is_window_open(win) == 0 { return 0 }
+    if g_headless == 1 { return L.get_visible(win) }
+    msg0(L.get_native_h(win), "isVisible") & 1
+}
 
 pub fn set_window_height(win: i64, h: i64) with sys.Ffi {
     if g_mac_ready == 0 { return }
@@ -4349,9 +4422,19 @@ pub fn set_window_height(win: i64, h: i64) with sys.Ffi {
     if cv != 0 { set_frame(cv, 0, 0, w, h) }
 }
 
+fn unregister_hotkey() with sys.Ffi {
+    if g_hotkey_ref != 0 && g_carb_unreg_hk != 0 { let _ = __raw.call_c1_i64(g_carb_unreg_hk, g_hotkey_ref) }
+    if g_hotkey_handler != 0 && g_carb_remove_hnd != 0 { let _ = __raw.call_c1_i64(g_carb_remove_hnd, g_hotkey_handler) }
+    g_hotkey_ref = 0
+    g_hotkey_handler = 0
+    g_hotkey_win = 0
+    g_hotkey_ev = 0
+}
+
 pub fn register_hotkey(win: i64, mods: i64, keycode: i64, ev_id: i64) -> i64 with sys.Ffi {
     if g_mac_ready == 0 || g_headless == 1 { return 0 }
     if g_carb_get_tgt == 0 || g_carb_inst_hnd == 0 || g_carb_reg_hk == 0 { return 0 }
+    unregister_hotkey()
     g_hotkey_ev = ev_id
     g_hotkey_win = win
     let tgt = __raw.call_c0_i64(g_carb_get_tgt)
@@ -4362,6 +4445,7 @@ pub fn register_hotkey(win: i64, mods: i64, keycode: i64, ev_id: i64) -> i64 wit
     let out_h = __raw.stack_alloc(8)
     __raw.store64(out_h, 0, 0)
     let _ = __raw.call_c6_i64(g_carb_inst_hnd, tgt, __raw.ptr_to_i64(__raw.fn_ptr(carbon_hotkey_cb)), 1, __raw.ptr_to_i64(spec), 0, __raw.ptr_to_i64(out_h))
+    g_hotkey_handler = __raw.load64(out_h, 0)
     // Map portable mods bitmask: 1=Option(2048), 2=Cmd(256), 4=Ctrl(4096), 8=Shift(512)
     var cmods: i64 = 0
     if (mods & 1) != 0 { cmods = cmods | 2048 }
@@ -4373,7 +4457,8 @@ pub fn register_hotkey(win: i64, mods: i64, keycode: i64, ev_id: i64) -> i64 wit
     __raw.store64(hk_ref, 0, 0)
     let rc = __raw.call_c6_i64(g_carb_reg_hk, keycode, cmods, hkid, tgt, 0, __raw.ptr_to_i64(hk_ref))
     g_hotkey_ref = __raw.load64(hk_ref, 0)
-    if rc == 0 { 1 } else { 0 }
+    if rc != 0 { unregister_hotkey(); return 0 }
+    1
 }
 
 pub fn set_tray(win: i64, title: str, ev_id: i64) {
@@ -4426,6 +4511,7 @@ pub fn trigger_confetti(win: i64) with sys.Ffi {
         ci += 1
     }
     while g_confetti_layers.len() > 0 { let _ = g_confetti_layers.pop() }
+    g_confetti_win = win
     var seed: i64 = (os.epoch_ms() & 0xFFFF) + 1337
     var i: i64 = 0
     while i < 42 {
@@ -4726,18 +4812,839 @@ pub fn proc_markdown(wid: i64, text: str) with sys.Ffi {
 }
 
 // ===========================================================================
-// Production NUI Backend Hooks (Implemented by macOS Production Thread)
+// Window lifetime and widget teardown
 // ===========================================================================
-pub fn destroy_widget(wid: i64) with sys.Ffi { let _ = wid }
-pub fn close_window(win: i64) with sys.Ffi { let _ = win }
-pub fn post_event(win: i64, ev_id: i64, val: i64) with sys.Ffi { let _ = win; let _ = ev_id; let _ = val }
-pub fn set_a11y(wid: i64) with sys.Ffi { let _ = wid }
-pub fn enable_drop(wid: i64) with sys.Ffi { let _ = wid }
-pub fn drop_paths() -> str with sys.Ffi { "" }
-pub fn context_menu_begin(win: i64) with sys.Ffi { let _ = win }
-pub fn context_menu_add(label: str, shortcut: str, ev_id: i64) with sys.Ffi { let _ = label; let _ = shortcut; let _ = ev_id }
-pub fn context_menu_show(win: i64, x: i64, y: i64) with sys.Ffi { let _ = win; let _ = x; let _ = y }
-pub fn sync_table(wid: i64) with sys.Ffi { let _ = wid }
-pub fn sync_tree(wid: i64) with sys.Ffi { let _ = wid }
-pub fn sync_canvas(wid: i64) with sys.Ffi { let _ = wid }
-pub fn is_ime_composing(wid: i64) -> i64 with sys.Ffi { let _ = wid; 0 }
+
+extern "/usr/lib/libobjc.A.dylib" {
+    fn mac_other_event(klass: i64, cmd: i64, kind: i64, x: f64, y: f64, flags: i64, time: f64, number: i64, ctx: i64, subtype: i64, data1: i64, data2: i64) -> i64 = "objc_msgSend"
+    fn mac_popup(menu: i64, cmd: i64, item: i64, x: f64, y: f64, view: i64) -> i64 = "objc_msgSend"
+}
+
+// Both programmatic close and the red close button enter here. Mark first:
+// handlers may close another window, destroy this one, or create a replacement.
+fn finish_window(win: i64) {
+    if L.is_window_open(win) == 0 { return }
+    L.mark_window_closed(win)
+    L.set_visible(win, 0)
+    if g_active_win == win {
+        g_active_win = 0
+        var i: i64 = 1
+        while i <= L.count() {
+            if L.is_window_open(i) == 1 { g_active_win = i; break }
+            i += 1
+        }
+    }
+    if g_ctx_win == win { clear_context_menu() }
+    if g_hotkey_win == win { unregister_hotkey() }
+    var t: i64 = 0
+    while t < g_timer_wins.len() {
+        if g_timer_wins[t] == win { stop_timer(t + 1) }
+        t += 1
+    }
+}
+
+fn stop_if_last_window() {
+    if g_running == 1 && L.open_window_count() <= 0 {
+        g_running = 0
+        let _ = msg1(g_ns_app, "stop:", 0)
+        // A close on the main dispatch queue can happen inside nextEvent.
+        // An application-defined event lets that wait return to the stopped loop.
+        let wake = mac_other_event(cls("NSEvent"), sel("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"),
+            15, 0.0, 0.0, 0, 0.0, 0, 0, 0, 0, 0)
+        if wake != 0 { let _ = msg2(g_ns_app, "postEvent:atStart:", wake, 1) }
+    }
+}
+
+pub fn close_window(win: i64) with sys.Ffi {
+    if g_mac_ready == 0 || L.is_window_open(win) == 0 { return }
+    let h = L.get_native_h(win)
+    // NSWindow.close synchronously delivers windowWillClose:. Keep it alive
+    // across a user handler that destroys the window during the notification.
+    let _ = fmsg0(h, g_s_retain)
+    let _ = msg0(h, "close")
+    release_obj(h)
+}
+
+// Swap-remove all columns together. The HUD pool contains borrowed pointers
+// into the document hierarchy, so never release individual rows or layers.
+fn remove_slot(column: Vec, idx: i64) {
+    let last = column.pop()
+    if idx < column.len() { column[idx] = last }
+}
+
+fn forget_list(wid: i64) {
+    let lv = find_lv(wid)
+    if lv < 0 { return }
+    unobserve_scroll(g_lv_clip[lv])
+    let last = g_lv_wid.len() - 1
+    var i = g_hr_lv.len() - 1
+    while i >= 0 {
+        if g_hr_lv[i] == lv {
+            remove_slot(g_hr_lv, i); remove_slot(g_hr_idx, i); remove_slot(g_hr_gen, i)
+            remove_slot(g_hr_root, i); remove_slot(g_hr_ibox, i); remove_slot(g_hr_igrad, i)
+            remove_slot(g_hr_iv, i); remove_slot(g_hr_ilbl, i); remove_slot(g_hr_raw_iv, i)
+            remove_slot(g_hr_tlbl, i); remove_slot(g_hr_slbl, i); remove_slot(g_hr_apill, i)
+            remove_slot(g_hr_aplbl, i); remove_slot(g_hr_albl, i); remove_slot(g_hr_hit, i)
+            remove_slot(g_hr_sel, i); remove_slot(g_hr_rgb, i); remove_slot(g_hr_mode, i)
+            remove_slot(g_hr_dark, i); remove_slot(g_hr_kp0, i); remove_slot(g_hr_kl0, i)
+            remove_slot(g_hr_kp1, i); remove_slot(g_hr_kl1, i)
+            remove_slot(g_hr_kp2, i); remove_slot(g_hr_kl2, i)
+        } else if g_hr_lv[i] == last { g_hr_lv[i] = lv }
+        i -= 1
+    }
+    i = g_hs_lv.len() - 1
+    while i >= 0 {
+        if g_hs_lv[i] == lv {
+            remove_slot(g_hs_lv, i); remove_slot(g_hs_idx, i); remove_slot(g_hs_gen, i)
+            remove_slot(g_hs_root, i); remove_slot(g_hs_lbl, i); remove_slot(g_hs_dark, i)
+        } else if g_hs_lv[i] == last { g_hs_lv[i] = lv }
+        i -= 1
+    }
+    remove_slot(g_lv_wid, lv); remove_slot(g_lv_clip, lv)
+    remove_slot(g_lv_last_w, lv); remove_slot(g_lv_last_h, lv); remove_slot(g_lv_last_dark, lv)
+    remove_slot(g_lv_items_gen, lv); remove_slot(g_lv_calc_v, lv); remove_slot(g_lv_calc_idx, lv)
+    remove_slot(g_lv_calc_gen, lv); remove_slot(g_lv_calc_sel, lv)
+}
+
+fn destroy_native(wid: i64, win: i64) {
+    let k = L.kind(wid)
+    let h = L.get_native_h(wid)
+    let aux = L.get_aux_h(wid)
+    // Disable delegate callbacks before removing pages or ending editing.
+    if k == WK_TABS || k == WK_WINDOW || k == WK_INPUT || k == WK_PASSWORD {
+        let _ = msg1(h, "setDelegate:", 0)
+    }
+    if k == WK_INPUT || k == WK_PASSWORD {
+        let _ = msg1(h, "setTarget:", 0)
+        let _ = msg0(h, "abortEditing")
+    }
+    if k == WK_TEXTAREA { let _ = msg1(aux, "setDelegate:", 0) }
+    var ch = L.first_child(wid)
+    while ch != 0 {
+        let next = L.next_sibling(ch)
+        destroy_native(ch, win)
+        ch = next
+    }
+    if k == WK_LIST { forget_list(wid) }
+    if k == WK_TABLE || k == WK_TREE { unobserve_scroll(fmsg0(aux, g_s_content_view)) }
+    if k == WK_GRID {
+        var i: i64 = 0
+        while i < g_lv_grid_wid.len() {
+            if g_lv_grid_wid[i] == wid {
+                remove_slot(g_lv_grid_wid, i)
+                remove_slot(g_lv_grid_w, i)
+                break
+            }
+            i += 1
+        }
+    }
+    if L.get_focused_wid(win) == wid { L.set_focused_wid(win, 0) }
+    if g_last_sel_wid == wid { g_last_sel_wid = 0; g_last_sel_idx = -1 }
+    if g_clip_list == wid { g_clip_list = 0 }
+    if g_clip_body == wid { g_clip_body = 0 }
+    if g_proc_grid == wid { g_proc_grid = 0 }
+    if g_proc_detail == wid { g_proc_detail = 0 }
+    L.set_native_h(wid, 0)
+    L.set_aux_h(wid, 0)
+    L.set_aux2_h(wid, 0)
+    if k == WK_WINDOW {
+        if g_confetti_win == wid { g_confetti_layers.clear(); g_confetti_win = 0 }
+        if L.is_window_open(wid) == 1 {
+            finish_window(wid)
+            let _ = msg0(h, "close")
+            stop_if_last_window()
+        }
+        cancel_posts(wid)
+        release_obj(h)
+    } else if k == WK_TAB_PAGE {
+        let tabs = L.get_native_h(L.parent(wid))
+        let delegate = msg0(tabs, "delegate")
+        let _ = msg1(tabs, "setDelegate:", 0)
+        if aux != 0 { let _ = msg1(tabs, "removeTabViewItem:", aux) }
+        let _ = msg1(tabs, "setDelegate:", delegate)
+        let selected = msg0(tabs, "selectedTabViewItem")
+        if selected != 0 { L.set_active_tab(L.parent(wid), msg1(tabs, "indexOfTabViewItem:", selected)) }
+    } else {
+        let _ = fmsg0(h, g_s_rem_super)
+    }
+}
+
+pub fn destroy_widget(wid: i64) with sys.Ffi {
+    if g_mac_ready == 0 || L.valid(wid) == 0 { return }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    destroy_native(wid, L.window_of(wid))
+    let _ = msg0(pool, "drain")
+}
+
+// GCD main-thread handoff. All ring indexes count words (three per post).
+// The producers never read the layout store or touch an AppKit object.
+static mut g_post_lock: i64 = 0
+static mut g_main_queue: i64 = 0
+static mut g_dispatch_async: i64 = 0
+static mut g_posts: Vec = 0
+static mut g_post_head: i64 = 0
+static mut g_post_used: i64 = 0
+static mut g_post_pending: i64 = 0
+
+fn wake_main_queue() with sys.Ffi {
+    let _ = __raw.call_c3_i64(g_dispatch_async, g_main_queue, 0, __raw.ptr_to_i64(__raw.fn_ptr(drain_posts)))
+}
+
+pub fn post_event(win: i64, ev_id: i64, val: i64) with sys.Ffi {
+    if g_post_lock == 0 { return }
+    sync.mutex_lock(g_post_lock)
+    if g_post_used == g_posts.len() {
+        // Unwrap a full ring into its new upper half without losing FIFO order.
+        let extra = if g_post_used == 0 { 192 } else { g_post_used }
+        var i: i64 = 0
+        while i < extra {
+            let word = if i < g_post_head { g_posts[i] } else { 0 }
+            g_posts.push(word)
+            i += 1
+        }
+    }
+    let tail = (g_post_head + g_post_used) % g_posts.len()
+    g_posts[tail] = win
+    g_posts[tail + 1] = ev_id
+    g_posts[tail + 2] = val
+    g_post_used += 3
+    let pending = g_post_pending
+    g_post_pending = 1
+    sync.mutex_unlock(g_post_lock)
+    if pending == 0 { wake_main_queue() }
+}
+
+fn cancel_posts(win: i64) {
+    sync.mutex_lock(g_post_lock)
+    var i: i64 = 0
+    while i < g_post_used {
+        let slot = (g_post_head + i) % g_posts.len()
+        if g_posts[slot] == win { g_posts[slot] = 0 }
+        i += 3
+    }
+    sync.mutex_unlock(g_post_lock)
+}
+
+fn drain_posts(context: i64) {
+    // Give input and drawing a turn during sustained producer bursts. Never
+    // hold the mutex across user code (including another post or a close).
+    var n: i64 = 0
+    while n < 256 {
+        sync.mutex_lock(g_post_lock)
+        if g_post_used == 0 {
+            g_post_pending = 0
+            sync.mutex_unlock(g_post_lock)
+            return
+        }
+        let win = g_posts[g_post_head]
+        let event = g_posts[g_post_head + 1]
+        let value = g_posts[g_post_head + 2]
+        g_post_head = (g_post_head + 3) % g_posts.len()
+        g_post_used -= 3
+        sync.mutex_unlock(g_post_lock)
+        if L.is_window_open(win) == 1 { emit_event(win, MAC_EV_POST, event, value) }
+        n += 1
+    }
+    wake_main_queue()
+}
+
+pub fn is_ime_composing(wid: i64) -> i64 with sys.Ffi {
+    if g_mac_ready == 0 { return 0 }
+    let k = L.kind(wid)
+    var editor: i64 = 0
+    if k == WK_INPUT || k == WK_PASSWORD { editor = msg0(L.get_native_h(wid), "currentEditor") }
+    else if k == WK_TEXTAREA { editor = L.get_aux_h(wid) }
+    msg0(editor, "hasMarkedText") & 1
+}
+
+pub fn set_a11y(wid: i64) with sys.Ffi {
+    if g_mac_ready == 0 || L.valid(wid) == 0 { return }
+    let k = L.kind(wid)
+    let h = L.get_native_h(wid)
+    apply_accessibility(wid, h)
+    if (k == WK_TOGGLE || k == WK_TEXTAREA) && h != L.get_aux_h(wid) {
+        apply_accessibility(wid, L.get_aux_h(wid))
+    }
+}
+
+fn apply_accessibility(wid: i64, h: i64) {
+    let label = L.get_a11y_label(wid)
+    let role = L.get_a11y_role(wid)
+    if msg1(h, "respondsToSelector:", sel("setAccessibilityLabel:")) != 0 {
+        let _ = msg1(h, "setAccessibilityLabel:", if str.len(label) > 0 { nsstr(label) } else { 0 })
+    }
+    if msg1(h, "respondsToSelector:", sel("setAccessibilityRoleDescription:")) != 0 {
+        let _ = msg1(h, "setAccessibilityRoleDescription:", if str.len(role) > 0 { nsstr(role) } else { 0 })
+    } else if msg1(h, "respondsToSelector:", sel("setAccessibilityHelp:")) != 0 {
+        let _ = msg1(h, "setAccessibilityHelp:", nsstr(role))
+    }
+}
+
+// Drag destinations. Standard AppKit controls keep their own classes. A
+// flipped ancestor handles their file drops and hit-tests the actual target.
+static mut g_drop_paths: str = ""
+
+fn drop_view(wid: i64) -> i64 {
+    let k = L.kind(wid)
+    if k == WK_WINDOW || k == WK_SCROLL || k == WK_LIST || k == WK_GRID { return L.get_aux_h(wid) }
+    L.get_native_h(wid)
+}
+
+pub fn enable_drop(wid: i64) with sys.Ffi {
+    if g_mac_ready == 0 { return }
+    var view = drop_view(wid)
+    while view != 0 && msg1(view, "isKindOfClass:", g_cls_flipped) == 0 {
+        view = msg0(view, "superview")
+    }
+    if view == 0 { return }
+    let types = msg0(g_c_marr, "array")
+    let _ = msg1(types, "addObject:", nsstr("public.file-url"))
+    let _ = msg1(types, "addObject:", nsstr("NSFilenamesPboardType"))
+    let _ = msg1(view, "registerForDraggedTypes:", types)
+}
+
+fn drop_target(view: i64, info: i64) -> i64 with sys.Ffi {
+    let owner = L.find_by_native_h(view)
+    if owner == 0 { return 0 }
+    if msg1(info, "respondsToSelector:", sel("draggingLocation")) != 0 {
+        // Hit-test from the root in window coordinates, including scroll offsets.
+        let point = __raw.stack_alloc(32)
+        __raw.call_objc_get_rect(g_objc_msg, info, sel("draggingLocation"), point)
+        let root = fmsg0(msg0(view, "window"), g_s_content_view)
+        var hit = __raw.call_objc_set_frame(g_objc_msg, root, sel("hitTest:"), __raw.load64(point, 0), __raw.load64(point, 8), 0, 0)
+        while hit != 0 && hit != view {
+            let wid = L.find_by_native_h(hit)
+            if L.get_drop_ev(wid) != 0 && L.get_enabled(wid) == 1 { return wid }
+            hit = msg0(hit, "superview")
+        }
+    }
+    if L.get_drop_ev(owner) != 0 && L.get_enabled(owner) == 1 { return owner }
+    0
+}
+
+fn objc_drag_entered(view: i64, cmd: i64, info: i64) -> i64 {
+    if drop_target(view, info) == 0 { return 0 }
+    let types = msg0(msg0(info, "draggingPasteboard"), "types")
+    if msg1(types, "containsObject:", nsstr("public.file-url")) != 0 ||
+       msg1(types, "containsObject:", nsstr("NSFilenamesPboardType")) != 0 { return 1 }
+    0
+}
+
+fn objc_perform_drop(view: i64, cmd: i64, info: i64) -> i64 {
+    let wid = drop_target(view, info)
+    if wid == 0 { return 0 }
+    let paths = pasteboard_file_list(msg0(info, "draggingPasteboard"))
+    let n = msg1(paths, "lengthOfBytesUsingEncoding:", 4)
+    if n <= 0 { return 0 }
+    g_drop_paths = read_utf8_slot(MAC_DROP_SLOT, msg0(paths, "UTF8String"), n)
+    emit_event(wid, MAC_EV_DROP, L.get_drop_ev(wid), n)
+    1
+}
+
+pub fn drop_paths() -> str with sys.Ffi { g_drop_paths }
+
+static mut g_ctx_menu: i64 = 0
+static mut g_ctx_win: i64 = 0
+static mut g_ctx_tracking: i64 = 0
+
+fn clear_context_menu() {
+    release_obj(g_ctx_menu)
+    g_ctx_menu = 0
+    g_ctx_win = 0
+}
+
+pub fn context_menu_begin(win: i64) with sys.Ffi {
+    if g_mac_ready == 0 { return }
+    clear_context_menu()
+    if L.is_window_open(win) == 0 { return }
+    g_ctx_win = win
+    g_ctx_menu = msg1(msg0(cls("NSMenu"), "alloc"), "initWithTitle:", nsstr(""))
+}
+
+pub fn context_menu_add(label: str, shortcut: str, ev_id: i64) with sys.Ffi {
+    if g_ctx_menu == 0 { return }
+    let item = msg3(msg0(cls("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:", nsstr(label), sel("onCtxMenu:"), nsstr(shortcut))
+    let _ = msg1(item, "setTarget:", g_target)
+    let _ = fmsg1(item, g_s_set_tag, ev_id)
+    let _ = msg1(item, "setRepresentedObject:", L.get_native_h(g_ctx_win))
+    let _ = msg1(g_ctx_menu, "addItem:", item)
+    release_obj(item)
+}
+
+fn objc_ctx_menu(target: i64, cmd: i64, item: i64) -> i64 {
+    let win = L.find_by_native_h(msg0(item, "representedObject"))
+    if L.is_window_open(win) == 1 { emit_event(win, MAC_EV_CTX_MENU, msg0(item, "tag"), 1) }
+    0
+}
+
+pub fn context_menu_show(win: i64, x: i64, y: i64) with sys.Ffi {
+    if g_ctx_menu == 0 || win != g_ctx_win { return }
+    // Detach before tracking. The selected item's handler may build a new menu.
+    let menu = g_ctx_menu
+    g_ctx_menu = 0
+    g_ctx_win = 0
+    let view = L.get_aux_h(win)
+    if g_headless == 0 && view != 0 && L.is_window_open(win) == 1 {
+        g_ctx_tracking += 1
+        let _ = mac_popup(menu, sel("popUpMenuPositioningItem:atLocation:inView:"), 0, x as f64, y as f64, view)
+        g_ctx_tracking -= 1
+    }
+    release_obj(menu)
+}
+
+// Table/tree views own their entire reuse pool. A row lives in document
+// subview (row % capacity), so a one-row scroll only binds one new row.
+const DATA_ROW_H: i64 = 30
+const DATA_HEADER_H: i64 = 32
+static mut g_in_data_sync: i64 = 0
+
+fn register_data_methods(klass: i64) with sys.Ffi {
+    add_objc_method(klass, "onTableHeader:", __raw.fn_ptr(objc_table_header), "v@:@")
+    add_objc_method(klass, "onDataRow:", __raw.fn_ptr(objc_data_row), "v@:@")
+    add_objc_method(klass, "onDisclosure:", __raw.fn_ptr(objc_disclosure), "v@:@")
+}
+
+fn objc_table_header(self_p: i64, cmd_p: i64, sender: i64) -> i64 {
+    let tag = msg0(sender, "tag")
+    let wid = tag >> 32
+    let col = tag & 0xFFFFFFFF
+    if L.kind(wid) != WK_TABLE || L.get_enabled(wid) == 0 || col >= L.table_col_count(wid) { return 0 }
+    let asc = if L.table_sort_col(wid) == col { 1 - L.table_sort_asc(wid) } else { 1 }
+    L.table_sort(wid, col, asc)
+    sync_table(wid)
+    emit_event(wid, MAC_EV_TABLE_SORT, L.get_ev2_id(wid), col)
+    0
+}
+
+fn objc_disclosure(self_p: i64, cmd_p: i64, sender: i64) -> i64 {
+    let tag = msg0(sender, "tag")
+    let wid = tag >> 32
+    let node = tag & 0xFFFFFFFF
+    if L.kind(wid) != WK_TREE || L.get_enabled(wid) == 0 || L.tree_node_expandable(wid, node) == 0 { return 0 }
+    L.tree_set_expanded(wid, node, 1 - L.tree_is_expanded(wid, node))
+    sync_tree(wid)
+    emit_event(wid, MAC_EV_TREE_TOGGLE, L.get_ev2_id(wid), node)
+    0
+}
+
+fn objc_data_row(self_p: i64, cmd_p: i64, sender: i64) -> i64 {
+    let tag = msg0(sender, "tag")
+    let wid = tag >> 32
+    let row = tag & 0xFFFFFFFF
+    if L.get_enabled(wid) == 0 { return 0 }
+    let ev = L.get_ev_id(wid)
+    if L.kind(wid) == WK_TREE {
+        let node = L.tree_vis_node(wid, row)
+        if node < 0 { return 0 }
+        L.tree_set_selected_node(wid, node)
+        sync_tree(wid)
+        emit_event(wid, MAC_EV_SELECT, ev, node)
+    } else if L.kind(wid) == WK_TABLE && row < L.table_row_count(wid) {
+        let event = msg0(g_ns_app, "currentEvent")
+        let typ = msg0(event, "type")
+        let activate = if (typ == 1 || typ == 2) && msg0(event, "clickCount") == 2 && L.get_selected(wid) == row { 1 } else { 0 }
+        L.set_selected(wid, row)
+        sync_table(wid)
+        let original = L.get_native_h(wid)
+        emit_event(wid, MAC_EV_SELECT, ev, row)
+        if activate == 1 && original != 0 && L.get_native_h(wid) == original { emit_event(wid, MAC_EV_ACTIVATE, ev, row) }
+    }
+    0
+}
+
+fn create_data_view(wid: i64) -> i64 with sys.Ffi {
+    let root = alloc_init_frame(g_cls_flipped, 0, 0, 200, 160)
+    let sv = alloc_init_frame(cls("NSScrollView"), 0, 0, 200, 160)
+    let _ = msg1(sv, "setHasVerticalScroller:", 1)
+    let _ = msg1(sv, "setScrollerStyle:", 1)
+    let _ = msg1(sv, "setAutohidesScrollers:", 1)
+    let _ = msg1(sv, "setDrawsBackground:", 0)
+    let doc = alloc_init_frame(g_cls_flipped, 0, 0, 200, 160)
+    let _ = msg1(sv, "setDocumentView:", doc)
+    release_obj(doc)
+    add_subview_owned(root, sv)
+    if L.kind(wid) == WK_TABLE {
+        add_subview_owned(root, alloc_init_frame(g_cls_flipped, 0, 0, 200, DATA_HEADER_H))
+    }
+    L.set_aux_h(wid, sv)
+    L.set_aux2_h(wid, doc)
+    let _ = observe_scroll(sv)
+    root
+}
+
+fn observe_scroll(sv: i64) -> i64 with sys.Ffi {
+    let clip = fmsg0(sv, g_s_content_view)
+    if clip == 0 { return 0 }
+    let _ = msg1(clip, "setPostsBoundsChangedNotifications:", 1)
+    let nc = msg0(g_c_nc, "defaultCenter")
+    let _ = __raw.call_c6_i64(g_objc_msg, nc, sel("addObserver:selector:name:object:"), g_target, sel("onListScroll:"), nsstr("NSViewBoundsDidChangeNotification"), clip)
+    clip
+}
+
+fn unobserve_scroll(clip: i64) {
+    if clip != 0 {
+        let nc = msg0(g_c_nc, "defaultCenter")
+        let _ = msg3(nc, "removeObserver:name:object:", g_target, nsstr("NSViewBoundsDidChangeNotification"), clip)
+    }
+}
+
+fn data_button(action: str) -> i64 {
+    let btn = alloc_init_frame(g_c_btn, 0, 0, 20, DATA_ROW_H)
+    let _ = msg1(btn, "setBordered:", 0)
+    let _ = msg1(btn, "setTitle:", nsstr(""))
+    let _ = msg1(btn, "setTarget:", g_target)
+    let _ = msg1(btn, "setAction:", sel(action))
+    btn
+}
+
+fn data_new_row(doc: i64, tree: i64, cols: i64) {
+    let row = alloc_init_frame(g_cls_flipped, 0, 0, 200, DATA_ROW_H)
+    if tree == 1 {
+        add_subview_owned(row, data_button("onDisclosure:"))
+        let icon = alloc_init_frame(g_c_btn, 0, 0, 20, DATA_ROW_H)
+        let _ = msg1(icon, "setBordered:", 0)
+        add_subview_owned(row, icon)
+    }
+    var c: i64 = 0
+    while c < cols {
+        add_subview_owned(row, make_row_label("", 0, 6, 100, 18, 13.0, 0, 0, 1.0, 0))
+        c += 1
+    }
+    let hit = data_button("onDataRow:")
+    let _ = msg1(hit, "setTransparent:", 1)
+    add_subview_owned(row, hit)
+    add_subview_owned(doc, row)
+}
+
+fn data_header(wid: i64, width: i64, theme: i64, cols: i64, weight: i64) {
+    let header = fmsg1(fmsg0(L.get_native_h(wid), g_s_subviews), g_s_obj_at, 1)
+    set_frame(header, 0, 0, width, DATA_HEADER_H)
+    apply_layer_rgba(header, mt_foot_bg(theme), 1.0, 0, 0, 0.0)
+    var c: i64 = 0
+    var x: i64 = 0
+    var sum: i64 = 0
+    while c < cols {
+        let buttons = fmsg0(header, g_s_subviews)
+        var btn: i64 = 0
+        if c >= fmsg0(buttons, g_s_count) {
+            btn = data_button("onTableHeader:")
+            let _ = fmsg1(btn, g_s_set_align, 0)
+            let _ = fmsg1(btn, g_s_set_font, cached_font_w(120, 1))
+            let _ = fmsg1(btn, g_s_set_tag, (wid << 32) | c)
+            add_subview_owned(header, btn)
+        } else { btn = fmsg1(buttons, g_s_obj_at, c) }
+        sum += L.table_col_weight(wid, c)
+        let end_x = width * sum / weight
+        set_frame(btn, x + 8, 0, end_x - x - 8, DATA_HEADER_H)
+        var title = nsstr(L.table_col_title(wid, c))
+        var color = mt_sub(theme)
+        if L.table_sort_col(wid) == c {
+            let arrow = if L.table_sort_asc(wid) == 1 { "  ▲" } else { "  ▼" }
+            title = msg1(title, "stringByAppendingString:", nsstr(arrow))
+            color = mt_accent(theme)
+        }
+        let _ = msg1(btn, "setTitle:", title)
+        let _ = fmsg1(btn, g_s_set_tint, nscolor_rgb(color, 1.0))
+        x = end_x
+        c += 1
+    }
+}
+
+fn bind_data_row(wid: i64, row: i64, idx: i64, width: i64, theme: i64, cols: i64, weight: i64, force: i64) {
+    let cells = fmsg0(row, g_s_subviews)
+    let hit = msg0(cells, "lastObject")
+    let tag = (wid << 32) | idx
+    if force == 0 && msg0(hit, "tag") == tag { return }
+    let _ = fmsg1(hit, g_s_set_tag, tag)
+    set_frame(row, 0, idx * DATA_ROW_H, width, DATA_ROW_H)
+    var inset: i64 = 0
+    var selected = if L.get_selected(wid) == idx { 1 } else { 0 }
+    if L.kind(wid) == WK_TREE {
+        let node = L.tree_vis_node(wid, idx)
+        let x = 4 + L.tree_node_depth(wid, node) * 16
+        let arrow = fmsg1(cells, g_s_obj_at, 0)
+        let can_open = L.tree_node_expandable(wid, node)
+        let _ = fmsg1(arrow, g_s_set_hidden, 1 - can_open)
+        if can_open == 1 {
+            set_frame(arrow, x, 0, 20, DATA_ROW_H)
+            let _ = fmsg1(arrow, g_s_set_tag, (wid << 32) | node)
+            let _ = msg1(arrow, "setTitle:", nsstr(if L.tree_is_expanded(wid, node) == 1 { "▾" } else { "▸" }))
+            let _ = fmsg1(arrow, g_s_set_tint, nscolor_rgb(mt_sub(theme), 1.0))
+            inset = x + 20
+        }
+        let icon = fmsg1(cells, g_s_obj_at, 1)
+        let token = L.tree_node_icon(wid, node)
+        let icon_w = if str.len(token) > 0 { 24 } else { 0 }
+        set_frame(icon, x + 20, 0, icon_w, DATA_ROW_H)
+        apply_button_symbol_or_title(icon, token, theme)
+        let label = fmsg1(cells, g_s_obj_at, 2)
+        let text = nsstr(L.tree_node_label(wid, node))
+        set_frame(label, x + 22 + icon_w, 6, width - x - 30 - icon_w, 18)
+        let _ = fmsg1(label, g_s_set_str, text)
+        let _ = fmsg1(label, g_s_set_tc, nscolor_rgb(mt_fg(theme), 1.0))
+        let _ = msg1(hit, "setAccessibilityLabel:", text)
+        selected = if node == L.tree_selected_node(wid) { 1 } else { 0 }
+    } else {
+        // The shared store indexes rows by owner. Resolve it once for a wide
+        // table, then slice the same tab-delimited fields as L.table_cell.
+        let raw = if cols > 1 { L.table_row_raw(wid, idx) } else { "" }
+        var start: i64 = 0
+        var c: i64 = 0
+        var x: i64 = 0
+        var sum: i64 = 0
+        while c < cols {
+            sum += L.table_col_weight(wid, c)
+            let end_x = width * sum / weight
+            let label = fmsg1(cells, g_s_obj_at, c)
+            var value: i64 = 0
+            if cols == 1 {
+                let text = L.table_cell(wid, idx, c)
+                value = nsstr(text)
+            } else {
+                var end = start
+                while end < str.len(raw) && str.byte_at(raw, end) != 9 { end += 1 }
+                value = nsstr_slice(raw, start, end)
+                start = end + 1
+            }
+            set_frame(label, x + 8, 6, end_x - x - 16, 18)
+            let _ = fmsg1(label, g_s_set_str, value)
+            let _ = fmsg1(label, g_s_set_tc, nscolor_rgb(mt_fg(theme), 1.0))
+            if c == 0 { let _ = msg1(hit, "setAccessibilityLabel:", value) }
+            x = end_x
+            c += 1
+        }
+    }
+    set_frame(hit, inset, 0, width - inset, DATA_ROW_H)
+    apply_hud_row_sel_style(row, selected, theme)
+}
+
+fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
+    if g_in_data_sync != 0 || L.valid(wid) == 0 || L.get_native_h(wid) == 0 { return }
+    let tree = if L.kind(wid) == WK_TREE { 1 } else { 0 }
+    let head = if tree == 1 { 0 } else { DATA_HEADER_H }
+    let width = L.rect_w(wid)
+    let height = L.rect_h(wid) - head
+    if width <= 0 || height <= 0 {
+        let _ = fmsg1(L.get_aux_h(wid), g_s_set_hidden, 1)
+        return
+    }
+    g_in_data_sync = 1
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    catx_begin_no_anim()
+    let root = L.get_native_h(wid)
+    let sv = L.get_aux_h(wid)
+    let doc = L.get_aux2_h(wid)
+    let theme = L.get_dark(L.window_of(wid))
+    let cols = if tree == 1 { 1 } else { L.table_col_count(wid) }
+    let count = if tree == 1 { L.tree_vis_count(wid) } else { L.table_row_count(wid) }
+    var weight: i64 = 0
+    if tree == 0 {
+        var c: i64 = 0
+        while c < cols { weight += L.table_col_weight(wid, c); c += 1 }
+    }
+    if force == 1 {
+        apply_layer_rgba(root, mt_hud_bg(theme), 1.0, 7, mt_border(theme), mt_border_alpha(theme))
+        if tree == 0 { data_header(wid, width, theme, cols, weight) }
+        let _ = fmsg1(sv, g_s_set_hidden, 0)
+        set_frame(sv, 0, head, width, height)
+        let total = count * DATA_ROW_H
+        set_frame(doc, 0, 0, width, if total > height { total } else { height })
+    }
+    let bounds = __raw.stack_alloc(32)
+    __raw.call_objc_get_rect(g_objc_msg, fmsg0(sv, g_s_content_view), g_s_bounds, bounds)
+    let y = __raw.load64(bounds, 8)
+    let viewport = __raw.load64(bounds, 24)
+    let visible = if viewport > 0 { viewport } else { height }
+    let capacity = (visible + DATA_ROW_H - 1) / DATA_ROW_H + 1
+    let slots = if count < capacity { count } else { capacity }
+    var first = if y > 0 { y / DATA_ROW_H } else { 0 }
+    if first + slots > count { first = count - slots }
+    let old = fmsg0(doc, g_s_subviews)
+    var n = fmsg0(old, g_s_count)
+    var keep = slots
+    if tree == 0 && n > 0 {
+        let row = fmsg1(old, g_s_obj_at, 0)
+        if fmsg0(fmsg0(row, g_s_subviews), g_s_count) != cols + 1 { keep = 0 }
+    }
+    while n > keep {
+        n -= 1
+        let _ = fmsg0(fmsg1(old, g_s_obj_at, n), g_s_rem_super)
+    }
+    while n < slots { data_new_row(doc, tree, cols); n += 1 }
+    let rows = fmsg0(doc, g_s_subviews)
+    var i = first
+    while i < first + slots {
+        let row = fmsg1(rows, g_s_obj_at, i % slots)
+        bind_data_row(wid, row, i, width, theme, cols, weight, force)
+        i += 1
+    }
+    catx_commit()
+    let _ = msg0(pool, "drain")
+    g_in_data_sync = 0
+}
+
+fn data_scrolled(clip: i64) {
+    if g_in_data_sync == 1 { return }
+    let wid = L.find_by_native_h(msg0(clip, "documentView"))
+    if L.kind(wid) == WK_TABLE || L.kind(wid) == WK_TREE { refresh_data_view(wid, 0) }
+}
+
+fn layout_data_view(wid: i64) { refresh_data_view(wid, 1) }
+pub fn sync_table(wid: i64) with sys.Ffi { if L.kind(wid) == WK_TABLE { layout_data_view(wid) } }
+pub fn sync_tree(wid: i64) with sys.Ffi { if L.kind(wid) == WK_TREE { layout_data_view(wid) } }
+
+// AppKit's flipped view supplies top-left coordinates in points. On arm64,
+// CGRect and CGPoint are homogeneous aggregates passed in consecutive D registers.
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" {
+    fn CGContextSaveGState(ctx: i64)
+    fn CGContextRestoreGState(ctx: i64)
+    fn CGContextSetRGBFillColor(ctx: i64, r: f64, g: f64, b: f64, alpha: f64)
+    fn CGContextSetRGBStrokeColor(ctx: i64, r: f64, g: f64, b: f64, alpha: f64)
+    fn CGContextFillRect(ctx: i64, x: f64, y: f64, w: f64, h: f64)
+    fn CGContextAddEllipseInRect(ctx: i64, x: f64, y: f64, w: f64, h: f64)
+    fn CGPathCreateWithRoundedRect(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64, transform: i64) -> i64
+    fn CGPathRelease(path: i64)
+    fn CGContextBeginPath(ctx: i64)
+    fn CGContextAddPath(ctx: i64, path: i64)
+    fn CGContextFillPath(ctx: i64)
+    fn CGContextSetLineWidth(ctx: i64, width: f64)
+    fn CGContextMoveToPoint(ctx: i64, x: f64, y: f64)
+    fn CGContextAddLineToPoint(ctx: i64, x: f64, y: f64)
+    fn CGContextStrokePath(ctx: i64)
+}
+
+extern "/usr/lib/libobjc.A.dylib" {
+    fn canvas_draw_string(text: i64, cmd: i64, x: f64, y: f64, attrs: i64) = "objc_msgSend"
+}
+
+static mut g_cls_canvas: i64 = 0
+static mut g_canvas_font_key: i64 = 0
+static mut g_canvas_color_key: i64 = 0
+
+fn register_canvas_class(appkit: Ptr) with sys.Ffi {
+    g_canvas_font_key = proc_attribute_key(appkit, "NSFontAttributeName")
+    g_canvas_color_key = proc_attribute_key(appkit, "NSForegroundColorAttributeName")
+    g_cls_canvas = cls("IchorNuiCanvasView")
+    if g_cls_canvas != 0 { return }
+    let name = cstr_alloc("IchorNuiCanvasView")
+    g_cls_canvas = __raw.call_c3_i64(g_objc_alloc_cls, g_cls_flipped, name, 0)
+    cstr_free(name)
+    if g_cls_canvas != 0 {
+        add_objc_method(g_cls_canvas, "drawRect:", __raw.fn_ptr(objc_canvas_draw), "v@:{CGRect={CGPoint=dd}{CGSize=dd}}")
+        add_objc_method(g_cls_canvas, "mouseDown:", __raw.fn_ptr(objc_canvas_mouse_down), "v@:@")
+        let _ = __raw.call_c1_i64(g_objc_reg_cls, g_cls_canvas)
+    }
+}
+
+fn create_canvas(wid: i64) -> i64 with sys.Ffi {
+    alloc_init_frame(g_cls_canvas, 0, 0, L.rect_w(wid), L.rect_h(wid))
+}
+
+fn canvas_ink(ctx: i64, rgb: i64, alpha_pct: i64, stroke: i64) with sys.Ffi {
+    let r = (((rgb >> 16) & 255) as f64) / 255.0
+    let g = (((rgb >> 8) & 255) as f64) / 255.0
+    let b = ((rgb & 255) as f64) / 255.0
+    let a = if alpha_pct >= 100 { 1.0 } else if alpha_pct <= 0 { 0.0 } else { (alpha_pct as f64) / 100.0 }
+    if stroke == 1 { CGContextSetRGBStrokeColor(ctx, r, g, b, a) }
+    else { CGContextSetRGBFillColor(ctx, r, g, b, a) }
+}
+
+fn canvas_draw_command(ctx: i64, wid: i64, i: i64) with sys.Ffi {
+    let op = L.canvas_cmd_op(wid, i)
+    let x = L.canvas_cmd_a(wid, i) as f64
+    let y = L.canvas_cmd_b(wid, i) as f64
+    let w = L.canvas_cmd_c(wid, i) as f64
+    let h = L.canvas_cmd_d(wid, i) as f64
+    let e = L.canvas_cmd_e(wid, i) as f64
+    let rgb = L.canvas_cmd_rgb(wid, i)
+    let alpha = L.canvas_cmd_alpha(wid, i)
+    if op == CANVAS_TEXT {
+        if g_canvas_font_key == 0 || g_canvas_color_key == 0 { return }
+        let attrs = msg0(cls("NSMutableDictionary"), "dictionary")
+        let font = msg_f64(g_c_font, "systemFontOfSize:", if w > 0.0 { w } else { 14.0 })
+        let _ = msg2(attrs, "setObject:forKey:", font, g_canvas_font_key)
+        let _ = msg2(attrs, "setObject:forKey:", nscolor_rgb(rgb, 1.0), g_canvas_color_key)
+        canvas_draw_string(nsstr(L.canvas_cmd_text(wid, i)), sel("drawAtPoint:withAttributes:"), x, y, attrs)
+        return
+    }
+    if op == CANVAS_LINE {
+        canvas_ink(ctx, rgb, alpha, 1)
+        CGContextSetLineWidth(ctx, if e > 0.0 { e } else { 1.0 })
+        CGContextBeginPath(ctx)
+        CGContextMoveToPoint(ctx, x, y)
+        CGContextAddLineToPoint(ctx, w, h)
+        CGContextStrokePath(ctx)
+        return
+    }
+    if w <= 0.0 { return }
+    canvas_ink(ctx, rgb, alpha, 0)
+    if op == CANVAS_CIRCLE {
+        CGContextBeginPath(ctx)
+        CGContextAddEllipseInRect(ctx, x - w, y - w, 2.0 * w, 2.0 * w)
+        CGContextFillPath(ctx)
+    } else if h > 0.0 && op == CANVAS_RRECT && e > 0.0 {
+        let limit = if w < h { w / 2.0 } else { h / 2.0 }
+        let radius = if e < limit { e } else { limit }
+        let path = CGPathCreateWithRoundedRect(x, y, w, h, radius, radius, 0)
+        if path != 0 {
+            CGContextBeginPath(ctx)
+            CGContextAddPath(ctx, path)
+            CGPathRelease(path)
+            CGContextFillPath(ctx)
+        }
+    } else if h > 0.0 && (op == CANVAS_RECT || op == CANVAS_RRECT) {
+        CGContextFillRect(ctx, x, y, w, h)
+    }
+}
+
+fn objc_canvas_draw(view: i64, cmd: i64, x: f64, y: f64, w: f64, h: f64) with sys.Ffi {
+    let wid = L.find_by_native_h(view)
+    if L.kind(wid) != WK_CANVAS { return }
+    let ctx = msg0(msg0(cls("NSGraphicsContext"), "currentContext"), "CGContext")
+    if ctx == 0 { return }
+    CGContextSaveGState(ctx)
+    canvas_ink(ctx, L.canvas_bg(wid), 100, 0)
+    CGContextFillRect(ctx, x, y, w, h)
+    let count = L.canvas_cmd_count(wid)
+    var i: i64 = 0
+    while i < count {
+        canvas_draw_command(ctx, wid, i)
+        i += 1
+    }
+    CGContextRestoreGState(ctx)
+}
+
+fn objc_canvas_mouse_down(view: i64, cmd: i64, event: i64) {
+    let wid = L.find_by_native_h(view)
+    if event == 0 || L.kind(wid) != WK_CANVAS || L.get_enabled(wid) == 0 { return }
+    emit_event(wid, MAC_EV_CANVAS_CLICK, L.get_ev_id(wid), canvas_mouse_point(view, event))
+}
+
+fn canvas_mouse_point(view: i64, event: i64) -> i64 with sys.Ffi {
+    // Preserve fractional coordinates through both NSPoint returns, including
+    // AppKit's flip, scrolling and any intervening ancestor transforms.
+    let point = __raw.stack_alloc(16)
+    let source = __raw.stack_alloc(8)
+    __raw.store64(source, 0, 0)
+    let inv = cls("NSInvocation")
+    let loc = sel("locationInWindow")
+    let get = msg1(inv, "invocationWithMethodSignature:", msg1(event, "methodSignatureForSelector:", loc))
+    let _ = msg1(get, "setSelector:", loc)
+    let _ = msg1(get, "invokeWithTarget:", event)
+    let _ = msg1(get, "getReturnValue:", __raw.ptr_to_i64(point))
+    let convert = sel("convertPoint:fromView:")
+    let call = msg1(inv, "invocationWithMethodSignature:", msg1(view, "methodSignatureForSelector:", convert))
+    let _ = msg1(call, "setSelector:", convert)
+    let _ = msg2(call, "setArgument:atIndex:", __raw.ptr_to_i64(point), 2)
+    let _ = msg2(call, "setArgument:atIndex:", __raw.ptr_to_i64(source), 3)
+    let _ = msg1(call, "invokeWithTarget:", view)
+    let _ = msg1(call, "getReturnValue:", __raw.ptr_to_i64(point))
+    let x = os.f64_from_bits(__raw.load64(point, 0)) as i64
+    let y = os.f64_from_bits(__raw.load64(point, 8)) as i64
+    return (x << 16) | (y & 65535)
+}
+
+pub fn sync_canvas(wid: i64) with sys.Ffi {
+    if g_mac_ready == 0 || L.kind(wid) != WK_CANVAS { return }
+    let _ = msg1(L.get_native_h(wid), "setNeedsDisplay:", 1)
+}

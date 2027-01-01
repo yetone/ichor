@@ -1,0 +1,599 @@
+// AppKit integration test. Run with ICHOR_NUI_HEADLESS=1 to keep windows hidden.
+// ICHOR_NUI_LEAK_CHECK=1 pauses twice for "leaks PID" and "heap PID".
+// Send SIGCONT after each sample. Both samples precede the model/sort tests.
+use std.nui as ui
+use std.thread as thr
+use ui.layout as L
+use ui.backend_macos as mac
+
+// Drive the actual AppKit controls without moving the user's cursor or opening
+// the system clipboard. On arm64 CGPoint and CGRect use the FP argument lanes.
+extern "/usr/lib/libobjc.A.dylib" {
+    fn objc_getClass(name: str) -> i64
+    fn sel_registerName(name: str) -> i64
+    fn objc_allocateClassPair(parent: i64, name: str, extra: i64) -> i64
+    fn objc_registerClassPair(klass: i64)
+    fn class_addMethod(klass: i64, sel: i64, imp: i64, enc: str) -> i64
+    fn send0(obj: i64, op: i64) -> i64 = "objc_msgSend"
+    fn send1(obj: i64, op: i64, a: i64) -> i64 = "objc_msgSend"
+    fn send2(obj: i64, op: i64, a: i64, b: i64) -> i64 = "objc_msgSend"
+    fn send3(obj: i64, op: i64, a: i64, b: i64, c: i64) -> i64 = "objc_msgSend"
+    fn send_str(obj: i64, op: i64, s: str) -> i64 = "objc_msgSend"
+    fn observe(center: i64, sel: i64, observer: i64, action: i64, name: i64, obj: i64) = "objc_msgSend"
+    fn schedule(obj: i64, sel: i64, action: i64, arg: i64, delay: f64, modes: i64) = "objc_msgSend"
+    fn send_time(obj: i64, op: i64, t: f64) -> i64 = "objc_msgSend"
+    fn component(obj: i64, op: i64) -> f64 = "objc_msgSend"
+    fn send_mark(obj: i64, op: i64, txt: i64, pos: i64, len: i64, from: i64, count: i64) = "objc_msgSend"
+    fn send_rect(obj: i64, op: i64, x: f64, y: f64, w: f64, h: f64) = "objc_msgSend"
+    fn mouse_event(obj: i64, op: i64, kind: i64, x: f64, y: f64, flags: i64, t: f64,
+        win: i64, context: i64, number: i64, clicks: i64, pressure: f64) -> i64 = "objc_msgSend"
+    fn bitmap_init(obj: i64, op: i64, planes: i64, w: i64, h: i64, bits: i64, samples: i64,
+        alpha: i64, planar: i64, space: i64, stride: i64, bpp: i64) -> i64 = "objc_msgSend"
+}
+
+fn get(obj: i64, op: str) -> i64 { send0(obj, sel_registerName(op)) }
+fn send(obj: i64, op: str, a: i64) -> i64 { send1(obj, sel_registerName(op), a) }
+fn ns(s: str) -> i64 { send_str(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), s) }
+fn child(view: i64, index: i64) -> i64 {
+    let views = get(view, "subviews")
+    assert index >= 0 && index < get(views, "count")
+    send(views, "objectAtIndex:", index)
+}
+
+fn pump() {
+    let pool = get(objc_getClass("NSAutoreleasePool"), "new")
+    let until = send_time(objc_getClass("NSDate"), sel_registerName("dateWithTimeIntervalSinceNow:"), 0.01)
+    let _ = send(get(objc_getClass("NSRunLoop"), "mainRunLoop"), "runUntilDate:", until)
+    let _ = get(pool, "drain")
+}
+
+const POST_COUNT: i64 = 1024
+const POST_A: i64 = 101
+const POST_B: i64 = 102
+const POST_NESTED: i64 = 103
+static mut main_tid: i64 = 0
+static mut main_win: i64 = 0
+static mut headless: i64 = 0
+static mut received_a: i64 = 0
+static mut received_b: i64 = 0
+static mut received_nested: i64 = 0
+static mut closes: i64 = 0
+static mut run_ticks: i64 = 0
+static mut run_modal: i64 = 0
+static mut run_table: i64 = 0
+static mut activations: i64 = 0
+static mut menu_actions: i64 = 0
+static mut edits: i64 = 0
+static mut last_id: i64 = 0
+static mut last_kind: i64 = 0
+static mut last_widget: i64 = 0
+static mut last_value: i64 = 0
+
+fn post(ev: i64, v: i64) {
+    // std.nui simulates posts synchronously in headless mode. Exercise the
+    // backend's real wakeup and queue in that mode too.
+    if headless == 1 { mac.post_event(main_win, ev, v) }
+    else { ui.post_event(main_win, ev, v) }
+}
+
+fn producer(ev: i64) -> i64 {
+    assert thr.current_id() != main_tid
+    var i: i64 = 0
+    while i < POST_COUNT { post(ev, i); i += 1 }
+    i
+}
+
+fn on_event(ev: i64, wid: i64, value: i64) {
+    assert thr.current_id() == main_tid
+    let kind = ui.last_event_kind()
+    last_id = ev
+    last_kind = kind
+    last_widget = wid
+    last_value = value
+    if kind == NUI_EV_POST {
+        assert wid == main_win
+        if ev == POST_A {
+            assert value == received_a
+            received_a += 1
+            if value == 0 { post(POST_NESTED, -42) }
+        } else if ev == POST_B {
+            assert value == received_b
+            received_b += 1
+        } else {
+            assert ev == POST_NESTED && value == -42
+            received_nested += 1
+        }
+    } else if kind == NUI_EV_CLOSE {
+        assert L.is_window_open(wid) == 0
+        closes += 1
+    } else if kind == NUI_EV_ACTIVATE {
+        assert wid == run_table && ev == 5 && value == 9999
+        activations += 1
+    } else if kind == NUI_EV_CTX_MENU {
+        assert wid == main_win && ev == 4 && value == 1
+        menu_actions += 1
+    } else if kind == NUI_EV_TIMER {
+        run_ticks += 1
+        if run_ticks == 1 {
+            double_click_last_row(wid)
+        } else if run_ticks == 2 {
+            assert activations == 1
+            check_live_menu(wid)
+            assert menu_actions == 1
+            println("PASS native row double-click and context menu tracking")
+        } else if run_ticks == 3 {
+            run_modal = ui.modal_window(wid, "Close me", 260, 140)
+            ui.show_window(run_modal)
+        } else if run_ticks == 4 {
+            assert ui.window_count() == 2 && ui.is_window_visible(run_modal) == 1
+            // Exercise the native window delegate without using ui.close_window.
+            let _ = get(ui.native_handle(run_modal), "close")
+        } else {
+            assert ui.window_count() == 1 && ui.is_window_visible(wid) == 1
+            ui.stop_timer(value)
+            ui.close_window(wid)
+        }
+    } else if kind == NUI_EV_DROP {
+        assert str.eq(ui.drop_paths(), "/tmp/One.txt\n/tmp/第二个.txt") == 1
+    } else if kind == NUI_EV_CHANGE || kind == NUI_EV_SUBMIT || kind == NUI_EV_KEY {
+        edits += 1
+    }
+}
+
+fn expect(wid: i64, kind: i64, ev: i64, value: i64) {
+    assert last_widget == wid && last_kind == kind
+    assert last_id == ev && last_value == value
+    last_kind = 0
+}
+
+fn check_posts() {
+    let a = thr.spawn(producer, POST_A)
+    let b = thr.spawn(producer, POST_B)
+    assert a.is_valid() == 1 && b.is_valid() == 1
+    let deadline = os.epoch_ms() + 5000
+    while received_a + received_b + received_nested < POST_COUNT * 2 + 1 && os.epoch_ms() < deadline { pump() }
+    assert received_a == POST_COUNT && received_b == POST_COUNT && received_nested == 1
+    assert thr.join(a) == POST_COUNT && thr.join(b) == POST_COUNT
+    println("PASS 2 background producers, FIFO order, main thread, reentrant post")
+}
+
+// Observe native deallocation independently of the layout model's ID reset.
+fn churn(win: i64, rounds: i64) {
+    let baseline = ui.live_widget_count()
+    let group = get(objc_getClass("NSAutoreleasePool"), "new")
+    let parent_refs = get(objc_getClass("NSHashTable"), "weakObjectsHashTable")
+    let outer = get(objc_getClass("NSAutoreleasePool"), "new")
+    // macOS caches inherited control styling on the parent until it goes
+    // away. Measure complete subtree lifetime with the HUD itself kept alive.
+    let parent = ui.vstack(win)
+    let cv = ui.native_handle(parent)
+    let _ = send(parent_refs, "addObject:", cv)
+    let count = get(get(cv, "subviews"), "count")
+    var i: i64 = 0
+    while i < rounds {
+        let pool = get(objc_getClass("NSAutoreleasePool"), "new")
+        let weak = get(objc_getClass("NSHashTable"), "weakObjectsHashTable")
+        var j: i64 = 0
+        while j < 25 {
+            let inner = get(objc_getClass("NSAutoreleasePool"), "new")
+            ui.begin_update()
+            let box = ui.vstack(parent)
+            let btn = ui.button(box, "Temporary", 42)
+            let list = ui.list(box, 43)
+            let _ = ui.add_rich_item(list, NUI_RITEM_SECTION, "", "Section", "", "", "", -1)
+            ui.list_add(list, "Item")
+            let canvas = ui.canvas(box, 80, 50, 44)
+            let table = ui.table(box, 45, 46)
+            ui.set_flex(table, 0)
+            ui.set_size(table, 300, 70)
+            let _ = ui.table_add_col(table, "Name", 2)
+            let _ = ui.table_add_col(table, "Value", 1)
+            let _ = ui.table_add_row(table, "Item\tOne")
+            let tree = ui.tree(box, 47, 48)
+            ui.relayout(win)
+            ui.end_update()
+            assert ui.native_handle(box) != 0 && ui.native_handle(btn) != 0
+            assert ui.native_handle(list) != 0 && ui.native_handle(canvas) != 0
+            let doc = L.get_aux_h(list)
+            let _ = send(weak, "addObject:", ui.native_handle(box))
+            let _ = send(weak, "addObject:", ui.native_handle(btn))
+            let _ = send(weak, "addObject:", ui.native_handle(canvas))
+            let _ = send(weak, "addObject:", ui.native_handle(list))
+            let _ = send(weak, "addObject:", doc)
+            let _ = send(weak, "addObject:", child(doc, 0))
+            let _ = send(weak, "addObject:", child(doc, 1))
+            let _ = send(weak, "addObject:", ui.native_handle(table))
+            let _ = send(weak, "addObject:", L.get_aux_h(table))
+            let _ = send(weak, "addObject:", L.get_aux2_h(table))
+            let _ = send(weak, "addObject:", child(L.get_aux2_h(table), 0))
+            let _ = send(weak, "addObject:", ui.native_handle(tree))
+            let _ = send(weak, "addObject:", L.get_aux_h(tree))
+            let _ = send(weak, "addObject:", L.get_aux2_h(tree))
+            ui.destroy_widget(box)
+            assert ui.live_widget_count() == baseline + 1
+            assert ui.native_handle(box) == 0 && ui.native_handle(btn) == 0
+            assert ui.native_handle(list) == 0 && ui.native_handle(canvas) == 0
+            assert ui.native_handle(table) == 0 && ui.native_handle(tree) == 0
+            assert get(get(cv, "subviews"), "count") == count
+            let _ = get(inner, "drain")
+            i += 1
+            j += 1
+        }
+        let _ = get(objc_getClass("CATransaction"), "flush")
+        pump()
+        assert get(get(weak, "allObjects"), "count") == 0
+        let _ = get(pool, "drain")
+    }
+    ui.destroy_widget(parent)
+    let _ = get(outer, "drain")
+    pump()
+    assert ui.live_widget_count() == baseline
+    assert get(get(parent_refs, "allObjects"), "count") == 0
+    let _ = get(group, "drain")
+}
+
+// AppKit and Core Animation finish work on several turns even when no
+// windows are on screen. Use the same quiet interval at both checkpoints.
+fn settled_heap() -> i64 {
+    var low = ui.clipboard_heap_bytes()
+    var i: i64 = 0
+    while i < 25 {
+        pump()
+        let bytes = ui.clipboard_heap_bytes()
+        if bytes < low { low = bytes }
+        i += 1
+    }
+    low
+}
+
+fn check_churn(hud: i64) {
+    let flag = os.getenv("ICHOR_NUI_LEAK_CHECK")
+    let sample = str.eq(flag, "1")
+    ui.clipboard_dispose(flag)
+    churn(hud, 500)
+    let before = settled_heap()
+    assert before > 0
+    if sample == 1 { let _ = os.kill_pid(os.getpid(), 17) } // Darwin SIGSTOP
+    churn(hud, 1000)
+    let after = settled_heap()
+    if sample == 1 { let _ = os.kill_pid(os.getpid(), 17) }
+    let delta = str.from_i64(after - before)
+    let report = str.concat("1,000 HUD subtree cycles, 0 live handles, heap delta (bytes) = ", delta)
+    println(report)
+    // AppKit caches and the run loop can jitter between samples. The weak
+    // handle check above has no tolerance, including pooled list subviews.
+    assert after > 0 && after - before < 65536
+}
+
+fn check_windows(win: i64) {
+    assert ui.window_count() == 1
+    let hud = ui.hud_window("HUD", 380, 320)
+    assert ui.window_count() == 2 && ui.native_handle(hud) != ui.native_handle(win)
+    if headless == 1 {
+        ui.hide_window(hud)
+        assert ui.is_window_visible(hud) == 0 && ui.is_window_visible(win) == 1
+        ui.show_window(hud)
+        assert ui.is_window_visible(hud) == 1 && ui.is_window_visible(win) == 1
+    }
+    check_churn(hud)
+    // A queued message for a dead window cannot reach a re-used widget ID.
+    mac.post_event(hud, 99, 100)
+    ui.close_window(hud)
+    assert ui.window_count() == 1 && closes == 1 && ui.is_window_visible(hud) == 0
+    ui.close_window(hud)
+    assert closes == 1
+    ui.destroy_widget(hud)
+    let modal = ui.modal_window(win, "Modal", 270, 160)
+    assert L.modal_parent(modal) == win && ui.window_count() == 2
+    assert get(ui.native_handle(modal), "level") >= 3
+    pump()
+    assert ui.native_handle(modal) != 0 && ui.native_handle(modal) != ui.native_handle(win)
+    ui.set_theme(win, NUI_THEME_LIGHT)
+    let appearance = get(ui.native_handle(win), "appearance")
+    ui.set_theme(modal, NUI_THEME_NORD)
+    assert appearance != 0 && get(ui.native_handle(win), "appearance") == appearance
+    assert get(ui.native_handle(modal), "appearance") != appearance
+    ui.close_window(modal)
+    assert ui.window_count() == 1 && closes == 2 && last_widget == modal
+    ui.destroy_widget(modal)
+    assert L.is_window_open(win) == 1
+    println("PASS independent window lifetimes and themes")
+}
+
+fn check_controls(win: i64, root: i64) {
+    let bar = ui.hstack(root)
+    ui.set_size(bar, 130, 72)
+    let field = ui.input(bar, "Query", 1)
+    let btn = ui.button(bar, "Apply", 2)
+    ui.set_max_size(field, 100, 30)
+    ui.set_wrap(bar, 1)
+    assert ui.rect_w(field) == 100 && ui.rect_h(field) == 30
+    assert ui.rect_y(btn) > ui.rect_y(field)
+    ui.set_a11y_label(field, "Search")
+    ui.set_a11y_role(field, "Query field")
+    let tf = ui.native_handle(field)
+    assert send(get(tf, "accessibilityLabel"), "isEqualToString:", ns("Search")) != 0
+    let role = get(tf, "accessibilityRoleDescription")
+    let help = get(tf, "accessibilityHelp")
+    assert send(role, "isEqualToString:", ns("Query field")) != 0 || send(help, "isEqualToString:", ns("Query field")) != 0
+    ui.focus(field)
+    assert L.get_focused_wid(win) == field
+    assert ui.focus_next(win) == btn && ui.focus_prev(win) == field
+    assert ui.is_ime_composing(field) == 0
+    let editor = get(tf, "currentEditor")
+    assert editor != 0
+    let delegate = get(tf, "delegate")
+    send_mark(editor, sel_registerName("setMarkedText:selectedRange:replacementRange:"), ns("ni"), 2, 0, 0, 0)
+    assert ui.is_ime_composing(field) == 1
+    let before = edits
+    let note = send2(objc_getClass("NSNotification"), sel_registerName("notificationWithName:object:"), ns("NSControlTextDidChangeNotification"), tf)
+    let _ = send(delegate, "controlTextDidChange:", note)
+    let _ = send(delegate, "onAction:", tf)
+    let cmd = sel_registerName("control:textView:doCommandBySelector:")
+    assert send3(delegate, cmd, tf, editor, sel_registerName("moveUp:")) == 0
+    assert send3(delegate, cmd, tf, editor, sel_registerName("moveDown:")) == 0
+    assert send3(delegate, cmd, tf, editor, sel_registerName("cancelOperation:")) == 0
+    assert send3(delegate, cmd, tf, editor, sel_registerName("insertNewline:")) == 0
+    assert edits == before
+    let _ = get(editor, "unmarkText")
+    assert ui.is_ime_composing(field) == 0
+    let _ = send(delegate, "controlTextDidChange:", note)
+    assert edits > before && last_kind == NUI_EV_CHANGE
+    println("PASS flex wrap, max size, native accessibility, focus, IME marked text")
+}
+
+static mut drag_board: i64 = 0
+fn dragging_pasteboard(obj: i64, op: i64) -> i64 { drag_board }
+fn drag_info() -> i64 with sys.Ffi {
+    let klass = objc_allocateClassPair(objc_getClass("NSObject"), "IchorTestDrag", 0)
+    let imp = __raw.ptr_to_i64(__raw.fn_ptr(dragging_pasteboard))
+    assert class_addMethod(klass, sel_registerName("draggingPasteboard"), imp, "@@:") != 0
+    objc_registerClassPair(klass)
+    get(klass, "new")
+}
+
+fn check_drop_menu(win: i64, root: i64) {
+    ui.enable_drop(root, 3)
+    let view = ui.native_handle(root)
+    let paths = "/tmp/One.txt\n/tmp/第二个.txt"
+    ui.simulate_drop(root, paths)
+    expect(root, NUI_EV_DROP, 3, str.len(paths))
+    let info = drag_info()
+    drag_board = get(objc_getClass("NSPasteboard"), "pasteboardWithUniqueName")
+    let _ = get(drag_board, "clearContents")
+    let urls = get(objc_getClass("NSMutableArray"), "array")
+    let _ = send(urls, "addObject:", send(objc_getClass("NSURL"), "fileURLWithPath:", ns("/tmp/One.txt")))
+    let _ = send(urls, "addObject:", send(objc_getClass("NSURL"), "fileURLWithPath:", ns("/tmp/第二个.txt")))
+    assert send(drag_board, "writeObjects:", urls) != 0
+    assert send(view, "draggingEntered:", info) == 1
+    assert send(view, "performDragOperation:", info) == 1
+    expect(root, NUI_EV_DROP, 3, str.len(paths))
+    let _ = get(drag_board, "releaseGlobally")
+    let _ = get(info, "release")
+    ui.context_menu_begin(win)
+    ui.context_menu_add("Inspect", "i", 4)
+    if headless == 0 {
+        println("PASS native file drop and simulated drop")
+        return
+    }
+    let item = get(objc_getClass("NSMenuItem"), "new")
+    let _ = send(item, "setTag:", 4)
+    let _ = send(item, "setRepresentedObject:", ui.native_handle(win))
+    let _ = send(get(ui.native_handle(win), "delegate"), "onCtxMenu:", item)
+    expect(win, NUI_EV_CTX_MENU, 4, 1)
+    let _ = get(item, "release")
+    ui.context_menu_show(win, 10, 10)
+    println("PASS native file drop, simulated drop and menu action")
+}
+
+// Deliver an actual mouse down/up pair to just this application's event
+// queue. The previous selection and bottom scroll position are still active.
+fn double_click_last_row(win: i64) {
+    let app = get(objc_getClass("NSApplication"), "sharedApplication")
+    let op = sel_registerName("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+    let x = L.abs_x(run_table) + 24
+    let y = ui.rect_h(win) - L.abs_y(run_table) - L.rect_h(run_table) + 15
+    let number = get(ui.native_handle(win), "windowNumber")
+    let uptime = component(get(objc_getClass("NSProcessInfo"), "processInfo"), sel_registerName("systemUptime"))
+    var kind: i64 = 1
+    while kind <= 2 {
+        let event = mouse_event(objc_getClass("NSEvent"), op, kind, x as f64, y as f64, 0, uptime, number, 0, kind, 2, 0.0)
+        assert event != 0
+        let _ = send2(app, sel_registerName("postEvent:atStart:"), event, 0)
+        kind += 1
+    }
+}
+
+fn choose_menu(obj: i64, cmd: i64, menu: i64) {
+    let _ = send(menu, "performActionForItemAtIndex:", 0)
+    let _ = get(menu, "cancelTracking")
+}
+
+fn menu_began(obj: i64, cmd: i64, note: i64) {
+    let menu = get(note, "object")
+    if get(menu, "numberOfItems") != 1 { return }
+    if get(send(menu, "itemAtIndex:", 0), "tag") != 4 { return }
+    let modes = send(objc_getClass("NSArray"), "arrayWithObject:", ns("NSEventTrackingRunLoopMode"))
+    schedule(obj, sel_registerName("performSelector:withObject:afterDelay:inModes:"), sel_registerName("choose:"), menu, 0.02, modes)
+}
+
+fn check_live_menu(win: i64) with sys.Ffi {
+    let klass = objc_allocateClassPair(objc_getClass("NSObject"), "IchorTestMenu", 0)
+    let action = sel_registerName("menuBegan:")
+    assert class_addMethod(klass, action, __raw.ptr_to_i64(__raw.fn_ptr(menu_began)), "v@:@") != 0
+    assert class_addMethod(klass, sel_registerName("choose:"), __raw.ptr_to_i64(__raw.fn_ptr(choose_menu)), "v@:@") != 0
+    objc_registerClassPair(klass)
+    let watcher = get(klass, "new")
+    let center = get(objc_getClass("NSNotificationCenter"), "defaultCenter")
+    observe(center, sel_registerName("addObserver:selector:name:object:"), watcher, action, ns("NSMenuDidBeginTrackingNotification"), 0)
+    ui.context_menu_show(win, 10, 10)
+    let _ = send(center, "removeObserver:", watcher)
+    let _ = get(watcher, "release")
+}
+
+fn doc_height(doc: i64) -> i64 with sys.Ffi {
+    let lib = __libc.dlopen("/usr/lib/libobjc.A.dylib", 1)
+    let msg = __raw.ptr_to_i64(__libc.dlsym(lib, "objc_msgSend"))
+    let rect = __raw.stack_alloc(32)
+    __raw.call_objc_get_rect(msg, doc, sel_registerName("bounds"), rect)
+    __raw.load64(rect, 24)
+}
+
+fn check_table(table: i64) {
+    let _ = ui.table_add_col(table, "Name", 2)
+    let _ = ui.table_add_col(table, "Status", 1)
+    ui.begin_update()
+    var r: i64 = 0
+    while r < 10000 {
+        let row = if r == 9999 { "alpha\tfirst" } else { "beta\tready" }
+        assert ui.table_add_row(table, row) == r
+        r += 1
+    }
+    ui.end_update()
+    ui.table_commit(table)
+    assert ui.table_row_count(table) == 10000
+    let doc = L.get_aux2_h(table)
+    let n = get(get(doc, "subviews"), "count")
+    assert n > 0 && n < 100
+    let header = child(ui.native_handle(table), 1)
+    let _ = send(child(header, 0), "performClick:", 0)
+    expect(table, NUI_EV_TABLE_SORT, 6, 0)
+    assert ui.table_sort_col(table) == 0 && ui.table_sort_asc(table) == 1
+    assert send(get(child(header, 0), "title"), "hasSuffix:", ns("▲")) != 0
+    assert str.eq(ui.table_cell(table, 0, 1), "first") == 1
+    ui.table_set_cell(table, 9999, 1, "updated")
+    assert str.eq(ui.table_cell(table, 9999, 1), "updated") == 1
+    let height = doc_height(doc)
+    assert height >= 10000
+    send_rect(doc, sel_registerName("scrollRectToVisible:"), 0.0, (height - 1) as f64, 1.0, 1.0)
+    pump()
+    let visible = get(get(doc, "subviews"), "count")
+    assert visible == n
+    var i: i64 = 0
+    while i < visible {
+        let row = child(doc, i)
+        let button = get(get(row, "subviews"), "lastObject")
+        if (get(button, "tag") & 0xFFFFFFFF) == 9999 {
+            assert send(get(child(row, 1), "stringValue"), "isEqualToString:", ns("updated")) != 0
+            let _ = send(button, "performClick:", 0)
+            break
+        }
+        i += 1
+    }
+    assert i < visible && ui.get_selected(table) == 9999
+    expect(table, NUI_EV_SELECT, 5, 9999)
+    let _ = send(child(header, 0), "performClick:", 0)
+    expect(table, NUI_EV_TABLE_SORT, 6, 0)
+    assert ui.table_sort_asc(table) == 0
+    assert send(get(child(header, 0), "title"), "hasSuffix:", ns("▼")) != 0
+    assert str.eq(ui.table_cell(table, 9999, 0), "alpha") == 1
+    println(str.concat("PASS 10,000 rows, native sort, edit, scroll, select. Reused row views = ", str.from_i64(n)))
+}
+
+fn check_tree(tree: i64) {
+    let folder = ui.tree_add_node(tree, -1, "📁", "Source", 1)
+    let sub = ui.tree_add_node(tree, folder, "📁", "UI", 1)
+    let leaf = ui.tree_add_node(tree, sub, "📄", "View", 0)
+    assert ui.tree_vis_count(tree) == 1
+    let doc = L.get_aux2_h(tree)
+    let _ = send(child(child(doc, 0), 0), "performClick:", 0)
+    expect(tree, NUI_EV_TREE_TOGGLE, 8, folder)
+    assert ui.tree_is_expanded(tree, folder) == 1 && ui.tree_vis_count(tree) == 2
+    ui.tree_set_expanded(tree, sub, 1)
+    assert ui.tree_vis_count(tree) == 3 && L.tree_vis_node(tree, 2) == leaf
+    let _ = send(get(get(child(doc, 2), "subviews"), "lastObject"), "performClick:", 0)
+    expect(tree, NUI_EV_SELECT, 7, leaf)
+    assert ui.tree_selected_node(tree) == leaf
+    ui.tree_set_expanded(tree, folder, 0)
+    assert ui.tree_vis_count(tree) == 1
+    println("PASS tree disclosure, nested expansion, selection and collapse")
+}
+
+fn check_canvas(win: i64, canvas: i64) {
+    ui.canvas_clear(canvas, 0x0000FF)
+    ui.canvas_rect(canvas, 10, 10, 40, 60, 0xFF0000, 100)
+    ui.canvas_rrect(canvas, 60, 10, 40, 60, 8, 0x00FF00, 100)
+    ui.canvas_circle(canvas, 130, 40, 20, 0xFFFFFF, 100)
+    ui.canvas_line(canvas, 160, 10, 180, 70, 3, 0xFFEEDD, 80)
+    ui.canvas_text(canvas, 190, 30, "绘图", 14, 0xFFFFFF)
+    ui.canvas_commit(canvas)
+    let view = ui.native_handle(canvas)
+    assert view != 0 && L.canvas_cmd_count(canvas) == 5
+    let alloc = get(objc_getClass("NSBitmapImageRep"), "alloc")
+    let init = sel_registerName("initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:")
+    let rep = bitmap_init(alloc, init, 0, 240, 80, 8, 4, 1, 0, ns("NSDeviceRGBColorSpace"), 0, 0)
+    let ctx = objc_getClass("NSGraphicsContext")
+    let old = get(ctx, "currentContext")
+    let bitmap = send(ctx, "graphicsContextWithBitmapImageRep:", rep)
+    assert bitmap != 0
+    let _ = send(ctx, "setCurrentContext:", bitmap)
+    send_rect(view, sel_registerName("drawRect:"), 0.0, 0.0, 240.0, 80.0)
+    let _ = send(ctx, "setCurrentContext:", old)
+    let pixel = sel_registerName("colorAtX:y:")
+    assert component(send2(rep, pixel, 5, 40), sel_registerName("blueComponent")) > 0.9
+    assert component(send2(rep, pixel, 30, 40), sel_registerName("redComponent")) > 0.9
+    assert component(send2(rep, pixel, 80, 40), sel_registerName("greenComponent")) > 0.9
+    assert component(send2(rep, pixel, 130, 40), sel_registerName("redComponent")) > 0.9
+    assert component(send2(rep, pixel, 170, 40), sel_registerName("redComponent")) > 0.5
+    var found_text: i64 = 0
+    var y0: i64 = 15
+    while y0 < 65 && found_text == 0 {
+        var x0: i64 = 190
+        while x0 < 230 {
+            if component(send2(rep, pixel, x0, y0), sel_registerName("redComponent")) > 0.5 { found_text = 1; break }
+            x0 += 1
+        }
+        y0 += 1
+    }
+    assert found_text == 1
+    let _ = get(rep, "release")
+    let op = sel_registerName("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+    let x = L.abs_x(canvas) + 17
+    let y = ui.rect_h(win) - L.abs_y(canvas) - 29
+    let number = get(ui.native_handle(win), "windowNumber")
+    let event = mouse_event(objc_getClass("NSEvent"), op, 1, x as f64, y as f64, 0, 0.0, number, 0, 1, 1, 0.0)
+    assert event != 0
+    let _ = send(view, "mouseDown:", event)
+    expect(canvas, NUI_EV_CANVAS_CLICK, 9, (17 << 16) | 29)
+    println("PASS canvas bitmap rendering and native mouseDown coordinates")
+}
+
+pub fn main() -> i64 {
+    assert ui.platform() == NUI_PLAT_MACOS && ui.backend_active() == 1
+    main_tid = thr.current_id()
+    headless = ui.is_headless()
+    ui.set_handler(on_event)
+    let win = ui.window("AppKit production test", 760, 660)
+    main_win = win
+    check_windows(win)
+    check_posts()
+    let root = ui.vstack(win)
+    check_controls(win, root)
+    check_drop_menu(win, root)
+    let table = ui.table(root, 5, 6)
+    run_table = table
+    let tree = ui.tree(root, 7, 8)
+    let canvas = ui.canvas(root, 240, 80, 9)
+    ui.set_flex(canvas, 0)
+    ui.relayout(win)
+    check_table(table)
+    check_tree(tree)
+    var theme: i64 = 0
+    while theme < NUI_THEME_COUNT { ui.set_theme(win, theme); theme += 1 }
+    check_canvas(win, canvas)
+    if headless == 1 {
+        ui.close_window(win)
+        assert closes == 3
+    } else {
+        assert ui.set_timer(win, 200, 104) > 0
+        assert ui.run(win, on_event) == 0
+        assert run_ticks == 5 && closes == 4
+        ui.destroy_widget(run_modal)
+        println("PASS NSApplication run loop survives a modal close and exits after the last window")
+    }
+    assert ui.window_count() == 0
+    ui.destroy_widget(win)
+    assert ui.live_widget_count() == 0
+    println("PASS AppKit production E2E")
+    0
+}
