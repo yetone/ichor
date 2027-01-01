@@ -55,6 +55,7 @@ static mut LAY_SX: Vec[f64] = 0
 static mut LAY_SY: Vec[f64] = 0
 static mut LAY_SB: Vec[f64] = 0
 static mut LAY_SC: Vec = 0
+static mut LAY_SHADOW_RAW: StrVec = 0
 static mut LAY_COLOR: Vec = 0
 static mut LAY_FSIZE: Vec[f64] = 0
 static mut LAY_FWEIGHT: Vec = 0
@@ -76,6 +77,7 @@ static mut LAY_BG_PY: Vec[f64] = 0
 static mut LAY_PL: Vec = 0
 static mut LAY_CUR_OPACITY: f64 = 1.0
 static mut LAY_CLIP_ON: Vec = 0
+static mut LAY_CLIP_OWNER: Vec = 0
 static mut LAY_CX0: Vec[f64] = 0
 static mut LAY_CY0: Vec[f64] = 0
 static mut LAY_CX1: Vec[f64] = 0
@@ -91,6 +93,7 @@ static mut LAY_BASE_URL: str = ""
 static mut LAY_FETCH_IMGS: i64 = 0
 static mut LAY_CUR_PL: i64 = 0
 static mut LAY_CUR_CLIP: i64 = 0
+static mut LAY_CUR_CLIP_OWNER: i64 = -1
 static mut LAY_CUR_CX0: f64 = 0.0
 static mut LAY_CUR_CY0: f64 = 0.0
 static mut LAY_CUR_CX1: f64 = 0.0
@@ -240,6 +243,7 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
     LAY_FL_BASE = 0
     LAY_CUR_PL = 0
     LAY_CUR_CLIP = 0
+    LAY_CUR_CLIP_OWNER = -1
     LAY_CUR_OPACITY = 1.0
     LAY_CB_X = 0.0; LAY_CB_Y = 0.0; LAY_CB_W = 800.0; LAY_CB_H = 600.0
     if LAY_READY == 0 {
@@ -267,6 +271,7 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
         LAY_BBC = Vec.with_capacity(4096); LAY_BLC = Vec.with_capacity(4096)
         LAY_SX = Vec.with_capacity(4096); LAY_SY = Vec.with_capacity(4096)
         LAY_SB = Vec.with_capacity(4096); LAY_SC = Vec.with_capacity(4096)
+        LAY_SHADOW_RAW = StrVec.with_capacity(4096)
         LAY_COLOR = Vec.with_capacity(4096)
         LAY_FSIZE = Vec.with_capacity(4096)
         LAY_FWEIGHT = Vec.with_capacity(4096)
@@ -287,6 +292,7 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
         LAY_BG_PY = Vec.with_capacity(4096)
         LAY_PL = Vec.with_capacity(4096)
         LAY_CLIP_ON = Vec.with_capacity(4096)
+        LAY_CLIP_OWNER = Vec.with_capacity(4096)
         LAY_CX0 = Vec.with_capacity(4096); LAY_CY0 = Vec.with_capacity(4096)
         LAY_CX1 = Vec.with_capacity(4096); LAY_CY1 = Vec.with_capacity(4096)
         LAY_PT_PAD = Vec.with_capacity(4096); LAY_PR_PAD = Vec.with_capacity(4096)
@@ -313,13 +319,13 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
         LAY_BG.clear(); LAY_BG_GRAD.clear(); LAY_BG_ANG.clear(); LAY_BG_C1.clear(); LAY_BG_C2.clear()
         LAY_RADIUS.clear(); LAY_BT.clear(); LAY_BR.clear(); LAY_BB.clear(); LAY_BL.clear()
         LAY_BTC.clear(); LAY_BRC.clear(); LAY_BBC.clear(); LAY_BLC.clear()
-        LAY_SX.clear(); LAY_SY.clear(); LAY_SB.clear(); LAY_SC.clear()
+        LAY_SX.clear(); LAY_SY.clear(); LAY_SB.clear(); LAY_SC.clear(); LAY_SHADOW_RAW.clear()
         LAY_COLOR.clear(); LAY_FSIZE.clear(); LAY_FWEIGHT.clear(); LAY_FITALIC.clear()
         LAY_WMODE.clear(); LAY_TORIENT.clear(); LAY_FFAM.clear()
         LAY_LSP.clear(); LAY_TDEC.clear(); LAY_VIS.clear()
         LAY_LINK_HREF.clear(); LAY_IMG_URL.clear()
         LAY_BG_IMG.clear(); LAY_BG_ATTACH.clear(); LAY_BG_REPEAT.clear(); LAY_BG_SIZE.clear(); LAY_BG_PX.clear(); LAY_BG_PY.clear()
-        LAY_PL.clear(); LAY_CLIP_ON.clear(); LAY_CX0.clear(); LAY_CY0.clear(); LAY_CX1.clear(); LAY_CY1.clear()
+        LAY_PL.clear(); LAY_CLIP_ON.clear(); LAY_CLIP_OWNER.clear(); LAY_CX0.clear(); LAY_CY0.clear(); LAY_CX1.clear(); LAY_CY1.clear()
         LAY_PT_PAD.clear(); LAY_PR_PAD.clear(); LAY_PB_PAD.clear(); LAY_PL_PAD.clear()
     }
 }
@@ -377,6 +383,7 @@ fn push_box(kind: i64, node: i64, parent_box: i64, x: f64, y: f64, w: f64, h: f6
     LAY_BT.push(st.bt); LAY_BR.push(st.br); LAY_BB.push(st.bb); LAY_BL.push(st.bl)
     LAY_BTC.push(st.btc); LAY_BRC.push(st.brc); LAY_BBC.push(st.bbc); LAY_BLC.push(st.blc)
     LAY_SX.push(st.shadow_x); LAY_SY.push(st.shadow_y); LAY_SB.push(st.shadow_blur); LAY_SC.push(st.shadow_color)
+    LAY_SHADOW_RAW.push(st.shadow_raw)
     LAY_COLOR.push(st.color)
     LAY_FSIZE.push(st.font_size); LAY_FWEIGHT.push(st.font_weight)
     LAY_FITALIC.push(st.font_italic); LAY_WMODE.push(st.writing_mode); LAY_TORIENT.push(st.text_orientation)
@@ -386,18 +393,28 @@ fn push_box(kind: i64, node: i64, parent_box: i64, x: f64, y: f64, w: f64, h: f6
     LAY_LINK_HREF.push(href)
     LAY_IMG_URL.push(img_u)
     var bgi = ""
-    if str.len(st.bg_img) > 0 {
+    var eff_bg_size = st.bg_size
+    var eff_bg_rep = st.bg_repeat
+    if str.len(st.mask_img) > 0 && (st.bg_color & 255) > 0 {
+        let abs_m = url.resolve(LAY_BASE_URL, st.mask_img)
+        let mkey = fetch_or_get_masked_svg(abs_m, st.bg_color)
+        if str.len(mkey) > 0 {
+            bgi = mkey; eff_bg_size = 1; eff_bg_rep = 1
+            LAY_BG[idx] = 0
+        }
+    } else if str.len(st.bg_img) > 0 {
         bgi = url.resolve(LAY_BASE_URL, st.bg_img)
         let _ = fetch_or_get_img(bgi)
     }
     LAY_BG_IMG.push(bgi)
     LAY_BG_ATTACH.push(st.bg_attach | (st.bg_pos_xu << 1) | (st.bg_pos_yu << 2))
-    LAY_BG_REPEAT.push(st.bg_repeat)
-    LAY_BG_SIZE.push(st.bg_size)
+    LAY_BG_REPEAT.push(eff_bg_rep)
+    LAY_BG_SIZE.push(eff_bg_size)
     LAY_BG_PX.push(st.bg_pos_x)
     LAY_BG_PY.push(st.bg_pos_y)
     LAY_PL.push(LAY_CUR_PL)
     LAY_CLIP_ON.push(LAY_CUR_CLIP)
+    LAY_CLIP_OWNER.push(LAY_CUR_CLIP_OWNER)
     LAY_CX0.push(LAY_CUR_CX0); LAY_CY0.push(LAY_CUR_CY0)
     LAY_CX1.push(LAY_CUR_CX1); LAY_CY1.push(LAY_CUR_CY1)
     LAY_PT_PAD.push(st.pt); LAY_PR_PAD.push(st.pr)
@@ -418,14 +435,14 @@ fn pop_box() {
     let _ = LAY_RADIUS.pop(); let _ = LAY_BT.pop(); let _ = LAY_BR.pop()
     let _ = LAY_BB.pop(); let _ = LAY_BL.pop(); let _ = LAY_BTC.pop()
     let _ = LAY_BRC.pop(); let _ = LAY_BBC.pop(); let _ = LAY_BLC.pop()
-    let _ = LAY_SX.pop(); let _ = LAY_SY.pop(); let _ = LAY_SB.pop(); let _ = LAY_SC.pop()
+    let _ = LAY_SX.pop(); let _ = LAY_SY.pop(); let _ = LAY_SB.pop(); let _ = LAY_SC.pop(); let _ = LAY_SHADOW_RAW.pop()
     let _ = LAY_COLOR.pop(); let _ = LAY_FSIZE.pop(); let _ = LAY_FWEIGHT.pop()
     let _ = LAY_FITALIC.pop(); let _ = LAY_WMODE.pop(); let _ = LAY_TORIENT.pop()
     let _ = LAY_FFAM.pop(); let _ = LAY_LSP.pop(); let _ = LAY_TDEC.pop()
     let _ = LAY_VIS.pop(); let _ = LAY_LINK_HREF.pop(); let _ = LAY_IMG_URL.pop()
     let _ = LAY_BG_IMG.pop(); let _ = LAY_BG_ATTACH.pop(); let _ = LAY_BG_REPEAT.pop(); let _ = LAY_BG_SIZE.pop()
     let _ = LAY_BG_PX.pop(); let _ = LAY_BG_PY.pop(); let _ = LAY_PL.pop()
-    let _ = LAY_CLIP_ON.pop(); let _ = LAY_CX0.pop(); let _ = LAY_CY0.pop()
+    let _ = LAY_CLIP_ON.pop(); let _ = LAY_CLIP_OWNER.pop(); let _ = LAY_CX0.pop(); let _ = LAY_CY0.pop()
     let _ = LAY_CX1.pop(); let _ = LAY_CY1.pop()
     let _ = LAY_PT_PAD.pop(); let _ = LAY_PR_PAD.pop(); let _ = LAY_PB_PAD.pop(); let _ = LAY_PL_PAD.pop()
 }
@@ -436,6 +453,12 @@ fn shift_subtree(start_box: i64, end_box: i64, dx: f64, dy: f64) {
     while i < end_box {
         LAY_X[i] = LAY_X[i] + dx
         LAY_Y[i] = LAY_Y[i] + dy
+        if LAY_CLIP_ON[i] == 1 && LAY_CLIP_OWNER[i] >= start_box {
+            LAY_CX0[i] = LAY_CX0[i] + dx
+            LAY_CX1[i] = LAY_CX1[i] + dx
+            LAY_CY0[i] = LAY_CY0[i] + dy
+            LAY_CY1[i] = LAY_CY1[i] + dy
+        }
         let bot = LAY_Y[i] + LAY_H[i]
         if bot > LAY_DOC_H { LAY_DOC_H = bot }
         i += 1
@@ -499,12 +522,96 @@ fn is_inline_display(d: i64) -> i64 {
     0
 }
 
+fn rasterize_svg_to_cache(cache_key: str, svg_str: str, default_col: i64, force_tint: i64) -> i64 {
+    let tmp = dom.new_elem("div")
+    html.parse_into(tmp, svg_str)
+    var svg_el: i64 = -1
+    var sc = dom.first_child(tmp)
+    while sc >= 0 {
+        if dom.kind(sc) == NODE_ELEM && str.eq(dom.tag(sc), "svg") == 1 { svg_el = sc; break }
+        sc = dom.next_sib(sc)
+    }
+    if svg_el < 0 {
+        LAY_IMGC_MAP.insert(cache_key, -1)
+        return -1
+    }
+    var sw = str.to_f64(dom.get_attr(svg_el, "width")) as i64
+    var sh = str.to_f64(dom.get_attr(svg_el, "height")) as i64
+    if sw <= 0 || sh <= 0 {
+        let vb = dom.get_attr(svg_el, "viewbox")
+        if str.len(vb) > 0 {
+            var vbs: Vec[f64] = Vec.with_capacity(4)
+            var vi: i64 = 0; let vn = str.len(vb)
+            while vi < vn && vbs.len() < 4 {
+                while vi < vn && (str.byte_at(vb, vi) <= 32 || str.byte_at(vb, vi) == 44) { vi += 1 }
+                let vst = vi
+                while vi < vn && str.byte_at(vb, vi) > 32 && str.byte_at(vb, vi) != 44 { vi += 1 }
+                if vi > vst { vbs.push(str.to_f64(str.slice(vb, vst, vi))) }
+            }
+            if vbs.len() >= 4 && vbs[2] > 0.0 && vbs[3] > 0.0 {
+                if sw <= 0 { sw = (vbs[2] + 0.5) as i64 }
+                if sh <= 0 { sh = (vbs[3] + 0.5) as i64 }
+            }
+        }
+    }
+    if sw <= 0 { sw = 40 }
+    if sh <= 0 { sh = 40 }
+    if sw > 512 { sw = 512 }
+    if sh > 512 { sh = 512 }
+    let scv = paint.create(sw, sh, 0)
+    paint_inline_svg(scv, svg_el, 0.0, 0.0, sw as f64, sh as f64, default_col, 1.0)
+    if force_tint == 1 {
+        let tr = (default_col >> 24) & 255
+        let tg = (default_col >> 16) & 255
+        let tb = (default_col >> 8) & 255
+        let ta = default_col & 255
+        var pi: i64 = 0; let npix = sw * sh
+        while pi < npix {
+            let off = pi * 4
+            let a = scv.fb[off + 3]
+            if a > 0 {
+                scv.fb[off] = tr; scv.fb[off + 1] = tg; scv.fb[off + 2] = tb
+                scv.fb[off + 3] = (a * ta) / 255
+            }
+            pi += 1
+        }
+    }
+    let idx = LAY_IMGC_W.len()
+    LAY_IMGC_W.push(sw)
+    LAY_IMGC_H.push(sh)
+    LAY_IMGC_B64.push(enc.base64_encode_bytes(scv.fb))
+    LAY_IMGC_MAP.insert(cache_key, idx)
+    idx
+}
+
+fn fetch_or_get_masked_svg(abs_url: str, tint_col: i64) -> str {
+    if str.len(abs_url) == 0 { return "" }
+    let key = str.concat("__mask__", str.concat(str.from_i64(tint_col), str.concat("|", abs_url)))
+    if LAY_IMGC_MAP.contains(key) == 1 {
+        return if LAY_IMGC_MAP.get_or(key, -1) >= 0 { key } else { "" }
+    }
+    if LAY_IMGC_W.len() >= 256 { return "" }
+    let low = url.lower_ascii(abs_url)
+    var raw = Bytes.with_capacity(4)
+    if str.starts_with(low, "data:") == 1 {
+        raw = url.decode_data_uri(abs_url)
+    } else if str.starts_with(low, "file://") == 1 {
+        raw = fs.read_bytes(str.slice(abs_url, 7, str.len(abs_url)))
+    } else if LAY_FETCH_IMGS == 1 {
+        let resp = http.fetch(abs_url)
+        if resp.ok == 1 && resp.status == 200 { raw = resp.body }
+    }
+    if raw.len() < 16 { LAY_IMGC_MAP.insert(key, -1); return "" }
+    let idx = rasterize_svg_to_cache(key, raw.to_str(), tint_col, 1)
+    if idx >= 0 { key } else { "" }
+}
+
 fn fetch_or_get_img(abs_url: str) -> i64 {
     if str.len(abs_url) == 0 { return -1 }
     if LAY_IMGC_MAP.contains(abs_url) == 1 { return LAY_IMGC_MAP.get_or(abs_url, -1) }
     let low = url.lower_ascii(abs_url)
     if str.starts_with(low, "data:") == 1 {
-        if LAY_IMGC_W.len() >= 64 { return -1 }
+        if LAY_IMGC_W.len() >= 256 { return -1 }
         if str.starts_with(low, "data:image/") == 0 {
             LAY_IMGC_MAP.insert(abs_url, -1)
             return -1
@@ -515,50 +622,7 @@ fn fetch_or_get_img(abs_url: str) -> i64 {
             return -1
         }
         if str.starts_with(low, "data:image/svg+xml") == 1 {
-            let svg_str = raw.to_str()
-            let tmp = dom.new_elem("div")
-            html.parse_into(tmp, svg_str)
-            var svg_el: i64 = -1
-            var sc = dom.first_child(tmp)
-            while sc >= 0 {
-                if dom.kind(sc) == NODE_ELEM && str.eq(dom.tag(sc), "svg") == 1 { svg_el = sc; break }
-                sc = dom.next_sib(sc)
-            }
-            if svg_el < 0 {
-                LAY_IMGC_MAP.insert(abs_url, -1)
-                return -1
-            }
-            var sw = str.to_f64(dom.get_attr(svg_el, "width")) as i64
-            var sh = str.to_f64(dom.get_attr(svg_el, "height")) as i64
-            if sw <= 0 || sh <= 0 {
-                let vb = dom.get_attr(svg_el, "viewbox")
-                if str.len(vb) > 0 {
-                    var vbs: Vec[f64] = Vec.with_capacity(4)
-                    var vi: i64 = 0; let vn = str.len(vb)
-                    while vi < vn && vbs.len() < 4 {
-                        while vi < vn && (str.byte_at(vb, vi) <= 32 || str.byte_at(vb, vi) == 44) { vi += 1 }
-                        let vst = vi
-                        while vi < vn && str.byte_at(vb, vi) > 32 && str.byte_at(vb, vi) != 44 { vi += 1 }
-                        if vi > vst { vbs.push(str.to_f64(str.slice(vb, vst, vi))) }
-                    }
-                    if vbs.len() >= 4 && vbs[2] > 0.0 && vbs[3] > 0.0 {
-                        if sw <= 0 { sw = (vbs[2] + 0.5) as i64 }
-                        if sh <= 0 { sh = (vbs[3] + 0.5) as i64 }
-                    }
-                }
-            }
-            if sw <= 0 { sw = 40 }
-            if sh <= 0 { sh = 40 }
-            if sw > 512 { sw = 512 }
-            if sh > 512 { sh = 512 }
-            let scv = paint.create(sw, sh, 0)
-            paint_inline_svg(scv, svg_el, 0.0, 0.0, sw as f64, sh as f64, css.rgba(0, 0, 0, 255), 1.0)
-            let idx = LAY_IMGC_W.len()
-            LAY_IMGC_W.push(sw)
-            LAY_IMGC_H.push(sh)
-            LAY_IMGC_B64.push(enc.base64_encode_bytes(scv.fb))
-            LAY_IMGC_MAP.insert(abs_url, idx)
-            return idx
+            return rasterize_svg_to_cache(abs_url, raw.to_str(), css.rgba(0, 0, 0, 255), 0)
         }
         let img = image.decode_auto(raw)
         if img.ok == 0 || img.w <= 0 || img.h <= 0 {
@@ -573,7 +637,7 @@ fn fetch_or_get_img(abs_url: str) -> i64 {
         return idx
     }
     if LAY_FETCH_IMGS == 0 && str.starts_with(low, "file://") == 0 { return -1 }
-    if LAY_IMGC_W.len() >= 32 { return -1 }
+    if LAY_IMGC_W.len() >= 256 { return -1 }
     if str.contains(low, ".ico") == 1 {
         LAY_IMGC_MAP.insert(abs_url, -1)
         return -1
@@ -588,6 +652,10 @@ fn fetch_or_get_img(abs_url: str) -> i64 {
     if raw.len() < 16 {
         LAY_IMGC_MAP.insert(abs_url, -1)
         return -1
+    }
+    let head_s = url.lower_ascii(url.trim_ws(str.slice(raw.to_str(), 0, if raw.len() < 120 { raw.len() } else { 120 })))
+    if str.starts_with(head_s, "<svg") == 1 || (str.starts_with(head_s, "<?xml") == 1 && str.contains(head_s, "<svg") == 1) {
+        return rasterize_svg_to_cache(abs_url, raw.to_str(), css.rgba(0, 0, 0, 255), 0)
     }
     let img = image.decode_auto(raw)
     if img.ok == 0 || img.w <= 0 || img.h <= 0 {
@@ -841,6 +909,9 @@ fn resolve_grid_tracks(tmpl: str, avail: f64, gap: f64, min_cols: i64) -> Vec[f6
 
 // Inline Flow Cursor passed through recursive inline descendants
 struct InlineFlow {
+    orig_x: f64,
+    orig_w: f64,
+    avail_h: f64,
     base_x: f64,
     max_w: f64,
     cur_x: f64,
@@ -851,6 +922,24 @@ struct InlineFlow {
     line_start_box: i64,
     text_align: i64,
     parent_box: i64,
+}
+
+fn iflow_apply_floats(fl: InlineFlow) {
+    var lx = fl.orig_x
+    var rx = fl.orig_x + fl.orig_w
+    let ly0 = fl.cur_y
+    let ly1 = fl.cur_y + math.max(fl.strut_h, 1.0)
+    var fi = LAY_FL_BASE
+    while fi < LAY_FL_SIDE.len() {
+        if ly1 > LAY_FL_Y0[fi] + 0.1 && ly0 < LAY_FL_Y1[fi] - 0.1 {
+            if LAY_FL_SIDE[fi] == 1 && LAY_FL_X1[fi] > lx { lx = LAY_FL_X1[fi] }
+            if LAY_FL_SIDE[fi] == 2 && LAY_FL_X0[fi] < rx { rx = LAY_FL_X0[fi] }
+        }
+        fi += 1
+    }
+    fl.base_x = lx
+    fl.max_w = math.max(20.0, rx - lx)
+    fl.cur_x = lx
 }
 
 fn iflow_finish_line(fl: InlineFlow) {
@@ -879,7 +968,7 @@ fn iflow_finish_line(fl: InlineFlow) {
         }
         fl.cur_y += fl.line_h
     }
-    fl.cur_x = fl.base_x
+    iflow_apply_floats(fl)
     fl.line_h = 0.0
     fl.line_start_box = LAY_KIND.len()
 }
@@ -1378,19 +1467,22 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
         let est_w = if st.width_u != UNIT_AUTO { compute_box_width(st, fl.max_w, 1) } else { measure_intrinsic_width(node, st, fl.max_w) }
         let ib_w = math.min(fl.max_w, math.max(st.pl + st.pr + st.bl + st.br + 4.0, est_w))
         if fl.cur_x > fl.base_x + 0.1 && (fl.cur_x - fl.base_x) + ib_w > fl.max_w + 0.5 { iflow_finish_line(fl) }
-        let ib_h = layout_element(node, parent_st, fl.parent_box, fl.cur_x + st.ml, fl.cur_y, ib_w, 600.0, href, depth + 1, 1)
+        let ib_h = layout_element(node, parent_st, fl.parent_box, fl.cur_x + st.ml, fl.cur_y, ib_w, fl.avail_h, href, depth + 1, 1)
         fl.cur_x += ib_w + st.ml + st.mr
         if fl.line_h < ib_h + st.mt + st.mb { fl.line_h = ib_h + st.mt + st.mb }
         return
     }
-    // Regular inline box (<span>, <a>, <b>, <code>, ...): draw optional bg/padding around children
+    // Regular inline box (<span>, <a>, <b>, <code>, ...): draw optional bg/padding/margins around children
     let has_bg = if (st.bg_color & 255) > 0 || st.bt > 0.0 || st.bb > 0.0 || st.bl > 0.0 || st.br > 0.0 { 1 } else { 0 }
     var bg_box: i64 = -1
     let sx = fl.cur_x; let sy = fl.cur_y
     if has_bg == 1 {
         fl.cur_x += st.ml + st.bl + st.pl
         bg_box = push_box(BOX_BLOCK, node, fl.parent_box, sx + st.ml, sy - st.pt - st.bt, 0.0, line_h_px(st) + st.pt + st.pb + st.bt + st.bb, "", st, href, "")
+    } else if st.ml != 0.0 || st.pl != 0.0 {
+        fl.cur_x += st.ml + st.pl
     }
+    let vmark = css.push_node_vars(node)
     var ch = dom.first_child(node)
     while ch >= 0 {
         if dom.kind(ch) == NODE_ELEM {
@@ -1417,7 +1509,7 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
                 if fl.cur_x > fl.base_x + 0.1 || fl.line_h > 0.0 { iflow_finish_line(fl) }
                 let bh = layout_element_styled(ch, cst, fl.parent_box, fl.base_x, fl.cur_y + cst.mt, fl.max_w, -1.0, href, depth + 1, 0)
                 fl.cur_y += cst.mt + bh + cst.mb
-                fl.cur_x = fl.base_x; fl.line_h = 0.0; fl.line_start_box = LAY_KIND.len()
+                iflow_apply_floats(fl); fl.line_h = 0.0; fl.line_start_box = LAY_KIND.len()
                 ch = dom.next_sib(ch)
                 continue
             }
@@ -1425,6 +1517,7 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
         layout_inline_node(fl, ch, st, href, depth + 1)
         ch = dom.next_sib(ch)
     }
+    css.pop_var_scope(vmark)
     if bg_box >= 0 {
         fl.cur_x += st.pr + st.br
         if fl.cur_y == sy {
@@ -1432,6 +1525,8 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
             LAY_H[bg_box] = math.max(line_h_px(st), fl.line_h) + st.pt + st.pb + st.bt + st.bb
         }
         fl.cur_x += st.mr
+    } else if st.mr != 0.0 || st.pr != 0.0 {
+        fl.cur_x += st.pr + st.mr
     }
 }
 
@@ -1486,9 +1581,22 @@ fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
         if img_i >= 0 { return math.min(max_w, (LAY_IMGC_W[img_i] as f64) + hpad) }
     }
     let is_row_flex = if (st.display == DISP_FLEX || st.display == DISP_INLINE_FLEX) && (st.flex_dir == 0 || st.flex_dir == 2) { 1 } else { 0 }
+    var grid_ncols: i64 = 0
+    if st.display == DISP_GRID {
+        if (st.grid_auto_flow & 1) == 1 {
+            grid_ncols = 64
+        } else if str.len(url.trim_ws(st.grid_cols)) > 0 {
+            var gv: Vec[f64] = Vec.with_capacity(8); var gt = Vec.with_capacity(8)
+            var gmn: Vec[f64] = Vec.with_capacity(8); var gmx: Vec[f64] = Vec.with_capacity(8)
+            parse_grid_track_list(st.grid_cols, max_w, st.col_gap, gv, gt, gmn, gmx)
+            if gt.len() > 1 { grid_ncols = gt.len() }
+        }
+    }
     var child_max: f64 = 0.0
     var inline_run: f64 = 0.0
     var flex_cnt: i64 = 0
+    var grid_col_i: i64 = 0
+    let vmark_m = css.push_node_vars(node)
     var ch = dom.first_child(node)
     while ch >= 0 {
         let ck = dom.kind(ch)
@@ -1519,6 +1627,12 @@ fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
                     flex_cnt += 1
                     inline_run += cw
                     if inline_run > child_max { child_max = inline_run }
+                } else if grid_ncols > 1 {
+                    if grid_col_i >= grid_ncols { inline_run = 0.0; grid_col_i = 0 }
+                    if grid_col_i > 0 { inline_run += st.col_gap }
+                    grid_col_i += 1
+                    inline_run += cw
+                    if inline_run > child_max { child_max = inline_run }
                 } else if is_inline_display(cst.display) == 1 || st.display == DISP_TABLE {
                     inline_run += cw
                     if inline_run > child_max { child_max = inline_run }
@@ -1530,6 +1644,7 @@ fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
         }
         ch = dom.next_sib(ch)
     }
+    css.pop_var_scope(vmark_m)
     var w = child_max + hpad
     if st.max_width_u != UNIT_NONE && st.max_width_u != UNIT_AUTO {
         let mx = resolve_dim(st.max_width, st.max_width_u, max_w)
@@ -2139,9 +2254,59 @@ fn layout_grid(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
     let col_flow = if (st.grid_auto_flow & 1) == 1 { 1 } else { 0 }
     let dense = if (st.grid_auto_flow & 2) == 2 { 1 } else { 0 }
 
+    // 1b. Parse CSS Grid `grid-template-areas` ('siteNotice siteNotice' 'columnStart pageContent' 'footer footer')
+    var ga_map = StrMap.with_capacity(16)
+    var ga_r0 = Vec.with_capacity(16); var ga_c0 = Vec.with_capacity(16)
+    var ga_r1 = Vec.with_capacity(16); var ga_c1 = Vec.with_capacity(16)
+    var ga_rows: i64 = 0; var ga_cols: i64 = 0
+    if str.len(st.grid_areas) > 0 {
+        let ga_s = st.grid_areas
+        let gan = str.len(ga_s)
+        var gp: i64 = 0
+        while gp < gan {
+            let qc = str.byte_at(ga_s, gp)
+            if qc == 34 || qc == 39 {
+                gp += 1
+                let rs_p = gp
+                while gp < gan && str.byte_at(ga_s, gp) != qc { gp += 1 }
+                let row_str = str.slice(ga_s, rs_p, gp)
+                if gp < gan { gp += 1 }
+                var col_i: i64 = 0
+                var rp: i64 = 0; let rln = str.len(row_str)
+                while rp < rln {
+                    while rp < rln && str.byte_at(row_str, rp) <= 32 { rp += 1 }
+                    if rp >= rln { break }
+                    let ts = rp
+                    while rp < rln && str.byte_at(row_str, rp) > 32 { rp += 1 }
+                    let aname = str.slice(row_str, ts, rp)
+                    if str.len(aname) > 0 && str.byte_at(aname, 0) != 46 {
+                        if ga_map.contains(aname) == 1 {
+                            let ai = ga_map.get_or(aname, 0)
+                            if ga_rows < ga_r0[ai] { ga_r0[ai] = ga_rows }
+                            if col_i < ga_c0[ai] { ga_c0[ai] = col_i }
+                            if ga_rows > ga_r1[ai] { ga_r1[ai] = ga_rows }
+                            if col_i > ga_c1[ai] { ga_c1[ai] = col_i }
+                        } else {
+                            let ai = ga_r0.len()
+                            ga_r0.push(ga_rows); ga_c0.push(col_i); ga_r1.push(ga_rows); ga_c1.push(col_i)
+                            ga_map.insert(aname, ai)
+                        }
+                    }
+                    col_i += 1
+                }
+                if col_i > ga_cols { ga_cols = col_i }
+                ga_rows += 1
+            } else {
+                gp += 1
+            }
+        }
+    }
+
     // 2. Place every grid item onto 2D grid (clamped safely to max 128x32 occupancy matrix)
     var ncols: i64 = if exp_ncols > 0 { exp_ncols } else { 1 }
     var nrows: i64 = if exp_nrows > 0 { exp_nrows } else { 1 }
+    if ga_cols > ncols { ncols = ga_cols }
+    if ga_rows > nrows { nrows = ga_rows }
     if ncols > 32 { ncols = 32 }
     if nrows > 128 { nrows = 128 }
     var it_r = Vec.with_capacity(ni); var it_c = Vec.with_capacity(ni)
@@ -2154,17 +2319,24 @@ fn layout_grid(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
         if cs > 32 { cs = 32 }
         if rs > 128 { rs = 128 }
         var gc: i64 = -1; var gr: i64 = -1
-        if ist.grid_col_start > 0 { gc = ist.grid_col_start - 1 }
-        else if ist.grid_col_start < 0 && exp_ncols > 0 { gc = math.max(0.0, ((exp_ncols + 1 + ist.grid_col_start) as f64)) as i64 }
-        if ist.grid_col_end != 0 && gc >= 0 {
-            let ce = if ist.grid_col_end > 0 { ist.grid_col_end - 1 } else { exp_ncols + 1 + ist.grid_col_end }
-            if ce > gc { cs = ce - gc }
-        }
-        if ist.grid_row_start > 0 { gr = ist.grid_row_start - 1 }
-        else if ist.grid_row_start < 0 && exp_nrows > 0 { gr = math.max(0.0, ((exp_nrows + 1 + ist.grid_row_start) as f64)) as i64 }
-        if ist.grid_row_end != 0 && gr >= 0 {
-            let re = if ist.grid_row_end > 0 { ist.grid_row_end - 1 } else { exp_nrows + 1 + ist.grid_row_end }
-            if re > gr { rs = re - gr }
+        if str.len(ist.grid_area_name) > 0 && ga_map.contains(ist.grid_area_name) == 1 {
+            let ai = ga_map.get_or(ist.grid_area_name, 0)
+            gr = ga_r0[ai]; gc = ga_c0[ai]
+            rs = ga_r1[ai] - ga_r0[ai] + 1
+            cs = ga_c1[ai] - ga_c0[ai] + 1
+        } else {
+            if ist.grid_col_start > 0 { gc = ist.grid_col_start - 1 }
+            else if ist.grid_col_start < 0 && exp_ncols > 0 { gc = math.max(0.0, ((exp_ncols + 1 + ist.grid_col_start) as f64)) as i64 }
+            if ist.grid_col_end != 0 && gc >= 0 {
+                let ce = if ist.grid_col_end > 0 { ist.grid_col_end - 1 } else { exp_ncols + 1 + ist.grid_col_end }
+                if ce > gc { cs = ce - gc }
+            }
+            if ist.grid_row_start > 0 { gr = ist.grid_row_start - 1 }
+            else if ist.grid_row_start < 0 && exp_nrows > 0 { gr = math.max(0.0, ((exp_nrows + 1 + ist.grid_row_start) as f64)) as i64 }
+            if ist.grid_row_end != 0 && gr >= 0 {
+                let re = if ist.grid_row_end > 0 { ist.grid_row_end - 1 } else { exp_nrows + 1 + ist.grid_row_end }
+                if re > gr { rs = re - gr }
+            }
         }
         if gc >= 32 { gc = 31 }
         if gr >= 128 { gr = 127 }
@@ -2380,7 +2552,7 @@ fn layout_grid(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
     }
     i = 0
     while i < ni {
-        if it_rs[i] == 1 && it_r[i] < nrows && row_kind[it_r[i]] == 2 {
+        if it_rs[i] == 1 && it_r[i] < nrows && (row_kind[it_r[i]] == 2 || (row_kind[it_r[i]] == 1 && ch_in < 0.0)) {
             let it = items[i]
             var ist = css.compute_style_for_node(it, st)
             ist.float_mode = 0; ist.clear_mode = 0
@@ -2598,18 +2770,23 @@ fn layout_table(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch
     }
     let nr = rows.len()
 
-    // Pass 1: count max columns & estimate intrinsic column widths
+    // Pass 1: count max columns & estimate intrinsic column widths (CSS Tables 3: skip display:none rows & cells!)
     var max_cols: i64 = 1
     var ri: i64 = 0
     while ri < nr {
+        let tr_st1 = css.compute_style_for_node(rows[ri], st)
+        if tr_st1.display == DISP_NONE { ri += 1; continue }
         var cols: i64 = 0
         var td = dom.first_child(rows[ri])
         while td >= 0 {
             if dom.kind(td) == NODE_ELEM {
                 let tg = dom.tag(td)
                 if str.eq(tg, "td") == 1 || str.eq(tg, "th") == 1 {
-                    let cs = str.to_i64(dom.get_attr(td, "colspan"))
-                    cols += if cs > 1 { cs } else { 1 }
+                    let td_st1 = css.compute_style_for_node(td, tr_st1)
+                    if td_st1.display != DISP_NONE {
+                        let cs = str.to_i64(dom.get_attr(td, "colspan"))
+                        cols += if cs > 1 { cs } else { 1 }
+                    }
                 }
             }
             td = dom.next_sib(td)
@@ -2624,22 +2801,26 @@ fn layout_table(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch
     // Pass 1a: single-column cells first
     ri = 0
     while ri < nr {
+        let tr_st1a = css.compute_style_for_node(rows[ri], st)
+        if tr_st1a.display == DISP_NONE { ri += 1; continue }
         var col: i64 = 0
         var td = dom.first_child(rows[ri])
         while td >= 0 && col < max_cols {
             if dom.kind(td) == NODE_ELEM {
                 let tg = dom.tag(td)
                 if str.eq(tg, "td") == 1 || str.eq(tg, "th") == 1 {
-                    let cs_raw = str.to_i64(dom.get_attr(td, "colspan"))
-                    let cs = if cs_raw > 1 { cs_raw } else { 1 }
-                    if cs == 1 {
-                        var tst = css.compute_style_for_node(td, st)
-                        if str.len(cp_attr) > 0 { tst.pt = extra_pad; tst.pr = extra_pad; tst.pb = extra_pad; tst.pl = extra_pad }
-                        var w = if tst.width_u != UNIT_AUTO { resolve_dim(tst.width, tst.width_u, cw) }
-                                else { measure_intrinsic_width(td, tst, cw) }
-                        if w > col_pref[col] { col_pref[col] = w }
+                    var tst = css.compute_style_for_node(td, tr_st1a)
+                    if tst.display != DISP_NONE {
+                        let cs_raw = str.to_i64(dom.get_attr(td, "colspan"))
+                        let cs = if cs_raw > 1 { cs_raw } else { 1 }
+                        if cs == 1 {
+                            if str.len(cp_attr) > 0 { tst.pt = extra_pad; tst.pr = extra_pad; tst.pb = extra_pad; tst.pl = extra_pad }
+                            var w = if tst.width_u != UNIT_AUTO { resolve_dim(tst.width, tst.width_u, cw) }
+                                    else { measure_intrinsic_width(td, tst, cw) }
+                            if w > col_pref[col] { col_pref[col] = w }
+                        }
+                        col += cs
                     }
-                    col += cs
                 }
             }
             td = dom.next_sib(td)
@@ -2651,30 +2832,34 @@ fn layout_table(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch
     while span_pass <= max_cols {
         ri = 0
         while ri < nr {
+            let tr_st1b = css.compute_style_for_node(rows[ri], st)
+            if tr_st1b.display == DISP_NONE { ri += 1; continue }
             var col: i64 = 0
             var td = dom.first_child(rows[ri])
             while td >= 0 && col < max_cols {
                 if dom.kind(td) == NODE_ELEM {
                     let tg = dom.tag(td)
                     if str.eq(tg, "td") == 1 || str.eq(tg, "th") == 1 {
-                        let cs_raw = str.to_i64(dom.get_attr(td, "colspan"))
-                        let cs = if cs_raw > 1 { cs_raw } else { 1 }
-                        if cs == span_pass {
-                            var tst = css.compute_style_for_node(td, st)
-                            if str.len(cp_attr) > 0 { tst.pt = extra_pad; tst.pr = extra_pad; tst.pb = extra_pad; tst.pl = extra_pad }
-                            var need = if tst.width_u != UNIT_AUTO { resolve_dim(tst.width, tst.width_u, cw) }
-                                       else { measure_intrinsic_width(td, tst, cw) }
-                            var cur_sum: f64 = sp * ((cs - 1) as f64)
-                            var s: i64 = 0
-                            while s < cs && col + s < max_cols { cur_sum += col_pref[col + s]; s += 1 }
-                            if need > cur_sum {
-                                let deficit = need - cur_sum
-                                let share = deficit / (cs as f64)
-                                s = 0
-                                while s < cs && col + s < max_cols { col_pref[col + s] = col_pref[col + s] + share; s += 1 }
+                        var tst = css.compute_style_for_node(td, tr_st1b)
+                        if tst.display != DISP_NONE {
+                            let cs_raw = str.to_i64(dom.get_attr(td, "colspan"))
+                            let cs = if cs_raw > 1 { cs_raw } else { 1 }
+                            if cs == span_pass {
+                                if str.len(cp_attr) > 0 { tst.pt = extra_pad; tst.pr = extra_pad; tst.pb = extra_pad; tst.pl = extra_pad }
+                                var need = if tst.width_u != UNIT_AUTO { resolve_dim(tst.width, tst.width_u, cw) }
+                                           else { measure_intrinsic_width(td, tst, cw) }
+                                var cur_sum: f64 = sp * ((cs - 1) as f64)
+                                var s: i64 = 0
+                                while s < cs && col + s < max_cols { cur_sum += col_pref[col + s]; s += 1 }
+                                if need > cur_sum {
+                                    let deficit = need - cur_sum
+                                    let share = deficit / (cs as f64)
+                                    s = 0
+                                    while s < cs && col + s < max_cols { col_pref[col + s] = col_pref[col + s] + share; s += 1 }
+                                }
                             }
+                            col += cs
                         }
-                        col += cs
                     }
                 }
                 td = dom.next_sib(td)
@@ -2717,28 +2902,31 @@ fn layout_table(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch
             if dom.kind(td) == NODE_ELEM {
                 let tg = dom.tag(td)
                 if str.eq(tg, "td") == 1 || str.eq(tg, "th") == 1 {
-                    let cs_raw = str.to_i64(dom.get_attr(td, "colspan"))
-                    var cs = if cs_raw > 1 { cs_raw } else { 1 }
-                    if col + cs > max_cols { cs = max_cols - col }
-                    var cell_w: f64 = 0.0
-                    var s: i64 = 0
-                    while s < cs {
-                        if s > 0 { cell_w += sp }
-                        cell_w += col_w[col + s]
-                        s += 1
-                    }
-                    let sb = LAY_KIND.len()
                     var td_st = css.compute_style_for_node(td, tr_st)
-                    if str.len(cp_attr) > 0 { td_st.pt = extra_pad; td_st.pr = extra_pad; td_st.pb = extra_pad; td_st.pl = extra_pad }
-                    let ch_h = layout_element_styled(td, td_st, row_bg_box, cur_x, cur_y, cell_w, ch_in, href, depth + 1, 1)
-                    if sb < LAY_KIND.len() { cell_boxes.push(sb) }
-                    if ch_h > row_h { row_h = ch_h }
-                    cur_x += cell_w + sp
-                    col += cs
+                    if td_st.display != DISP_NONE {
+                        let cs_raw = str.to_i64(dom.get_attr(td, "colspan"))
+                        var cs = if cs_raw > 1 { cs_raw } else { 1 }
+                        if col + cs > max_cols { cs = max_cols - col }
+                        var cell_w: f64 = 0.0
+                        var s: i64 = 0
+                        while s < cs {
+                            if s > 0 { cell_w += sp }
+                            cell_w += col_w[col + s]
+                            s += 1
+                        }
+                        let sb = LAY_KIND.len()
+                        if str.len(cp_attr) > 0 { td_st.pt = extra_pad; td_st.pr = extra_pad; td_st.pb = extra_pad; td_st.pl = extra_pad }
+                        let ch_h = layout_element_styled(td, td_st, row_bg_box, cur_x, cur_y, cell_w, ch_in, href, depth + 1, 1)
+                        if sb < LAY_KIND.len() { cell_boxes.push(sb) }
+                        if ch_h > row_h { row_h = ch_h }
+                        cur_x += cell_w + sp
+                        col += cs
+                    }
                 }
             }
             td = dom.next_sib(td)
         }
+        if tr_st.height_u == UNIT_PX && tr_st.height > row_h { row_h = tr_st.height }
         LAY_H[row_bg_box] = row_h
         var cb: i64 = 0
         while cb < cell_boxes.len() { LAY_H[cell_boxes[cb]] = row_h; cb += 1 }
@@ -2817,6 +3005,16 @@ fn layout_pseudo_abs(node: i64, ps: Style, parent_box: i64, ref_x: f64, ref_y: f
 
 fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in: f64,
                          avail_w: f64, avail_h: f64, cur_href: str, depth: i64, force_width: i64) -> f64 {
+    if depth > 48 || node < 0 || dom.kind(node) != NODE_ELEM { return 0.0 }
+    if st.display == DISP_NONE { return 0.0 }
+    let vmark = css.push_node_vars(node)
+    let res = layout_element_styled_inner(node, st, parent_box, x_in, y_in, avail_w, avail_h, cur_href, depth, force_width)
+    css.pop_var_scope(vmark)
+    res
+}
+
+fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64, y_in: f64,
+                               avail_w: f64, avail_h: f64, cur_href: str, depth: i64, force_width: i64) -> f64 {
     LAY_LAST_CM_POS = 0.0; LAY_LAST_CM_NEG = 0.0; LAY_LAST_EMPTY = 0
     if depth > 48 || node < 0 || dom.kind(node) != NODE_ELEM { return 0.0 }
     if st.display == DISP_NONE { return 0.0 }
@@ -2899,6 +3097,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
 
     // Save/set overflow:hidden clip rect for descendants (excluding html/body viewport!)
     let sv_clip = LAY_CUR_CLIP
+    let sv_cown = LAY_CUR_CLIP_OWNER
     let sv_cx0 = LAY_CUR_CX0; let sv_cy0 = LAY_CUR_CY0; let sv_cx1 = LAY_CUR_CX1; let sv_cy1 = LAY_CUR_CY1
     if (st.overflow_x == 1 || st.overflow_y == 1) && str.eq(tg, "html") == 0 && str.eq(tg, "body") == 0 {
         var c_h: f64 = 1000000.0
@@ -2915,12 +3114,13 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
             LAY_VIS[box_id] = 1
             LAY_W[box_id] = 0.0; LAY_H[box_id] = 0.0
             LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-            LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+            LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
             return 0.0
         }
         if LAY_CUR_CLIP == 0 {
-            LAY_CUR_CLIP = 1; LAY_CUR_CX0 = nx0; LAY_CUR_CY0 = ny0; LAY_CUR_CX1 = nx1; LAY_CUR_CY1 = ny1
+            LAY_CUR_CLIP = 1; LAY_CUR_CLIP_OWNER = box_id; LAY_CUR_CX0 = nx0; LAY_CUR_CY0 = ny0; LAY_CUR_CX1 = nx1; LAY_CUR_CY1 = ny1
         } else {
+            LAY_CUR_CLIP_OWNER = box_id
             if nx0 > LAY_CUR_CX0 { LAY_CUR_CX0 = nx0 }
             if ny0 > LAY_CUR_CY0 { LAY_CUR_CY0 = ny0 }
             if nx1 < LAY_CUR_CX1 { LAY_CUR_CX1 = nx1 }
@@ -2947,7 +3147,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         if str.eq(tp, "hidden") == 1 {
             LAY_W[box_id] = 0.0; LAY_H[box_id] = 0.0
             LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-            LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+            LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
             return 0.0
         }
         if str.eq(tg, "input") == 1 && (str.eq(tp, "checkbox") == 1 || str.eq(tp, "radio") == 1) {
@@ -2960,7 +3160,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
             let bc = css.rgba(140, 148, 160, 255)
             LAY_BTC[box_id] = bc; LAY_BRC[box_id] = bc; LAY_BBC[box_id] = bc; LAY_BLC[box_id] = bc
             LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-            LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+            LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
             return sz
         }
         var lbl = dom.get_attr(node, "value")
@@ -2994,7 +3194,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_W[box_id] = iw_eff
         LAY_H[box_id] = ih
         LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-        LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+        LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return ih
     } else if str.eq(tg, "svg") == 1 {
         var sw: f64 = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, avail_w) } else { str.to_f64(dom.get_attr(node, "width")) }
@@ -3005,7 +3205,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_KIND[box_id] = BOX_SVG
         LAY_W[box_id] = sw; LAY_H[box_id] = sh
         LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-        LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+        LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return sh
     } else if str.eq(tg, "video") == 1 {
         let msrc = resolve_media_src(node)
@@ -3050,7 +3250,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_TEXT.set(box_id, str.concat(dur_s, str.concat("|", cue)))
         LAY_W[box_id] = vw; LAY_H[box_id] = vh
         LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-        LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+        LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return vh
     } else if str.eq(tg, "audio") == 1 {
         let has_ctrl = dom.has_attr(node, "controls")
@@ -3072,7 +3272,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_TEXT.set(box_id, str.concat(dur_s, str.concat("|", codec_lbl)))
         LAY_W[box_id] = aw; LAY_H[box_id] = ah
         LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-        LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+        LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return ah
     } else if str.eq(tg, "canvas") == 1 {
         let cidx = dom.find_canvas_idx(node)
@@ -3084,7 +3284,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_KIND[box_id] = BOX_CANVAS
         LAY_W[box_id] = cw; LAY_H[box_id] = ch
         LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-        LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+        LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return ch
     } else if str.eq(tg, "img") == 1 {
         let raw_src = dom.src_attr(node)
@@ -3101,7 +3301,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_W[box_id] = math.max(0.0, iw + st.bl + st.br + st.pl + st.pr)
         LAY_H[box_id] = math.max(0.0, ih + st.bt + st.bb + st.pt + st.pb)
         LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-        LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+        LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return LAY_H[box_id]
     } else if st.display == DISP_FLEX || st.display == DISP_INLINE_FLEX {
         content_h = layout_flex(node, st, box_id, content_x, content_y, content_w, child_avail_h, href, depth)
@@ -3138,6 +3338,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         }
 
         var fl = InlineFlow {
+            orig_x: content_x, orig_w: content_w, avail_h: child_avail_h,
             base_x: content_x, max_w: content_w, cur_x: content_x, cur_y: content_y,
             line_h: 0.0, strut_h: line_h_px(st), strut_fs: st.font_size,
             line_start_box: LAY_KIND.len(), text_align: st.text_align, parent_box: box_id
@@ -3155,17 +3356,8 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
                             cur_y += cm_pos + cm_neg
                             cm_pos = 0.0; cm_neg = 0.0
                         }
-                        var lx = content_x; var rx = content_x + content_w
-                        var fi = LAY_FL_BASE
-                        while fi < LAY_FL_SIDE.len() {
-                            if cur_y >= LAY_FL_Y0[fi] - 0.1 && cur_y < LAY_FL_Y1[fi] - 0.1 {
-                                if LAY_FL_SIDE[fi] == 1 && LAY_FL_X1[fi] > lx { lx = LAY_FL_X1[fi] }
-                                if LAY_FL_SIDE[fi] == 2 && LAY_FL_X0[fi] < rx { rx = LAY_FL_X0[fi] }
-                            }
-                            fi += 1
-                        }
-                        fl.base_x = lx; fl.max_w = math.max(20.0, rx - lx)
-                        fl.cur_x = lx; fl.cur_y = cur_y; fl.line_h = 0.0; fl.line_start_box = LAY_KIND.len()
+                        fl.cur_y = cur_y; fl.line_h = 0.0; fl.line_start_box = LAY_KIND.len()
+                        iflow_apply_floats(fl)
                         in_inline = 1
                     }
                     layout_inline_text(fl, ch, st, txt, href)
@@ -3265,17 +3457,8 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
                                 cur_y += cm_pos + cm_neg
                                 cm_pos = 0.0; cm_neg = 0.0
                             }
-                            var lx = content_x; var rx = content_x + content_w
-                            var fi = LAY_FL_BASE
-                            while fi < LAY_FL_SIDE.len() {
-                                if cur_y >= LAY_FL_Y0[fi] - 0.1 && cur_y < LAY_FL_Y1[fi] - 0.1 {
-                                    if LAY_FL_SIDE[fi] == 1 && LAY_FL_X1[fi] > lx { lx = LAY_FL_X1[fi] }
-                                    if LAY_FL_SIDE[fi] == 2 && LAY_FL_X0[fi] < rx { rx = LAY_FL_X0[fi] }
-                                }
-                                fi += 1
-                            }
-                            fl.base_x = lx; fl.max_w = math.max(20.0, rx - lx)
-                            fl.cur_x = lx; fl.cur_y = cur_y; fl.line_h = 0.0; fl.line_start_box = LAY_KIND.len()
+                            fl.cur_y = cur_y; fl.line_h = 0.0; fl.line_start_box = LAY_KIND.len()
+                            iflow_apply_floats(fl)
                             in_inline = 1
                         }
                         layout_inline_node(fl, ch, st, href, depth + 1)
@@ -3366,7 +3549,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
     LAY_CUR_PL = sv_pl
     LAY_CUR_OPACITY = sv_op
     LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
-    LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+    LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
 
     var box_h = content_h + st.bt + st.bb + st.pt + st.pb
     if st.height_u == UNIT_CALC && avail_h >= 0.0 {
@@ -3986,8 +4169,64 @@ pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
             }
             continue
         }
-        // Box shadow, background color/gradient, background-image (scroll or fixed!), borders
-        if (LAY_SC[idx] & 255) > 0 {
+        // Multi-layer box-shadow (bottom-to-top per CSS Backgrounds §7.1, with spread radius!), background, borders
+        let sraw = LAY_SHADOW_RAW.get(idx)
+        if str.len(sraw) > 0 {
+            var sl_sx: Vec[f64] = Vec.with_capacity(6)
+            var sl_sy: Vec[f64] = Vec.with_capacity(6)
+            var sl_bl: Vec[f64] = Vec.with_capacity(6)
+            var sl_sp: Vec[f64] = Vec.with_capacity(6)
+            var sl_co = Vec.with_capacity(6)
+            let sn = str.len(sraw)
+            var ls: i64 = 0; var li: i64 = 0; var spar: i64 = 0
+            while li <= sn {
+                let sc_b = if li < sn { str.byte_at(sraw, li) } else { 44 }
+                if sc_b == 40 { spar += 1 }
+                else if sc_b == 41 && spar > 0 { spar -= 1 }
+                else if sc_b == 44 && spar == 0 {
+                    let lay = url.trim_ws(str.slice(sraw, ls, li))
+                    ls = li + 1
+                    if str.len(lay) > 0 {
+                        var nums: Vec[f64] = Vec.with_capacity(4)
+                        var scol = css.rgba(0, 0, 0, 64)
+                        var is_ins: i64 = 0
+                        var tp: i64 = 0; let tn = str.len(lay)
+                        while tp < tn {
+                            while tp < tn && str.byte_at(lay, tp) <= 32 { tp += 1 }
+                            if tp >= tn { break }
+                            let ts = tp; var p2: i64 = 0
+                            while tp < tn {
+                                let ch2 = str.byte_at(lay, tp)
+                                if ch2 == 40 { p2 += 1 }
+                                else if ch2 == 41 && p2 > 0 { p2 -= 1 }
+                                else if ch2 <= 32 && p2 == 0 { break }
+                                tp += 1
+                            }
+                            let tk = str.slice(lay, ts, tp)
+                            if str.eq(url.lower_ascii(tk), "inset") == 1 { is_ins = 1; break }
+                            let cc = css.parse_color(tk, LAY_COLOR[idx])
+                            if cc >= 0 { scol = cc }
+                            else {
+                                let lv = css.parse_length(tk, LAY_FSIZE[idx], 16.0)
+                                nums.push(lv.val)
+                            }
+                        }
+                        if is_ins == 0 && nums.len() >= 2 {
+                            sl_sx.push(nums[0]); sl_sy.push(nums[1])
+                            sl_bl.push(if nums.len() >= 3 { nums[2] } else { 0.0 })
+                            sl_sp.push(if nums.len() >= 4 { nums[3] } else { 0.0 })
+                            sl_co.push(scol)
+                        }
+                    }
+                }
+                li += 1
+            }
+            var si = sl_co.len() - 1
+            while si >= 0 {
+                paint.draw_box_shadow_ex(cv, x, y, w, h, LAY_RADIUS[idx], sl_sx[si], sl_sy[si], sl_bl[si], sl_sp[si], sl_co[si], op)
+                si -= 1
+            }
+        } else if (LAY_SC[idx] & 255) > 0 {
             paint.draw_box_shadow(cv, x, y, w, h, LAY_RADIUS[idx], LAY_SX[idx], LAY_SY[idx], LAY_SB[idx], LAY_SC[idx], op)
         }
         if LAY_BG_GRAD[idx] != 0 {
@@ -4213,8 +4452,17 @@ pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
                 paint.fill_rect(cv, tx, y + math.max(2.0, (h - fs * 1.25) * 0.5), tw, math.min(h - 4.0, fs * 1.25), css.rgba(26, 115, 232, 72), 1.0)
             }
             if str.len(disp) > 0 {
-                let tcol = if is_ph == 1 { css.rgba(128, 134, 144, 255) } else { LAY_COLOR[idx] }
-                paint.draw_text(cv, tx, ty_base, LAY_FFAM[idx], fs, LAY_FWEIGHT[idx], 0.0, tcol, op, disp)
+                var tcol = LAY_COLOR[idx]
+                var tital = LAY_FITALIC[idx]
+                var twt = LAY_FWEIGHT[idx]
+                if is_ph == 1 {
+                    tcol = css.rgba(128, 134, 144, 255)
+                    var ph_base = css.default_style()
+                    ph_base.color = tcol; ph_base.font_size = fs; ph_base.font_weight = twt; ph_base.font_italic = tital
+                    let ph_st = css.compute_pseudo_style(nd, ph_base, 2)
+                    tcol = ph_st.color; tital = ph_st.font_italic; twt = ph_st.font_weight
+                }
+                paint.draw_text_styled(cv, tx, ty_base, LAY_FFAM[idx], fs, twt, tital, 0.0, tcol, op, disp)
             }
             if is_foc == 1 {
                 let cx = tx + caret_px

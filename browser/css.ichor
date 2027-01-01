@@ -87,11 +87,13 @@ struct Style {
     bg_pos_y: f64,
     bg_pos_xu: i64,  // 0=px, 1=%
     bg_pos_yu: i64,  // 0=px, 1=%
+    mask_img: str,
     rotate_deg: f64,
     content: str,
     has_content: i64,
     parent_float: i64,
     shadow_x: f64, shadow_y: f64, shadow_blur: f64, shadow_color: i64,
+    shadow_raw: str,
     font_size: f64,
     font_weight: i64,
     font_italic: i64,
@@ -128,6 +130,8 @@ struct Style {
     order: i64,
     grid_cols: str,
     grid_rows: str,
+    grid_areas: str,
+    grid_area_name: str,
     grid_auto_cols: str,
     grid_auto_rows: str,
     grid_auto_flow: i64, // 0=row, 1=col, 2=row-dense, 3=col-dense
@@ -172,9 +176,15 @@ static mut CSS_BKT_UNIV: Vec = 0
 static mut CSS_BKT_RULE: Vec = 0
 static mut CSS_BKT_NEXT: Vec = 0
 
-// CSS Custom Properties (--var) inherited table
+// CSS Custom Properties (--var) inherited table with O(changes) scope undo stack
 static mut CSS_VARS_MAP: StrMap = 0
 static mut CSS_VARS_VAL: StrVec = 0
+static mut CSS_VAR_UNDO_SLOT: Vec = 0
+static mut CSS_VAR_UNDO_OLD: StrVec = 0
+static mut CSS_NVAR_START: Vec = 0
+static mut CSS_NVAR_LEN: Vec = 0
+static mut CSS_NVAR_KEY: StrVec = 0
+static mut CSS_NVAR_VAL: StrVec = 0
 
 // ::before / ::after pseudo-element rules
 static mut CSS_PS_SEL: StrVec = 0
@@ -351,6 +361,12 @@ pub fn reset(vw: f64, vh: f64) {
         CSS_BKT_NEXT = Vec.with_capacity(4096)
         CSS_VARS_MAP = StrMap.with_capacity(256)
         CSS_VARS_VAL = StrVec.with_capacity(256)
+        CSS_VAR_UNDO_SLOT = Vec.with_capacity(256)
+        CSS_VAR_UNDO_OLD = StrVec.with_capacity(256)
+        CSS_NVAR_START = Vec.with_capacity(4096)
+        CSS_NVAR_LEN = Vec.with_capacity(4096)
+        CSS_NVAR_KEY = StrVec.with_capacity(512)
+        CSS_NVAR_VAL = StrVec.with_capacity(512)
         CSS_PS_SEL = StrVec.with_capacity(64)
         CSS_PS_KIND = Vec.with_capacity(64)
         CSS_PS_DSTART = Vec.with_capacity(64)
@@ -368,6 +384,9 @@ pub fn reset(vw: f64, vh: f64) {
         CSS_BKT_ID.clear(); CSS_BKT_CLS.clear(); CSS_BKT_TAG.clear(); CSS_BKT_UNIV.clear()
         CSS_BKT_RULE.clear(); CSS_BKT_NEXT.clear()
         CSS_VARS_MAP.clear(); CSS_VARS_VAL.clear()
+        CSS_VAR_UNDO_SLOT.clear(); CSS_VAR_UNDO_OLD.clear()
+        CSS_NVAR_START.clear(); CSS_NVAR_LEN.clear()
+        CSS_NVAR_KEY.clear(); CSS_NVAR_VAL.clear()
         CSS_PS_SEL.clear(); CSS_PS_KIND.clear(); CSS_PS_DSTART.clear()
         CSS_PS_DLEN.clear(); CSS_PS_SPEC.clear(); CSS_PS_ORDER.clear()
         CSS_FF_FAM.clear(); CSS_FF_SRC.clear()
@@ -418,6 +437,53 @@ pub fn rule_count() -> i64 { CSS_RULE_SEL.len() }
 
 pub fn clear_style_cache() {
     CSS_ST_CACHE_GEN += 1
+    if CSS_READY == 1 {
+        pop_var_scope(0)
+        CSS_NVAR_START.clear(); CSS_NVAR_LEN.clear()
+        CSS_NVAR_KEY.clear(); CSS_NVAR_VAL.clear()
+    }
+}
+
+fn set_var_scoped(name: str, val: str) {
+    var slot: i64 = -1
+    var old_v = "__UNSET__"
+    if CSS_VARS_MAP.contains(name) == 1 {
+        slot = CSS_VARS_MAP.get_or(name, 0)
+        old_v = CSS_VARS_VAL.get(slot)
+        CSS_VARS_VAL.set(slot, val)
+    } else {
+        slot = CSS_VARS_VAL.len()
+        CSS_VARS_VAL.push(val)
+        CSS_VARS_MAP.insert(name, slot)
+    }
+    CSS_VAR_UNDO_SLOT.push(slot)
+    CSS_VAR_UNDO_OLD.push(old_v)
+}
+
+pub fn push_node_vars(node: i64) -> i64 {
+    if CSS_READY == 0 { return 0 }
+    let mark = CSS_VAR_UNDO_SLOT.len()
+    if node >= 0 && node < CSS_NVAR_LEN.len() {
+        let ln = CSS_NVAR_LEN[node]
+        if ln > 0 {
+            let st = CSS_NVAR_START[node]
+            var i: i64 = 0
+            while i < ln {
+                set_var_scoped(CSS_NVAR_KEY.get(st + i), CSS_NVAR_VAL.get(st + i))
+                i += 1
+            }
+        }
+    }
+    mark
+}
+
+pub fn pop_var_scope(mark: i64) {
+    if CSS_READY == 0 { return }
+    while CSS_VAR_UNDO_SLOT.len() > mark {
+        let slot = CSS_VAR_UNDO_SLOT.pop()
+        let old_v = CSS_VAR_UNDO_OLD.pop()
+        CSS_VARS_VAL.set(slot, old_v)
+    }
 }
 
 fn is_simple_selector(sel: str) -> i64 {
@@ -460,9 +526,10 @@ pub fn clone_style(s: Style) -> Style {
         bg_grad: s.bg_grad, bg_grad_ang: s.bg_grad_ang, bg_grad_c1: s.bg_grad_c1, bg_grad_c2: s.bg_grad_c2,
         bg_img: s.bg_img, bg_attach: s.bg_attach, bg_repeat: s.bg_repeat, bg_size: s.bg_size,
         bg_pos_x: s.bg_pos_x, bg_pos_y: s.bg_pos_y, bg_pos_xu: s.bg_pos_xu, bg_pos_yu: s.bg_pos_yu,
-        rotate_deg: s.rotate_deg,
+        mask_img: s.mask_img, rotate_deg: s.rotate_deg,
         content: s.content, has_content: s.has_content, parent_float: s.parent_float,
         shadow_x: s.shadow_x, shadow_y: s.shadow_y, shadow_blur: s.shadow_blur, shadow_color: s.shadow_color,
+        shadow_raw: s.shadow_raw,
         font_size: s.font_size, font_weight: s.font_weight, font_italic: s.font_italic,
         font_family: s.font_family, font_family_raw: s.font_family_raw,
         line_height: s.line_height, letter_spacing: s.letter_spacing,
@@ -474,7 +541,8 @@ pub fn clone_style(s: Style) -> Style {
         align_self: s.align_self, align_content: s.align_content, justify_items: s.justify_items, justify_self: s.justify_self,
         flex_grow: s.flex_grow, flex_shrink: s.flex_shrink, flex_basis: s.flex_basis, flex_basis_u: s.flex_basis_u,
         row_gap: s.row_gap, col_gap: s.col_gap, order: s.order,
-        grid_cols: s.grid_cols, grid_rows: s.grid_rows, grid_auto_cols: s.grid_auto_cols,
+        grid_cols: s.grid_cols, grid_rows: s.grid_rows, grid_areas: s.grid_areas, grid_area_name: s.grid_area_name,
+        grid_auto_cols: s.grid_auto_cols,
         grid_auto_rows: s.grid_auto_rows, grid_auto_flow: s.grid_auto_flow,
         grid_col_start: s.grid_col_start, grid_col_end: s.grid_col_end, grid_col_span: s.grid_col_span,
         grid_row_start: s.grid_row_start, grid_row_end: s.grid_row_end, grid_row_span: s.grid_row_span,
@@ -632,7 +700,11 @@ fn resolve_vars_depth(val: str, depth: i64) -> str {
             let fb = if comma >= 0 { url.trim_ws(str.slice(val, comma + 1, p)) } else { "" }
             if CSS_VARS_MAP.contains(vname) == 1 {
                 let repl = CSS_VARS_VAL.get(CSS_VARS_MAP.get_or(vname, 0))
-                sb.push_str(resolve_vars_depth(repl, depth + 1))
+                if str.eq(repl, "__UNSET__") == 0 {
+                    sb.push_str(resolve_vars_depth(repl, depth + 1))
+                } else if str.len(fb) > 0 {
+                    sb.push_str(resolve_vars_depth(fb, depth + 1))
+                }
             } else if str.len(fb) > 0 {
                 sb.push_str(resolve_vars_depth(fb, depth + 1))
             }
@@ -909,9 +981,13 @@ fn calc_specificity(sel: str) -> i64 {
             while i < n && str.byte_at(sel, i) != 93 { i += 1 }
             if i < n { i += 1 }
         } else if ch == 58 {
-            if i + 1 < n && str.byte_at(sel, i + 1) == 58 { c += 1; i += 2 }
-            else { b += 1; i += 1 }
+            let is_dbl = if i + 1 < n && str.byte_at(sel, i + 1) == 58 { 1 } else { 0 }
+            i += if is_dbl == 1 { 2 } else { 1 }
+            let ps = i
             while i < n && is_ident_c(str.byte_at(sel, i)) == 1 { i += 1 }
+            let pname = url.lower_ascii(str.slice(sel, ps, i))
+            if is_dbl == 1 { c += 1 }
+            else if str.eq(pname, "where") == 0 { b += 1 }
             if i < n && str.byte_at(sel, i) == 40 {
                 var par: i64 = 1; i += 1
                 while i < n && par > 0 {
@@ -975,13 +1051,55 @@ fn index_rule(rid: i64, sel: str) {
         } else if c == 58 {
             i += 1
             if i < kn && str.byte_at(key_part, i) == 58 { i += 1 }
+            let ps = i
             while i < kn && is_ident_c(str.byte_at(key_part, i)) == 1 { i += 1 }
+            let pname = url.lower_ascii(str.slice(key_part, ps, i))
             if i < kn && str.byte_at(key_part, i) == 40 {
+                let arg_s = i + 1
                 var p2: i64 = 1; i += 1
                 while i < kn && p2 > 0 {
                     if str.byte_at(key_part, i) == 40 { p2 += 1 }
                     else if str.byte_at(key_part, i) == 41 { p2 -= 1 }
                     i += 1
+                }
+                let arg_e = i - 1
+                // Unwrap single-branch :where(...) / :is(...) into O(1) #id/.class/tag buckets!
+                if (str.eq(pname, "where") == 1 || str.eq(pname, "is") == 1) && arg_e > arg_s &&
+                   str.len(key_id) == 0 && str.len(key_cls) == 0 && str.len(key_tag) == 0 {
+                    let inner = url.trim_ws(str.slice(key_part, arg_s, arg_e))
+                    let in_n = str.len(inner)
+                    var has_comma: i64 = 0; var ip: i64 = 0; var ipar: i64 = 0; var ibrk: i64 = 0; var ilast: i64 = 0
+                    while ip < in_n {
+                        let ic = str.byte_at(inner, ip)
+                        if ic == 40 { ipar += 1 } else if ic == 41 && ipar > 0 { ipar -= 1 }
+                        else if ic == 91 { ibrk += 1 } else if ic == 93 && ibrk > 0 { ibrk -= 1 }
+                        else if ipar == 0 && ibrk == 0 && ic == 44 { has_comma = 1; break }
+                        else if ipar == 0 && ibrk == 0 && (ic == 32 || ic == 62 || ic == 43 || ic == 126) { ilast = ip + 1 }
+                        ip += 1
+                    }
+                    if has_comma == 0 {
+                        let sub = url.trim_ws(str.slice(inner, ilast, in_n))
+                        let sn = str.len(sub); var si: i64 = 0
+                        while si < sn {
+                            let sc = str.byte_at(sub, si)
+                            if sc == 35 {
+                                si += 1; let sst = si
+                                while si < sn && is_ident_c(str.byte_at(sub, si)) == 1 { si += 1 }
+                                if si > sst { key_id = str.slice(sub, sst, si) }
+                            } else if sc == 46 {
+                                si += 1; let sst = si
+                                while si < sn && is_ident_c(str.byte_at(sub, si)) == 1 { si += 1 }
+                                if si > sst && str.len(key_cls) == 0 { key_cls = str.slice(sub, sst, si) }
+                            } else if sc == 91 {
+                                while si < sn && str.byte_at(sub, si) != 93 { si += 1 }
+                                if si < sn { si += 1 }
+                            } else if si == 0 && ((sc >= 97 && sc <= 122) || (sc >= 65 && sc <= 90)) {
+                                let sst = si
+                                while si < sn && is_ident_c(str.byte_at(sub, si)) == 1 { si += 1 }
+                                key_tag = url.lower_ascii(str.slice(sub, sst, si))
+                            } else { si += 1 }
+                        }
+                    }
                 }
             }
         } else if i == 0 && ((c >= 97 && c <= 122) || (c >= 65 && c <= 90)) {
@@ -1008,7 +1126,7 @@ fn index_rule(rid: i64, sel: str) {
         CSS_BKT_RULE.push(rid); CSS_BKT_NEXT.push(prev)
         CSS_BKT_TAG.insert(key_tag, slot)
     } else {
-        if CSS_BKT_UNIV.len() < 64 { CSS_BKT_UNIV.push(rid) }
+        if CSS_BKT_UNIV.len() < 512 { CSS_BKT_UNIV.push(rid) }
     }
 }
 
@@ -1068,8 +1186,35 @@ fn parse_decls_into_arena(decls: str) -> i64 {
     CSS_DECL_PROP.len() - start
 }
 
+fn has_top_level_unsupported_pseudo(sel: str) -> i64 {
+    let n = str.len(sel)
+    var i: i64 = 0; var par: i64 = 0; var brk: i64 = 0
+    while i < n {
+        let c = str.byte_at(sel, i)
+        if c == 40 { par += 1 }
+        else if c == 41 && par > 0 { par -= 1 }
+        else if c == 91 { brk += 1 }
+        else if c == 93 && brk > 0 { brk -= 1 }
+        else if c == 58 && par == 0 && brk == 0 {
+            if i + 1 < n && str.byte_at(sel, i + 1) == 58 { return 1 } // top-level ::pseudo-element
+            var j = i + 1
+            while j < n && is_ident_c(str.byte_at(sel, j)) == 1 { j += 1 }
+            let pn = url.lower_ascii(str.slice(sel, i + 1, j))
+            if str.eq(pn, "hover") == 1 || str.eq(pn, "focus") == 1 || str.eq(pn, "focus-visible") == 1 ||
+               str.eq(pn, "focus-within") == 1 || str.eq(pn, "active") == 1 || str.eq(pn, "visited") == 1 ||
+               str.eq(pn, "before") == 1 || str.eq(pn, "after") == 1 || str.eq(pn, "first-line") == 1 ||
+               str.eq(pn, "first-letter") == 1 || str.eq(pn, "placeholder") == 1 || str.eq(pn, "target") == 1 {
+                return 1
+            }
+            i = j; continue
+        }
+        i += 1
+    }
+    0
+}
+
 pub fn add_rule(sel_list: str, decls: str, origin: i64) {
-    if origin == 1 && CSS_RULE_SEL.len() > 2600 { return }
+    if origin == 1 && CSS_RULE_SEL.len() > 50000 { return }
     let dstart = CSS_DECL_PROP.len()
     let dlen = parse_decls_into_arena(decls)
     if dlen == 0 { return }
@@ -1087,37 +1232,40 @@ pub fn add_rule(sel_list: str, decls: str, origin: i64) {
         else if c == 44 && par == 0 && brk == 0 {
             let sel = url.trim_ws(str.slice(sel_list, st, i))
             if str.len(sel) > 0 && str.contains(sel, ";") == 0 {
-                // Capture :before / ::before and :after / ::after pseudo-element rules!
+                // Capture :before/::before, :after/::after, and ::placeholder pseudo-element rules!
                 let slow = url.lower_ascii(sel)
                 var is_ps: i64 = 0
                 var base_sel = sel
-                if str.contains(slow, ":hover") == 0 && str.contains(slow, ":focus") == 0 && str.contains(slow, ":active") == 0 {
-                    let sl = str.len(slow)
-                    if sl >= 8 && str.eq(str.slice(slow, sl - 8, sl), "::before") == 1 {
-                        is_ps = 1; base_sel = url.trim_ws(str.slice(sel, 0, sl - 8))
-                    } else if sl >= 7 && str.eq(str.slice(slow, sl - 7, sl), ":before") == 1 {
-                        is_ps = 1; base_sel = url.trim_ws(str.slice(sel, 0, sl - 7))
-                    } else if sl >= 7 && str.eq(str.slice(slow, sl - 7, sl), "::after") == 1 {
-                        is_ps = 2; base_sel = url.trim_ws(str.slice(sel, 0, sl - 7))
-                    } else if sl >= 6 && str.eq(str.slice(slow, sl - 6, sl), ":after") == 1 {
-                        is_ps = 2; base_sel = url.trim_ws(str.slice(sel, 0, sl - 6))
-                    }
-                    if is_ps > 0 {
-                        // Trailing combinator like `.nose div :after` means universal `*` before `:after`!
-                        let bsl = str.len(base_sel)
-                        if bsl == 0 { base_sel = "*" }
-                        else if str.byte_at(sel, str.len(sel) - (if is_ps == 1 { 7 } else { 6 }) - 1) <= 32 {
-                            base_sel = str.concat(base_sel, " *")
-                        }
-                        CSS_PS_SEL.push(base_sel); CSS_PS_KIND.push(is_ps)
-                        CSS_PS_DSTART.push(dstart); CSS_PS_DLEN.push(dlen)
-                        CSS_PS_SPEC.push(calc_specificity(sel)); CSS_PS_ORDER.push(CSS_RULE_SEL.len() + CSS_PS_SEL.len())
-                    }
+                let sl = str.len(slow)
+                if sl >= 13 && str.eq(str.slice(slow, sl - 13, sl), "::placeholder") == 1 {
+                    is_ps = 3; base_sel = url.trim_ws(str.slice(sel, 0, sl - 13))
+                } else if sl >= 25 && str.eq(str.slice(slow, sl - 25, sl), "::-webkit-input-placeholder") == 1 {
+                    is_ps = 3; base_sel = url.trim_ws(str.slice(sel, 0, sl - 25))
+                } else if sl >= 18 && str.eq(str.slice(slow, sl - 18, sl), "::-moz-placeholder") == 1 {
+                    is_ps = 3; base_sel = url.trim_ws(str.slice(sel, 0, sl - 18))
+                } else if sl >= 19 && str.eq(str.slice(slow, sl - 19, sl), "::input-placeholder") == 1 {
+                    is_ps = 3; base_sel = url.trim_ws(str.slice(sel, 0, sl - 19))
+                } else if sl >= 8 && str.eq(str.slice(slow, sl - 8, sl), "::before") == 1 {
+                    is_ps = 1; base_sel = url.trim_ws(str.slice(sel, 0, sl - 8))
+                } else if sl >= 7 && str.eq(str.slice(slow, sl - 7, sl), ":before") == 1 {
+                    is_ps = 1; base_sel = url.trim_ws(str.slice(sel, 0, sl - 7))
+                } else if sl >= 7 && str.eq(str.slice(slow, sl - 7, sl), "::after") == 1 {
+                    is_ps = 2; base_sel = url.trim_ws(str.slice(sel, 0, sl - 7))
+                } else if sl >= 6 && str.eq(str.slice(slow, sl - 6, sl), ":after") == 1 {
+                    is_ps = 2; base_sel = url.trim_ws(str.slice(sel, 0, sl - 6))
                 }
-                if is_ps == 0 && str.contains(sel, "::") == 0 && str.contains(sel, ":before") == 0 && str.contains(sel, ":after") == 0 &&
-                   str.contains(sel, ":first-line") == 0 && str.contains(sel, ":first-letter") == 0 &&
-                   str.contains(sel, ":hover") == 0 && str.contains(sel, ":focus") == 0 && str.contains(sel, ":active") == 0 &&
-                   str.contains(sel, ":visited") == 0 && str.contains(sel, ":placeholder") == 0 {
+                if is_ps > 0 && has_top_level_unsupported_pseudo(base_sel) == 0 {
+                    // Trailing combinator like `.nose div :after` means universal `*` before `:after`!
+                    let bsl = str.len(base_sel)
+                    if bsl == 0 { base_sel = "*" }
+                    else if is_ps <= 2 && str.byte_at(sel, str.len(sel) - (if is_ps == 1 { 7 } else { 6 }) - 1) <= 32 {
+                        base_sel = str.concat(base_sel, " *")
+                    }
+                    CSS_PS_SEL.push(base_sel); CSS_PS_KIND.push(is_ps)
+                    CSS_PS_DSTART.push(dstart); CSS_PS_DLEN.push(dlen)
+                    CSS_PS_SPEC.push(calc_specificity(sel)); CSS_PS_ORDER.push(CSS_RULE_SEL.len() + CSS_PS_SEL.len())
+                }
+                if is_ps == 0 && has_top_level_unsupported_pseudo(sel) == 0 {
                     let rid = CSS_RULE_SEL.len()
                     CSS_RULE_SEL.push(sel)
                     CSS_RULE_DECL_START.push(dstart)
@@ -1620,9 +1768,9 @@ pub fn default_style() -> Style {
         color: rgba(17, 17, 17, 255), bg_color: 0,
         bg_grad: 0, bg_grad_ang: 180.0, bg_grad_c1: 0, bg_grad_c2: 0,
         bg_img: "", bg_attach: 0, bg_repeat: 0, bg_size: 0, bg_pos_x: 0.0, bg_pos_y: 0.0, bg_pos_xu: 0, bg_pos_yu: 0,
-        rotate_deg: 0.0,
+        mask_img: "", rotate_deg: 0.0,
         content: "", has_content: 0, parent_float: 0,
-        shadow_x: 0.0, shadow_y: 0.0, shadow_blur: 0.0, shadow_color: 0,
+        shadow_x: 0.0, shadow_y: 0.0, shadow_blur: 0.0, shadow_color: 0, shadow_raw: "",
         font_size: 16.0, font_weight: 400, font_italic: 0, font_family: 0, font_family_raw: "sans-serif",
         line_height: -1.35, letter_spacing: 0.0,
         text_align: 0, text_decor: 0, text_transform: 0, white_space: 0,
@@ -1632,7 +1780,7 @@ pub fn default_style() -> Style {
         align_content: 0, justify_items: 0, justify_self: -1,
         flex_grow: 0.0, flex_shrink: 1.0, flex_basis: 0.0, flex_basis_u: UNIT_AUTO,
         row_gap: 0.0, col_gap: 0.0, order: 0,
-        grid_cols: "", grid_rows: "", grid_auto_cols: "", grid_auto_rows: "", grid_auto_flow: 0,
+        grid_cols: "", grid_rows: "", grid_areas: "", grid_area_name: "", grid_auto_cols: "", grid_auto_rows: "", grid_auto_flow: 0,
         grid_col_start: 0, grid_col_end: 0, grid_col_span: 1, grid_row_start: 0, grid_row_end: 0, grid_row_span: 1,
         border_collapse: 0, border_spacing: 0.0
     }
@@ -1777,8 +1925,8 @@ fn parse_linear_grad(val: str, st: Style) {
 
 pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
     if str.starts_with(prop, "--") == 1 {
-        if CSS_VARS_MAP.contains(prop) == 1 { CSS_VARS_VAL.set(CSS_VARS_MAP.get_or(prop, 0), raw_val) }
-        else { let s = CSS_VARS_VAL.len(); CSS_VARS_VAL.push(raw_val); CSS_VARS_MAP.insert(prop, s) }
+        let rv = url.trim_ws(resolve_vars(raw_val))
+        set_var_scoped(prop, rv)
         return
     }
     let val = url.trim_ws(resolve_vars(raw_val))
@@ -2030,7 +2178,7 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
         if str.eq(prop, "background") == 1 && str.eq(vlow, "inherit") == 1 {
             st.bg_color = CSS_PARENT_BG; st.bg_grad = 0; return
         }
-        if str.contains(vlow, "gradient(") == 1 {
+        if str.contains(vlow, "gradient(") == 1 && str.contains(vlow, "url(") == 0 {
             parse_linear_grad(val, st)
             return
         }
@@ -2050,12 +2198,14 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
             let tl = url.lower_ascii(tk)
             if str.starts_with(tl, "url(") == 1 {
                 var u0 = str.slice(tk, 4, str.len(tk))
+                // Handle trailing comma after url(...) in layered backgrounds like `url("triangle.svg"), linear-gradient(...)`
+                if str.len(u0) > 0 && str.byte_at(u0, str.len(u0) - 1) == 44 { u0 = str.slice(u0, 0, str.len(u0) - 1) }
                 if str.len(u0) > 0 && str.byte_at(u0, str.len(u0) - 1) == 41 { u0 = str.slice(u0, 0, str.len(u0) - 1) }
                 u0 = url.trim_ws(u0)
                 if str.len(u0) >= 2 && ((str.byte_at(u0, 0) == 34 && str.byte_at(u0, str.len(u0) - 1) == 34) || (str.byte_at(u0, 0) == 39 && str.byte_at(u0, str.len(u0) - 1) == 39)) {
                     u0 = str.slice(u0, 1, str.len(u0) - 1)
                 }
-                img_u = u0; has_img = 1
+                if str.len(img_u) == 0 { img_u = u0; has_img = 1 }
             } else if str.eq(tl, "fixed") == 1 { attach = 1 }
             else if str.eq(tl, "scroll") == 1 { attach = 0 }
             else if str.eq(tl, "no-repeat") == 1 { rep = 1 }
@@ -2139,7 +2289,8 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
     if str.eq(prop, "background-size") == 1 {
         if str.eq(vlow, "contain") == 1 { st.bg_size = 1 }
         else if str.eq(vlow, "cover") == 1 { st.bg_size = 2 }
-        else { st.bg_size = 0 }
+        else if str.eq(vlow, "auto") == 1 || str.eq(vlow, "auto auto") == 1 { st.bg_size = 0 }
+        else { st.bg_size = 1 }
         return
     }
     if str.eq(prop, "background-attachment") == 1 { st.bg_attach = if str.eq(vlow, "fixed") == 1 { 1 } else { 0 }; return }
@@ -2159,9 +2310,33 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
         st.content = cv; st.has_content = 1
         return
     }
+    if str.eq(prop, "mask-image") == 1 || str.eq(prop, "-webkit-mask-image") == 1 {
+        if str.eq(vlow, "none") == 1 { st.mask_img = ""; return }
+        if str.contains(vlow, "url(") == 1 {
+            let ts = split_ws_tokens(val)
+            var ti: i64 = 0
+            while ti < ts.len() {
+                let tk = ts.get(ti)
+                if str.starts_with(url.lower_ascii(tk), "url(") == 1 {
+                    var u0 = str.slice(tk, 4, str.len(tk))
+                    if str.len(u0) > 0 && str.byte_at(u0, str.len(u0) - 1) == 44 { u0 = str.slice(u0, 0, str.len(u0) - 1) }
+                    if str.len(u0) > 0 && str.byte_at(u0, str.len(u0) - 1) == 41 { u0 = str.slice(u0, 0, str.len(u0) - 1) }
+                    u0 = url.trim_ws(u0)
+                    if str.len(u0) >= 2 && ((str.byte_at(u0, 0) == 34 && str.byte_at(u0, str.len(u0) - 1) == 34) || (str.byte_at(u0, 0) == 39 && str.byte_at(u0, str.len(u0) - 1) == 39)) {
+                        u0 = str.slice(u0, 1, str.len(u0) - 1)
+                    }
+                    st.mask_img = u0
+                    break
+                }
+                ti += 1
+            }
+        }
+        return
+    }
     if str.eq(prop, "box-shadow") == 1 {
-        st.shadow_color = 0
+        st.shadow_color = 0; st.shadow_raw = ""
         if str.eq(vlow, "none") == 1 { return }
+        st.shadow_raw = val
         // Split comma-separated shadow layers (respecting parens for rgba/hsla) and take first outer shadow!
         let vn = str.len(val)
         var ls: i64 = 0; var li: i64 = 0; var par: i64 = 0
@@ -2542,6 +2717,7 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
     if str.eq(prop, "order") == 1 { st.order = str.to_i64(vlow); return }
     if str.eq(prop, "grid-template-columns") == 1 { st.grid_cols = if str.eq(vlow, "none") == 1 { "" } else { vlow }; return }
     if str.eq(prop, "grid-template-rows") == 1 { st.grid_rows = if str.eq(vlow, "none") == 1 { "" } else { vlow }; return }
+    if str.eq(prop, "grid-template-areas") == 1 { st.grid_areas = if str.eq(vlow, "none") == 1 { "" } else { val }; return }
     if str.eq(prop, "grid-auto-columns") == 1 { st.grid_auto_cols = vlow; return }
     if str.eq(prop, "grid-auto-rows") == 1 { st.grid_auto_rows = vlow; return }
     if str.eq(prop, "grid-auto-flow") == 1 {
@@ -2637,6 +2813,14 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
         return
     }
     if str.eq(prop, "grid-area") == 1 {
+        if str.contains(vlow, "/") == 0 && str.eq(vlow, "auto") == 0 {
+            let b0 = if str.len(vlow) > 0 { str.byte_at(vlow, 0) } else { 0 }
+            if !((b0 >= 48 && b0 <= 57) || b0 == 45) && str.starts_with(vlow, "span") == 0 {
+                st.grid_area_name = url.trim_ws(val)
+                return
+            }
+        }
+        st.grid_area_name = ""
         var parts = StrVec.with_capacity(4)
         var s0: i64 = 0; var i: i64 = 0; let n = str.len(vlow)
         while i <= n {
@@ -2841,9 +3025,8 @@ pub fn compute_style_for_node(node: i64, parent_st: Style) -> Style {
         i += 1
     }
 
-    // 2.5. Pass A: resolve `font-size` and `font` FIRST relative to `parent_st.font_size` (CSS Values §5.1)!
-    CSS_PARENT_BG = parent_st.bg_color
-    CSS_PARENT_RAD = parent_st.radius
+    // 2.2. Pass 0: Apply ALL custom properties (--*) on this element FIRST in cascade order (CSS Variables §2),
+    // recording them for descendant inheritance while scoping them so they NEVER leak into siblings!
     let inline_s = dom.style_attr(node)
     var in_start: i64 = 0
     var in_len: i64 = 0
@@ -2851,6 +3034,76 @@ pub fn compute_style_for_node(node: i64, parent_st: Style) -> Style {
         in_start = CSS_DECL_PROP.len()
         in_len = parse_decls_into_arena(inline_s)
     }
+    let vmark = CSS_VAR_UNDO_SLOT.len()
+    let nv_start = CSS_NVAR_KEY.len()
+    i = 0
+    while i < m {
+        let rid = rids[i]; let ds = CSS_RULE_DECL_START[rid]; let dl = CSS_RULE_DECL_LEN[rid]
+        var k: i64 = 0
+        while k < dl {
+            if CSS_DECL_IMP[ds + k] == 0 {
+                let p = CSS_DECL_PROP.get(ds + k)
+                if str.starts_with(p, "--") == 1 {
+                    let rv = url.trim_ws(resolve_vars(CSS_DECL_VAL.get(ds + k)))
+                    set_var_scoped(p, rv); CSS_NVAR_KEY.push(p); CSS_NVAR_VAL.push(rv)
+                }
+            }
+            k += 1
+        }
+        i += 1
+    }
+    if in_len > 0 {
+        var k: i64 = 0
+        while k < in_len {
+            if CSS_DECL_IMP[in_start + k] == 0 {
+                let p = CSS_DECL_PROP.get(in_start + k)
+                if str.starts_with(p, "--") == 1 {
+                    let rv = url.trim_ws(resolve_vars(CSS_DECL_VAL.get(in_start + k)))
+                    set_var_scoped(p, rv); CSS_NVAR_KEY.push(p); CSS_NVAR_VAL.push(rv)
+                }
+            }
+            k += 1
+        }
+    }
+    i = 0
+    while i < m {
+        let rid = rids[i]; let ds = CSS_RULE_DECL_START[rid]; let dl = CSS_RULE_DECL_LEN[rid]
+        var k: i64 = 0
+        while k < dl {
+            if CSS_DECL_IMP[ds + k] == 1 {
+                let p = CSS_DECL_PROP.get(ds + k)
+                if str.starts_with(p, "--") == 1 {
+                    let rv = url.trim_ws(resolve_vars(CSS_DECL_VAL.get(ds + k)))
+                    set_var_scoped(p, rv); CSS_NVAR_KEY.push(p); CSS_NVAR_VAL.push(rv)
+                }
+            }
+            k += 1
+        }
+        i += 1
+    }
+    if in_len > 0 {
+        var k: i64 = 0
+        while k < in_len {
+            if CSS_DECL_IMP[in_start + k] == 1 {
+                let p = CSS_DECL_PROP.get(in_start + k)
+                if str.starts_with(p, "--") == 1 {
+                    let rv = url.trim_ws(resolve_vars(CSS_DECL_VAL.get(in_start + k)))
+                    set_var_scoped(p, rv); CSS_NVAR_KEY.push(p); CSS_NVAR_VAL.push(rv)
+                }
+            }
+            k += 1
+        }
+    }
+    let nv_len = CSS_NVAR_KEY.len() - nv_start
+    if node >= 0 {
+        while CSS_NVAR_LEN.len() <= node { CSS_NVAR_START.push(0); CSS_NVAR_LEN.push(0) }
+        CSS_NVAR_START[node] = nv_start
+        CSS_NVAR_LEN[node] = nv_len
+    }
+
+    // 2.5. Pass A: resolve `font-size` and `font` FIRST relative to `parent_st.font_size` (CSS Values §5.1)!
+    CSS_PARENT_BG = parent_st.bg_color
+    CSS_PARENT_RAD = parent_st.radius
     var resolved_fs = parent_st.font_size
     i = 0
     while i < m {
@@ -2931,7 +3184,7 @@ pub fn compute_style_for_node(node: i64, parent_st: Style) -> Style {
         while k < dl {
             if CSS_DECL_IMP[ds + k] == 0 {
                 let p = CSS_DECL_PROP.get(ds + k)
-                if str.eq(p, "font-size") == 0 {
+                if str.eq(p, "font-size") == 0 && str.starts_with(p, "--") == 0 {
                     apply_decl(st, p, CSS_DECL_VAL.get(ds + k), parent_st.color)
                     st.font_size = resolved_fs
                 }
@@ -2948,7 +3201,7 @@ pub fn compute_style_for_node(node: i64, parent_st: Style) -> Style {
         while k < in_len {
             if CSS_DECL_IMP[in_start + k] == 0 {
                 let p = CSS_DECL_PROP.get(in_start + k)
-                if str.eq(p, "font-size") == 0 {
+                if str.eq(p, "font-size") == 0 && str.starts_with(p, "--") == 0 {
                     apply_decl(st, p, CSS_DECL_VAL.get(in_start + k), parent_st.color)
                     st.font_size = resolved_fs
                 }
@@ -2967,7 +3220,7 @@ pub fn compute_style_for_node(node: i64, parent_st: Style) -> Style {
         while k < dl {
             if CSS_DECL_IMP[ds + k] == 1 {
                 let p = CSS_DECL_PROP.get(ds + k)
-                if str.eq(p, "font-size") == 0 {
+                if str.eq(p, "font-size") == 0 && str.starts_with(p, "--") == 0 {
                     apply_decl(st, p, CSS_DECL_VAL.get(ds + k), parent_st.color)
                     st.font_size = resolved_fs
                 }
@@ -2981,7 +3234,7 @@ pub fn compute_style_for_node(node: i64, parent_st: Style) -> Style {
         while k < in_len {
             if CSS_DECL_IMP[in_start + k] == 1 {
                 let p = CSS_DECL_PROP.get(in_start + k)
-                if str.eq(p, "font-size") == 0 {
+                if str.eq(p, "font-size") == 0 && str.starts_with(p, "--") == 0 {
                     apply_decl(st, p, CSS_DECL_VAL.get(in_start + k), parent_st.color)
                     st.font_size = resolved_fs
                 }
@@ -3017,13 +3270,14 @@ pub fn compute_style_for_node(node: i64, parent_st: Style) -> Style {
         CSS_ST_NODE_PW[node] = cb_w
         CSS_ST_NODE_VAL[node] = clone_style(st)
     }
+    pop_var_scope(vmark)
     st
 }
 
 pub fn compute_pseudo_style(node: i64, parent_st: Style, is_after: i64) -> Style {
     var st = inherit_from(parent_st)
     if dom.kind(node) != NODE_ELEM || CSS_PS_SEL.len() == 0 { return st }
-    let want_kind = if is_after == 1 { 2 } else { 1 }
+    let want_kind = if is_after == 2 { 3 } else if is_after == 1 { 2 } else { 1 }
     var rids = Vec.with_capacity(8)
     var keys = Vec.with_capacity(8)
     var i: i64 = 0
@@ -3043,6 +3297,7 @@ pub fn compute_pseudo_style(node: i64, parent_st: Style, is_after: i64) -> Style
         keys[j + 1] = kr; rids[j + 1] = rr; i += 1
     }
     CSS_CB_W = if parent_st.width_u == UNIT_PX && parent_st.width > 0.0 { parent_st.width } else { CSS_VW }
+    let pm = CSS_VAR_UNDO_SLOT.len()
     i = 0
     while i < m {
         let idx = rids[i]; let ds = CSS_PS_DSTART[idx]; let dl = CSS_PS_DLEN[idx]
@@ -3053,6 +3308,7 @@ pub fn compute_pseudo_style(node: i64, parent_st: Style, is_after: i64) -> Style
         }
         i += 1
     }
+    pop_var_scope(pm)
     if st.bs_t == 0 { st.bt = 0.0 }
     if st.bs_r == 0 { st.br = 0.0 }
     if st.bs_b == 0 { st.bb = 0.0 }
@@ -3061,7 +3317,7 @@ pub fn compute_pseudo_style(node: i64, parent_st: Style, is_after: i64) -> Style
 }
 
 fn load_ua_stylesheet() {
-    let ua = "head, script, style, meta, link, title, template, noscript { display: none; } "
+    let ua = "head, script, style, meta, link, title, template, noscript, [hidden], dialog:not([open]), details:not([open]) > :not(summary), [popover] { display: none; } "
     parse_stylesheet(ua, 0)
     parse_stylesheet("html, body, div, section, article, header, footer, main, nav, aside, figure, figcaption, address, details, summary, dl, dt, dd, form, fieldset, legend, center { display: block; }", 0)
     parse_stylesheet("center { text-align: center; }", 0)

@@ -309,16 +309,30 @@ fn fill_outer_shadow_layer(cv: Canvas2D, bx: f64, by: f64, bw: f64, bh: f64, bra
     }
 }
 
-pub fn draw_box_shadow(cv: Canvas2D, x: f64, y: f64, w: f64, h: f64, rad: f64, sx: f64, sy: f64, blur: f64, col: i64, opacity: f64) {
+pub fn draw_box_shadow_ex(cv: Canvas2D, x: f64, y: f64, w: f64, h: f64, rad: f64, sx: f64, sy: f64, blur: f64, spread: f64, col: i64, opacity: f64) {
     if (col & 255) == 0 { return }
-    let steps = if blur > 2.0 { 3 } else { 1 }
+    let sw0 = w + spread * 2.0
+    let sh0 = h + spread * 2.0
+    if sw0 <= 0.0 || sh0 <= 0.0 { return }
+    let sx0 = x + sx - spread
+    let sy0 = y + sy - spread
+    let sr0 = math.max(0.0, rad + spread)
+    if blur <= 1.5 {
+        fill_outer_shadow_layer(cv, x, y, w, h, rad, sx0, sy0, sw0, sh0, sr0, col, opacity)
+        return
+    }
+    let steps = if blur > 8.0 { 4 } else { 3 }
     var s: i64 = 0
     while s < steps {
         let pad = blur * ((s + 1) as f64) / (steps as f64) * 0.5
-        let f = opacity / ((steps as f64) * 1.4)
-        fill_outer_shadow_layer(cv, x, y, w, h, rad, x + sx - pad, y + sy - pad, w + pad * 2.0, h + pad * 2.0, rad + pad, col, f)
+        let f = opacity / ((steps as f64) * 1.45)
+        fill_outer_shadow_layer(cv, x, y, w, h, rad, sx0 - pad, sy0 - pad, sw0 + pad * 2.0, sh0 + pad * 2.0, sr0 + pad, col, f)
         s += 1
     }
+}
+
+pub fn draw_box_shadow(cv: Canvas2D, x: f64, y: f64, w: f64, h: f64, rad: f64, sx: f64, sy: f64, blur: f64, col: i64, opacity: f64) {
+    draw_box_shadow_ex(cv, x, y, w, h, rad, sx, sy, blur, 0.0, col, opacity)
 }
 
 pub fn draw_borders(cv: Canvas2D, x: f64, y: f64, w: f64, h: f64,
