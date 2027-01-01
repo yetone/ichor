@@ -1699,9 +1699,11 @@ fn update_release_detail(idx: i64) {
     let available = if st == UPD_AVAILABLE { 1 } else { 0 }
     let install = updater.can_install()
     let busy = if st == UPD_CHECKING || st == UPD_DOWNLOADING || st == UPD_VERIFYING { 1 } else { 0 }
-    set_tool_labels("Check Now", if install == 1 { "Download & Install" } else { "Open Release" }, "Skip Version")
+    let web = ui.platform() == NUI_PLAT_WEB
+    set_tool_labels("Check Now", if web { "Verify Release" } else { "Download & Install" }, "Skip Version")
     ui.set_enabled(ui.state_get(ST_TOOL_B1), 1 - busy)
-    let has_action = if install == 1 || str.len(updater.release_url()) > 0 || ui.platform() == NUI_PLAT_WEB { 1 } else { 0 }
+    let web_manifest = web && str.len(updater.asset_name()) > 0 && str.len(updater.checksums_url()) > 0 && str.len(updater.signature_url()) > 0
+    let has_action = if install == 1 || web_manifest { 1 } else { 0 }
     ui.set_enabled(ui.state_get(ST_TOOL_B2), available * has_action)
     ui.set_enabled(ui.state_get(ST_TOOL_B3), available)
 
@@ -1716,6 +1718,7 @@ fn update_release_detail(idx: i64) {
     ui.fmt_str(status)
     ui.fmt_str("\nInstalled  ·  "); ui.fmt_str(installed)
     if str.len(latest) > 0 { ui.fmt_str("     Latest  ·  "); ui.fmt_str(latest) }
+    ui.fmt_str("\nEd25519 manifest verification enabled")
     if st == UPD_ERROR && ui.str_eq(status, err) == 0 { ui.fmt_str("\n\n"); ui.fmt_str(err) }
     if st == UPD_SKIPPED { ui.fmt_str("\n\nChoose Check Now to see this release again.") }
     if str.len(notes) > 0 { ui.fmt_str("\n\nRelease Notes\n"); ui.fmt_str(notes) }
@@ -1725,7 +1728,7 @@ fn update_release_detail(idx: i64) {
     ui.set_text(ui.state_get(ST_DET_BODY), text)
     let meta = if idx == 2 { "Check GitHub Releases at startup. Installation always requires approval." }
         else if available == 1 && install == 1 { ui.str_concat("Verify SHA-256 and restart  ·  ", updater.install_asset_name()) }
-        else if available == 1 && has_action == 0 { "No verified download or release page for this platform." }
+        else if available == 1 && has_action == 0 { "No signed update is available for this installation." }
         else if ui.platform() == NUI_PLAT_WEB { "Reload the page to use the latest WebAssembly build." }
         else { ui.str_concat("GitHub Releases  ·  ", ui.platform_name()) }
     ui.set_text(ui.state_get(ST_DET_META), meta)
@@ -2693,7 +2696,7 @@ fn update_action(action: i64) {
     } else if action == RC_EV_UPD_SKIP && st == UPD_AVAILABLE {
         updater.skip_latest()
     } else if action == RC_EV_UPD_INSTALL && st == UPD_AVAILABLE && ui.is_headless() == 0 {
-        let installed = updater.download_and_apply(updater.self_executable(), 0)
+        let installed = updater.download_and_install(updater.self_executable(), 0)
         if installed == 1 && updater.status() == UPD_READY && ui.platform() != NUI_PLAT_WEB {
             ui.quit(ui.state_get(ST_WIN))
             return
@@ -3132,7 +3135,8 @@ pub fn build_app() -> i64 {
     ui.state_set(ST_WIN, win)
     ui.state_set(ST_THEME_ID, init_theme)
     ui.state_set(ST_THEME_PREV, -1)
-    updater.configure("yetone/ichor", "0.35.0", "ichorcast", "IchorCast")
+    updater.configure("yetone/ichor", "0.36.0", "ichorcast", "IchorCast")
+    updater.set_signing_public_key("8651f2bd3adb270c419b077d42348129b3af87eee335deb4f96ce6cfca4367ad")
     if ui.is_headless() == 0 { updater.cleanup_old_binary(updater.self_executable()) }
     let cctx = calc.new_ctx()
     calc.fx_set_base_code(cctx, store.pref_get_str("fx_base", "CNY"))
@@ -3265,7 +3269,7 @@ pub fn build_app() -> i64 {
     reg_cmd("Generate Strong Password", "24-char CSPRNG password to clipboard", "password secret keygen", "@lock", 0x1D9A7C, CMD_PASS, "")
     reg_cmd("Toggle Appearance", "Switch Dark / Light glass theme", "theme dark light appearance", "@theme", 0x5E6AD2, CMD_THEME, "")
     reg_cmd("Preferences", "Hotkey, Theme, Hide-on-Blur, Storage", "preferences settings config hotkey", "@settings", 0x464B58, CMD_PREFS, "")
-    reg_cmd("Check for Updates", "Check GitHub Releases, verify SHA-256 & update IchorCast", "update upgrade version release check sparkle", "@download", 0x1D9A7C, CMD_CHECK_UPDATE, "up")
+    reg_cmd("Check for Updates", "Verify Ed25519 signatures and SHA-256 before updating IchorCast", "update upgrade version release check sparkle", "@download", 0x1D9A7C, CMD_CHECK_UPDATE, "up")
 
     // Hydrate from Real Persistent Store (SQLite WAL / File KV / localStorage) — seed defaults if first boot!
     let s_loaded = store.load_snippets(s_kw, s_tl, s_tp, 48)

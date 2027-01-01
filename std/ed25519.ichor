@@ -1,0 +1,647 @@
+//! Ed25519 (RFC 8032 §5.1) over exact message bytes. Hex inputs accept
+//! either case. Signing uses a fixed scalar ladder, but the compiler and
+//! runtime have not been audited for constant-time execution.
+//!
+//! Keep the arithmetic below the storage adapters identical on both targets.
+//! Per-call workspace (byte offsets):
+//!   0..319   expanded seed, R || A, S, challenge, nonce, seed
+//!   320..511 scalar order, reduction scratch and product
+//!   512..    SHA-512 schedule/state OR four points, d, eight field
+//!            temporaries and 29 product limbs (last byte 3743).
+
+const ED_WORK: i64 = 3744
+
+// Only the buffer primitives need raw memory access. No external crypto.
+fn ed_workspace() -> i64 with sys.Ffi { __raw.ptr_to_i64(__raw.alloc(ED_WORK)) }
+fn release_workspace(p: i64) with sys.Ffi {
+    __raw.memset(__raw.i64_to_ptr(p), 0, ED_WORK)
+    __raw.free(__raw.i64_to_ptr(p))
+}
+fn ed_octet(p: i64) -> i64 with sys.Ffi { __raw.load8(__raw.i64_to_ptr(p), 0) & 255 }
+fn ed_put_byte(p: i64, x: i64) with sys.Ffi { __raw.store8(__raw.i64_to_ptr(p), 0, x) }
+fn ed_word(p: i64, i: i64) -> i64 with sys.Ffi { __raw.load64(__raw.i64_to_ptr(p), i * 8) }
+fn ed_put_word(p: i64, i: i64, x: i64) with sys.Ffi { __raw.store64(__raw.i64_to_ptr(p), i * 8, x) }
+
+fn ed_hex_output(p: i64, n: i64) -> str {
+    var buf = StringBuilder.with_capacity(2 * n)
+    var i: i64 = 0
+    while i < n {
+        let x = ed_octet(p + i)
+        buf.push_byte(ed_hex_digit(x >> 4))
+        buf.push_byte(ed_hex_digit(x & 15))
+        i += 1
+    }
+    buf.finish()
+}
+
+// For binary messages such as the RFC 8032 test vectors.
+pub fn decode_hex(s: str) -> str {
+    if str.len(s) % 2 != 0 { return "" }
+    var buf = StringBuilder.with_capacity(str.len(s) / 2)
+    var i: i64 = 0
+    while i < str.len(s) {
+        let x = ed_hex_pair(s, i)
+        if x < 0 { return "" }
+        buf.push_byte(x)
+        i += 2
+    }
+    buf.finish()
+}
+
+fn ed_hex_digit(x: i64) -> i64 { if x < 10 { x + 48 } else { x + 87 } }
+
+fn ed_unhex(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+
+fn ed_hex_pair(s: str, i: i64) -> i64 {
+    let hi = ed_unhex(str.byte_at(s, i))
+    let lo = ed_unhex(str.byte_at(s, i + 1))
+    return (hi << 4) | lo
+}
+
+fn ed_read_hex(p: i64, s: str, n: i64) -> i64 {
+    if str.len(s) != n * 2 { return 0 }
+    var i: i64 = 0
+    while i < n {
+        let x = ed_hex_pair(s, 2 * i)
+        if x < 0 { return 0 }
+        ed_put_byte(p + i, x)
+        i += 1
+    }
+    1
+}
+
+fn ed_clear_words(p: i64, n: i64) {
+    var i: i64 = 0
+    while i < n { ed_put_word(p, i, 0); i += 1 }
+}
+
+// FIPS 180-4 §4.2.3 and §5.3.5. All additions in SHA-512 are
+// modulo 2^64. Explicit masks turn Ichor's arithmetic >> into SHR.
+fn sha_init(k: i64, h: i64) {
+    ed_put_word(k, 0, 0x428a2f98d728ae22);  ed_put_word(k, 1, 0x7137449123ef65cd)
+    ed_put_word(k, 2, 0xb5c0fbcfec4d3b2f);  ed_put_word(k, 3, 0xe9b5dba58189dbbc)
+    ed_put_word(k, 4, 0x3956c25bf348b538);  ed_put_word(k, 5, 0x59f111f1b605d019)
+    ed_put_word(k, 6, 0x923f82a4af194f9b);  ed_put_word(k, 7, 0xab1c5ed5da6d8118)
+    ed_put_word(k, 8, 0xd807aa98a3030242);  ed_put_word(k, 9, 0x12835b0145706fbe)
+    ed_put_word(k, 10, 0x243185be4ee4b28c);  ed_put_word(k, 11, 0x550c7dc3d5ffb4e2)
+    ed_put_word(k, 12, 0x72be5d74f27b896f);  ed_put_word(k, 13, 0x80deb1fe3b1696b1)
+    ed_put_word(k, 14, 0x9bdc06a725c71235);  ed_put_word(k, 15, 0xc19bf174cf692694)
+    ed_put_word(k, 16, 0xe49b69c19ef14ad2);  ed_put_word(k, 17, 0xefbe4786384f25e3)
+    ed_put_word(k, 18, 0x0fc19dc68b8cd5b5);  ed_put_word(k, 19, 0x240ca1cc77ac9c65)
+    ed_put_word(k, 20, 0x2de92c6f592b0275);  ed_put_word(k, 21, 0x4a7484aa6ea6e483)
+    ed_put_word(k, 22, 0x5cb0a9dcbd41fbd4);  ed_put_word(k, 23, 0x76f988da831153b5)
+    ed_put_word(k, 24, 0x983e5152ee66dfab);  ed_put_word(k, 25, 0xa831c66d2db43210)
+    ed_put_word(k, 26, 0xb00327c898fb213f);  ed_put_word(k, 27, 0xbf597fc7beef0ee4)
+    ed_put_word(k, 28, 0xc6e00bf33da88fc2);  ed_put_word(k, 29, 0xd5a79147930aa725)
+    ed_put_word(k, 30, 0x06ca6351e003826f);  ed_put_word(k, 31, 0x142929670a0e6e70)
+    ed_put_word(k, 32, 0x27b70a8546d22ffc);  ed_put_word(k, 33, 0x2e1b21385c26c926)
+    ed_put_word(k, 34, 0x4d2c6dfc5ac42aed);  ed_put_word(k, 35, 0x53380d139d95b3df)
+    ed_put_word(k, 36, 0x650a73548baf63de);  ed_put_word(k, 37, 0x766a0abb3c77b2a8)
+    ed_put_word(k, 38, 0x81c2c92e47edaee6);  ed_put_word(k, 39, 0x92722c851482353b)
+    ed_put_word(k, 40, 0xa2bfe8a14cf10364);  ed_put_word(k, 41, 0xa81a664bbc423001)
+    ed_put_word(k, 42, 0xc24b8b70d0f89791);  ed_put_word(k, 43, 0xc76c51a30654be30)
+    ed_put_word(k, 44, 0xd192e819d6ef5218);  ed_put_word(k, 45, 0xd69906245565a910)
+    ed_put_word(k, 46, 0xf40e35855771202a);  ed_put_word(k, 47, 0x106aa07032bbd1b8)
+    ed_put_word(k, 48, 0x19a4c116b8d2d0c8);  ed_put_word(k, 49, 0x1e376c085141ab53)
+    ed_put_word(k, 50, 0x2748774cdf8eeb99);  ed_put_word(k, 51, 0x34b0bcb5e19b48a8)
+    ed_put_word(k, 52, 0x391c0cb3c5c95a63);  ed_put_word(k, 53, 0x4ed8aa4ae3418acb)
+    ed_put_word(k, 54, 0x5b9cca4f7763e373);  ed_put_word(k, 55, 0x682e6ff3d6b2b8a3)
+    ed_put_word(k, 56, 0x748f82ee5defb2fc);  ed_put_word(k, 57, 0x78a5636f43172f60)
+    ed_put_word(k, 58, 0x84c87814a1f0ab72);  ed_put_word(k, 59, 0x8cc702081a6439ec)
+    ed_put_word(k, 60, 0x90befffa23631e28);  ed_put_word(k, 61, 0xa4506cebde82bde9)
+    ed_put_word(k, 62, 0xbef9a3f7b2c67915);  ed_put_word(k, 63, 0xc67178f2e372532b)
+    ed_put_word(k, 64, 0xca273eceea26619c);  ed_put_word(k, 65, 0xd186b8c721c0c207)
+    ed_put_word(k, 66, 0xeada7dd6cde0eb1e);  ed_put_word(k, 67, 0xf57d4f7fee6ed178)
+    ed_put_word(k, 68, 0x06f067aa72176fba);  ed_put_word(k, 69, 0x0a637dc5a2c898a6)
+    ed_put_word(k, 70, 0x113f9804bef90dae);  ed_put_word(k, 71, 0x1b710b35131c471b)
+    ed_put_word(k, 72, 0x28db77f523047d84);  ed_put_word(k, 73, 0x32caab7b40c72493)
+    ed_put_word(k, 74, 0x3c9ebe0a15c9bebc);  ed_put_word(k, 75, 0x431d67c49c100d4c)
+    ed_put_word(k, 76, 0x4cc5d4becb3e42b6);  ed_put_word(k, 77, 0x597f299cfc657e2a)
+    ed_put_word(k, 78, 0x5fcb6fab3ad6faec);  ed_put_word(k, 79, 0x6c44198c4a475817)
+    ed_put_word(h, 0, 0x6a09e667f3bcc908);  ed_put_word(h, 1, 0xbb67ae8584caa73b)
+    ed_put_word(h, 2, 0x3c6ef372fe94f82b);  ed_put_word(h, 3, 0xa54ff53a5f1d36f1)
+    ed_put_word(h, 4, 0x510e527fade682d1);  ed_put_word(h, 5, 0x9b05688c2b3e6c1f)
+    ed_put_word(h, 6, 0x1f83d9abfb41bd6b);  ed_put_word(h, 7, 0x5be0cd19137e2179)
+}
+
+fn ed_rotate(x: i64, n: i64) -> i64 {
+    ((x >> n) & (0x7fffffffffffffff >> (n - 1))) | (x << (64 - n))
+}
+
+fn ed_compress(k: i64, w: i64, state: i64) {
+    var i: i64 = 16
+    while i < 80 {
+        let x = ed_word(w, i - 15)
+        let y = ed_word(w, i - 2)
+        let s0 = ed_rotate(x, 1) ^ ed_rotate(x, 8) ^ ((x >> 7) & 0x01ffffffffffffff)
+        let s1 = ed_rotate(y, 19) ^ ed_rotate(y, 61) ^ ((y >> 6) & 0x03ffffffffffffff)
+        ed_put_word(w, i, ed_word(w, i - 16) + s0 + ed_word(w, i - 7) + s1)
+        i += 1
+    }
+
+    var a = ed_word(state, 0); var b = ed_word(state, 1)
+    var c = ed_word(state, 2); var d = ed_word(state, 3)
+    var e = ed_word(state, 4); var f = ed_word(state, 5)
+    var g = ed_word(state, 6); var h = ed_word(state, 7)
+    i = 0
+    while i < 80 {
+        let s1 = ed_rotate(e, 14) ^ ed_rotate(e, 18) ^ ed_rotate(e, 41)
+        let ch = g ^ (e & (f ^ g))
+        let t1 = h + s1 + ch + ed_word(k, i) + ed_word(w, i)
+        let s0 = ed_rotate(a, 28) ^ ed_rotate(a, 34) ^ ed_rotate(a, 39)
+        let t2 = s0 + ((a & b) ^ (c & (a ^ b)))
+        h = g; g = f; f = e; e = d + t1
+        d = c; c = b; b = a; a = t1 + t2
+        i += 1
+    }
+    ed_put_word(state, 0, ed_word(state, 0) + a)
+    ed_put_word(state, 1, ed_word(state, 1) + b)
+    ed_put_word(state, 2, ed_word(state, 2) + c)
+    ed_put_word(state, 3, ed_word(state, 3) + d)
+    ed_put_word(state, 4, ed_word(state, 4) + e)
+    ed_put_word(state, 5, ed_word(state, 5) + f)
+    ed_put_word(state, 6, ed_word(state, 6) + g)
+    ed_put_word(state, 7, ed_word(state, 7) + h)
+}
+
+// Hash prefix[0..n] || msg without copying the message. Produce bytes in
+// big-endian order. The final 128 bits encode the length in bits.
+fn ed_digest(ctx: i64, dst: i64, prefix: i64, n: i64, msg: str) {
+    let k = ctx + 512
+    let w = k + 640
+    let state = w + 640
+    sha_init(k, state)
+    let len = n + str.len(msg)
+    let padded = ((len + 144) / 128) * 128
+    var pos: i64 = 0
+    while pos < padded {
+        var i: i64 = 0
+        while i < 16 {
+            var x: i64 = 0
+            var j: i64 = 0
+            while j < 8 {
+                x = x << 8
+                if pos < n { x = x | ed_octet(prefix + pos) }
+                else if pos < len { x = x | (str.byte_at(msg, pos - n) & 255) }
+                else if pos == len { x = x | 128 }
+                pos += 1
+                j += 1
+            }
+            ed_put_word(w, i, x)
+            i += 1
+        }
+        if pos == padded {
+            ed_put_word(w, 14, len >> 61)
+            ed_put_word(w, 15, len << 3)
+        }
+        ed_compress(k, w, state)
+    }
+    var i: i64 = 0
+    while i < 64 {
+        ed_put_byte(dst + i, (ed_word(state, i / 8) >> (56 - (i & 7) * 8)) & 255)
+        i += 1
+    }
+}
+
+pub fn sha512_hex(msg: str) -> str {
+    let ctx = ed_workspace()
+    if ctx == 0 { return "" }
+    ed_digest(ctx, ctx, 0, 0, msg)
+    let result = ed_hex_output(ctx, 64)
+    release_workspace(ctx)
+    result
+}
+
+// GF(2^255 - 19), 15 little-endian limbs in radix 2^17. Inputs to
+// multiplication are linear combinations of at most four reduced limbs.
+// Each folded coefficient is bounded by 15 * 19 * (2^19)^2 < 2^47.
+const ED_D: i64 = 2432
+const ED_TMP: i64 = 2552
+const ED_PRODUCT: i64 = 3512
+
+fn fe_one(dst: i64) {
+    ed_clear_words(dst, 15)
+    ed_put_word(dst, 0, 1)
+}
+
+fn fe_copy(dst: i64, src: i64) {
+    var i: i64 = 0
+    while i < 15 { ed_put_word(dst, i, ed_word(src, i)); i += 1 }
+}
+
+fn fe_add(dst: i64, a: i64, b: i64) {
+    var i: i64 = 0
+    while i < 15 { ed_put_word(dst, i, ed_word(a, i) + ed_word(b, i)); i += 1 }
+}
+
+fn fe_sub(dst: i64, a: i64, b: i64) {
+    var i: i64 = 0
+    while i < 15 { ed_put_word(dst, i, ed_word(a, i) - ed_word(b, i)); i += 1 }
+}
+
+fn fe_reduce(p: i64) {
+    // Signed carries (floor division). Wrap the top carry using 2^255 = 19.
+    // The second pass leaves at most one carry, absorbed by the third.
+    var carry: i64 = 0
+    var pass: i64 = 0
+    while pass < 3 {
+        var j: i64 = 0
+        while j < 15 {
+            let v = ed_word(p, j) + carry
+            ed_put_word(p, j, v & 131071)
+            carry = v >> 17
+            j += 1
+        }
+        carry *= 19
+        pass += 1
+    }
+    // Subtract p exactly when p <= the normalized value < 2^255.
+    carry = 19
+    var i: i64 = 0
+    while i < 15 { carry = (ed_word(p, i) + carry) >> 17; i += 1 }
+    carry *= 19
+    i = 0
+    while i < 15 {
+        let v = ed_word(p, i) + carry
+        ed_put_word(p, i, v & 131071)
+        carry = v >> 17
+        i += 1
+    }
+}
+
+// Separate product storage makes both inputs safe to alias with dst.
+fn fe_mul(ctx: i64, dst: i64, a: i64, b: i64) {
+    let t = ctx + ED_PRODUCT
+    ed_clear_words(t, 29)
+    var i: i64 = 0
+    while i < 15 {
+        let x = ed_word(a, i)
+        var j: i64 = 0
+        while j < 15 {
+            ed_put_word(t, i + j, ed_word(t, i + j) + x * ed_word(b, j))
+            j += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < 14 {
+        ed_put_word(dst, i, ed_word(t, i) + 19 * ed_word(t, i + 15))
+        i += 1
+    }
+    ed_put_word(dst, 14, ed_word(t, 14))
+    fe_reduce(dst)
+}
+
+fn fe_equal(a: i64, b: i64) -> i64 {
+    var diff: i64 = 0
+    var i: i64 = 0
+    while i < 15 {
+        diff = diff | (ed_word(a, i) ^ ed_word(b, i))
+        i += 1
+    }
+    if diff == 0 { 1 } else { 0 }
+}
+
+// The sign bit of a compressed point is outside the 255-bit field.
+fn fe_unpack(dst: i64, src: i64) {
+    var i: i64 = 0
+    while i < 15 {
+        let p = src + (17 * i) / 8
+        let v = ed_octet(p) | (ed_octet(p + 1) << 8) | (ed_octet(p + 2) << 16)
+        ed_put_word(dst, i, (v >> (i & 7)) & 131071)
+        i += 1
+    }
+}
+
+fn fe_constant(ctx: i64, dst: i64, s: str) {
+    let _ = ed_read_hex(ctx + 352, s, 32)
+    fe_unpack(dst, ctx + 352)
+}
+
+fn fe_pack(dst: i64, src: i64) {
+    var bits: i64 = 0
+    var avail: i64 = 0
+    var i: i64 = 0
+    var off: i64 = 0
+    while i < 15 {
+        bits = bits | (ed_word(src, i) << avail)
+        avail += 17
+        while avail >= 8 {
+            ed_put_byte(dst + off, bits & 255)
+            off += 1
+            bits = bits >> 8
+            avail -= 8
+        }
+        i += 1
+    }
+    ed_put_byte(dst + 31, bits)
+}
+
+// Public fixed exponents p-2 (inverse) and (p+3)/8 (square root candidate).
+// dst and src must be distinct.
+fn fe_power(ctx: i64, dst: i64, src: i64, root: i64) {
+    fe_one(dst)
+    var i = if root == 1 { 251 } else { 254 }
+    while i >= 0 {
+        fe_mul(ctx, dst, dst, dst)
+        if (root == 1 && i != 0) || (root == 0 && i != 2 && i != 4) {
+            fe_mul(ctx, dst, dst, src)
+        }
+        i -= 1
+    }
+}
+
+// Extended points (X, Y, Z, T) occupy 4 * 120 bytes, with XY = ZT.
+fn ed_curve(ctx: i64) {
+    fe_constant(ctx, ctx + ED_D, "a3785913ca4deb75abd841414d0a700098e879777940c78c73fe6f2bee6c0352")
+}
+
+fn base_point(ctx: i64, p: i64) {
+    fe_constant(ctx, p, "1ad5258f602d56c9b2a7259560c72c695cdcd6fd31e2a4c0fe536ecdd3366921")
+    fe_constant(ctx, p + 120, "5866666666666666666666666666666666666666666666666666666666666666")
+    fe_one(p + 240)
+    fe_mul(ctx, p + 360, p, p + 120)
+}
+
+// RFC 8032 §5.1.4. Complete addition, also valid when p == q.
+fn point_add(ctx: i64, p: i64, q: i64) {
+    let a = ctx + ED_TMP
+    let b = a + 120; let c = a + 240; let d = a + 360
+    let e = a + 480; let f = a + 600; let g = a + 720; let h = a + 840
+    fe_sub(e, p + 120, p)
+    fe_sub(f, q + 120, q)
+    fe_mul(ctx, a, e, f)
+    fe_add(e, p + 120, p)
+    fe_add(f, q + 120, q)
+    fe_mul(ctx, b, e, f)
+    fe_mul(ctx, c, p + 360, q + 360)
+    fe_mul(ctx, c, c, ctx + ED_D)
+    fe_add(c, c, c)
+    fe_mul(ctx, d, p + 240, q + 240)
+    fe_add(d, d, d)
+    fe_sub(e, b, a)
+    fe_sub(f, d, c)
+    fe_add(g, d, c)
+    fe_add(h, b, a)
+    fe_mul(ctx, p, e, f)
+    fe_mul(ctx, p + 120, g, h)
+    fe_mul(ctx, p + 240, f, g)
+    fe_mul(ctx, p + 360, e, h)
+}
+
+fn point_swap(p: i64, q: i64, bit: i64) {
+    let mask = 0 - bit
+    var i: i64 = 0
+    while i < 60 {
+        let x = ed_word(p, i)
+        let y = ed_word(q, i)
+        let change = (x ^ y) & mask
+        ed_put_word(p, i, x ^ change)
+        ed_put_word(q, i, y ^ change)
+        i += 1
+    }
+}
+
+// On entry q is the input point. Maintain consecutive multiples in
+// (p, q) with one addition and one doubling for each bit. Consumes q.
+fn point_mul(ctx: i64, p: i64, q: i64, scalar: i64) {
+    ed_clear_words(p, 60)
+    ed_put_word(p, 15, 1)
+    ed_put_word(p, 30, 1)
+    var i: i64 = 255
+    while i >= 0 {
+        let bit = (ed_octet(scalar + i / 8) >> (i & 7)) & 1
+        point_swap(p, q, bit)
+        point_add(ctx, q, p)
+        point_add(ctx, p, p)
+        point_swap(p, q, bit)
+        i -= 1
+    }
+}
+
+fn times_eight(ctx: i64, p: i64) {
+    point_add(ctx, p, p)
+    point_add(ctx, p, p)
+    point_add(ctx, p, p)
+}
+
+fn point_equal(ctx: i64, p: i64, q: i64) -> i64 {
+    let x = ctx + ED_TMP
+    let y = x + 120
+    fe_mul(ctx, x, p, q + 240)
+    fe_mul(ctx, y, q, p + 240)
+    if fe_equal(x, y) == 0 { return 0 }
+    fe_mul(ctx, x, p + 120, q + 240)
+    fe_mul(ctx, y, q + 120, p + 240)
+    fe_equal(x, y)
+}
+
+fn encode_base_mul(ctx: i64, dst: i64, scalar: i64) {
+    let p = ctx + 512
+    let q = p + 480
+    ed_curve(ctx)
+    base_point(ctx, q)
+    point_mul(ctx, p, q, scalar)
+    let inv = ctx + ED_TMP
+    fe_power(ctx, inv, p + 240, 0)
+    fe_mul(ctx, p, p, inv)
+    fe_mul(ctx, p + 120, p + 120, inv)
+    fe_pack(dst, p + 120)
+    ed_put_byte(dst + 31, ed_octet(dst + 31) | ((ed_word(p, 0) & 1) << 7))
+}
+
+// RFC 8032 §5.1.3. Reject non-canonical y before computing
+// x^2 = (y^2 - 1) / (d*y^2 + 1). Never accept negative zero.
+fn decode_point(ctx: i64, p: i64, src: i64) -> i64 {
+    let y = p + 120
+    let z = p + 240
+    let u = ctx + ED_TMP
+    let v = u + 120
+    let t = u + 240
+    let sign = ed_octet(src + 31) >> 7
+    fe_unpack(y, src)
+    fe_copy(t, y)
+    fe_reduce(t)
+    if fe_equal(t, y) == 0 { return 0 }
+    fe_one(z)
+    fe_mul(ctx, u, y, y)
+    fe_mul(ctx, v, u, ctx + ED_D)
+    fe_sub(u, u, z)
+    fe_add(v, v, z)
+    fe_power(ctx, t, v, 0)
+    fe_mul(ctx, u, u, t)
+    fe_power(ctx, p, u, 1)
+    fe_mul(ctx, t, p, p)
+    if fe_equal(t, u) == 0 {
+        // Multiply by sqrt(-1) and check again.
+        fe_constant(ctx, v, "b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b")
+        fe_mul(ctx, p, p, v)
+        fe_mul(ctx, t, p, p)
+        if fe_equal(t, u) == 0 { return 0 }
+    }
+    if (ed_word(p, 0) & 1) != sign {
+        ed_clear_words(t, 15)
+        if fe_equal(p, t) == 1 { return 0 }
+        fe_sub(p, t, p)
+        fe_reduce(p)
+    }
+    fe_mul(ctx, p + 360, p, y)
+    1
+}
+
+// Scalars are little-endian byte strings modulo L.
+fn set_order(ctx: i64) {
+    let _ = ed_read_hex(ctx + 320, "edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010", 32)
+}
+
+fn canonical_scalar(ctx: i64, s: i64) -> i64 {
+    var i: i64 = 31
+    while i >= 0 {
+        let x = ed_octet(s + i)
+        let y = ed_octet(ctx + 320 + i)
+        if x != y { return if x < y { 1 } else { 0 } }
+        i -= 1
+    }
+    0
+}
+
+// Bitwise long division. At each step the shifted remainder is below
+// 2L. Select the subtraction result exactly when it did not borrow.
+fn reduce_scalar(ctx: i64, dst: i64, src: i64) {
+    let rem = ctx + 352
+    let sub = ctx + 384
+    ed_clear_words(rem, 4)
+    var bit: i64 = 511
+    while bit >= 0 {
+        var carry = (ed_octet(src + bit / 8) >> (bit & 7)) & 1
+        var borrow: i64 = 0
+        var i: i64 = 0
+        while i < 32 {
+            let v = 2 * ed_octet(rem + i) + carry
+            carry = v >> 8
+            ed_put_byte(rem + i, v & 255)
+            let d = (v & 255) - ed_octet(ctx + 320 + i) + borrow
+            ed_put_byte(sub + i, d & 255)
+            borrow = d >> 8
+            i += 1
+        }
+        i = 0
+        while i < 4 {
+            let a = ed_word(rem, i)
+            let b = ed_word(sub, i)
+            ed_put_word(rem, i, b ^ ((a ^ b) & borrow))
+            i += 1
+        }
+        bit -= 1
+    }
+    var j: i64 = 0
+    while j < 4 { ed_put_word(dst, j, ed_word(rem, j)); j += 1 }
+}
+
+// S = (r + k*a) mod L. The unreduced product fits in 64 bytes.
+fn response_scalar(ctx: i64, dst: i64, r: i64, k: i64, a: i64) {
+    let prod = ctx + 416
+    var i: i64 = 0
+    var carry: i64 = 0
+    while i < 64 {
+        if i < 32 { carry += ed_octet(r + i) }
+        var j = if i < 32 { 0 } else { i - 31 }
+        while j <= i && j < 32 {
+            carry += ed_octet(k + j) * ed_octet(a + i - j)
+            j += 1
+        }
+        ed_put_byte(prod + i, carry & 255)
+        carry = carry >> 8
+        i += 1
+    }
+    reduce_scalar(ctx, dst, prod)
+}
+
+fn expand_key(ctx: i64, seed_hex: str) -> i64 {
+    if ed_read_hex(ctx + 288, seed_hex, 32) == 0 { return 0 }
+    ed_digest(ctx, ctx, ctx + 288, 32, "")
+    ed_put_byte(ctx, ed_octet(ctx) & 248)
+    ed_put_byte(ctx + 31, (ed_octet(ctx + 31) & 63) | 64)
+    encode_base_mul(ctx, ctx + 96, ctx)
+    1
+}
+
+pub fn public_key_hex(seed_hex: str) -> str {
+    let ctx = ed_workspace()
+    if ctx == 0 { return "" }
+    var result = ""
+    if expand_key(ctx, seed_hex) == 1 { result = ed_hex_output(ctx + 96, 32) }
+    release_workspace(ctx)
+    result
+}
+
+fn ed_challenge(ctx: i64, msg: str) {
+    ed_digest(ctx, ctx + 160, ctx + 64, 64, msg)
+    reduce_scalar(ctx, ctx + 160, ctx + 160)
+}
+
+pub fn sign_hex(seed_hex: str, msg: str) -> str {
+    let ctx = ed_workspace()
+    if ctx == 0 { return "" }
+    if expand_key(ctx, seed_hex) == 0 { release_workspace(ctx); return "" }
+    set_order(ctx)
+    let nonce = ctx + 224
+    ed_digest(ctx, nonce, ctx + 32, 32, msg)
+    reduce_scalar(ctx, nonce, nonce)
+    encode_base_mul(ctx, ctx + 64, nonce)
+    ed_challenge(ctx, msg)
+    // R || A is no longer needed. Replace A with S for the signature.
+    response_scalar(ctx, ctx + 96, nonce, ctx + 160, ctx)
+    let result = ed_hex_output(ctx + 64, 64)
+    release_workspace(ctx)
+    result
+}
+
+fn ed_verify(ctx: i64, pub_hex: str, msg: str, sig_hex: str) -> i64 {
+    if ed_read_hex(ctx + 64, sig_hex, 64) == 0 { return 0 }
+    var i: i64 = 0
+    while i < 4 { ed_put_word(ctx + 128, i, ed_word(ctx + 96, i)); i += 1 }
+    if ed_read_hex(ctx + 96, pub_hex, 32) == 0 { return 0 }
+    set_order(ctx)
+    if canonical_scalar(ctx, ctx + 128) == 0 { return 0 }
+    ed_challenge(ctx, msg)
+    ed_curve(ctx)
+    let a = ctx + 512
+    let r = a + 480
+    let ka = r + 480
+    let sb = ka + 480
+    if decode_point(ctx, a, ctx + 96) == 0 { return 0 }
+    if decode_point(ctx, r, ctx + 64) == 0 { return 0 }
+
+    // Reject all low-order public keys. After multiplying by eight,
+    // the identity has X = 0 and Y = Z.
+    times_eight(ctx, a)
+    ed_clear_words(ctx + ED_TMP, 15)
+    if fe_equal(a, ctx + ED_TMP) == 1 && fe_equal(a + 120, a + 240) == 1 { return 0 }
+
+    // [8][S]B = [8]R + [k]([8]A). Reuse the consumed point for B.
+    point_mul(ctx, ka, a, ctx + 160)
+    times_eight(ctx, r)
+    point_add(ctx, r, ka)
+    base_point(ctx, a)
+    point_mul(ctx, sb, a, ctx + 128)
+    times_eight(ctx, sb)
+    point_equal(ctx, sb, r)
+}
+
+pub fn verify_hex(pub_hex: str, msg: str, sig_hex: str) -> i64 {
+    let ctx = ed_workspace()
+    if ctx == 0 { return 0 }
+    let ok = ed_verify(ctx, pub_hex, msg, sig_hex)
+    release_workspace(ctx)
+    ok
+}
+
+pub fn verify_str(pub_hex: str, msg: str, sig_hex: str) -> i64 {
+    verify_hex(pub_hex, msg, sig_hex)
+}

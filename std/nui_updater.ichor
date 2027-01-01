@@ -1,10 +1,11 @@
 //! Release feed and install state for one NUI application. Configure once,
 //! pass the response to handle_response and check status() before installing.
 //! Native apps poll poll_check() from their UI timer. Web uses NUI_EV_HTTP.
-//! Only the feed and the HTTPS hosts it points at are trusted. A checksum
-//! detects a damaged download, it does not authenticate a compromised feed.
+//! Pin a trusted Ed25519 key after configure() for authenticated updates.
+//! An empty pin is for development feeds that only check SHA-256.
 
 use std.nui as ui
+use std.ed25519 as ed
 
 pub const UPD_IDLE: i64 = 0
 pub const UPD_CHECKING: i64 = 1
@@ -28,7 +29,8 @@ const NAME: i64 = 8
 const URL: i64 = 9
 const SUMS: i64 = 10
 const RAW_URL: i64 = 11
-const ERROR_TEXT: i64 = 12
+const SIGNATURE: i64 = 12
+const ERROR_TEXT: i64 = 13
 
 fn get(idx: i64) -> str { ui.sarr_get(fields(), idx) }
 fn put(idx: i64, value: str) { ui.sarr_set(fields(), idx, value) }
@@ -39,6 +41,7 @@ pub fn release_url() -> str { get(PAGE) }
 pub fn asset_name() -> str { get(NAME) }
 pub fn asset_url() -> str { get(URL) }
 pub fn checksums_url() -> str { get(SUMS) }
+pub fn signature_url() -> str { get(SIGNATURE) }
 pub fn last_error() -> str { get(ERROR_TEXT) }
 
 pub fn status_text() -> str {
@@ -63,6 +66,23 @@ fn fail(message: str) -> i64 {
     0
 }
 
+// A malformed nonempty pin must never be confused with an unsigned feed.
+// Retain an invalid sentinel across feed refreshes until explicitly changed.
+pub fn set_signing_public_key(pub_hex: str) {
+    if str.len(pub_hex) > 0 && valid_digest(pub_hex) == 0 {
+        store_pin("!")
+        let _ = fail("Invalid Ed25519 signing public key")
+        return
+    }
+    store_pin(pub_hex)
+}
+
+fn invalid_pin() -> i64 {
+    let key = signing_public_key()
+    if str.len(key) > 0 && valid_digest(key) == 0 { return 1 }
+    0
+}
+
 fn reset_release() {
     var i = LATEST
     while i <= ERROR_TEXT { put(i, ""); i += 1 }
@@ -78,6 +98,7 @@ pub fn configure(repo_slug: str, current_ver: str, asset_prefix: str, dmg_prefix
     put(FEED, url)
     set_force(0)
     set_status(UPD_IDLE)
+    if invalid_pin() == 1 { let _ = fail("Invalid Ed25519 signing public key") }
 }
 
 pub fn set_feed_url(url: str) {
@@ -213,6 +234,38 @@ fn valid_digest(s: str) -> i64 {
         i += 1
     }
     1
+}
+
+fn whitespace(c: i64) -> i64 {
+    if c == 32 || (c >= 9 && c <= 13) { return 1 }
+    0
+}
+
+fn signature_hex(sig_text: str) -> str {
+    var start: i64 = 0
+    var end = str.len(sig_text)
+    while start < end && whitespace(at(sig_text, start)) == 1 { start += 1 }
+    while end > start && whitespace(at(sig_text, end - 1)) == 1 { end -= 1 }
+    if end - start != 128 { return "" }
+    ui.str_slice(sig_text, start, end)
+}
+
+pub fn verify_manifest_signature(manifest_text: str, sig_text: str) -> i64 {
+    let key = signing_public_key()
+    if valid_digest(key) != 1 { return 0 }
+    ed.verify_hex(key, manifest_text, signature_hex(sig_text))
+}
+
+// Use the same immutable manifest for verification and parsing. The public
+// parse_sha256sums utility alone is not an authorization to install.
+pub fn verified_checksum(manifest_text: str, sig_text: str, filename: str) -> str {
+    if str.len(signing_public_key()) > 0 && verify_manifest_signature(manifest_text, sig_text) != 1 {
+        let _ = fail("Ed25519 signature verification failed for SHA256SUMS.txt")
+        return ""
+    }
+    let expected = parse_sha256sums(manifest_text, filename)
+    if valid_digest(expected) != 1 { let _ = fail("Missing or invalid SHA-256 checksum"); return "" }
+    expected
 }
 
 pub fn parse_sha256sums(sums_text: str, filename: str) -> str {
@@ -445,6 +498,7 @@ fn select_assets(s: str, start: i64) {
             if str.len(url) == 0 { url = field(s, i, "url") }
             if safe_url(url) == 1 {
                 if ui.str_eq(name, "SHA256SUMS.txt") == 1 { put(SUMS, url) }
+                else if ui.str_eq(name, "SHA256SUMS.txt.sig") == 1 { put(SIGNATURE, url) }
                 else if ui.str_eq(name, raw) == 1 { put(RAW_URL, url) }
                 else if ui.platform() == NUI_PLAT_MACOS && ui.str_eq(name, dmg) == 1 {
                     put(NAME, name); put(URL, url)
@@ -466,6 +520,7 @@ pub fn handle_response(json_body: str) -> i64 {
     let force = forced()
     set_force(0)
     reset_release()
+    if invalid_pin() == 1 { let _ = fail("Invalid Ed25519 signing public key"); return UPD_ERROR }
     if str.len(json_body) > 2097152 {
         let _ = fail("The release feed is too large")
         return UPD_ERROR
@@ -494,6 +549,15 @@ pub fn handle_response(json_body: str) -> i64 {
     status()
 }
 
+fn manifest_error() -> str {
+    if invalid_pin() == 1 { return "Invalid Ed25519 signing public key" }
+    if safe_url(checksums_url()) != 1 { return "Release is missing SHA256SUMS.txt" }
+    if str.len(signing_public_key()) > 0 && safe_url(signature_url()) != 1 {
+        return "Release is missing SHA256SUMS.txt.sig"
+    }
+    ""
+}
+
 pub fn check_async(ev_id: i64) { begin_check(ev_id, 0) }
 // A manual check ignores a persisted skip just for this response.
 pub fn check_now(ev_id: i64) { begin_check(ev_id, 1) }
@@ -504,6 +568,7 @@ fn begin_check(ev_id: i64, force: i64) {
         return
     }
     reset_release()
+    if invalid_pin() == 1 { let _ = fail("Invalid Ed25519 signing public key"); return }
     if safe_url(get(FEED)) == 0 {
         let _ = fail("Invalid HTTPS update feed")
         return
@@ -513,11 +578,15 @@ fn begin_check(ev_id: i64, force: i64) {
     request_feed(get(FEED), ev_id)
 }
 
+static mut g_signing_key: str = ""
+fn store_pin(key: str) { g_signing_key = ui.str_dup(key) }
+pub fn signing_public_key() -> str { g_signing_key }
+
 static mut g_fields: i64 = 0
 static mut g_status: i64 = 0
 static mut g_force: i64 = 0
 fn fields() -> i64 {
-    if g_fields == 0 { g_fields = ui.sarr_new(13) + 1 }
+    if g_fields == 0 { g_fields = ui.sarr_new(ERROR_TEXT + 1) + 1 }
     g_fields - 1
 }
 pub fn status() -> i64 { g_status }
@@ -798,7 +867,7 @@ fn install_bundle(app: str, image: str, dir: str, dry_run: i64) -> i64 {
 }
 
 fn installable(exe: str) -> i64 {
-    if status() != UPD_AVAILABLE || safe_url(checksums_url()) == 0 || safe_path(exe) == 0 { return 0 }
+    if status() != UPD_AVAILABLE || str.len(manifest_error()) > 0 || safe_path(exe) == 0 { return 0 }
     if str.len(bundle_path(exe)) > 0 {
         if str.eq(asset_name(), versioned(get(DMG), "-arm64.dmg")) == 0 { return 0 }
         return safe_url(asset_url())
@@ -842,8 +911,19 @@ fn apply_in_dir(exe: str, dir: str, sums: str, payload: str, dry_run: i64) -> i6
     let url = if is_app { asset_url() } else { get(RAW_URL) }
     set_status(UPD_DOWNLOADING)
     if fetch(checksums_url(), sums, "30 --max-filesize 2097152") != 1 { return fail("Cannot download SHA256SUMS.txt") }
-    let expected = parse_sha256sums(fs.read_text(sums), name)
-    if valid_digest(expected) != 1 { return fail("Missing or invalid SHA-256 checksum") }
+    var sig_text = ""
+    if str.len(signing_public_key()) > 0 {
+        let sig = str.concat(dir, "/SHA256SUMS.txt.sig")
+        if fetch(signature_url(), sig, "30 --max-filesize 4096") != 1 { return fail("Cannot download SHA256SUMS.txt.sig") }
+        sig_text = fs.read_text(sig)
+        if str.len(sig_text) > 4096 { return fail("SHA256SUMS.txt.sig is too large") }
+        set_status(UPD_VERIFYING)
+    }
+    let manifest = fs.read_text(sums)
+    if str.len(manifest) > 2097152 { return fail("SHA256SUMS.txt is too large") }
+    let expected = verified_checksum(manifest, sig_text, name)
+    if str.len(expected) == 0 { return 0 }
+    set_status(UPD_DOWNLOADING)
     if fetch(url, payload, "300 --max-filesize 536870912") != 1 { return fail("Cannot download the update") }
     set_status(UPD_VERIFYING)
     if is_app || dry_run != 0 {
@@ -861,9 +941,17 @@ fn apply_in_dir(exe: str, dir: str, sums: str, payload: str, dry_run: i64) -> i6
 
 // A dry run downloads and verifies without modifying the installed app.
 pub fn download_and_apply(self_exe: str, dry_run: i64) -> i64 {
+    download_and_install(self_exe, dry_run)
+}
+
+pub fn download_and_install(self_exe: str, dry_run: i64) -> i64 {
     if status() != UPD_AVAILABLE { return 0 }
     if installable(self_exe) == 0 {
-        if dry_run == 0 && safe_url(release_url()) == 1 { return ui.open_url(release_url()) }
+        // Never redirect pinned installations to a page from an untrusted feed.
+        if str.len(signing_public_key()) > 0 {
+            let error = manifest_error()
+            if str.len(error) > 0 { return fail(error) }
+        } else if dry_run == 0 && safe_url(release_url()) == 1 { return ui.open_url(release_url()) }
         return fail("No verified update is available for this installation")
     }
     let dir = create_temp_dir()
@@ -872,6 +960,7 @@ pub fn download_and_apply(self_exe: str, dry_run: i64) -> i64 {
     let payload = str.concat(dir, if str.len(bundle_path(self_exe)) > 0 { "/update.dmg" } else { "/update.bin" })
     let ok = apply_in_dir(self_exe, dir, sums, payload, dry_run)
     remove_temp_file(payload)
+    remove_temp_file(str.concat(dir, "/SHA256SUMS.txt.sig"))
     remove_temp_file(sums)
     remove_temp_dir(dir)
     if ok == 1 { set_status(UPD_READY) }
