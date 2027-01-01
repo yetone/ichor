@@ -1,0 +1,576 @@
+// build/ichor build tests/nui_linux_prod_test.ichor -o build/nui_linux_prod_test
+// ICHOR_NUI_HEADLESS=1 build/nui_linux_prod_test
+// ICHOR_NUI_HEADLESS=0 xvfb-run -a build/nui_linux_prod_test
+//
+// The live run must have GTK. Probe native state and send signals through GTK
+// so a working retained model cannot mask missing native controls or callbacks.
+use std.nui as ui
+use ui.layout as L
+
+extern "libgtk-3.so.0" {
+    fn gtk_main_level() -> i64
+    fn gtk_window_get_modal(window: i64) -> i64
+    fn gtk_window_get_transient_for(window: i64) -> i64
+    fn gtk_widget_get_accessible(widget: i64) -> i64
+    fn gtk_widget_activate(widget: i64) -> i64
+    fn gtk_widget_get_mapped(widget: i64) -> i64
+    fn gtk_label_get_line_wrap(widget: i64) -> i64
+    fn gtk_widget_get_style_context(widget: i64) -> i64
+    fn gtk_style_context_has_class(ctx: i64, name: str) -> i64
+    fn gtk_widget_destroy(widget: i64)
+    fn gtk_container_get_children(widget: i64) -> i64
+    fn gtk_label_get_text(label: i64) -> str
+    fn gtk_button_clicked(button: i64)
+    fn gtk_drag_dest_get_target_list(widget: i64) -> i64
+    fn gtk_target_list_find(targets: i64, atom: i64, info: i64) -> i64
+    fn gtk_target_table_new_from_list(targets: i64, size: i64) -> i64
+    fn gtk_target_table_free(entries: i64, size: i64)
+    fn gtk_clipboard_get(atom: i64) -> i64
+    fn gtk_clipboard_set_with_data(board: i64, entries: i64, count: i64, get_fn: i64, clear_fn: i64, user: i64) -> i64
+    fn gtk_clipboard_wait_for_contents(board: i64, target: i64) -> i64
+    fn gtk_clipboard_clear(board: i64)
+    fn gtk_selection_data_set(selection: i64, atom: i64, format: i64, data: str, len: i64)
+    fn gtk_selection_data_free(selection: i64)
+    fn gtk_menu_get_for_attach_widget(widget: i64) -> i64
+    fn gtk_menu_shell_activate_item(menu: i64, item: i64, force: i64)
+    fn gtk_scrolled_window_get_vadjustment(widget: i64) -> i64
+    fn gtk_adjustment_get_value(adj: i64) -> f64
+}
+extern "libglib-2.0.so.0" {
+    fn g_list_length(head: i64) -> i64
+    fn g_list_nth_data(head: i64, index: i64) -> i64
+    fn g_list_free(head: i64)
+}
+extern "libgobject-2.0.so.0" {
+    fn emit_preedit(widget: i64, name: str, text: str) = "g_signal_emit_by_name"
+    fn emit_with_result(widget: i64, name: str, data: i64, result: i64) = "g_signal_emit_by_name"
+    fn emit_drop(widget: i64, name: str, context: i64, x: i64, y: i64, selection: i64, info: i64, time: i64) = "g_signal_emit_by_name"
+}
+extern "libgdk-3.so.0" {
+    fn gdk_atom_intern(name: str, only_if_exists: i64) -> i64
+    fn gdk_event_new(kind: i64) -> i64
+    fn gdk_event_free(event: i64)
+}
+extern "libatk-1.0.so.0" {
+    fn atk_object_get_name(obj: i64) -> str
+    fn atk_object_get_description(obj: i64) -> str
+}
+extern "libcairo.so.2" {
+    fn cairo_image_surface_create(format: i64, width: i64, height: i64) -> i64
+    fn cairo_image_surface_get_data(surface: i64) -> i64
+    fn cairo_create(surface: i64) -> i64
+    fn cairo_surface_flush(surface: i64)
+    fn cairo_destroy(cr: i64)
+    fn cairo_surface_destroy(surface: i64)
+}
+
+const EV_CLOSE: i64 = 101
+const EV_EDIT: i64 = 102
+const EV_DROP: i64 = 103
+const EV_MENU: i64 = 104
+const EV_ROW: i64 = 105
+const EV_SORT: i64 = 106
+const EV_NODE: i64 = 107
+const EV_TOGGLE: i64 = 108
+const EV_CANVAS: i64 = 109
+const EV_TICK: i64 = 110
+const EV_FIRST: i64 = 111
+const EV_SECOND: i64 = 112
+const EV_REENTRANT: i64 = 113
+const POSTS: i64 = 256
+
+static mut main_win: i64 = 0
+static mut hud: i64 = 0
+static mut table_id: i64 = 0
+static mut tree_id: i64 = 0
+static mut canvas_id: i64 = 0
+static mut list_id: i64 = 0
+static mut main_thread: i64 = 0
+static mut closes: i64 = 0
+static mut edits: i64 = 0
+static mut first_count: i64 = 0
+static mut second_count: i64 = 0
+static mut drained: i64 = 0
+static mut ticks: i64 = 0
+static mut last_kind: i64 = 0
+static mut last_id: i64 = 0
+static mut last_wid: i64 = 0
+static mut last_value: i64 = 0
+
+fn expect(kind: i64, ev: i64, wid: i64, value: i64) {
+    assert last_kind == kind && last_id == ev
+    assert last_wid == wid && last_value == value
+}
+
+fn child(widget: i64, index: i64) -> i64 {
+    let head = gtk_container_get_children(widget)
+    let item = g_list_nth_data(head, index)
+    g_list_free(head)
+    assert item != 0
+    item
+}
+
+fn child_count(widget: i64) -> i64 {
+    let head = gtk_container_get_children(widget)
+    let n = g_list_length(head)
+    g_list_free(head)
+    n
+}
+
+fn send_signal(widget: i64, name: str, data: i64) with sys.Ffi {
+    let handled = __raw.alloc(8)
+    emit_with_result(widget, name, data, __raw.ptr_to_i64(handled))
+    __raw.free(handled)
+}
+
+fn press(widget: i64, kind: i64) with sys.Ffi {
+    let event = gdk_event_new(kind)
+    // GdkEventButton on 64-bit Linux. Emit on the target widget directly.
+    let p = __raw.i64_to_ptr(event)
+    __raw.store64(p, 24, os.f64_to_bits(13.0))
+    __raw.store64(p, 32, os.f64_to_bits(7.0))
+    __raw.store32(p, 52, 1)
+    send_signal(widget, "button-press-event", event)
+    gdk_event_free(event)
+}
+
+fn key(widget: i64, keyval: i64) with sys.Ffi {
+    let event = gdk_event_new(8) // GDK_KEY_PRESS
+    __raw.store32(__raw.i64_to_ptr(event), 28, keyval)
+    send_signal(widget, "key-press-event", event)
+    gdk_event_free(event)
+}
+
+fn has_class(wid: i64, name: str) -> i64 {
+    gtk_style_context_has_class(gtk_widget_get_style_context(ui.native_handle(wid)), name)
+}
+
+fn check_lifecycle(root: i64) {
+    let baseline = ui.live_widget_count()
+    let allocated = ui.widget_count()
+    var n: i64 = 0
+    while n < 1000 {
+        let row = ui.hstack(root)
+        let entry = ui.input(row, "temporary", EV_EDIT)
+        if ui.backend_active() == 1 { assert ui.native_handle(entry) != 0 }
+        assert ui.live_widget_count() == baseline + 2
+        ui.destroy_widget(row)
+        assert ui.native_handle(row) == 0 && ui.native_handle(entry) == 0
+        assert ui.live_widget_count() == baseline
+        n += 1
+    }
+    assert ui.widget_count() <= allocated + 2
+    if ui.backend_active() == 1 { assert child_count(ui.native_handle(root)) == 0 }
+
+    hud = ui.hud_window("HUD", 280, 120)
+    let modal = ui.modal_window(main_win, "Modal", 300, 150)
+    L.set_ev_id(hud, EV_CLOSE)
+    L.set_ev_id(modal, EV_CLOSE)
+    let ok = ui.button(modal, "OK", 0)
+    assert ui.window_count() == 3
+    if ui.backend_active() == 1 {
+        assert gtk_window_get_transient_for(ui.native_handle(modal)) == ui.native_handle(main_win)
+        assert gtk_window_get_modal(ui.native_handle(modal)) == 1
+    }
+    // This queued message must not reach a recycled ID.
+    if ui.is_headless() == 0 { ui.post_event(modal, EV_FIRST, 9999) }
+    ui.close_window(modal)
+    ui.close_window(modal)
+    assert ui.window_count() == 2
+    assert ui.native_handle(modal) == 0 && ui.native_handle(ok) == 0
+    if ui.backend_active() == 1 {
+        assert closes == 1
+        expect(NUI_EV_CLOSE, EV_CLOSE, modal, 0)
+    }
+    ui.destroy_widget(modal)
+    println("  PASS  1000 recursive destroy/reuse cycles and modal lifecycle")
+}
+
+fn check_editors(root: i64) {
+    let label = ui.label(root, "Wrap this long label onto several lines even in a wide window.")
+    ui.set_width(label, 150)
+    ui.set_wrap(label, 1)
+    ui.set_max_size(label, 120, 60)
+    assert ui.rect_w(label) == 120 && ui.rect_h(label) == 60
+
+    let entry = ui.input(root, "Search", EV_EDIT)
+    let skip = ui.button(root, "Disabled", 0)
+    let area = ui.textarea(root, "", EV_EDIT)
+    ui.set_height(area, 72)
+    ui.set_enabled(skip, 0)
+    ui.set_a11y_label(entry, "Search files")
+    ui.set_a11y_role(entry, "searchbox")
+    assert str.eq(ui.get_a11y_label(entry), "Search files") == 1
+    assert str.eq(ui.get_a11y_role(entry), "searchbox") == 1
+    assert ui.focus_next(main_win) == entry
+    assert ui.focus_next(main_win) == area
+    assert ui.focus_prev(main_win) == entry
+    assert ui.is_ime_composing(entry) == 0 && ui.is_ime_composing(area) == 0
+    ui.enable_drop(entry, EV_DROP)
+    if ui.backend_active() == 1 {
+        let h = ui.native_handle(entry)
+        assert gtk_label_get_line_wrap(ui.native_handle(label)) == 1
+        let obj = gtk_widget_get_accessible(h)
+        assert str.eq(atk_object_get_name(obj), "Search files") == 1
+        assert str.eq(atk_object_get_description(obj), "searchbox") == 1
+        let targets = gtk_drag_dest_get_target_list(h)
+        assert targets != 0
+        assert gtk_target_list_find(targets, gdk_atom_intern("text/uri-list", 0), 0) != 0
+
+        emit_preedit(h, "preedit-changed", "拼")
+        assert ui.is_ime_composing(entry) == 1 && ui.is_ime_composing(area) == 0
+        emit_preedit(L.get_aux_h(area), "preedit-changed", "に")
+        assert ui.is_ime_composing(area) == 1
+        ui.simulate_text(entry, "p")
+        ui.simulate_text(area, "n")
+        let _ = gtk_widget_activate(h)
+        assert edits == 0
+        emit_preedit(h, "preedit-changed", "")
+        assert ui.is_ime_composing(entry) == 0 && ui.is_ime_composing(area) == 1
+        emit_preedit(L.get_aux_h(area), "preedit-changed", "")
+        assert ui.is_ime_composing(area) == 0
+    }
+    ui.simulate_text(entry, "拼音")
+    expect(NUI_EV_CHANGE, EV_EDIT, entry, str.len("拼音"))
+    if ui.backend_active() == 1 {
+        let _ = gtk_widget_activate(ui.native_handle(entry))
+        expect(NUI_EV_SUBMIT, EV_EDIT, entry, str.len("拼音"))
+    }
+    let paths = "/tmp/a b\n/tmp/案"
+    ui.simulate_drop(entry, paths)
+    expect(NUI_EV_DROP, EV_DROP, entry, str.len(paths))
+    println("  PASS  wrapping, max size, focus, accessibility, IME and drop")
+}
+
+fn build_views(root: i64) {
+    table_id = ui.table(root, EV_ROW, EV_SORT)
+    ui.set_height(table_id, 196)
+    assert ui.table_add_col(table_id, "Name", 2) == 0
+    assert ui.table_add_col(table_id, "ID", 1) == 1
+    ui.begin_update()
+    var i: i64 = 0
+    while i < 10000 {
+        let text = str.concat("row\t", str.from_i64(19999 - i))
+        let _ = ui.table_add_row(table_id, text)
+        i += 1
+    }
+    ui.end_update()
+    ui.table_commit(table_id)
+    assert ui.table_row_count(table_id) == 10000
+    assert str.eq(ui.table_cell(table_id, 9999, 1), "10000") == 1
+    ui.simulate_table_sort(table_id, 1)
+    expect(NUI_EV_TABLE_SORT, EV_SORT, table_id, 1)
+    assert ui.table_sort_col(table_id) == 1 && ui.table_sort_asc(table_id) == 1
+    assert str.eq(ui.table_cell(table_id, 0, 1), "10000") == 1
+
+    tree_id = ui.tree(root, EV_NODE, EV_TOGGLE)
+    ui.set_height(tree_id, 108)
+    let parent = ui.tree_add_node(tree_id, -1, "◆", "Folder", 1)
+    let branch = ui.tree_add_node(tree_id, parent, "◇", "Nested", 1)
+    let leaf = ui.tree_add_node(tree_id, branch, "•", "File", 0)
+    ui.tree_commit(tree_id)
+    assert ui.tree_vis_count(tree_id) == 1
+    ui.simulate_tree_toggle(tree_id, parent)
+    expect(NUI_EV_TREE_TOGGLE, EV_TOGGLE, tree_id, parent)
+    assert ui.tree_vis_count(tree_id) == 2 && ui.tree_is_expanded(tree_id, parent) == 1
+    ui.tree_set_expanded(tree_id, branch, 1)
+    assert ui.tree_vis_count(tree_id) == 3 && L.tree_vis_node(tree_id, 2) == leaf
+    assert L.tree_node_depth(tree_id, leaf) == 2
+    ui.tree_set_expanded(tree_id, parent, 0)
+    assert ui.tree_vis_count(tree_id) == 1
+
+    list_id = ui.list(root, 0)
+    ui.set_height(list_id, 96)
+    ui.list_add(list_id, "Previous result")
+    var first_row: i64 = 0
+    if ui.backend_active() == 1 { first_row = child(L.get_aux_h(list_id), 0) }
+    ui.begin_update()
+    ui.list_clear(list_id)
+    i = 0
+    while i < 80 {
+        let _ = ui.add_rich_item(list_id, NUI_RITEM_ROW, "●", "Result", "Details", str.from_i64(i), "", 0x3366FF)
+        i += 1
+    }
+    ui.end_update()
+    if ui.backend_active() == 1 {
+        assert child_count(L.get_aux_h(list_id)) == 80
+        assert first_row == child(L.get_aux_h(list_id), 0)
+    }
+    canvas_id = ui.canvas(root, 256, 96, EV_CANVAS)
+    ui.canvas_clear(canvas_id, 0x102030)
+    ui.canvas_rect(canvas_id, 4, 4, 20, 20, 0xFF0000, 100)
+    ui.canvas_rrect(canvas_id, 32, 4, 24, 24, 8, 0x00FF00, 100)
+    ui.canvas_circle(canvas_id, 76, 16, 10, 0x0000FF, 100)
+    ui.canvas_line(canvas_id, 4, 42, 86, 42, 4, 0xFFFF00, 100)
+    ui.canvas_rect(canvas_id, 10, 56, 20, 20, 0x304050, 50)
+    ui.canvas_text(canvas_id, 100, 32, str.concat("Ich", "or"), 16, 0xFFFFFF)
+    ui.canvas_commit(canvas_id)
+    assert L.canvas_cmd_count(canvas_id) == 6
+    ui.simulate_canvas_click(canvas_id, 120, 33)
+    expect(NUI_EV_CANVAS_CLICK, EV_CANVAS, canvas_id, (120 << 16) | 33)
+    ui.set_theme(hud, NUI_THEME_ICHOR)
+    var theme: i64 = 0
+    while theme < NUI_THEME_COUNT {
+        ui.set_theme(main_win, theme)
+        assert ui.get_theme(main_win) == theme
+        if ui.backend_active() == 1 {
+            if theme == NUI_THEME_ICHOR { assert has_class(main_win, "nui-ichor") == 1 }
+            if theme == NUI_THEME_ICHOR_LIGHT {
+                assert has_class(main_win, "nui-archival") == 1
+                assert has_class(main_win, "nui-ichor") == 0
+            }
+            assert has_class(hud, "nui-ichor") == 1
+        }
+        theme += 1
+    }
+    assert theme == 8
+    ui.relayout(main_win)
+    println("  PASS  10000 retained rows, sort, tree, rich list, canvas and eight themes")
+}
+
+fn pixel(data: i64, x: i64, y: i64) -> i64 with sys.Ffi {
+    __raw.load32(__raw.i64_to_ptr(data), 4 * (y * 256 + x)) & 0xFFFFFF
+}
+
+fn check_canvas() {
+    let da = ui.native_handle(canvas_id)
+    assert da != 0
+    // The GTK draw handler receives a real Cairo ARGB32 target. Inspect
+    // interiors and an area containing glyphs, independent of the system font.
+    let surface = cairo_image_surface_create(0, 256, 96)
+    let cr = cairo_create(surface)
+    send_signal(da, "draw", cr)
+    cairo_surface_flush(surface)
+    let data = cairo_image_surface_get_data(surface)
+    assert pixel(data, 1, 1) == 0x102030
+    assert pixel(data, 14, 14) == 0xFF0000
+    assert pixel(data, 44, 16) == 0x00FF00 && pixel(data, 32, 4) == 0x102030
+    assert pixel(data, 76, 16) == 0x0000FF
+    assert pixel(data, 44, 42) == 0xFFFF00
+    assert pixel(data, 20, 64) == 0x203040
+    var ink: i64 = 0
+    var y: i64 = 0
+    while y < 80 {
+        var x: i64 = 100
+        while x < 220 {
+            if pixel(data, x, y) != 0x102030 { ink += 1 }
+            x += 1
+        }
+        y += 1
+    }
+    assert ink > 10
+    cairo_destroy(cr)
+    cairo_surface_destroy(surface)
+    press(da, 4)
+    expect(NUI_EV_CANVAS_CLICK, EV_CANVAS, canvas_id, (13 << 16) | 7)
+    println("  PASS  GTK draw signal, Cairo pixels for every primitive and pointer coordinates")
+}
+
+fn check_native_views() {
+    let rows = L.get_aux2_h(table_id)
+    let n = child_count(rows)
+    assert n > 1 && n <= 40
+    assert has_class(table_id, "nui-table") == 1
+    assert has_class(tree_id, "nui-tree") == 1
+    assert has_class(canvas_id, "nui-canvas") == 1
+    let header = child(ui.native_handle(table_id), 0)
+    gtk_button_clicked(child(header, 1))
+    expect(NUI_EV_TABLE_SORT, EV_SORT, table_id, 1)
+    assert ui.table_sort_asc(table_id) == 0
+    assert str.eq(ui.table_cell(table_id, 0, 1), "19999") == 1
+    press(child(rows, 1), 4)
+    expect(NUI_EV_SELECT, EV_ROW, table_id, 1)
+    press(child(rows, 1), 5)
+    expect(NUI_EV_ACTIVATE, EV_ROW, table_id, 1)
+    ui.set_selected(table_id, 9999)
+    ui.scroll_to_selected(table_id)
+    let adj = gtk_scrolled_window_get_vadjustment(L.get_aux_h(table_id))
+    assert gtk_adjustment_get_value(adj) > 10000.0
+    assert child_count(rows) == n
+    // Find the last record by its displayed ID. Its original row widget
+    // represented one of the first few rows before scrolling.
+    var i: i64 = 0
+    var bottom: i64 = 0
+    while i < n {
+        let row = child(rows, i)
+        let id = gtk_label_get_text(child(child(row, 0), 1))
+        if str.eq(id, "10000") == 1 { bottom = row }
+        i += 1
+    }
+    assert bottom != 0
+    press(bottom, 4)
+    expect(NUI_EV_SELECT, EV_ROW, table_id, 9999)
+    key(ui.native_handle(table_id), 0xFF52)
+    expect(NUI_EV_SELECT, EV_ROW, table_id, 9998)
+    key(ui.native_handle(table_id), 0xFF50)
+    expect(NUI_EV_SELECT, EV_ROW, table_id, 0)
+    assert gtk_adjustment_get_value(adj) == 0.0
+
+    let tree_rows = L.get_aux2_h(tree_id)
+    let top = L.tree_vis_node(tree_id, 0)
+    gtk_button_clicked(child(child(child(tree_rows, 0), 0), 0))
+    expect(NUI_EV_TREE_TOGGLE, EV_TOGGLE, tree_id, top)
+    assert ui.tree_vis_count(tree_id) == 3
+    let node = L.tree_vis_node(tree_id, 2)
+    press(child(tree_rows, 2), 4)
+    expect(NUI_EV_SELECT, EV_NODE, tree_id, node)
+    assert ui.tree_selected_node(tree_id) == node
+    ui.set_selected(list_id, 79)
+    ui.scroll_to_selected(list_id)
+    let scroll = gtk_scrolled_window_get_vadjustment(ui.native_handle(list_id))
+    assert gtk_adjustment_get_value(scroll) > 0.0
+    println(str.concat("  PASS  GTK headers, row events, disclosure and scrolling. Materialized table rows = ", str.from_i64(n)))
+}
+
+fn check_menu() {
+    ui.context_menu_begin(main_win)
+    ui.context_menu_add("Open", "Ctrl+O", EV_MENU)
+    ui.context_menu_show(main_win, 10, 16)
+    if ui.is_headless() == 0 {
+        let menus = gtk_menu_get_for_attach_widget(ui.native_handle(main_win))
+        let menu = g_list_nth_data(menus, 0)
+        assert menu != 0
+        assert gtk_widget_get_mapped(menu) == 1
+        gtk_menu_shell_activate_item(menu, child(menu, 0), 1)
+        expect(NUI_EV_CTX_MENU, EV_MENU, main_win, 1)
+    }
+}
+
+fn provide_uris(board: i64, selection: i64, info: i64, user: i64) -> i64 {
+    let text = "file:///tmp/a%20b\r\nhttps://example.org/\r\nfile://remote/share\r\nfile:///tmp/x%0Ay\r\nfile://localhost/tmp/%E6%A1%88\r\n"
+    gtk_selection_data_set(selection, gdk_atom_intern("text/uri-list", 0), 8, text, str.len(text))
+    0
+}
+
+fn check_native_drop() with sys.Ffi, fs.Read {
+    // Ask GTK to construct opaque GtkSelectionData using a private X selection.
+    // Avoid the user's clipboard and GtkEntry's own drag handling.
+    ui.enable_drop(canvas_id, EV_DROP)
+    let target = ui.native_handle(canvas_id)
+    let targets = gtk_drag_dest_get_target_list(target)
+    let board = gtk_clipboard_get(gdk_atom_intern("ICHOR_NUI_DROP_TEST", 0))
+    let size = __raw.alloc(4)
+    let entries = gtk_target_table_new_from_list(targets, __raw.ptr_to_i64(size))
+    let count = __raw.load32(size, 0)
+    __raw.free(size)
+    assert count > 0
+    let get = __raw.ptr_to_i64(__raw.fn_ptr(provide_uris))
+    assert gtk_clipboard_set_with_data(board, entries, count, get, 0, 0) != 0
+    gtk_target_table_free(entries, count)
+    let selection = gtk_clipboard_wait_for_contents(board, gdk_atom_intern("text/uri-list", 0))
+    assert selection != 0
+    emit_drop(target, "drag-data-received", 0, 0, 0, selection, 0, 0)
+    gtk_selection_data_free(selection)
+    gtk_clipboard_clear(board)
+    assert last_kind == NUI_EV_DROP && last_id == EV_DROP && last_wid == canvas_id
+    assert str.eq(ui.drop_paths(), "/tmp/a b\n/tmp/案") == 1
+    println("  PASS  GTK URI list decoding and drag-data-received")
+}
+
+fn producer(id: i64) -> i64 {
+    assert thread.current_id() != main_thread
+    var i: i64 = 0
+    while i < POSTS {
+        ui.post_event(main_win, id, i)
+        i += 1
+    }
+    i
+}
+
+fn tick(timer: i64) {
+    // run() also pumps pending events before entering gtk_main().
+    if gtk_main_level() == 0 { return }
+    ticks += 1
+    assert ticks < 100
+    if ticks == 1 {
+        assert ui.is_window_visible(main_win) == 1
+        ui.show_window(hud)
+        ui.hide_window(hud)
+        assert ui.is_window_visible(hud) == 0 && ui.is_window_visible(main_win) == 1
+        // Exercise the window-manager path independently of close_window().
+        gtk_widget_destroy(ui.native_handle(hud))
+        assert closes == 2 && ui.window_count() == 1
+        check_native_views()
+        check_canvas()
+        check_native_drop()
+        check_menu()
+        let a = thread.spawn(producer, EV_FIRST)
+        let b = thread.spawn(producer, EV_SECOND)
+        assert thread.join(a) == POSTS && thread.join(b) == POSTS
+        // Neither producer may have dispatched callbacks synchronously.
+        assert first_count == 0 && second_count == 0
+    } else if drained == 1 {
+        ui.stop_timer(timer)
+        ui.close_window(main_win)
+    }
+}
+
+fn on_event(ev: i64, wid: i64, value: i64) {
+    assert thread.current_id() == main_thread
+    let kind = ui.last_event_kind()
+    last_kind = kind
+    last_id = ev
+    last_wid = wid
+    last_value = value
+    if kind == NUI_EV_CLOSE {
+        assert ev == EV_CLOSE
+        closes += 1
+    } else if kind == NUI_EV_POST {
+        assert wid == main_win
+        if ev == EV_FIRST {
+            assert value == first_count
+            first_count += 1
+            if first_count == 1 && ui.is_headless() == 0 {
+                ui.post_event(wid, EV_REENTRANT, 0x123456789)
+            }
+        } else if ev == EV_REENTRANT {
+            assert value == 0x123456789
+            assert first_count == POSTS && second_count == POSTS
+            drained = 1
+        } else {
+            assert ev == EV_SECOND && value == second_count
+            second_count += 1
+        }
+    } else if kind == NUI_EV_TIMER {
+        assert ev == EV_TICK
+        tick(value)
+    } else if kind == NUI_EV_DROP {
+        assert str.eq(ui.drop_paths(), "/tmp/a b\n/tmp/案") == 1
+    } else if ev == EV_EDIT && (kind == NUI_EV_CHANGE || kind == NUI_EV_SUBMIT) {
+        edits += 1
+    }
+}
+
+pub fn main() -> i64 {
+    assert ui.platform() == NUI_PLAT_LINUX
+    main_thread = thread.current_id()
+    if ui.is_headless() == 0 { assert ui.backend_active() == 1 }
+    let baseline = ui.live_widget_count()
+    ui.set_handler(on_event)
+    main_win = ui.window("GTK production verification", 720, 820)
+    L.set_ev_id(main_win, EV_CLOSE)
+    let root = ui.vstack(main_win)
+    check_lifecycle(root)
+    check_editors(root)
+    build_views(root)
+    if ui.is_headless() == 1 {
+        check_menu()
+        ui.post_event(main_win, EV_FIRST, 0)
+        assert first_count == 1
+        ui.close_window(hud)
+        ui.close_window(main_win)
+    } else {
+        assert ui.set_timer(main_win, 50, EV_TICK) > 0
+        assert ui.run(main_win, on_event) == 0
+        assert ticks >= 2 && closes == 3
+        assert first_count == POSTS && second_count == POSTS
+        println("  PASS  native menu, two concurrent producers, FIFO order and last-window exit")
+    }
+    assert ui.window_count() == 0
+    assert ui.native_handle(table_id) == 0 && L.get_aux_h(table_id) == 0 && L.get_aux2_h(table_id) == 0
+    ui.destroy_widget(hud)
+    ui.destroy_widget(main_win)
+    assert ui.live_widget_count() == baseline
+    println("  PASS  all widgets released")
+    0
+}
