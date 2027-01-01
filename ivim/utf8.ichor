@@ -375,12 +375,23 @@ pub fn utf8_casefold_prefix(s: str) -> str {
 
 pub fn str_upper(s: str) -> str {
     let n = str.len(s)
-    var sb = StringBuilder.with_capacity(n + 1)
+    var sb = StringBuilder.with_capacity(n + 4)
     var i: i64 = 0
     while i < n {
-        let c = str.byte_at(s, i)
-        if c >= 97 && c <= 122 { sb.push_byte(c - 32) } else { sb.push_byte(c) }
-        i += 1
+        let b0 = str.byte_at(s, i) & 255
+        if b0 < 0x80 {
+            if b0 >= 97 && b0 <= 122 { sb.push_byte(b0 - 32) } else { sb.push_byte(b0) }
+            i += 1
+        } else {
+            let cp = utf8_decode_at(s, i)
+            let nx = char_next_off(s, i)
+            if cp == 0x00DF { sb.push_str(utf8_encode(0x1E9E)) } // ß -> ẞ
+            else if (cp >= 0x00E0 && cp <= 0x00F6) || (cp >= 0x00F8 && cp <= 0x00FE) {
+                sb.push_str(utf8_encode(cp - 32))
+            } else if cp == 0x00FF { sb.push_str(utf8_encode(0x0178)) }
+            else { sb.push_str(str.slice(s, i, nx)) }
+            i = nx
+        }
     }
     sb.finish()
 }
@@ -406,6 +417,7 @@ pub const KE_CMD: i64    = 0x70
 pub const KE_NOP: i64    = 0x4e
 pub const KE_IGNORE: i64 = 0x49
 pub const KE_MOUSE: i64  = 0x2c
+pub const KE_LEFTDRAG: i64 = 0x62
 
 fn push_kspec(sb: StringBuilder, k1: i64, k2: i64) {
     sb.push_byte(K_SPECIAL)
@@ -530,7 +542,7 @@ fn parse_named_key(sb: StringBuilder, raw_name: str, mod_bits: i64, leader: str,
     }
     if str.eq(low, "bs") == 1 || str.eq(low, "backspace") == 1 {
         if mod_bits != 0 { push_kspec(sb, KS_MOD, mod_bits) }
-        sb.push_byte(8); return 1
+        push_kspec(sb, 107, 98); return 1 // kb
     }
     if str.eq(low, "del") == 1 || str.eq(low, "delete") == 1 {
         if mod_bits != 0 { push_kspec(sb, KS_MOD, mod_bits) }
@@ -566,6 +578,7 @@ fn parse_named_key(sb: StringBuilder, raw_name: str, mod_bits: i64, leader: str,
         sb.push_str(ld); return 1
     }
     if str.eq(low, "leftmouse") == 1 { if mod_bits != 0 { push_kspec(sb, KS_MOD, mod_bits) }; push_kspec(sb, KS_EXTRA, KE_MOUSE); return 1 }
+    if str.eq(low, "leftdrag") == 1 { if mod_bits != 0 { push_kspec(sb, KS_MOD, mod_bits) }; push_kspec(sb, KS_EXTRA, KE_LEFTDRAG); return 1 }
     // F1..F12
     if str.len(low) >= 2 && str.byte_at(low, 0) == 102 {
         let fn_n = str.to_i64(str.slice(low, 1, str.len(low)))
@@ -663,6 +676,7 @@ fn keytrans_special_name(k1: i64, k2: i64) -> str {
     if k1 == 107 && k2 == 108 { return "Left" }
     if k1 == 107 && k2 == 114 { return "Right" }
     if k1 == 107 && k2 == 68 { return "Del" }
+    if k1 == 107 && k2 == 98 { return "BS" }
     if k1 == 107 && k2 == 104 { return "Home" }
     if k1 == 64 && k2 == 55 { return "End" }
     if k1 == 107 && k2 == 80 { return "PageUp" }
@@ -676,7 +690,9 @@ fn keytrans_special_name(k1: i64, k2: i64) -> str {
     if k1 == KS_EXTRA && k2 == KE_CMD { return "Cmd" }
     if k1 == KS_EXTRA && k2 == KE_PLUG { return "Plug" }
     if k1 == KS_EXTRA && k2 == KE_NOP { return "Nop" }
+    if k1 == KS_EXTRA && k2 == KE_IGNORE { return "Ignore" }
     if k1 == KS_EXTRA && k2 == KE_MOUSE { return "LeftMouse" }
+    if k1 == KS_EXTRA && k2 == KE_LEFTDRAG { return "LeftDrag" }
     var sb = StringBuilder.with_capacity(6)
     sb.push_str("t_")
     sb.push_byte(k1)

@@ -72,6 +72,15 @@ static mut g_ft_ptr: i64 = 0
 // libc ioctl symbol cache
 static mut g_fp_ioctl: i64 = 0
 
+// POSIX signal watcher state (pthread_sigmask + sigwait thread + self-pipe)
+static mut g_sig_started: i64 = 0
+static mut g_sig_mu: i64 = 0
+static mut g_sig_q: Vec[i64] = 0
+static mut g_sig_set_ptr: i64 = 0
+static mut g_sig_pipe_rd: i64 = -1
+static mut g_sig_pipe_wr: i64 = -1
+static mut g_fp_sigwait: i64 = 0
+
 // Lua 5.1 / LuaJIT C-module bridge state
 static mut g_l51_ready: i64 = 0 // 0=uninit, 1=ok, -1=unavailable
 static mut g_l51_L: i64 = 0
@@ -791,6 +800,112 @@ pub fn ignore_sigpipe() with sys.Ffi, fs.Read {
     if fp != 0 {
         let _ = __raw.call_c4_i32(__raw.i64_to_ptr(fp), 13, 1, 0, 0)
     }
+}
+
+fn raw_c4_i32(fp: i64, a1: i64, a2: i64, a3: i64, a4: i64) -> i64 with sys.Ffi {
+    __raw.call_c4_i32(__raw.i64_to_ptr(fp), a1, a2, a3, a4)
+}
+
+fn sig_watcher_loop() -> i64 {
+    let out_sig = alloc_bytes(8)
+    let fp_sw = g_fp_sigwait
+    while fp_sw != 0 {
+        let rc = raw_c4_i32(fp_sw, g_sig_set_ptr, out_sig, 0, 0)
+        if rc == 0 {
+            let s = mem_load32(out_sig, 0)
+            sync.mutex_lock(g_sig_mu)
+            g_sig_q.push(s)
+            sync.mutex_unlock(g_sig_mu)
+            if g_sig_pipe_wr >= 0 {
+                var b = Bytes.with_capacity(1)
+                b.push(115)
+                let _ = pos.write_fd(g_sig_pipe_wr, b)
+            }
+        } else {
+            sys.sleep_ms(10)
+        }
+    }
+    0
+}
+
+pub fn start_signal_watcher() {
+    if g_sig_started != 0 { return }
+    g_sig_started = 1
+    let mac = is_macos()
+    let sig_tstp = if mac == 1 { 18 } else { 20 }
+    let sig_usr1 = if mac == 1 { 30 } else { 10 }
+    let sig_usr2 = if mac == 1 { 31 } else { 12 }
+    let mask = (1 << 0) | (1 << 2) | (1 << (sig_tstp - 1)) | (1 << 27) | (1 << (sig_usr1 - 1)) | (1 << (sig_usr2 - 1))
+    g_sig_set_ptr = alloc_bytes(128)
+    mem_store64(g_sig_set_ptr, 0, mask)
+    let h = dl_open("", 0)
+    let fp_pm = dl_sym(h, "pthread_sigmask")
+    let sig_block = if mac == 1 { 1 } else { 0 }
+    if fp_pm != 0 {
+        let _ = raw_c4_i32(fp_pm, sig_block, g_sig_set_ptr, 0, 0)
+    }
+    // On macOS/BSD, SIGWINCH defaults to ignore so the kernel discards it before sigwait()
+    // unless a non-DFL/non-IGN handler is registered (never invoked while blocked).
+    if mac == 1 {
+        let fp_sig = dl_sym(h, "signal")
+        let fp_noop = dl_sym(h, "getpid")
+        if fp_sig != 0 && fp_noop != 0 {
+            let _ = raw_c4_i32(fp_sig, 28, fp_noop, 0, 0)
+        }
+    }
+    let fds_buf = alloc_bytes(16)
+    let fp_pipe = dl_sym(h, "pipe")
+    if fp_pipe != 0 && raw_c4_i32(fp_pipe, fds_buf, 0, 0, 0) == 0 {
+        g_sig_pipe_rd = mem_load32(fds_buf, 0)
+        g_sig_pipe_wr = mem_load32(fds_buf, 4)
+        let _ = pos.set_nonblock(g_sig_pipe_rd, 1)
+        let _ = pos.set_nonblock(g_sig_pipe_wr, 1)
+        let fp_fcntl = dl_sym(h, "fcntl")
+        if fp_fcntl != 0 {
+            let _ = raw_c4_i32(fp_fcntl, g_sig_pipe_rd, 2, 1, 0)
+            let _ = raw_c4_i32(fp_fcntl, g_sig_pipe_wr, 2, 1, 0)
+        }
+    }
+    free_ptr(fds_buf)
+    g_sig_mu = sync.mutex_new()
+    g_sig_q = Vec.with_capacity(8)
+    g_fp_sigwait = dl_sym(h, "sigwait")
+    if g_fp_sigwait != 0 {
+        let _ = thread.spawn(|_: i64| -> i64 { sig_watcher_loop() }, 0)
+    }
+}
+
+pub fn signal_pipe_rd() -> i64 { g_sig_pipe_rd }
+
+pub fn signal_pop_all() -> Vec[i64] {
+    var out = Vec.with_capacity(4)
+    if g_sig_started == 0 || g_sig_mu == 0 { return out }
+    sync.mutex_lock(g_sig_mu)
+    var i: i64 = 0
+    while i < g_sig_q.len() {
+        out.push(g_sig_q[i])
+        i += 1
+    }
+    g_sig_q.clear()
+    sync.mutex_unlock(g_sig_mu)
+    if g_sig_pipe_rd >= 0 && out.len() > 0 {
+        let _ = pos.read_fd(g_sig_pipe_rd, 64)
+    }
+    out
+}
+
+pub fn signal_name(sig: i64) -> str {
+    let mac = is_macos()
+    if sig == 1 { return "SIGHUP" }
+    if sig == 3 { return "SIGQUIT" }
+    if sig == 28 { return "SIGWINCH" }
+    let sig_tstp = if mac == 1 { 18 } else { 20 }
+    if sig == sig_tstp { return "SIGTSTP" }
+    let sig_usr1 = if mac == 1 { 30 } else { 10 }
+    if sig == sig_usr1 { return "SIGUSR1" }
+    let sig_usr2 = if mac == 1 { 31 } else { 12 }
+    if sig == sig_usr2 { return "SIGUSR2" }
+    ""
 }
 
 fn get_os_envp() -> i64 with sys.Ffi, fs.Read {

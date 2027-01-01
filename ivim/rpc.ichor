@@ -15,6 +15,7 @@ use ivim.state as ST
 use ivim.api_core as AC
 use ivim.engine as ENG
 use ivim.ui as UI
+use ivim.native_dl as NDL
 
 const VK_NIL: i64     = 0
 const VK_VIM_NIL: i64 = 1
@@ -90,7 +91,7 @@ fn wrap_rpc_result(method: str, res: i64) -> i64 {
 
 fn send_ui_redraw(chan_id: i64, out_fd: i64) {
     UI.clear_dirty()
-    ENG.refresh_statuslines()
+    ENG.refresh_statuslines_if_dirty()
     let evs = UI.build_ui_redraw_events_for(chan_id)
     if V.kind(evs) == VK_TABLE && V.tbl_len(evs) > 0 {
         let pkt = MP.encode_rpc_notify("redraw", evs)
@@ -147,7 +148,7 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
         let params = V.tbl_get_i(msg, 4)
         if str.eq(method, "nvim_get_mode") == 1 {
             let _ = ENG.poll_timers_and_procs()
-            ENG.flush_scheduled()
+            let _ = ENG.flush_scheduled_one_wave()
         }
         if str.eq(method, "nvim_input") == 1 {
             let orig_len = str.len(V.as_str(V.tbl_get_i(params, 1)))
@@ -196,7 +197,7 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             let wire_res = wrap_rpc_result(method, res)
             let pkt = MP.encode_rpc_response(msgid, VID_NIL, wire_res)
             let _ = pos.write_fd(out_fd, pkt)
-            ENG.flush_scheduled()
+            let _ = ENG.flush_scheduled_one_wave()
             flush_rpc_notifications(chan_id, out_fd)
             if should_push_redraw(chan_id, method) == 1 {
                 send_ui_redraw(chan_id, out_fd)
@@ -218,7 +219,7 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             let epkt = MP.encode_rpc_notify("nvim_error_event", ea)
             let _ = pos.write_fd(out_fd, epkt)
         }
-        ENG.flush_scheduled()
+        let _ = ENG.flush_scheduled_one_wave()
         flush_rpc_notifications(chan_id, out_fd)
         if should_push_redraw(chan_id, method) == 1 {
             send_ui_redraw(chan_id, out_fd)
@@ -352,10 +353,12 @@ fn service_client_slot(idx: i64) {
 pub fn poll_and_service(timeout_ms: i64, include_stdin: i64) -> i64 {
     init()
     var fds = Vec.with_capacity(16)
-    var kinds = Vec.with_capacity(16) // 0=stdin, 1=listen, 2=client
+    var kinds = Vec.with_capacity(16) // 0=stdin, 1=listen, 2=client, 3=signal
     var slots = Vec.with_capacity(16)
     if include_stdin == 1 { fds.push(0); kinds.push(0); slots.push(-1) }
     if g_listen_fd >= 0 { fds.push(g_listen_fd); kinds.push(1); slots.push(-1) }
+    let sig_fd = NDL.signal_pipe_rd()
+    if sig_fd >= 0 { fds.push(sig_fd); kinds.push(3); slots.push(-1) }
     var i: i64 = 0
     while i < g_cli_fds.len() {
         if g_cli_fds[i] >= 0 { fds.push(g_cli_fds[i]); kinds.push(2); slots.push(i) }
@@ -368,6 +371,7 @@ pub fn poll_and_service(timeout_ms: i64, include_stdin: i64) -> i64 {
     if k == 0 { return 1 }
     if k == 1 { accept_new_client(); return 0 }
     if k == 2 { service_client_slot(slots[ready_idx]); return 0 }
+    if k == 3 { let _ = ENG.process_pending_signals(); return 0 }
     0
 }
 
@@ -384,6 +388,7 @@ fn process_stdio_rx_reentrant() -> i64 {
         var meta = Vec.with_capacity(2); meta.push(0); meta.push(1)
         let msg = MP.decode_at(cur, 0, meta)
         if meta[1] == 0 { break }
+        if ST.defer_input() == 1 && ST.input_has() == 1 { break }
         if ST.in_global() == 1 && ST.in_sleep() == 0 && V.kind(msg) == VK_TABLE {
             let mt_g = V.as_int(V.tbl_get_i(msg, 1))
             let mn_g = if mt_g == 0 { V.as_str(V.tbl_get_i(msg, 3)) } else if mt_g == 2 { V.as_str(V.tbl_get_i(msg, 2)) } else { "" }
@@ -435,6 +440,17 @@ fn embed_poll_nonblock() -> i64 {
     work
 }
 
+fn embed_flush_ui_only() -> i64 {
+    if g_stdio_cid <= 0 { return 0 }
+    if ST.chan_has_ui(g_stdio_cid) == 1 {
+        UI.mark_dirty()
+        UI.clear_dirty()
+        send_ui_redraw(g_stdio_cid, 1)
+        return 1
+    }
+    0
+}
+
 // Blocking `--embed` Msgpack-RPC server loop over stdin (0) / stdout (1) + optional --listen socket
 pub fn run_embed_loop() {
     init()
@@ -442,6 +458,7 @@ pub fn run_embed_loop() {
     g_stdio_cid = stdio_cid
     g_stdio_rx_vid = V.mk_blob(Bytes.with_capacity(1024))
     ST.set_embed_poll_cb(embed_poll_nonblock)
+    ST.set_ui_flush_cb(embed_flush_ui_only)
     while ST.is_running() == 1 {
         if V.blob_bytes(g_stdio_rx_vid).len() > 0 {
             let _ = process_stdio_rx_reentrant()
@@ -475,7 +492,7 @@ pub fn run_embed_loop() {
             if tw_rx > 0 { UI.mark_dirty() }
             if ST.chan_has_ui(stdio_cid) == 1 && UI.is_dirty() == 0 && ST.sched_count() == 0 { continue }
         }
-        if ENG.has_pending_map() == 1 {
+        if ENG.has_pending_map() == 1 && V.as_bool_i64(ST.get_option_val("timeout", 0, 0)) == 1 {
             let tlen = V.as_int(ST.get_option_val("timeoutlen", 0, 0))
             if ENG.pending_map_age_ms() >= tlen {
                 ENG.flush_pending_map()
@@ -488,9 +505,8 @@ pub fn run_embed_loop() {
             tu = ST.term_poll_all()
         }
         var sc: i64 = 0
-        while ST.sched_count() > 0 && sc < 16 {
-            ENG.flush_scheduled()
-            sc += 1
+        if ST.sched_count() > 0 {
+            sc = ENG.flush_scheduled_one_wave()
         }
         flush_rpc_notifications(stdio_cid, 1)
         let need_ui = if tu > 0 || tw > 0 || sc > 0 || UI.is_dirty() == 1 { 1 } else { 0 }

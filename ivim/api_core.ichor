@@ -435,7 +435,10 @@ pub fn eval_statusline_ex(fmt_in: str, win_raw: i64, width: i64, fc_in: str, che
     let fc_w = if U.strwidth(fillch) > 0 { U.strwidth(fillch) } else { 1 }
     // Recognize Neovim default statusline AND upstream testnvim.lua standard statusline
     if (out_hls == VID_NIL && str.len(fmt_in) == 0) || str.contains(fmt_in, "StatusLineRemote") == 1 || str.contains(fmt_in, "nvim_eval_statusline('%h%w%m%r'") == 1 {
-        var disp_nm = "[No Name]"
+        let bt_stl = V.as_str(ST.get_option_val("buftype", 1, b))
+        var disp_nm = if str.eq(bt_stl, "quickfix") == 1 {
+            if ST.el_filewin_for_qfwin(w) > 0 { "[Location List]" } else { "[Quickfix List]" }
+        } else { "[No Name]" }
         if str.len(bname) > 0 {
             disp_nm = bname
             if ST.buf_was_abs(b) == 1 {
@@ -453,7 +456,6 @@ pub fn eval_statusline_ex(fmt_in: str, win_raw: i64, width: i64, fc_in: str, che
         var l_sb = StringBuilder.with_capacity(64)
         l_sb.push_str(disp_nm)
         var flags = ""
-        let bt_stl = V.as_str(ST.get_option_val("buftype", 1, b))
         if str.eq(bt_stl, "help") == 1 { flags = str.concat(flags, "[Help]") }
         if V.as_bool_i64(ST.get_option_val("modifiable", 1, b)) == 0 {
             flags = str.concat(flags, "[-]")
@@ -1550,7 +1552,12 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let d = V.mk_empty_dict()
         let cur_m = ST.get_mode()
         let is_tb = if str.eq(cur_m, "n") == 1 && str.eq(V.as_str(ST.get_option_val("buftype", 1, ST.cur_buf())), "terminal") == 1 { 1 } else { 0 }
-        let eff_m = if ST.more_prompt_active() == 1 { "r" } else if ST.ins_one_normal() == 1 { "niI" } else if str.eq(cur_m, "n") == 1 && ST.op_pending() == 1 { "no" } else if is_tb == 1 { "nt" } else { cur_m }
+        let eff_m = if ST.more_prompt_active() == 1 { "r" }
+                    else if ST.ins_one_normal() == 1 { "niI" }
+                    else if str.eq(cur_m, "n") == 1 && ST.op_pending() == 1 {
+                        let of = ST.op_force()
+                        if of == 1 { "nov" } else if of == 2 { "noV" } else if of == 3 { str.concat("no", U.utf8_encode(22)) } else { "no" }
+                    } else if is_tb == 1 { "nt" } else { cur_m }
         V.tbl_set_s(d, "mode", V.mk_str(eff_m))
         V.tbl_set_s(d, "blocking", V.mk_bool(ST.map_blocking()))
         out[0] = d; return 1
@@ -1753,7 +1760,7 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
         let k = V.as_str(a2)
         if str.eq(k, "changedtick") == 1 { set_api_err("Key is read-only: changedtick"); out[0] = VID_NIL; return 1 }
-        V.tbl_set_s(ST.buf_vars(b), k, a3); out[0] = VID_NIL; return 1
+        ST.dict_set_s(ST.buf_vars(b), k, a3); out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_buf_del_var") == 1 {
         let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
@@ -1761,7 +1768,7 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         if str.eq(k, "changedtick") == 1 { set_api_err("Key is read-only: changedtick"); out[0] = VID_NIL; return 1 }
         let bv = ST.buf_vars(b)
         if V.tbl_has_s(bv, k) == 0 { set_api_err_quiet(str.concat("Key not found: ", k)); out[0] = VID_NIL; return 1 }
-        V.tbl_set_s(bv, k, VID_NIL); out[0] = VID_NIL; return 1
+        ST.dict_del_s(bv, k); out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_buf_get_mark") == 1 { out[0] = ST.buf_get_mark(V.as_int(a1), V.as_str(a2)); return 1 }
     if str.eq(method, "nvim_buf_set_mark") == 1 {
@@ -2030,13 +2037,13 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
     }
     if str.eq(method, "nvim_win_set_var") == 1 {
         let w = check_valid_win(V.as_int(a1)); if w < 0 { out[0] = VID_NIL; return 1 }
-        V.tbl_set_s(ST.win_vars(w), V.as_str(a2), a3); out[0] = VID_NIL; return 1
+        ST.dict_set_s(ST.win_vars(w), V.as_str(a2), a3); out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_win_del_var") == 1 {
         let w = check_valid_win(V.as_int(a1)); if w < 0 { out[0] = VID_NIL; return 1 }
         let wv = ST.win_vars(w); let k = V.as_str(a2)
         if V.tbl_has_s(wv, k) == 0 { set_api_err_quiet(str.concat("Key not found: ", k)); out[0] = VID_NIL; return 1 }
-        V.tbl_set_s(wv, k, VID_NIL); out[0] = VID_NIL; return 1
+        ST.dict_del_s(wv, k); out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_win_set_hl_ns") == 1 { ST.win_set_hl_ns(V.as_int(a1), V.as_int(a2)); out[0] = VID_NIL; return 1 }
     if str.eq(method, "nvim_win_text_height") == 1 {
@@ -2109,20 +2116,20 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let t = check_valid_tab(V.as_int(a1)); if t < 0 { out[0] = VID_NIL; return 1 }
         let k = V.as_str(a2)
         if ST.var_is_locked(str.concat("t:", k)) == 1 { set_api_err(str.concat("Key is locked: ", k)); out[0] = VID_NIL; return 1 }
-        V.tbl_set_s(ST.tab_vars(t), k, a3); out[0] = VID_NIL; return 1
+        ST.dict_set_s(ST.tab_vars(t), k, a3); out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_tabpage_del_var") == 1 {
         let t = check_valid_tab(V.as_int(a1)); if t < 0 { out[0] = VID_NIL; return 1 }
         let tv = ST.tab_vars(t); let k = V.as_str(a2)
         if ST.var_is_locked(str.concat("t:", k)) == 1 { set_api_err(str.concat("Key is locked: ", k)); out[0] = VID_NIL; return 1 }
         if V.tbl_has_s(tv, k) == 0 { set_api_err_quiet(str.concat("Key not found: ", k)); out[0] = VID_NIL; return 1 }
-        V.tbl_set_s(tv, k, VID_NIL); out[0] = VID_NIL; return 1
+        ST.dict_del_s(tv, k); out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_del_var") == 1 {
         let gv = ST.vars_g(); let k = V.as_str(a1)
         if ST.var_is_locked(str.concat("g:", k)) == 1 { set_api_err(str.concat("Key is locked: ", k)); out[0] = VID_NIL; return 1 }
         if V.tbl_has_s(gv, k) == 0 { set_api_err_quiet(str.concat("Key not found: ", k)); out[0] = VID_NIL; return 1 }
-        V.tbl_set_s(gv, k, VID_NIL); out[0] = VID_NIL; return 1
+        ST.dict_del_s(gv, k); out[0] = VID_NIL; return 1
     }
 
     // --- Variables & Options (with v0.13.0 scope/tab/operation/return-value!) ---
@@ -2131,6 +2138,9 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         if V.tbl_has_s(gv, k) == 0 { set_api_err_quiet(str.concat("Key not found: ", k)); out[0] = VID_NIL; return 1 }
         let gvv = V.tbl_get_s(gv, k)
         if V.kind(gvv) == VK_FUNC && V.func_id(gvv) == 900000 { out[0] = VID_NIL; return 1 }
+        if chan_id == 0 && V.kind(gvv) == VK_TABLE && val_exceeds_depth(gvv, 3999) == 1 {
+            out[0] = VID_NIL; return 1
+        }
         out[0] = gvv; return 1
     }
     if str.eq(method, "nvim_set_var") == 1 {
@@ -2139,7 +2149,7 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
             if argc_sv != 2 { set_api_err_quiet("Expected 2 arguments"); out[0] = VID_NIL; return 1 }
             if V.kind(a1) != VK_STR { set_api_err_quiet("Invalid 'name': Expected Lua string"); out[0] = VID_NIL; return 1 }
         }
-        V.tbl_set_s(ST.vars_g(), V.as_str(a1), a2); out[0] = VID_NIL; return 1
+        ST.dict_set_s(ST.vars_g(), V.as_str(a1), a2); out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_get_vvar") == 1 { out[0] = V.tbl_get_s(ST.vars_v(), V.as_str(a1)); return 1 }
     if str.eq(method, "nvim_set_vvar") == 1 {
@@ -2351,10 +2361,20 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
             if str.eq(scope_s, "global") == 1 { sc = 0 }
             else if V.tbl_has_s(o, "buf") == 1 {
                 sc = 1; h = V.as_int(V.tbl_get_s(o, "buf"))
-            if h != 0 && ST.buf_is_valid(h) == 0 {
-                set_api_err_quiet(str.concat("Invalid buffer id: ", str.from_i64(h)))
-                out[0] = VID_NIL; return 1
-            }; local_only = 1
+                if h != 0 && ST.buf_is_valid(h) == 0 {
+                    set_api_err_quiet(str.concat("Invalid buffer id: ", str.from_i64(h)))
+                    out[0] = VID_NIL; return 1
+                }
+                let rb_ov = ST.resolve_buf(h)
+                if rb_ov != ST.cur_buf() && V.as_int(ST.get_option_val("verbose", 0, 0)) >= 5 {
+                    let bdir_ov = ST.buf_get_dir(rb_ov)
+                    let cdir_ov = ST.effective_cwd()
+                    if str.len(bdir_ov) > 0 && str.eq(bdir_ov, cdir_ov) == 0 {
+                        ST.emit_msg(str.concat("chdir(", str.concat(bdir_ov, ")")), 0)
+                        ST.emit_msg(str.concat("chdir(", str.concat(cdir_ov, ")")), 0)
+                    }
+                }
+                local_only = 1
             } else if V.tbl_has_s(o, "win") == 1 {
                 sc = 2; h = V.as_int(V.tbl_get_s(o, "win"))
                 if h != 0 && ST.win_is_valid(h) == 0 {
@@ -2372,10 +2392,11 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
                 }
                 if str.eq(scope_s, "local") == 1 {
                     ST.win_mark_buf_local_opt(h, full_n_w, 1)
+                    local_only = 1
                 } else {
                     ST.win_mark_buf_local_opt(h, full_n_w, 0)
+                    local_only = if opt_gl == 1 { 1 } else { 0 }
                 }
-                if str.eq(scope_s, "local") == 1 || opt_gl == 1 { local_only = 1 }
             } else if V.tbl_has_s(o, "tab") == 1 {
                 sc = 3; h = V.as_int(V.tbl_get_s(o, "tab")); local_only = 1
             } else if str.eq(scope_s, "local") == 1 {
@@ -4061,7 +4082,12 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         } else if magic_bar == 1 {
             var bi: i64 = 0
             while bi < str.len(rest) {
-                if str.byte_at(rest, bi) == 124 {
+                let bch = str.byte_at(rest, bi)
+                if bch == 92 && bi + 1 < str.len(rest) {
+                    bi += 2
+                    continue
+                }
+                if bch == 124 {
                     nextcmd = trim_ws(str.slice(rest, bi + 1, str.len(rest)))
                     rest = trim_ws(str.slice(rest, 0, bi))
                     break
@@ -4135,12 +4161,25 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
                 let rhs = trim_ws(str.slice(rest, sp1, str.len(rest)))
                 if str.len(rhs) > 0 { V.tbl_push(al, V.mk_str(rhs)) }
             } else {
-                let parts = split_str_by_byte(rest, 32)
-                var pi: i64 = 1
-                while pi <= V.tbl_len(parts) {
-                    let pt = V.as_str(V.tbl_get_i(parts, pi))
+                var pi_r: i64 = 0
+                let rlen = str.len(rest)
+                while pi_r < rlen {
+                    while pi_r < rlen && (str.byte_at(rest, pi_r) == 32 || str.byte_at(rest, pi_r) == 9) { pi_r += 1 }
+                    if pi_r >= rlen { break }
+                    var tsb = StringBuilder.with_capacity(16)
+                    while pi_r < rlen {
+                        let rb = str.byte_at(rest, pi_r)
+                        if rb == 32 || rb == 9 { break }
+                        if rb == 92 && pi_r + 1 < rlen {
+                            tsb.push_byte(str.byte_at(rest, pi_r + 1))
+                            pi_r += 2
+                        } else {
+                            tsb.push_byte(rb)
+                            pi_r += 1
+                        }
+                    }
+                    let pt = tsb.finish()
                     if str.len(pt) > 0 { V.tbl_push(al, V.mk_str(pt)) }
-                    pi += 1
                 }
             }
         }
@@ -4388,7 +4427,9 @@ pub fn expand_expr(s: str) -> str {
         let sid = ST.cur_sid()
         val = if sid > 0 { str.concat("<SNR>", str.concat(str.from_i64(sid), "_")) } else { "" }
     }
-    else if str.eq(base, "<sfile>") == 1 { val = ST.script_file() }
+    else if str.eq(base, "<sfile>") == 1 || str.eq(base, "<script>") == 1 || str.eq(base, "<stack>") == 1 {
+        val = ST.script_file()
+    }
     else if str.byte_at(base, 0) == 126 || str.byte_at(base, 0) == 36 { val = OPT.expand_env_tilde(base) }
     else if str.contains(base, "*") == 1 || str.contains(base, "?") == 1 || str.contains(base, "[") == 1 {
         let ge = glob_expand_str(base)
@@ -4583,6 +4624,31 @@ pub fn word_under_cursor(is_big: i64) -> str {
     if n == 0 { return "" }
     var c = ST.win_get_ccol(w)
     if c >= n { c = n - 1 }
+    if is_big == 1 {
+        while c < n && is_wc(str.byte_at(ln, c), 1) == 0 { c += 1 }
+        if c >= n { return "" }
+    } else if is_wc(str.byte_at(ln, c), 0) == 0 {
+        // Vim <cword>: skip whitespace forward; if still non-keyword, search forward for keyword or take non-ws run
+        var sc = c
+        while sc < n && is_wc(str.byte_at(ln, sc), 1) == 0 { sc += 1 }
+        if sc < n {
+            c = sc
+            if is_wc(str.byte_at(ln, c), 0) == 0 {
+                var kc = c
+                while kc < n && is_wc(str.byte_at(ln, kc), 0) == 0 { kc += 1 }
+                if kc < n { c = kc }
+                else {
+                    var a2 = c; var b2 = c
+                    while a2 > 0 && is_wc(str.byte_at(ln, a2 - 1), 1) == 1 && is_wc(str.byte_at(ln, a2 - 1), 0) == 0 { a2 -= 1 }
+                    while b2 < n && is_wc(str.byte_at(ln, b2), 1) == 1 && is_wc(str.byte_at(ln, b2), 0) == 0 { b2 += 1 }
+                    if b2 > a2 { return str.slice(ln, a2, b2) }
+                    return ""
+                }
+            }
+        } else {
+            return ""
+        }
+    }
     var a = c; var b = c
     while a > 0 && is_wc(str.byte_at(ln, a - 1), is_big) == 1 { a -= 1 }
     while b < n && is_wc(str.byte_at(ln, b), is_big) == 1 { b += 1 }
@@ -4591,8 +4657,820 @@ pub fn word_under_cursor(is_big: i64) -> str {
 }
 
 fn is_wc(ch: i64, is_big: i64) -> i64 {
-    if is_big == 1 { return if ch > 32 { 1 } else { 0 } }
-    if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95 { 1 } else { 0 }
+    let u = ch & 255
+    if is_big == 1 { return if u > 32 { 1 } else { 0 } }
+    if (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 95 { 1 } else { 0 }
+}
+
+// ===========================================================================
+// Native Help Tag Engine (:help, :helptags, getcompletion(..., 'help'))
+// ===========================================================================
+static mut g_htag_inited: i64 = 0
+static mut g_htag_sig: str = ""
+static mut g_htag_tags: StrVec = 0
+static mut g_htag_files: StrVec = 0
+static mut g_htag_cmds: StrVec = 0
+static mut g_htag_langs: StrVec = 0
+
+pub fn help_tags_invalidate() {
+    g_htag_sig = ""
+}
+
+fn h_is_alpha(c: i64) -> i64 {
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { 1 } else { 0 }
+}
+fn h_is_alnum(c: i64) -> i64 {
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { 1 } else { 0 }
+}
+fn h_lower_byte(c: i64) -> i64 {
+    let u = c & 255
+    if u >= 65 && u <= 90 { u + 32 } else { u }
+}
+
+pub fn help_escape_subject(word_in: str) -> str {
+    // Exact 1-to-1 port of Neovim runtime/lua/vim/_core/help.lua:M.escape_subject
+    if str.eq(word_in, "*") == 1 { return "star" }
+    if str.eq(word_in, "g*") == 1 { return "gstar" }
+    if str.eq(word_in, "[*") == 1 { return "[star" }
+    if str.eq(word_in, "]*") == 1 { return "]star" }
+    if str.eq(word_in, ":*") == 1 { return ":star" }
+    if str.eq(word_in, "/*") == 1 { return "/star" }
+    if str.eq(word_in, "/\\*") == 1 { return "/\\\\star" }
+    if str.eq(word_in, "\\\\star") == 1 { return "/\\\\star" }
+    if str.eq(word_in, "\"*") == 1 { return "quotestar" }
+    if str.eq(word_in, "**") == 1 { return "starstar" }
+    if str.eq(word_in, "cpo-*") == 1 { return "cpo-star" }
+    if str.eq(word_in, "?") == 1 || str.eq(word_in, "??") == 1 || str.eq(word_in, ":?") == 1 ||
+       str.eq(word_in, "?<CR>") == 1 || str.eq(word_in, "g?") == 1 || str.eq(word_in, "g?g?") == 1 ||
+       str.eq(word_in, "g??") == 1 || str.eq(word_in, "-?") == 1 || str.eq(word_in, "q?") == 1 ||
+       str.eq(word_in, "v_g?") == 1 { return word_in }
+    if str.eq(word_in, "/\\?") == 1 { return "/\\\\?" }
+    if str.eq(word_in, "/\\%(\\)") == 1 { return "/\\\\%(\\\\)" }
+    if str.eq(word_in, "/\\z(\\)") == 1 { return "/\\\\z(\\\\)" }
+    if str.eq(word_in, "\\=") == 1 { return "\\\\=" }
+    if str.eq(word_in, "\\%$") == 1 { return "/\\\\%\\$" }
+    if str.eq(word_in, "expr-!=?") == 1 { return "!=?" }
+    if str.eq(word_in, "expr-!~?") == 1 { return "!\\~?" }
+    if str.eq(word_in, "expr-<=?") == 1 { return "<=?" }
+    if str.eq(word_in, "expr-<?") == 1 { return "<?" }
+    if str.eq(word_in, "expr-==?") == 1 { return "==?" }
+    if str.eq(word_in, "expr-=~?") == 1 { return "=\\~?" }
+    if str.eq(word_in, "expr->=?") == 1 { return ">=?" }
+    if str.eq(word_in, "expr->?") == 1 { return ">?" }
+    if str.eq(word_in, "expr-is?") == 1 { return "is?" }
+    if str.eq(word_in, "expr-isnot?") == 1 { return "isnot?" }
+
+    var w = word_in
+    let wn0 = str.len(w)
+    if wn0 >= 2 && str.byte_at(w, 0) == 92 {
+        let b1 = str.byte_at(w, 1)
+        if wn0 == 2 || b1 == 37 || b1 == 95 || b1 == 122 || b1 == 64 {
+            w = str.concat("/\\", w)
+            var sb = StringBuilder.with_capacity(str.len(w) + 8)
+            var i: i64 = 0
+            while i < str.len(w) {
+                let c = str.byte_at(w, i)
+                if c == 36 || c == 46 || c == 126 { sb.push_byte(92); sb.push_byte(c) }
+                else if c == 124 { sb.push_str("bar") }
+                else { sb.push_byte(c) }
+                i += 1
+            }
+            return sb.finish()
+        }
+    }
+
+    // 1. Collapse runs of 1+ backslashes into "\\"
+    var s1 = StringBuilder.with_capacity(str.len(w) + 8)
+    var i1: i64 = 0
+    while i1 < str.len(w) {
+        let c = str.byte_at(w, i1)
+        if c == 92 {
+            s1.push_str("\\\\")
+            while i1 < str.len(w) && str.byte_at(w, i1) == 92 { i1 += 1 }
+        } else {
+            s1.push_byte(c); i1 += 1
+        }
+    }
+    w = s1.finish()
+
+    // 2. Leading [, :[, ('
+    if str.len(w) >= 1 && str.byte_at(w, 0) == 91 {
+        w = str.concat("\\", w)
+    } else if str.len(w) >= 2 && str.byte_at(w, 0) == 58 && str.byte_at(w, 1) == 91 {
+        w = str.concat(":\\[", str.slice(w, 2, str.len(w)))
+    }
+    if str.len(w) >= 2 && str.byte_at(w, 0) == 40 && str.byte_at(w, 1) == 39 {
+        w = str.slice(w, 1, str.len(w))
+    }
+
+    // 3. Caret notation ^X -> CTRL-X (for letters and @ \ [ ] { ^)
+    var s3 = StringBuilder.with_capacity(str.len(w) + 16)
+    var i3: i64 = 0
+    while i3 < str.len(w) {
+        let c = str.byte_at(w, i3)
+        if c == 94 && i3 + 1 < str.len(w) {
+            let nx = str.byte_at(w, i3 + 1)
+            if h_is_alpha(nx) == 1 || nx == 64 || nx == 92 || nx == 91 || nx == 93 || nx == 123 || nx == 94 {
+                s3.push_str("CTRL-"); s3.push_byte(nx); i3 += 2; continue
+            }
+        }
+        s3.push_byte(c); i3 += 1
+    }
+    w = s3.finish()
+
+    // 4. Raw control chars 1..31 -> CTRL-X (and \, |, ", $, ., ~, *, ?)
+    var s4 = StringBuilder.with_capacity(str.len(w) + 16)
+    var i4: i64 = 0
+    while i4 < str.len(w) {
+        let c = str.byte_at(w, i4) & 255
+        if c >= 1 && c <= 31 {
+            s4.push_str("CTRL-")
+            let ch = c + 64
+            if ch == 92 { s4.push_str("\\\\") } else { s4.push_byte(ch) }
+        } else if c == 124 { s4.push_str("bar") }
+        else if c == 34 { s4.push_str("quote") }
+        else if c == 36 || c == 46 || c == 126 { s4.push_byte(92); s4.push_byte(c) }
+        else if c == 42 { s4.push_str(".*") }
+        else if c == 63 { s4.push_byte(46) }
+        else { s4.push_byte(c) }
+        i4 += 1
+    }
+    w = s4.finish()
+
+    // 5a. ([^-_])CTRL- -> $1_CTRL-
+    var s5 = StringBuilder.with_capacity(str.len(w) + 16)
+    var i5: i64 = 0
+    while i5 < str.len(w) {
+        let c = str.byte_at(w, i5)
+        if c != 45 && c != 95 && i5 + 6 <= str.len(w) && str.eq(str.slice(w, i5 + 1, i5 + 6), "CTRL-") == 1 {
+            s5.push_byte(c); s5.push_str("_CTRL-"); i5 += 6; continue
+        }
+        s5.push_byte(c); i5 += 1
+    }
+    w = s5.finish()
+
+    // 5b. (CTRL-[^{])([^A-Z_\-]) -> $1_$2
+    var s6 = StringBuilder.with_capacity(str.len(w) + 16)
+    var i6: i64 = 0
+    while i6 < str.len(w) {
+        if i6 + 7 <= str.len(w) && str.eq(str.slice(w, i6, i6 + 5), "CTRL-") == 1 {
+            let kch = str.byte_at(w, i6 + 5)
+            let nxt = str.byte_at(w, i6 + 6)
+            if kch != 123 && !((nxt >= 65 && nxt <= 90) || nxt == 95 || nxt == 92 || nxt == 45) {
+                s6.push_str("CTRL-"); s6.push_byte(kch); s6.push_byte(95); s6.push_byte(nxt)
+                i6 += 7; continue
+            }
+        }
+        s6.push_byte(str.byte_at(w, i6)); i6 += 1
+    }
+    w = s6.finish()
+
+    // 6. Escape literal ^ -> \^
+    var s7 = StringBuilder.with_capacity(str.len(w) + 8)
+    var i7: i64 = 0
+    while i7 < str.len(w) {
+        let c = str.byte_at(w, i7)
+        if c == 94 { s7.push_str("\\^") } else { s7.push_byte(c) }
+        i7 += 1
+    }
+    w = s7.finish()
+
+    // 7. Skip function arguments: ([{ or ([ -> truncate from (
+    var i8: i64 = 0
+    while i8 + 1 < str.len(w) {
+        if str.byte_at(w, i8) == 40 {
+            let nb = str.byte_at(w, i8 + 1)
+            if nb == 123 || nb == 91 { w = str.slice(w, 0, i8); break }
+        }
+        i8 += 1
+    }
+
+    // 8. Trim trailing punctuation after second ' or } or extract `...`
+    if str.len(w) >= 2 && str.byte_at(w, 0) == 39 {
+        let q2 = find_byte(w, 39, 1)
+        if q2 > 0 { w = str.slice(w, 0, q2 + 1) }
+    }
+    if str.len(w) >= 2 && str.byte_at(w, 0) == 123 {
+        let b2 = find_byte(w, 125, 1)
+        if b2 > 0 { w = str.slice(w, 0, b2 + 1) }
+    }
+    // .*`([^`]+)`.* -> $1
+    var last_bt: i64 = -1
+    var ib: i64 = str.len(w) - 1
+    while ib >= 0 {
+        if str.byte_at(w, ib) == 96 { last_bt = ib; break }
+        ib -= 1
+    }
+    if last_bt >= 2 {
+        var prev_bt = last_bt - 1
+        while prev_bt >= 0 && str.byte_at(w, prev_bt) != 96 { prev_bt -= 1 }
+        if prev_bt >= 0 && last_bt - prev_bt >= 2 {
+            w = str.slice(w, prev_bt + 1, last_bt)
+        }
+    }
+    w
+}
+
+fn help_heuristic(tag: str, offset_in: i64, wrong_case: i64) -> i64 {
+    let n = str.len(tag)
+    var num_letters: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        if h_is_alnum(str.byte_at(tag, i)) == 1 { num_letters += 1 }
+        i += 1
+    }
+    var off = offset_in
+    if off > 0 && off < n && h_is_alnum(str.byte_at(tag, off)) == 1 && h_is_alnum(str.byte_at(tag, off - 1)) == 1 {
+        off += 10000
+    } else if off > 2 {
+        off = off * 200
+    }
+    if wrong_case != 0 { off += 5000 }
+    if n > 1 && str.byte_at(tag, 0) == 43 { off += 100 }
+    100 * num_letters + n + off
+}
+
+// Compiled simple pattern for fast help-tag matching:
+// token >= 0: literal byte; token == -1: '.' (any 1 char); token == -2: '.*' (any 0+ chars)
+fn help_compile_simple_pat(pat: str, toks: Vec[i64]) -> i64 {
+    toks.clear()
+    let n = str.len(pat)
+    var i: i64 = 0
+    while i < n {
+        let c = str.byte_at(pat, i) & 255
+        if c == 94 || c == 36 || c == 91 || c == 126 { return 0 } // unescaped ^ $ [ ~ -> regex fallback
+        if c == 92 {
+            if i + 1 >= n { toks.push(92); i += 1; continue }
+            let nx = str.byte_at(pat, i + 1) & 255
+            // Escaped literal meta or backslash: \\ \. \$ \~ \^ \[ \]
+            if nx == 92 || nx == 46 || nx == 36 || nx == 126 || nx == 94 || nx == 91 || nx == 93 || nx == 42 || nx == 47 {
+                toks.push(nx); i += 2; continue
+            }
+            return 0 // special vim regex escape -> regex fallback
+        }
+        if c == 46 {
+            if i + 1 < n && str.byte_at(pat, i + 1) == 42 {
+                toks.push(-2); i += 2; continue
+            }
+            toks.push(-1); i += 1; continue
+        }
+        if c == 42 { return 0 } // unescaped * not after . -> regex fallback
+        toks.push(c); i += 1
+    }
+    1
+}
+
+fn help_tok_match_at(toks: Vec[i64], ti: i64, text: str, pos_i: i64, ic: i64) -> i64 {
+    let tn = toks.len()
+    let n = str.len(text)
+    var k = ti
+    var p = pos_i
+    while k < tn {
+        let tk = toks[k]
+        if tk == -2 {
+            while k + 1 < tn && toks[k + 1] == -2 { k += 1 }
+            if k + 1 == tn { return 1 }
+            var q = p
+            while q <= n {
+                if help_tok_match_at(toks, k + 1, text, q, ic) == 1 { return 1 }
+                if q == n { break }
+                q = U.vim_utf8_step(text, q)
+            }
+            return 0
+        } else if tk == -1 {
+            if p >= n { return 0 }
+            p = U.vim_utf8_step(text, p)
+            k += 1
+        } else {
+            if p >= n { return 0 }
+            let tb = str.byte_at(text, p) & 255
+            if ic == 1 {
+                if h_lower_byte(tb) != h_lower_byte(tk) { return 0 }
+            } else {
+                if tb != tk { return 0 }
+            }
+            p += 1; k += 1
+        }
+    }
+    1
+}
+
+fn help_tok_find(toks: Vec[i64], text: str, ic: i64) -> i64 {
+    let tn = toks.len()
+    if tn == 0 { return 0 }
+    let n = str.len(text)
+    let f0 = toks[0]
+    let f0_lo = if f0 >= 0 { h_lower_byte(f0) } else { -1 }
+    var p: i64 = 0
+    while p <= n {
+        if f0 >= 0 {
+            if p >= n { break }
+            let tb = str.byte_at(text, p) & 255
+            let ok0 = if ic == 1 { if h_lower_byte(tb) == f0_lo { 1 } else { 0 } } else { if tb == f0 { 1 } else { 0 } }
+            if ok0 == 1 && help_tok_match_at(toks, 1, text, p + 1, ic) == 1 { return p }
+            p += 1
+        } else {
+            if help_tok_match_at(toks, 0, text, p, ic) == 1 { return p }
+            if p >= n { break }
+            p = U.vim_utf8_step(text, p)
+        }
+    }
+    return -1
+}
+
+pub fn find_substr(s: str, sub: str, start_in: i64) -> i64 {
+    let sn = str.len(s)
+    let kn = str.len(sub)
+    if kn == 0 { return if start_in < 0 { 0 } else { start_in } }
+    var i = if start_in < 0 { 0 } else { start_in }
+    let lim = sn - kn
+    let b0 = str.byte_at(sub, 0)
+    while i <= lim {
+        if str.byte_at(s, i) == b0 {
+            var j: i64 = 1
+            while j < kn && str.byte_at(s, i + j) == str.byte_at(sub, j) { j += 1 }
+            if j == kn { return i }
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn help_tags_ensure_loaded() {
+    if g_htag_inited == 0 {
+        g_htag_tags = StrVec.with_capacity(1024)
+        g_htag_files = StrVec.with_capacity(1024)
+        g_htag_cmds = StrVec.with_capacity(1024)
+        g_htag_langs = StrVec.with_capacity(1024)
+        g_htag_inited = 1
+    }
+    let rtp = V.as_str(ST.get_option_val("runtimepath", 0, 0))
+    let dirs = split_str_by_byte(rtp, 44)
+    var tf_paths = StrVec.with_capacity(32)
+    var tf_langs = StrVec.with_capacity(32)
+    let seen_tf = StrMap.with_capacity(32)
+    var sig_sb = StringBuilder.with_capacity(256)
+    var di: i64 = 1
+    while di <= V.tbl_len(dirs) {
+        let d = V.as_str(V.tbl_get_i(dirs, di))
+        if str.len(d) > 0 {
+            let doc_d = str.concat(d, "/doc")
+            if pos.stat_kind(doc_d) == 2 {
+                let ents = pos.listdir(doc_d)
+                var ei: i64 = 0
+                while ei < ents.len() {
+                    let en = ents.get(ei)
+                    var lang = ""
+                    if str.eq(en, "tags") == 1 { lang = "en" }
+                    else if str.len(en) == 7 && str.starts_with(en, "tags-") == 1 &&
+                            h_is_alpha(str.byte_at(en, 5)) == 1 && h_is_alpha(str.byte_at(en, 6)) == 1 {
+                        lang = U.str_lower(str.slice(en, 5, 7))
+                    }
+                    if str.len(lang) > 0 {
+                        let fp = str.concat(doc_d, str.concat("/", en))
+                        if pos.stat_kind(fp) == 1 && seen_tf.contains(fp) == 0 {
+                            seen_tf.insert(fp, 1)
+                            tf_paths.push(fp)
+                            tf_langs.push(lang)
+                            sig_sb.push_str(fp); sig_sb.push_byte(58)
+                            sig_sb.push_str(str.from_i64(pos.stat_size(fp))); sig_sb.push_byte(58)
+                            sig_sb.push_str(str.from_i64(pos.stat_mtime(fp))); sig_sb.push_byte(10)
+                        }
+                    }
+                    ei += 1
+                }
+            }
+        }
+        di += 1
+    }
+    let sig = sig_sb.finish()
+    if str.eq(sig, g_htag_sig) == 1 && g_htag_tags.len() > 0 { return }
+    g_htag_sig = sig
+    g_htag_tags.clear(); g_htag_files.clear(); g_htag_cmds.clear(); g_htag_langs.clear()
+    var ti: i64 = 0
+    while ti < tf_paths.len() {
+        let tfp = tf_paths.get(ti)
+        let lang = tf_langs.get(ti)
+        let dir_doc = fnamemodify(tfp, ":h")
+        let txt = fs.read_text(tfp)
+        let tlen = str.len(txt)
+        var pos_t: i64 = 0
+        while pos_t < tlen {
+            var eol_t = pos_t
+            while eol_t < tlen && str.byte_at(txt, eol_t) != 10 { eol_t += 1 }
+            var end_t = eol_t
+            if end_t > pos_t && str.byte_at(txt, end_t - 1) == 13 { end_t -= 1 }
+            if end_t > pos_t && str.starts_with(str.slice(txt, pos_t, end_t), "!_TAG_") == 0 { // skip !_TAG_ lines
+                var t1 = pos_t
+                while t1 < end_t && str.byte_at(txt, t1) != 9 { t1 += 1 }
+                if t1 < end_t {
+                    var t2 = t1 + 1
+                    while t2 < end_t && str.byte_at(txt, t2) != 9 { t2 += 1 }
+                    if t2 < end_t {
+                        let tname = str.slice(txt, pos_t, t1)
+                        let rel = str.slice(txt, t1 + 1, t2)
+                        let tcmd = str.slice(txt, t2 + 1, end_t)
+                        if str.len(tname) > 0 && str.len(rel) > 0 {
+                            g_htag_tags.push(tname)
+                            g_htag_files.push(str.concat(dir_doc, str.concat("/", rel)))
+                            g_htag_cmds.push(tcmd)
+                            g_htag_langs.push(lang)
+                        }
+                    }
+                }
+            }
+            pos_t = eol_t + 1
+        }
+        ti += 1
+    }
+}
+
+fn h_qsort_idx(idxs: Vec[i64], scores: Vec[i64], tags: StrVec, lo: i64, hi: i64) {
+    if lo >= hi { return }
+    let mid = lo + ((hi - lo) / 2)
+    let pv_i = idxs[mid]
+    let pv_s = scores[pv_i]
+    let pv_t = tags.get(pv_i)
+    var i = lo
+    var j = hi
+    while i <= j {
+        while i <= hi {
+            let ii = idxs[i]
+            let si = scores[ii]
+            if si < pv_s || (si == pv_s && str_lex_cmp(tags.get(ii), pv_t) < 0) { i += 1 } else { break }
+        }
+        while j >= lo {
+            let jj = idxs[j]
+            let sj = scores[jj]
+            if sj > pv_s || (sj == pv_s && str_lex_cmp(tags.get(jj), pv_t) > 0) { j -= 1 } else { break }
+        }
+        if i <= j {
+            let tmp = idxs[i]; idxs[i] = idxs[j]; idxs[j] = tmp
+            i += 1; j -= 1
+        }
+    }
+    if lo < j { h_qsort_idx(idxs, scores, tags, lo, j) }
+    if i < hi { h_qsort_idx(idxs, scores, tags, i, hi) }
+}
+
+fn strvec_qsort(sv: StrVec, lo: i64, hi: i64) {
+    if lo >= hi { return }
+    let piv = sv.get(lo + ((hi - lo) / 2))
+    var i = lo
+    var j = hi
+    while i <= j {
+        while i <= hi && str_lex_cmp(sv.get(i), piv) < 0 { i += 1 }
+        while j >= lo && str_lex_cmp(sv.get(j), piv) > 0 { j -= 1 }
+        if i <= j {
+            let tmp = sv.get(i); sv.set(i, sv.get(j)); sv.set(j, tmp)
+            i += 1; j -= 1
+        }
+    }
+    if lo < j { strvec_qsort(sv, lo, j) }
+    if i < hi { strvec_qsort(sv, i, hi) }
+}
+
+pub fn find_help_tags_sorted(arg_in: str, keep_lang: i64, lang_req: str, max_res: i64, out_tags: StrVec, out_files: StrVec, out_cmds: StrVec) {
+    out_tags.clear(); out_files.clear(); out_cmds.clear()
+    help_tags_ensure_loaded()
+    let esc_pat = help_escape_subject(arg_in)
+    var toks = Vec.with_capacity(64)
+    let is_simple = help_compile_simple_pat(esc_pat, toks)
+    let raw_len = str.len(esc_pat)
+    let raw_lo = U.str_lower(esc_pat)
+
+    var m_tags = StrVec.with_capacity(64)
+    var m_files = StrVec.with_capacity(64)
+    var m_cmds = StrVec.with_capacity(64)
+    var m_scores = Vec.with_capacity(64)
+    let seen = StrMap.with_capacity(64)
+
+    let n_all = g_htag_tags.len()
+    var i: i64 = 0
+    while i < n_all {
+        let lang = g_htag_langs.get(i)
+        if str.len(lang_req) > 0 && str.eq(lang, lang_req) == 0 { i += 1; continue }
+        let tname = g_htag_tags.get(i)
+        let dedup_k = str.concat(tname, str.concat("@", lang))
+        if seen.contains(dedup_k) == 1 { i += 1; continue }
+
+        var matched: i64 = 0
+        var off: i64 = 0
+        var wrong_case: i64 = 0
+        // 1. Exact literal match against raw escaped pattern (matches findtags_match_tag)
+        if str.len(tname) == raw_len && str.eq(U.str_lower(tname), raw_lo) == 1 {
+            matched = 1
+            off = 0
+            wrong_case = if str.eq(tname, esc_pat) == 1 { 0 } else { 1 }
+        }
+        // 2. Regex / simple-pattern match
+        if matched == 0 {
+            if is_simple == 1 {
+                let mp = help_tok_find(toks, tname, 1)
+                if mp >= 0 {
+                    matched = 1
+                    off = mp
+                    let mp_cs = help_tok_find(toks, tname, 0)
+                    wrong_case = if mp_cs >= 0 { 0 } else { 1 }
+                }
+            } else {
+                if RX.vim_search(esc_pat, tname, 0, 1) == 1 {
+                    matched = 1
+                    off = RX.last_match_start(0)
+                    wrong_case = if RX.vim_search(esc_pat, tname, 0, 0) == 1 { 0 } else { 1 }
+                }
+            }
+        }
+        if matched == 1 {
+            seen.insert(dedup_k, 1)
+            let lang_pri = if str.eq(lang, "en") == 1 { 0 } else { 100 }
+            let sc = help_heuristic(tname, off, wrong_case) + lang_pri
+            m_tags.push(tname)
+            m_files.push(g_htag_files.get(i))
+            m_cmds.push(g_htag_cmds.get(i))
+            m_scores.push(sc)
+        }
+        i += 1
+    }
+
+    let mn = m_tags.len()
+    if mn == 0 { return }
+    var idxs = Vec.with_capacity(mn)
+    var k: i64 = 0
+    while k < mn { idxs.push(k); k += 1 }
+    if mn > 1 { h_qsort_idx(idxs, m_scores, m_tags, 0, mn - 1) }
+    let lim = if max_res > 0 && max_res < mn { max_res } else { mn }
+    var oi: i64 = 0
+    while oi < lim {
+        let ix = idxs[oi]
+        out_tags.push(m_tags.get(ix))
+        out_files.push(m_files.get(ix))
+        out_cmds.push(m_cmds.get(ix))
+        oi += 1
+    }
+}
+
+fn helpfile_lang_code(fname: str) -> str {
+    let n = str.len(fname)
+    if n < 5 { return "" }
+    let ext = U.str_lower(str.slice(fname, n - 4, n))
+    if str.eq(ext, ".txt") == 1 { return "en" }
+    if str.byte_at(ext, 0) == 46 && str.byte_at(ext, 3) == 120 &&
+       h_is_alpha(str.byte_at(ext, 1)) == 1 && h_is_alpha(str.byte_at(ext, 2)) == 1 {
+        return str.slice(ext, 1, 3)
+    }
+    ""
+}
+
+fn collect_help_files_rec(base_dir: str, rel_prefix: str, out_abs: StrVec, out_rel: StrVec, depth: i64) {
+    if depth > 32 { return }
+    let cur_dir = if str.len(rel_prefix) > 0 { str.concat(base_dir, str.concat("/", rel_prefix)) } else { base_dir }
+    if pos.stat_kind(cur_dir) != 2 { return }
+    let ents = pos.listdir(cur_dir)
+    var i: i64 = 0
+    while i < ents.len() {
+        let en = ents.get(i)
+        if str.eq(en, ".") == 0 && str.eq(en, "..") == 0 {
+            let full = str.concat(cur_dir, str.concat("/", en))
+            let rel = if str.len(rel_prefix) > 0 { str.concat(rel_prefix, str.concat("/", en)) } else { en }
+            let sk = pos.stat_kind(full)
+            if sk == 2 {
+                collect_help_files_rec(base_dir, rel, out_abs, out_rel, depth + 1)
+            } else if sk == 1 {
+                if str.len(helpfile_lang_code(en)) > 0 {
+                    out_abs.push(full)
+                    out_rel.push(rel)
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+fn escape_helptag_cmd(tagname: str) -> str {
+    var sb = StringBuilder.with_capacity(str.len(tagname) + 4)
+    var i: i64 = 0
+    while i < str.len(tagname) {
+        let c = str.byte_at(tagname, i)
+        if c == 92 || c == 47 { sb.push_byte(92) }
+        sb.push_byte(c)
+        i += 1
+    }
+    sb.finish()
+}
+
+fn extract_helptags_from_file(fpath: str, relname: str, tags_out: StrVec) -> i64 {
+    if pos.stat_kind(fpath) != 1 || pos.access(fpath, 4) == 0 { return 0 }
+    let src = fs.read_text(fpath)
+    let slen = str.len(src)
+    var pos_s: i64 = 0
+    var in_example: i64 = 0
+    while pos_s < slen {
+        var eol = pos_s
+        while eol < slen && str.byte_at(src, eol) != 10 { eol += 1 }
+        var lend = eol
+        if lend > pos_s && str.byte_at(src, lend - 1) == 13 { lend -= 1 }
+        let ln_len = lend - pos_s
+        if in_example == 1 {
+            if ln_len == 0 || str.byte_at(src, pos_s) == 32 || str.byte_at(src, pos_s) == 9 {
+                pos_s = eol + 1; continue
+            }
+            in_example = 0
+        }
+        // Check for example opener at end of line: (BOL or ' ') '>' [a-z0-9]* EOL
+        var scan_end = lend
+        var start_ex: i64 = 0
+        if ln_len >= 1 {
+            var k = lend - 1
+            while k >= pos_s {
+                let kc = str.byte_at(src, k)
+                if (kc >= 97 && kc <= 122) || (kc >= 48 && kc <= 57) { k -= 1 } else { break }
+            }
+            if k >= pos_s && str.byte_at(src, k) == 62 {
+                if k == pos_s || str.byte_at(src, k - 1) == 32 {
+                    start_ex = 1
+                    scan_end = k
+                }
+            }
+        }
+        // Scan *tag* markers on [pos_s, scan_end)
+        var i = pos_s
+        while i < scan_end {
+            if str.byte_at(src, i) == 42 && (i == pos_s || str.byte_at(src, i - 1) == 32 || str.byte_at(src, i - 1) == 9) {
+                var j = i + 1
+                while j < scan_end {
+                    let jc = str.byte_at(src, j)
+                    if jc == 42 || jc == 32 || jc == 9 || jc == 124 { break }
+                    j += 1
+                }
+                if j > i + 1 && j < scan_end && str.byte_at(src, j) == 42 {
+                    let after_ok = if j + 1 == scan_end || str.byte_at(src, j + 1) == 32 || str.byte_at(src, j + 1) == 9 { 1 } else { 0 }
+                    if after_ok == 1 {
+                        let tname = str.slice(src, i + 1, j)
+                        let esc_t = escape_helptag_cmd(tname)
+                        tags_out.push(str.concat(tname, str.concat("\t", str.concat(relname, str.concat("\t/*", str.concat(esc_t, "*"))))))
+                        i = j + 1
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+        if start_ex == 1 { in_example = 1 }
+        pos_s = eol + 1
+    }
+    1
+}
+
+fn unescape_fname_arg(s: str) -> str {
+    var sb = StringBuilder.with_capacity(str.len(s))
+    var i: i64 = 0
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c == 92 && i + 1 < str.len(s) {
+            sb.push_byte(str.byte_at(s, i + 1))
+            i += 2
+        } else {
+            sb.push_byte(c); i += 1
+        }
+    }
+    sb.finish()
+}
+
+pub fn do_helptags(dir_in: str, inc_t: i64) -> i64 {
+    var dirs = StrVec.with_capacity(8)
+    let is_all = if str.eq(dir_in, "ALL") == 1 { 1 } else { 0 }
+    if is_all == 1 {
+        let rt_docs = V.mk_list()
+        let _ = find_runtime_files_for_pat("doc", 1, rt_docs)
+        var ri: i64 = 1
+        while ri <= V.tbl_len(rt_docs) {
+            let dp = V.as_str(V.tbl_get_i(rt_docs, ri))
+            if pos.stat_kind(dp) == 2 { dirs.push(dp) }
+            ri += 1
+        }
+    } else {
+        let raw_d = unescape_fname_arg(OPT.expand_env_tilde(dir_in))
+        var nd = ST.normalize_path(raw_d)
+        while str.len(nd) > 1 && str.byte_at(nd, str.len(nd) - 1) == 47 { nd = str.slice(nd, 0, str.len(nd) - 1) }
+        if pos.stat_kind(nd) != 2 {
+            let e150 = str.concat("E150: Not a directory: ", dir_in)
+            ST.emit_msg(e150, 1)
+            ST.set_errmsg_var(e150)
+            ST.set_err(e150)
+            return 1
+        }
+        dirs.push(nd)
+    }
+
+    let vrt_env = pos.getenv("VIMRUNTIME")
+    var vrt_doc = ""
+    if str.len(vrt_env) > 0 {
+        vrt_doc = ST.normalize_path(str.concat(vrt_env, "/doc"))
+        while str.len(vrt_doc) > 1 && str.byte_at(vrt_doc, str.len(vrt_doc) - 1) == 47 {
+            vrt_doc = str.slice(vrt_doc, 0, str.len(vrt_doc) - 1)
+        }
+    }
+    var last_err = ""
+    var di: i64 = 0
+    while di < dirs.len() {
+        let directory = dirs.get(di)
+        var abs_files = StrVec.with_capacity(64)
+        var rel_files = StrVec.with_capacity(64)
+        collect_help_files_rec(directory, "", abs_files, rel_files, 0)
+        if abs_files.len() == 0 {
+            let e151 = str.concat("E151: No match: ", str.concat(directory, "/**/*.txt"))
+            ST.emit_msg(e151, 1); ST.set_errmsg_var(e151); last_err = e151
+            di += 1; continue
+        }
+        // Group distinct language codes
+        var langs = StrVec.with_capacity(4)
+        let seen_l = StrMap.with_capacity(8)
+        var fi: i64 = 0
+        while fi < abs_files.len() {
+            let lc = helpfile_lang_code(abs_files.get(fi))
+            if str.len(lc) > 0 && seen_l.contains(lc) == 0 {
+                seen_l.insert(lc, 1); langs.push(lc)
+            }
+            fi += 1
+        }
+        var dir_norm = ST.normalize_path(directory)
+        while str.len(dir_norm) > 1 && str.byte_at(dir_norm, str.len(dir_norm) - 1) == 47 {
+            dir_norm = str.slice(dir_norm, 0, str.len(dir_norm) - 1)
+        }
+        let dir_abs = if str.len(dir_norm) > 0 && str.byte_at(dir_norm, 0) == 47 { dir_norm }
+                      else { ST.normalize_path(str.concat(ST.effective_cwd(), str.concat("/", dir_norm))) }
+        let vrt_abs = if str.len(vrt_doc) == 0 { "" }
+                      else if str.byte_at(vrt_doc, 0) == 47 { vrt_doc }
+                      else { ST.normalize_path(str.concat(ST.effective_cwd(), str.concat("/", vrt_doc))) }
+        let is_vrt = if str.len(vrt_doc) > 0 && (str.eq(dir_norm, vrt_doc) == 1 || str.eq(dir_abs, vrt_abs) == 1) { 1 } else { 0 }
+
+        var li: i64 = 0
+        while li < langs.len() {
+            let lang = langs.get(li)
+            let tagsfile = if str.eq(lang, "en") == 1 { "tags" } else { str.concat("tags-", lang) }
+            let outpath = str.concat(directory, str.concat("/", tagsfile))
+            let sk_out = pos.stat_kind(outpath)
+            let cant_write = if sk_out == 2 || (sk_out == 1 && pos.access(outpath, 2) == 0) || (sk_out == 0 && pos.access(directory, 2) == 0) { 1 } else { 0 }
+            if cant_write == 1 {
+                if is_all == 0 {
+                    let e152 = str.concat("E152: Cannot open ", str.concat(outpath, " for writing"))
+                    ST.emit_msg(e152, 1); ST.set_errmsg_var(e152); last_err = e152
+                }
+                li += 1; continue
+            }
+            var tags = StrVec.with_capacity(256)
+            var fj: i64 = 0
+            while fj < abs_files.len() {
+                if str.eq(helpfile_lang_code(abs_files.get(fj)), lang) == 1 {
+                    if extract_helptags_from_file(abs_files.get(fj), rel_files.get(fj), tags) == 0 {
+                        let e153 = str.concat("E153: Unable to open ", str.concat(abs_files.get(fj), " for reading"))
+                        ST.emit_msg(e153, 1); ST.set_errmsg_var(e153); last_err = e153
+                    }
+                }
+                fj += 1
+            }
+            if inc_t == 1 || is_vrt == 1 {
+                tags.push(str.concat("help-tags\t", str.concat(tagsfile, "\t1")))
+            }
+            if tags.len() > 1 { strvec_qsort(tags, 0, tags.len() - 1) }
+            // Report duplicates (E154)
+            var prev_tag = ""
+            var prev_fn = ""
+            var ti_d: i64 = 0
+            while ti_d < tags.len() {
+                let tln = tags.get(ti_d)
+                let tb1 = find_byte(tln, 9, 0)
+                let cur_tag = if tb1 >= 0 { str.slice(tln, 0, tb1) } else { tln }
+                let tb2 = if tb1 >= 0 { find_byte(tln, 9, tb1 + 1) } else { -1 }
+                let cur_fn = if tb1 >= 0 && tb2 > tb1 { str.slice(tln, tb1 + 1, tb2) } else { "" }
+                if ti_d > 0 && str.eq(cur_tag, prev_tag) == 1 {
+                    let fns = if str.eq(prev_fn, cur_fn) == 0 { str.concat(cur_fn, str.concat(" and ", prev_fn)) } else { cur_fn }
+                    let e154 = str.concat("E154: Duplicate tag \"", str.concat(cur_tag, str.concat("\" in ", fns)))
+                    ST.emit_msg(e154, 1); ST.set_errmsg_var(e154); last_err = e154
+                }
+                prev_tag = cur_tag
+                prev_fn = cur_fn
+                ti_d += 1
+            }
+            // Write tags file
+            var out_sb = StringBuilder.with_capacity(tags.len() * 40 + 16)
+            var wi: i64 = 0
+            while wi < tags.len() {
+                out_sb.push_str(tags.get(wi)); out_sb.push_byte(10)
+                wi += 1
+            }
+            let _ = fs.write_text(outpath, out_sb.finish())
+            li += 1
+        }
+        di += 1
+    }
+    help_tags_invalidate()
+    if str.len(last_err) > 0 {
+        ST.set_err(last_err)
+        return 1
+    }
+    0
 }
 
 fn find_byte(s: str, b: i64, from_i: i64) -> i64 {
@@ -4861,7 +5739,7 @@ pub fn has_builtin_fn(name: str) -> i64 {
     }
     if str.starts_with(name, "nvim_") == 1 { return 1 }
     let needle = str.concat(",", str.concat(name, ","))
-    let tbl1 = ",abs,acos,add,and,api_info,append,appendbufline,argc,argidx,arglistid,argv,asin,assert_beeps,assert_equal,assert_equalfile,assert_exception,assert_fails,assert_false,assert_inrange,assert_match,assert_nobeep,assert_notequal,assert_notmatch,assert_report,assert_true,atan,atan2,blob2list,browse,browsedir,bufadd,bufexists,buflisted,bufload,bufloaded,bufname,bufnr,bufwinid,bufwinnr,byte2line,byteidx,byteidxcomp,call,ceil,changenr,chanclose,chansend,char2nr,charclass,charcol,charidx,chdir,cindent,clearmatches,col,complete,complete_add,complete_check,complete_info,confirm,copy,cos,cosh,count,cscope_connection,cursor,ctxget,ctxpop,ctxpush,ctxset,ctxsize,debugbreak,deepcopy,delete,deletebufline,dictwatcheradd,dictwatcherdel,did_filetype,diff_filler,diff_hlID,empty,environ,escape,eval,eventhandler,executable,execute,exepath,exists,exp,expand,expandcmd,extend,extendnew,feedkeys,filereadable,filewritable,filter,finddir,findfile,flatten,flattennew,float2nr,floor,fmod,fnameescape,fnamemodify,foldclosed,foldclosedend,foldlevel,foldtext,foldtextresult,foreach,fullcommand,funcref,function,garbagecollect,get,getbufinfo,getbufline,getbufoneline,getbufvar,getchangelist,getchar,getcharmod,getcharpos,getcharsearch,getcharstr,getcmdcomplpat,getcmdcompltype,getcmdline,getcmdpos,getcmdscreenpos,getcmdtype,getcmdwintype,getcompletion,getcurpos,getcursorcharpos,getcwd,getenv,getfontname,getfperm,getfsize,getftime,getftype,getjumplist,getloclist,getmarklist,getmatches,getmousepos,getpid,getpos,getqflist,getreg,getreginfo,getregtype,getregion,getregionpos,getscriptinfo,gettabinfo,gettabvar,gettabwinvar,gettagstack,gettext,getwininfo,getwinpos,getwinposx,getwinposy,getwinvar,glob,glob2regpat,globpath,has,has_key,haslocaldir,hasmapto,histadd,histdel,histget,histnr,hlID,hlexists,hostname,iconv,id,indent,index,indexof,input,inputdialog,inputlist,inputrestore,inputsave,inputsecret,insert,interrupt,invert,isdirectory,isinf,islocked,isnan,items,jobpid,jobresize,jobstart,jobstop,jobwait,join,json_decode,json_encode,keys,keytrans,len,libcall,libcallnr,line,line2byte,lispindent,list2blob,list2str,localtime,log,log10,luaeval,map,maparg,mapcheck,maplist,mapnew,mapset,match,matchadd,matchaddpos,matcharg,matchbufline,matchdelete,matchend,matchfuzzy,matchfuzzypos,matchlist,matchstr,matchstrlist,matchstrpos,max,menu_get,menu_info,min,mkdir,mode,msgpackdump,msgpackparse,nextnonblank,nr2char,or,pathshorten,perleval,pow,prevnonblank,printf,prompt_getprompt,prompt_setcallback,prompt_setinterrupt,prompt_setprompt,pum_getpos,pumvisible,py3eval,pyeval,pyxeval,rand,range,readdir,readblob,readfile,reduce,reg_executing,reg_recorded,reg_recording,reltime,reltimefloat,reltimestr,remove,rename,repeat,resolve,reverse,round,rpcnotify,rpcrequest,rpcstart,rpcstop,rubyeval,screenattr,screenchar,screenchars,screencol,screenpos,screenrow,screenstring,search,searchcount,searchdecl,searchpair,searchpairpos,searchpos,serverlist,serverstart,serverstop,setbufline,setbufvar,setcellwidths,setcharpos,setcharsearch,setcmdpos,setcursorcharpos,setenv,setfperm,setline,setloclist,setmatches,setpos,setqflist,setreg,settabvar,settabwinvar,settagstack,setwinvar,sha256,shellescape,shiftwidth,sign_define,sign_getdefined,sign_getplaced,sign_jump,sign_place,sign_placelist,sign_undefine,sign_unplace,sign_unplacelist,simplify,sin,sinh,slice,sockconnect,sort,soundfold,spellbadword,spellsuggest,split,sqrt,srand,state,stdpath,stdioopen,str2float,str2list,str2nr,strcharlen,strcharpart,strchars,strdisplaywidth,strftime,strgetchar,stridx,string,strlen,strpart,strptime,strridx,strtrans,strutf16len,strwidth,submatch,substitute,swapfilelist,swapinfo,swapname,synID,synIDattr,synIDtrans,synconcealed,synstack,system,systemlist,tabpagebuflist,tabpagenr,tabpagewinnr,tagfiles,taglist,tan,tanh,tempname,termopen,test_write_list_log,timer_info,timer_pause,timer_start,timer_stop,timer_stopall,tolower,toupper,tr,trim,trunc,type,undofile,undotree,uniq,utf16idx,values,virtcol,virtcol2col,visualmode,wait,wildmenumode,win_execute,win_findbuf,win_getid,win_gettype,win_gotoid,win_id2tabwin,win_id2win,win_move_separator,win_move_statusline,win_screenpos,win_splitmove,winbufnr,wincol,windowsversion,winheight,winlayout,winline,winnr,winrestcmd,winrestview,winsaveview,winwidth,wordcount,writefile,xor,"
+    let tbl1 = ",abs,acos,add,and,api_info,append,appendbufline,argc,argidx,arglistid,argv,asin,assert_beeps,assert_equal,assert_equalfile,assert_exception,assert_fails,assert_false,assert_inrange,assert_match,assert_nobeep,assert_notequal,assert_notmatch,assert_report,assert_true,atan,atan2,blob2list,browse,browsedir,bufadd,bufexists,buflisted,bufload,bufloaded,bufname,bufnr,bufwinid,bufwinnr,byte2line,byteidx,byteidxcomp,call,ceil,changenr,chanclose,chansend,char2nr,charclass,charcol,charidx,chdir,cindent,clearmatches,col,complete,complete_add,complete_check,complete_info,confirm,copy,cos,cosh,count,cscope_connection,cursor,ctxget,ctxpop,ctxpush,ctxset,ctxsize,debugbreak,deepcopy,delete,deletebufline,dictwatcheradd,dictwatcherdel,did_filetype,diff_filler,diff_hlID,empty,environ,escape,eval,eventhandler,executable,execute,exepath,exists,exp,expand,expandcmd,extend,extendnew,feedkeys,filecopy,filereadable,filewritable,filter,finddir,findfile,flatten,flattennew,float2nr,floor,fmod,fnameescape,fnamemodify,foldclosed,foldclosedend,foldlevel,foldtext,foldtextresult,foreach,fullcommand,funcref,function,garbagecollect,get,getbufinfo,getbufline,getbufoneline,getbufvar,getchangelist,getchar,getcharmod,getcharpos,getcharsearch,getcharstr,getcmdcomplpat,getcmdcompltype,getcmdline,getcmdpos,getcmdscreenpos,getcmdtype,getcmdwintype,getcompletion,getcurpos,getcursorcharpos,getcwd,getenv,getfontname,getfperm,getfsize,getftime,getftype,getjumplist,getloclist,getmarklist,getmatches,getmousepos,getpid,getpos,getqflist,getreg,getreginfo,getregtype,getregion,getregionpos,getscriptinfo,gettabinfo,gettabvar,gettabwinvar,gettagstack,gettext,getwininfo,getwinpos,getwinposx,getwinposy,getwinvar,glob,glob2regpat,globpath,has,has_key,haslocaldir,hasmapto,histadd,histdel,histget,histnr,hlID,hlexists,hostname,iconv,id,indent,index,indexof,input,inputdialog,inputlist,inputrestore,inputsave,inputsecret,insert,interrupt,invert,isdirectory,isinf,islocked,isnan,items,jobpid,jobresize,jobstart,jobstop,jobwait,join,json_decode,json_encode,keys,keytrans,len,libcall,libcallnr,line,line2byte,lispindent,list2blob,list2str,localtime,log,log10,luaeval,map,maparg,mapcheck,maplist,mapnew,mapset,match,matchadd,matchaddpos,matcharg,matchbufline,matchdelete,matchend,matchfuzzy,matchfuzzypos,matchlist,matchstr,matchstrlist,matchstrpos,max,menu_get,menu_info,min,mkdir,mode,msgpackdump,msgpackparse,nextnonblank,nr2char,or,pathshorten,perleval,pow,prevnonblank,printf,prompt_getprompt,prompt_setcallback,prompt_setinterrupt,prompt_setprompt,pum_getpos,pumvisible,py3eval,pyeval,pyxeval,rand,range,readdir,readblob,readfile,reduce,reg_executing,reg_recorded,reg_recording,reltime,reltimefloat,reltimestr,remove,rename,repeat,resolve,reverse,round,rpcnotify,rpcrequest,rpcstart,rpcstop,rubyeval,screenattr,screenchar,screenchars,screencol,screenpos,screenrow,screenstring,search,searchcount,searchdecl,searchpair,searchpairpos,searchpos,serverlist,serverstart,serverstop,setbufline,setbufvar,setcellwidths,setcharpos,setcharsearch,setcmdpos,setcursorcharpos,setenv,setfperm,setline,setloclist,setmatches,setpos,setqflist,setreg,settabvar,settabwinvar,settagstack,setwinvar,sha256,shellescape,shiftwidth,sign_define,sign_getdefined,sign_getplaced,sign_jump,sign_place,sign_placelist,sign_undefine,sign_unplace,sign_unplacelist,simplify,sin,sinh,slice,sockconnect,sort,soundfold,spellbadword,spellsuggest,split,sqrt,srand,state,stdpath,stdioopen,str2float,str2list,str2nr,strcharlen,strcharpart,strchars,strdisplaywidth,strftime,strgetchar,stridx,string,strlen,strpart,strptime,strridx,strtrans,strutf16len,strwidth,submatch,substitute,swapfilelist,swapinfo,swapname,synID,synIDattr,synIDtrans,synconcealed,synstack,system,systemlist,tabpagebuflist,tabpagenr,tabpagewinnr,tagfiles,taglist,tan,tanh,tempname,termopen,test_write_list_log,timer_info,timer_pause,timer_start,timer_stop,timer_stopall,tolower,toupper,tr,trim,trunc,type,undofile,undotree,uniq,utf16idx,values,virtcol,virtcol2col,visualmode,wait,wildmenumode,win_execute,win_findbuf,win_getid,win_gettype,win_gotoid,win_id2tabwin,win_id2win,win_move_separator,win_move_statusline,win_screenpos,win_splitmove,winbufnr,wincol,windowsversion,winheight,winlayout,winline,winnr,winrestcmd,winrestview,winsaveview,winwidth,wordcount,writefile,xor,"
     if str.contains(tbl1, needle) == 1 { return 1 }
     0
 }
@@ -5172,65 +6050,117 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     }
 
     // --- Filesystem & OS ---
-    if str.eq(name, "getcwd") == 1 {
-        // v0.13.0: getcwd([winnr [, tabnr [, bufnr]]])
-        if n >= 3 {
-            let bnr = V.as_int(a3)
-            if bnr == -1 { return V.mk_str(ST.get_cwd()) }
-            let bd = ST.buf_get_dir(bnr)
-            if str.len(bd) > 0 { return V.mk_str(bd) }
-            return V.mk_str(ST.get_cwd())
+    if str.eq(name, "getcwd") == 1 || str.eq(name, "haslocaldir") == 1 {
+        let is_cwd = if str.eq(name, "getcwd") == 1 { 1 } else { 0 }
+        if n > 3 {
+            ST.emit_fn_err(str.concat("E118: Too many arguments for function: ", name))
+            return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
         }
+        var ia1: i64 = 0; var ia2: i64 = 0; var ia3: i64 = 0
         if n >= 1 {
-            let wnr = V.as_int(a1)
-            let tnr = if n >= 2 { V.as_int(a2) } else { 0 }
-            if wnr == -1 && tnr == -1 { return V.mk_str(ST.get_cwd()) }
-            let target_t = if tnr > 0 { ST.tab_by_num(tnr) } else { ST.cur_tab() }
-            if target_t <= 0 { return V.mk_str("") }
-            if wnr == -1 {
-                let td = ST.tab_get_dir(target_t)
-                if str.len(td) > 0 { return V.mk_str(td) }
-                return V.mk_str(ST.get_cwd())
+            if V.kind(a1) != VK_INT {
+                ST.emit_fn_err("E474: Invalid argument")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
             }
-            var target_w = ST.cur_win()
-            if wnr > 0 {
-                var ord = Vec.with_capacity(16); ST.tab_win_order(target_t, ord)
-                if wnr <= ord.len() { target_w = ord[wnr - 1] } else { return V.mk_str("") }
-            } else if tnr > 0 {
-                target_w = ST.tab_cur_win(target_t)
+            ia1 = V.as_int(a1)
+            if ia1 < -1 {
+                ST.emit_fn_err("E474: Invalid argument")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
             }
-            let wd = ST.win_get_dir(target_w)
-            if str.len(wd) > 0 { return V.mk_str(wd) }
-            let td = ST.tab_get_dir(target_t)
-            if str.len(td) > 0 { return V.mk_str(td) }
-            return V.mk_str(ST.get_cwd())
         }
-        return V.mk_str(ST.effective_cwd())
-    }
-    if str.eq(name, "haslocaldir") == 1 {
-        // v0.13.0: haslocaldir([winnr [, tabnr [, bufnr]]])
-        // 0 args or (winnr [, tabnr]): window-local only (1 if win has local dir, else 0)
-        // (-1, tabnr): tab-local only (1 if tab has local dir, else 0)
-        // (-1, -1): global -> always 0
-        // (-1, -1, bufnr): buffer-local only (1 if buf has local dir, else 0; bufnr == -1 -> 0)
+        if n >= 2 {
+            if V.kind(a2) != VK_INT {
+                ST.emit_fn_err("E474: Invalid argument")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
+            }
+            ia2 = V.as_int(a2)
+            if ia2 < -1 {
+                ST.emit_fn_err("E474: Invalid argument")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
+            }
+            if ia2 == -1 && ia1 >= 0 {
+                ST.emit_fn_err("E5001: Argument cannot be -1 if preceding argument is >= 0.")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
+            }
+        }
         if n >= 3 {
-            let bnr = V.as_int(a3)
-            if bnr == -1 { return V.mk_int(0) }
-            return V.mk_int(if str.len(ST.buf_get_dir(bnr)) > 0 { 1 } else { 0 })
+            if V.kind(a3) != VK_INT {
+                ST.emit_fn_err("E474: Invalid argument")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
+            }
+            ia3 = V.as_int(a3)
+            if ia3 < -1 {
+                ST.emit_fn_err("E474: Invalid argument")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
+            }
+            if ia3 == -1 && (ia1 >= 0 || ia2 >= 0) {
+                ST.emit_fn_err("E5001: Argument cannot be -1 if preceding argument is >= 0.")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
+            }
+            if ia3 >= 0 && (ia1 != -1 || ia2 != -1) {
+                ST.emit_fn_err("E5006: Window and tab scope must be -1 when using buffer scope")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
+            }
+            if ia3 > 0 && ST.buf_is_valid(ia3) == 0 {
+                ST.emit_fn_err("E5007: Cannot find buffer number.")
+                return if is_cwd == 1 { V.mk_str("") } else { V.mk_int(0) }
+            }
         }
-        let wnr = if n >= 1 { V.as_int(a1) } else { 0 }
-        let tnr = if n >= 2 { V.as_int(a2) } else { 0 }
-        if wnr == -1 && tnr == -1 { return V.mk_int(0) }
-        let target_t = if tnr > 0 { ST.tab_by_num(tnr) } else { ST.cur_tab() }
+        if is_cwd == 1 {
+            ST.sync_cur_cwd_from_os()
+            var res_d = ""
+            if n >= 3 {
+                if ia3 == -1 { res_d = ST.get_cwd() }
+                else {
+                    let bd = ST.buf_get_dir(ia3)
+                    res_d = if str.len(bd) > 0 { bd } else { ST.get_cwd() }
+                }
+            } else if n >= 1 {
+                if ia1 == -1 && n >= 2 && ia2 == -1 { res_d = ST.get_cwd() }
+                else {
+                    let target_t = if n >= 2 && ia2 > 0 { ST.tab_by_num(ia2) } else { ST.cur_tab() }
+                    if target_t <= 0 { return V.mk_str("") }
+                    if ia1 == -1 {
+                        let td = ST.tab_get_dir(target_t)
+                        res_d = if str.len(td) > 0 { td } else { ST.get_cwd() }
+                    } else {
+                        var target_w = ST.cur_win()
+                        if ia1 > 0 {
+                            var ord = Vec.with_capacity(16); ST.tab_win_order(target_t, ord)
+                            if ia1 <= ord.len() { target_w = ord[ia1 - 1] } else { return V.mk_str("") }
+                        } else if n >= 2 && ia2 > 0 {
+                            target_w = ST.tab_cur_win(target_t)
+                        }
+                        let wd = ST.win_get_dir(target_w)
+                        if str.len(wd) > 0 { res_d = wd }
+                        else {
+                            let td = ST.tab_get_dir(target_t)
+                            res_d = if str.len(td) > 0 { td } else { ST.get_cwd() }
+                        }
+                    }
+                }
+            } else {
+                res_d = ST.effective_cwd()
+            }
+            if str.len(res_d) > 0 && pos.stat_kind(res_d) != 2 { return V.mk_str("") }
+            return V.mk_str(res_d)
+        }
+        // haslocaldir()
+        if n >= 3 {
+            if ia3 == -1 { return V.mk_int(0) }
+            return V.mk_int(if str.len(ST.buf_get_dir(ia3)) > 0 { 1 } else { 0 })
+        }
+        if n >= 1 && ia1 == -1 && n >= 2 && ia2 == -1 { return V.mk_int(0) }
+        let target_t = if n >= 2 && ia2 > 0 { ST.tab_by_num(ia2) } else { ST.cur_tab() }
         if target_t <= 0 { return V.mk_int(0) }
-        if wnr == -1 {
+        if n >= 1 && ia1 == -1 {
             return V.mk_int(if str.len(ST.tab_get_dir(target_t)) > 0 { 1 } else { 0 })
         }
         var target_w = ST.cur_win()
-        if wnr > 0 {
+        if n >= 1 && ia1 > 0 {
             var ord = Vec.with_capacity(16); ST.tab_win_order(target_t, ord)
-            if wnr <= ord.len() { target_w = ord[wnr - 1] } else { return V.mk_int(0) }
-        } else if tnr > 0 {
+            if ia1 <= ord.len() { target_w = ord[ia1 - 1] } else { return V.mk_int(0) }
+        } else if n >= 2 && ia2 > 0 {
             target_w = ST.tab_cur_win(target_t)
         }
         return V.mk_int(if str.len(ST.win_get_dir(target_w)) > 0 { 1 } else { 0 })
@@ -5286,6 +6216,12 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         if ST.set_cwd(dir_in) != 0 { return V.mk_str("") }
         return V.mk_str(prev)
     }
+    if str.eq(name, "filecopy") == 1 {
+        let src_p = V.as_str(a1)
+        let dst_p = V.as_str(a2)
+        if str.len(src_p) == 0 || str.len(dst_p) == 0 || pos.stat_kind(src_p) != 1 { return V.mk_int(0) }
+        return V.mk_int(if fs.write_text(dst_p, fs.read_text(src_p)) == 1 { 1 } else { 0 })
+    }
     if str.eq(name, "filereadable") == 1 {
         let p = V.as_str(a1)
         return V.mk_int(if pos.stat_kind(p) == 1 && pos.access(p, 4) == 1 { 1 } else { 0 })
@@ -5295,6 +6231,22 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         let k = pos.stat_kind(p)
         if k == 2 { return V.mk_int(if pos.access(p, 2) == 1 { 2 } else { 0 }) }
         return V.mk_int(if k == 1 && pos.access(p, 2) == 1 { 1 } else { 0 })
+    }
+    if str.eq(name, "setfperm") == 1 {
+        let p = V.as_str(a1)
+        let ms = V.as_str(a2)
+        if str.len(p) == 0 || str.len(ms) != 9 { return V.mk_int(0) }
+        var mode_v: i64 = 0
+        if str.byte_at(ms, 0) == 114 { mode_v = mode_v | 256 }
+        if str.byte_at(ms, 1) == 119 { mode_v = mode_v | 128 }
+        if str.byte_at(ms, 2) == 120 { mode_v = mode_v | 64 }
+        if str.byte_at(ms, 3) == 114 { mode_v = mode_v | 32 }
+        if str.byte_at(ms, 4) == 119 { mode_v = mode_v | 16 }
+        if str.byte_at(ms, 5) == 120 { mode_v = mode_v | 8 }
+        if str.byte_at(ms, 6) == 114 { mode_v = mode_v | 4 }
+        if str.byte_at(ms, 7) == 119 { mode_v = mode_v | 2 }
+        if str.byte_at(ms, 8) == 120 { mode_v = mode_v | 1 }
+        return V.mk_int(if ST.chmod_file(p, mode_v) == 0 { 1 } else { 0 })
     }
     if str.eq(name, "isdirectory") == 1 { return V.mk_int(if pos.stat_kind(V.as_str(a1)) == 2 { 1 } else { 0 }) }
     if str.eq(name, "readdir") == 1 {
@@ -5726,47 +6678,97 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         return V.mk_str("% ")
     }
+    if str.eq(name, "prompt_setcallback") == 1 {
+        let b = ST.resolve_buf(V.as_int(a1))
+        if ST.buf_is_valid(b) == 1 {
+            V.tbl_set_s(ST.buf_vars(b), "__ivim_prompt_cb", a2)
+        }
+        return V.mk_int(0)
+    }
+    if str.eq(name, "prompt_setinterrupt") == 1 {
+        let b = ST.resolve_buf(V.as_int(a1))
+        if ST.buf_is_valid(b) == 1 {
+            V.tbl_set_s(ST.buf_vars(b), "__ivim_prompt_int", a2)
+        }
+        return V.mk_int(0)
+    }
     if str.eq(name, "globpath") == 1 {
         let dirs = V.as_str(a1); let pat = V.as_str(a2)
         let want_list = if n >= 4 && V.as_bool_i64(V.tbl_get_i(args, 4)) == 1 { 1 } else { 0 }
         let out_l = V.mk_list()
         var out_sb = StringBuilder.with_capacity(128)
         let fic_gp = V.as_bool_i64(ST.get_option_val("fileignorecase", 0, 0))
+        // Split pattern into slash-separated segments (e.g. "tutor/en/vim-01-beginner.tutor", "*/init.lua", "doc/*.txt")
+        var psegs = StrVec.with_capacity(4)
+        var ps_i: i64 = 0
+        let pn = str.len(pat)
+        while ps_i < pn {
+            while ps_i < pn && str.byte_at(pat, ps_i) == 47 { ps_i += 1 }
+            if ps_i >= pn { break }
+            var ps_j = ps_i
+            while ps_j < pn && str.byte_at(pat, ps_j) != 47 { ps_j += 1 }
+            psegs.push(str.slice(pat, ps_i, ps_j))
+            ps_i = ps_j
+        }
         let dn = str.len(dirs)
         var dst: i64 = 0; var di: i64 = 0
         while di <= dn {
             if di == dn || str.byte_at(dirs, di) == 44 {
                 if di > dst {
-                    let dir = str.slice(dirs, dst, di)
-                    if pos.stat_kind(dir) == 2 {
-                        let ents = pos.listdir(dir)
-                        var dir_m = StrVec.with_capacity(16)
-                        var ei: i64 = 0
-                        while ei < ents.len() {
-                            let en = ents.get(ei)
-                            if str.starts_with(pat, "*/") == 1 {
-                                let sub_f = str.slice(pat, 2, str.len(pat))
-                                let cand = str.concat(dir, str.concat("/", str.concat(en, str.concat("/", sub_f))))
-                                if pos.stat_kind(cand) == 1 || pos.stat_kind(cand) == 2 { dir_m.push(cand) }
-                            } else if RX.glob_match(pat, en) == 1 {
-                                dir_m.push(str.concat(dir, str.concat("/", en)))
+                    var dir = str.slice(dirs, dst, di)
+                    while str.len(dir) > 1 && str.byte_at(dir, str.len(dir) - 1) == 47 {
+                        dir = str.slice(dir, 0, str.len(dir) - 1)
+                    }
+                    if pos.stat_kind(dir) == 2 && psegs.len() > 0 {
+                        var cur_paths = StrVec.with_capacity(16)
+                        cur_paths.push(dir)
+                        var seg_k: i64 = 0
+                        while seg_k < psegs.len() && cur_paths.len() > 0 {
+                            let seg = psegs.get(seg_k)
+                            let is_last = if seg_k == psegs.len() - 1 { 1 } else { 0 }
+                            let has_wc = if str.contains(seg, "*") == 1 || str.contains(seg, "?") == 1 || str.contains(seg, "[") == 1 { 1 } else { 0 }
+                            var next_paths = StrVec.with_capacity(16)
+                            var pi_g: i64 = 0
+                            while pi_g < cur_paths.len() {
+                                let base_d = cur_paths.get(pi_g)
+                                if has_wc == 0 {
+                                    let cand = str.concat(base_d, str.concat("/", seg))
+                                    let ck = pos.stat_kind(cand)
+                                    if (is_last == 1 && (ck == 1 || ck == 2)) || (is_last == 0 && ck == 2) {
+                                        next_paths.push(cand)
+                                    }
+                                } else if pos.stat_kind(base_d) == 2 {
+                                    let ents = pos.listdir(base_d)
+                                    var ei: i64 = 0
+                                    while ei < ents.len() {
+                                        let en = ents.get(ei)
+                                        if RX.glob_match(seg, en) == 1 {
+                                            let cand = str.concat(base_d, str.concat("/", en))
+                                            let ck = pos.stat_kind(cand)
+                                            if is_last == 1 || ck == 2 { next_paths.push(cand) }
+                                        }
+                                        ei += 1
+                                    }
+                                }
+                                pi_g += 1
                             }
-                            ei += 1
+                            cur_paths = next_paths
+                            seg_k += 1
                         }
                         var si_gp: i64 = 1
-                        while si_gp < dir_m.len() {
-                            let key_gp = dir_m.get(si_gp)
+                        while si_gp < cur_paths.len() {
+                            let key_gp = cur_paths.get(si_gp)
                             let key_cmp = if fic_gp == 1 { U.str_lower(key_gp) } else { key_gp }
                             var sj_gp = si_gp - 1
                             while sj_gp >= 0 {
-                                let cur_cmp = if fic_gp == 1 { U.str_lower(dir_m.get(sj_gp)) } else { dir_m.get(sj_gp) }
-                                if str_lex_cmp(cur_cmp, key_cmp) > 0 { dir_m.set(sj_gp + 1, dir_m.get(sj_gp)); sj_gp -= 1 } else { break }
+                                let cur_cmp = if fic_gp == 1 { U.str_lower(cur_paths.get(sj_gp)) } else { cur_paths.get(sj_gp) }
+                                if str_lex_cmp(cur_cmp, key_cmp) > 0 { cur_paths.set(sj_gp + 1, cur_paths.get(sj_gp)); sj_gp -= 1 } else { break }
                             }
-                            dir_m.set(sj_gp + 1, key_gp); si_gp += 1
+                            cur_paths.set(sj_gp + 1, key_gp); si_gp += 1
                         }
                         var mi_gp: i64 = 0
-                        while mi_gp < dir_m.len() {
-                            let cand = dir_m.get(mi_gp)
+                        while mi_gp < cur_paths.len() {
+                            let cand = cur_paths.get(mi_gp)
                             V.tbl_push(out_l, V.mk_str(cand))
                             if out_sb.len() > 0 { out_sb.push_byte(10) }
                             out_sb.push_str(cand)
@@ -6007,7 +7009,6 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return V.mk_int(0)
     }
     if str.eq(name, "virtcol") == 1 {
-        let s = V.as_str(a1)
         let w = ST.cur_win(); let b = ST.cur_buf()
         let ts_raw = V.as_int(ST.get_option_val("tabstop", 1, b))
         let ts = if ts_raw > 0 { ts_raw } else { 8 }
@@ -6015,14 +7016,34 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         let lcs_s = if is_list == 1 { V.as_str(ST.get_option_val("listchars", 2, w)) } else { "" }
         let tab_as_ci = if is_list == 1 && str.contains(lcs_s, "tab:") == 0 { 1 } else { 0 }
         var tr = ST.win_get_crow(w); var tc: i64 = 0; var want_end: i64 = 0
-        if str.eq(s, ".") == 1 { tc = ST.win_get_ccol(w) }
-        else if str.eq(s, "$") == 1 { want_end = 1 }
-        else if str.eq(s, "v") == 1 {
-            let md = ST.get_mode()
-            if str.eq(md, "v") == 1 || str.eq(md, "V") == 1 || (str.len(md) == 1 && (str.byte_at(md, 0) == 22 || str.byte_at(md, 0) == 19)) || str.eq(md, "s") == 1 || str.eq(md, "S") == 1 {
-                tr = ST.vis_anchor_row(); tc = ST.vis_anchor_col()
-            } else { tc = ST.win_get_ccol(w) }
-        } else { return V.mk_int(0) }
+        if V.kind(a1) == VK_TABLE && V.tbl_len(a1) >= 2 {
+            let lr_v = V.tbl_get_i(a1, 1)
+            let cr_v = V.tbl_get_i(a1, 2)
+            tr = if V.kind(lr_v) == VK_STR {
+                let ls_v = V.raw_str(lr_v)
+                if str.eq(ls_v, ".") == 1 { ST.win_get_crow(w) }
+                else if str.eq(ls_v, "$") == 1 { ST.buf_line_count(b) }
+                else { str.to_i64(ls_v) }
+            } else { V.as_int(lr_v) }
+            if V.kind(cr_v) == VK_STR && str.eq(V.raw_str(cr_v), "$") == 1 {
+                want_end = 1
+            } else {
+                let c1 = V.as_int(cr_v)
+                if c1 <= 0 { return V.mk_int(0) }
+                tc = c1 - 1
+            }
+            if tr < 1 || tr > ST.buf_line_count(b) { return V.mk_int(0) }
+        } else {
+            let s = V.as_str(a1)
+            if str.eq(s, ".") == 1 { tc = ST.win_get_ccol(w) }
+            else if str.eq(s, "$") == 1 { want_end = 1 }
+            else if str.eq(s, "v") == 1 {
+                let md = ST.get_mode()
+                if str.eq(md, "v") == 1 || str.eq(md, "V") == 1 || (str.len(md) == 1 && (str.byte_at(md, 0) == 22 || str.byte_at(md, 0) == 19)) || str.eq(md, "s") == 1 || str.eq(md, "S") == 1 {
+                    tr = ST.vis_anchor_row(); tc = ST.vis_anchor_col()
+                } else { tc = ST.win_get_ccol(w) }
+            } else { return V.mk_int(0) }
+        }
         let ln = ST.buf_get_line(b, tr - 1)
         let ll = str.len(ln)
         let lim = if want_end == 1 { ll } else if tc < ll { tc } else { ll }
@@ -6342,9 +7363,14 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         var bnm = ST.buf_get_name(bnum)
         let eff_c = ST.effective_cwd()
+        let eff_ok = if str.len(eff_c) > 0 && pos.stat_kind(eff_c) == 2 { 1 } else { 0 }
+        let sfn_b = ST.buf_get_sfname(bnum)
+        if eff_ok == 1 && str.len(sfn_b) > 0 && str.eq(ST.buf_get_sfname_cwd(bnum), eff_c) == 1 {
+            return V.mk_str(sfn_b)
+        }
         let cwd_p = str.concat(eff_c, "/")
-        if str.len(eff_c) > 0 && str.starts_with(bnm, cwd_p) == 1 { bnm = str.slice(bnm, str.len(cwd_p), str.len(bnm)) }
-        else {
+        if eff_ok == 1 && str.starts_with(bnm, cwd_p) == 1 { bnm = str.slice(bnm, str.len(cwd_p), str.len(bnm)) }
+        else if eff_ok == 1 {
             let rp_c = pos.realpath(eff_c)
             let rp_b = pos.realpath(ST.path_parent_dir(bnm))
             if str.len(rp_c) > 0 && str.len(rp_b) > 0 {
@@ -6536,10 +7562,15 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         let tb = if V.kind(a1) == VK_INT { V.as_int(a1) } else { ST.buf_find_by_name(V.as_str(a1)) }
         if tb > 0 && ST.buf_is_valid(tb) == 1 && ST.buf_is_loaded(tb) == 0 {
             let fnm = ST.buf_get_name(tb)
+            if ST.noautocmd_active() == 0 { ST.au_ev_push("BufReadPre", fnm, tb, 0) }
             if str.len(fnm) > 0 && pos.stat_kind(fnm) == 1 {
                 let _ = ST.buf_load_file(tb, fnm)
             } else {
                 ST.buf_set_loaded(tb)
+            }
+            if ST.noautocmd_active() == 0 {
+                ST.au_ev_push("BufRead", fnm, tb, 0)
+                ST.au_ev_push("BufReadPost", fnm, tb, 0)
             }
         }
         return V.mk_int(0)
@@ -6554,6 +7585,15 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         let pat = V.as_str(a1)
         let typ = V.as_str(a2)
         let out = V.mk_list()
+        if str.eq(typ, "help") == 1 {
+            var ht = StrVec.with_capacity(64)
+            var hf = StrVec.with_capacity(64)
+            var hc = StrVec.with_capacity(64)
+            find_help_tags_sorted(pat, 0, "", 300, ht, hf, hc)
+            var hi_t: i64 = 0
+            while hi_t < ht.len() { V.tbl_push(out, V.mk_str(ht.get(hi_t))); hi_t += 1 }
+            return out
+        }
         let seen = StrMap.with_capacity(32)
         var res = StrVec.with_capacity(32)
         if str.eq(typ, "color") == 1 || str.eq(typ, "filetype") == 1 || str.eq(typ, "compiler") == 1 || str.eq(typ, "syntax") == 1 {
@@ -6713,7 +7753,7 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                 }
             }
         } else if str.eq(typ, "function") == 1 {
-            let b_fns = "abs,acos,add,and,api_info,append,appendbufline,argc,argidx,arglistid,argv,asin,assert_beeps,assert_equal,assert_equalfile,assert_exception,assert_fails,assert_false,assert_inrange,assert_match,assert_nobeep,assert_notequal,assert_notmatch,assert_report,assert_true,atan,atan2,blob2list,browse,browsedir,bufadd,bufexists,buflisted,bufload,bufloaded,bufname,bufnr,bufwinid,bufwinnr,byte2line,byteidx,byteidxcomp,call,ceil,changenr,chanclose,chansend,char2nr,charclass,charcol,charidx,chdir,cindent,clearmatches,col,complete,complete_add,complete_check,complete_info,confirm,copy,cos,cosh,count,cscope_connection,cursor,debugbreak,deepcopy,delete,deletebufline,dictwatcheradd,dictwatcherdel,did_filetype,diff_filler,diff_hlID,digraph_get,digraph_getlist,digraph_set,digraph_setlist,empty,environ,escape,eval,eventhandler,executable,exepath,exists,exp,expand,expandcmd,extend,extendnew,feedkeys,filereadable,filewritable,filter,finddir,findfile,flatten,flattennew,float2nr,floor,fmod,fnameescape,fnamemodify,foldclosed,foldclosedend,foldlevel,foldtext,foldtextresult,foreground,fullcommand,funcref,function,garbagecollect,get,getbufinfo,getbufline,getbufoneline,getbufvar,getcellwidths,getchangelist,getchar,getcharmod,getcharpos,getcharsearch,getcharstr,getcmdcomplpat,getcmdcompltype,getcmdline,getcmdpos,getcmdscreenpos,getcmdtype,getcmdwintype,getcompletion,getcompletiontype,getcurpos,getcursorcharpos,getcwd,getenv,getfontname,getfperm,getfsize,getftime,getftype,getjumplist,getline,getloclist,getmarklist,getmatches,getmousepos,getpid,getpos,getqflist,getreg,getreginfo,getregion,getregionpos,getregtype,getscriptinfo,gettabinfo,gettabvar,gettabwinvar,gettagstack,gettext,getwininfo,getwinpos,getwinposx,getwinposy,getwinvar,glob,glob2regpat,globpath,has,has_key,haslocaldir,hasmapto,histadd,histdel,histget,histnr,hlID,hlexists,hostname,iconv,id,indent,index,indexof,input,inputdialog,inputlist,inputrestore,inputsave,inputsecret,insert,interrupt,invert,isdirectory,isinf,islocked,isnan,items,jobpid,jobresize,jobstart,jobstop,jobwait,join,json_decode,json_encode,keys,keytrans,len,libcall,libcallnr,line,line2byte,lispindent,list2blob,list2str,localtime,log,log10,luaeval,map,maparg,mapcheck,mapdict,maplist,mapnew,mapset,match,matchadd,matchaddpos,matcharg,matchdelete,matchend,matchfuzzy,matchfuzzypos,matchlist,matchstr,matchstrstrpos,matchstrpos,max,menu_get,min,mkdir,mode,msgpackdump,msgpackparse,nextnonblank,nr2char,or,pathshorten,perleval,pow,prevnonblank,printf,prompt_getprompt,prompt_setcallback,prompt_setinterrupt,prompt_setprompt,pum_getpos,pumvisible,py3eval,pyeval,pyxeval,rand,range,readblob,readdir,readfile,reduce,reg_recorded,reg_recording,reltime,reltimefloat,reltimestr,remove,rename,repeat,resolve,reverse,round,rpcnotify,rpcrequest,rpcstart,rpcstop,rubyeval,screenattr,screenchar,screenchars,screencl,screencol,screenpos,screenrow,screenstring,search,searchcount,searchdecl,searchpair,searchpairpos,searchpos,serverlist,serverstart,serverstop,setbufline,setbufvar,setcellwidths,setcharpos,setcharsearch,setcmdline,setcmdpos,setenv,setfperm,setline,setloclist,setmatches,setpos,setqflist,setreg,settabvar,settabwinvar,settagstack,setwinvar,sha256,shellescape,shiftwidth,sign_define,sign_getdefined,sign_getplaced,sign_jump,sign_place,sign_placelist,sign_undefine,sign_unplace,sign_unplacelist,simplify,sin,sinh,slice,sockconnect,sort,soundfold,spellbadword,spellsuggest,split,sqrt,srand,state,stdpath,str2float,str2list,str2nr,strcharlen,strcharpart,strchars,strdisplaywidth,strftime,strgetchar,stridx,string,strlen,strpart,strptime,strridx,strtrans,strutf16len,strwidth,submatch,substitute,swapfilelist,swapinfo,swapname,synID,synIDattr,synIDtrans,synconcealed,synstack,system,systemlist,tabpagebuflist,tabpagenr,tabpagewinnr,tagfiles,taglist,tan,tanh,tempname,termopen,test_write_list_log,timer_info,timer_pause,timer_start,timer_stop,timer_stopall,tolower,toupper,tr,trim,trunc,type,undofile,undotree,uniq,utf16idx,values,virtcol,virtcol2col,visualmode,wait,wildmenumode,win_execute,win_findbuf,win_getid,win_gettype,win_gotoid,win_id2tabwin,win_id2win,win_move_separator,win_move_statusline,win_screenpos,win_splitmove,winbufnr,wincol,windowsversion,winheight,winlayout,winline,winnr,winrestcmd,winrestview,winsaveview,winwidth,wordcount,writefile,xor"
+            let b_fns = "abs,acos,add,and,api_info,append,appendbufline,argc,argidx,arglistid,argv,asin,assert_beeps,assert_equal,assert_equalfile,assert_exception,assert_fails,assert_false,assert_inrange,assert_match,assert_nobeep,assert_notequal,assert_notmatch,assert_report,assert_true,atan,atan2,blob2list,browse,browsedir,bufadd,bufexists,buflisted,bufload,bufloaded,bufname,bufnr,bufwinid,bufwinnr,byte2line,byteidx,byteidxcomp,call,ceil,changenr,chanclose,chansend,char2nr,charclass,charcol,charidx,chdir,cindent,clearmatches,col,complete,complete_add,complete_check,complete_info,confirm,copy,cos,cosh,count,cscope_connection,cursor,debugbreak,deepcopy,delete,deletebufline,dictwatcheradd,dictwatcherdel,did_filetype,diff_filler,diff_hlID,digraph_get,digraph_getlist,digraph_set,digraph_setlist,empty,environ,escape,eval,eventhandler,executable,exepath,exists,exp,expand,expandcmd,extend,extendnew,feedkeys,filecopy,filereadable,filewritable,filter,finddir,findfile,flatten,flattennew,float2nr,floor,fmod,fnameescape,fnamemodify,foldclosed,foldclosedend,foldlevel,foldtext,foldtextresult,foreground,fullcommand,funcref,function,garbagecollect,get,getbufinfo,getbufline,getbufoneline,getbufvar,getcellwidths,getchangelist,getchar,getcharmod,getcharpos,getcharsearch,getcharstr,getcmdcomplpat,getcmdcompltype,getcmdline,getcmdpos,getcmdscreenpos,getcmdtype,getcmdwintype,getcompletion,getcompletiontype,getcurpos,getcursorcharpos,getcwd,getenv,getfontname,getfperm,getfsize,getftime,getftype,getjumplist,getline,getloclist,getmarklist,getmatches,getmousepos,getpid,getpos,getqflist,getreg,getreginfo,getregion,getregionpos,getregtype,getscriptinfo,gettabinfo,gettabvar,gettabwinvar,gettagstack,gettext,getwininfo,getwinpos,getwinposx,getwinposy,getwinvar,glob,glob2regpat,globpath,has,has_key,haslocaldir,hasmapto,histadd,histdel,histget,histnr,hlID,hlexists,hostname,iconv,id,indent,index,indexof,input,inputdialog,inputlist,inputrestore,inputsave,inputsecret,insert,interrupt,invert,isdirectory,isinf,islocked,isnan,items,jobpid,jobresize,jobstart,jobstop,jobwait,join,json_decode,json_encode,keys,keytrans,len,libcall,libcallnr,line,line2byte,lispindent,list2blob,list2str,localtime,log,log10,luaeval,map,maparg,mapcheck,mapdict,maplist,mapnew,mapset,match,matchadd,matchaddpos,matcharg,matchdelete,matchend,matchfuzzy,matchfuzzypos,matchlist,matchstr,matchstrstrpos,matchstrpos,max,menu_get,min,mkdir,mode,msgpackdump,msgpackparse,nextnonblank,nr2char,or,pathshorten,perleval,pow,prevnonblank,printf,prompt_getprompt,prompt_setcallback,prompt_setinterrupt,prompt_setprompt,pum_getpos,pumvisible,py3eval,pyeval,pyxeval,rand,range,readblob,readdir,readfile,reduce,reg_recorded,reg_recording,reltime,reltimefloat,reltimestr,remove,rename,repeat,resolve,reverse,round,rpcnotify,rpcrequest,rpcstart,rpcstop,rubyeval,screenattr,screenchar,screenchars,screencl,screencol,screenpos,screenrow,screenstring,search,searchcount,searchdecl,searchpair,searchpairpos,searchpos,serverlist,serverstart,serverstop,setbufline,setbufvar,setcellwidths,setcharpos,setcharsearch,setcmdline,setcmdpos,setenv,setfperm,setline,setloclist,setmatches,setpos,setqflist,setreg,settabvar,settabwinvar,settagstack,setwinvar,sha256,shellescape,shiftwidth,sign_define,sign_getdefined,sign_getplaced,sign_jump,sign_place,sign_placelist,sign_undefine,sign_unplace,sign_unplacelist,simplify,sin,sinh,slice,sockconnect,sort,soundfold,spellbadword,spellsuggest,split,sqrt,srand,state,stdpath,str2float,str2list,str2nr,strcharlen,strcharpart,strchars,strdisplaywidth,strftime,strgetchar,stridx,string,strlen,strpart,strptime,strridx,strtrans,strutf16len,strwidth,submatch,substitute,swapfilelist,swapinfo,swapname,synID,synIDattr,synIDtrans,synconcealed,synstack,system,systemlist,tabpagebuflist,tabpagenr,tabpagewinnr,tagfiles,taglist,tan,tanh,tempname,termopen,test_write_list_log,timer_info,timer_pause,timer_start,timer_stop,timer_stopall,tolower,toupper,tr,trim,trunc,type,undofile,undotree,uniq,utf16idx,values,virtcol,virtcol2col,visualmode,wait,wildmenumode,win_execute,win_findbuf,win_getid,win_gettype,win_gotoid,win_id2tabwin,win_id2win,win_move_separator,win_move_statusline,win_screenpos,win_splitmove,winbufnr,wincol,windowsversion,winheight,winlayout,winline,winnr,winrestcmd,winrestview,winsaveview,winwidth,wordcount,writefile,xor"
             let flen = str.len(b_fns)
             var fs_i: i64 = 0
             while fs_i < flen {
@@ -7718,7 +8758,7 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     }
 
     // --- Strings, Regex, JSON, Msgpack, Base64, Crypto ---
-    if str.eq(name, "function") == 1 {
+    if str.eq(name, "function") == 1 || str.eq(name, "funcref") == 1 {
         var fn_nm = if V.kind(a1) == VK_FUNC { V.func_name(a1) } else { V.as_str(a1) }
         if str.starts_with(fn_nm, "s:") == 1 {
             let sid = ST.cur_sid()
@@ -8616,9 +9656,46 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         return V.mk_str(sb.finish())
     }
-    if str.eq(name, "match") == 1 || str.eq(name, "matchend") == 1 || str.eq(name, "matchstr") == 1 || str.eq(name, "matchlist") == 1 {
-        let s = V.as_str(a1)
+    if str.eq(name, "match") == 1 || str.eq(name, "matchend") == 1 || str.eq(name, "matchstr") == 1 || str.eq(name, "matchstrpos") == 1 || str.eq(name, "matchlist") == 1 {
         let pat = V.as_str(a2)
+        if str.eq(name, "matchstrpos") == 1 && V.kind(a1) == VK_TABLE {
+            let out_l = V.mk_list()
+            let ln_l = V.tbl_len(a1)
+            var st_l = if n >= 3 { V.as_int(a3) } else { 0 }
+            if st_l < 0 { st_l = 0 }
+            var cnt_l = if n >= 4 { V.as_int(V.tbl_get_i(args, 4)) } else { 1 }
+            if cnt_l <= 0 { cnt_l = 1 }
+            let ic_l = V.as_bool_i64(ST.get_option_val("ignorecase", 0, 0))
+            RX.set_default_magic(V.as_bool_i64(ST.get_option_val("magic", 0, 0)))
+            var found_l: i64 = 0
+            var li_l = st_l
+            var seen_l: i64 = 0
+            while li_l < ln_l {
+                let it_s = V.as_str(V.tbl_get_i(a1, li_l + 1))
+                if RX.vim_search(pat, it_s, 0, ic_l) == 1 {
+                    seen_l += 1
+                    if seen_l == cnt_l {
+                        let ms = RX.last_match_start(0); let me = RX.last_match_end(0)
+                        V.tbl_set_i(out_l, 1, V.mk_str(str.slice(it_s, ms, me)))
+                        V.tbl_set_i(out_l, 2, V.mk_int(li_l))
+                        V.tbl_set_i(out_l, 3, V.mk_int(ms))
+                        V.tbl_set_i(out_l, 4, V.mk_int(me))
+                        found_l = 1
+                        break
+                    }
+                }
+                li_l += 1
+            }
+            RX.set_default_magic(1)
+            if found_l == 0 {
+                V.tbl_set_i(out_l, 1, V.mk_str(""))
+                V.tbl_set_i(out_l, 2, V.mk_int(-1))
+                V.tbl_set_i(out_l, 3, V.mk_int(-1))
+                V.tbl_set_i(out_l, 4, V.mk_int(-1))
+            }
+            return out_l
+        }
+        let s = V.as_str(a1)
         let slen = str.len(s)
         var st = if n >= 3 { V.as_int(a3) } else { 0 }
         if st < 0 { st = 0 }
@@ -8650,6 +9727,20 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             if ok_m == 1 { return V.mk_str(str.slice(s, RX.last_match_start(0), RX.last_match_end(0))) }
             return V.mk_str("")
         }
+        if str.eq(name, "matchstrpos") == 1 {
+            let out_p = V.mk_list()
+            if ok_m == 1 {
+                let ms = RX.last_match_start(0); let me = RX.last_match_end(0)
+                V.tbl_set_i(out_p, 1, V.mk_str(str.slice(s, ms, me)))
+                V.tbl_set_i(out_p, 2, V.mk_int(ms))
+                V.tbl_set_i(out_p, 3, V.mk_int(me))
+            } else {
+                V.tbl_set_i(out_p, 1, V.mk_str(""))
+                V.tbl_set_i(out_p, 2, V.mk_int(-1))
+                V.tbl_set_i(out_p, 3, V.mk_int(-1))
+            }
+            return out_p
+        }
         let out = V.mk_list()
         if ok_m == 1 {
             var g: i64 = 0
@@ -8662,7 +9753,24 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return out
     }
     if str.eq(name, "submatch") == 1 {
-        return V.mk_str(RX.last_match_str(V.as_int(a1)))
+        let grp = V.as_int(a1)
+        let want_list = if n >= 2 && V.as_bool_i64(a2) == 1 { 1 } else { 0 }
+        if want_list == 1 {
+            let lst = V.mk_list()
+            if RX.last_match_start(grp) < 0 { return lst }
+            let s = RX.last_match_str(grp)
+            let sl = str.len(s)
+            var li: i64 = 1; var st_p: i64 = 0; var ci: i64 = 0
+            while ci <= sl {
+                if ci == sl || str.byte_at(s, ci) == 0 {
+                    V.tbl_set_i(lst, li, V.mk_str(str.slice(s, st_p, ci)))
+                    li += 1; st_p = ci + 1
+                }
+                ci += 1
+            }
+            return lst
+        }
+        return V.mk_str(RX.last_match_str(grp))
     }
     if str.eq(name, "substitute") == 1 {
         let flags = V.as_str(V.tbl_get_i(args, 4))
@@ -8890,6 +9998,9 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     let vv_null_d = V.tbl_get_s(ST.vars_v(), "_null_dict")
     if str.eq(name, "add") == 1 {
         if a1 == vv_null_l || a1 == vv_null_d || V.tbl_is_locked(a1) == 1 { ST.emit_fn_err("E742: Cannot change value of add() argument"); return V.mk_int(1) }
+        if !(V.kind(a1) == VK_TABLE && V.tbl_is_list(a1) == 1) && V.kind(a1) != VK_BLOB {
+            ST.set_err("E897: List or Blob required"); return V.mk_int(1)
+        }
         V.tbl_push(a1, a2); return a1
     }
     if str.eq(name, "insert") == 1 {
@@ -8906,8 +10017,11 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             if idx < 0 { idx = V.tbl_len(a1) + idx }
             return V.tbl_remove_at(a1, idx + 1)
         }
-        let dk = if V.kind(a2) == VK_STR { a2 } else { V.mk_str(V.as_str(a2)) }
-        let old = V.tbl_rawget(a1, dk); V.tbl_rawset(a1, dk, VID_NIL); return old
+        let ks_rm = V.as_str(a2)
+        let dk = if V.kind(a2) == VK_STR { a2 } else { V.mk_str(ks_rm) }
+        let old = V.tbl_rawget(a1, dk)
+        ST.dict_del_s(a1, ks_rm)
+        return old
     }
     if str.eq(name, "extend") == 1 {
         if a1 == vv_null_l || a1 == vv_null_d || V.tbl_is_locked(a1) == 1 { ST.emit_fn_err("E742: Cannot change value of extend() argument"); return V.mk_int(0) }
@@ -8967,10 +10081,10 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                         ST.emit_fn_err(str.concat("E737: Key already exists: ", V.as_str(k)))
                         return V.mk_int(0)
                     } else if str.eq(how, "force") == 1 {
-                        V.tbl_rawset(a1, k, v)
+                        ST.dict_set_s(a1, V.as_str(k), v)
                     }
                 } else {
-                    V.tbl_rawset(a1, k, v)
+                    ST.dict_set_s(a1, V.as_str(k), v)
                 }
                 ei += 1
             }
@@ -9803,6 +10917,63 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         return V.mk_int(0)
     }
+    if str.eq(name, "searchcount") == 1 {
+        let w = ST.cur_win()
+        var pat = ""
+        var has_pat: i64 = 0
+        var pos_r = ST.win_get_crow(w)
+        var pos_c = ST.win_get_ccol(w)
+        var has_pos: i64 = 0
+        var maxcount = V.as_int(ST.get_option_val("maxsearchcount", 0, 0))
+        var timeout_ms: i64 = 0
+        if n >= 1 && V.kind(a1) == VK_TABLE {
+            if V.tbl_has_s(a1, "pattern") == 1 {
+                let pv = V.tbl_get_s(a1, "pattern")
+                if V.kind(pv) == VK_STR {
+                    pat = V.raw_str(pv)
+                    if str.len(pat) > 0 { has_pat = 1 }
+                }
+            }
+            if V.tbl_has_s(a1, "pos") == 1 {
+                let lv = V.tbl_get_s(a1, "pos")
+                if V.kind(lv) == VK_TABLE && V.tbl_len(lv) >= 2 {
+                    pos_r = V.as_int(V.tbl_get_i(lv, 1))
+                    pos_c = V.as_int(V.tbl_get_i(lv, 2)) - 1
+                    if pos_c < 0 { pos_c = 0 }
+                    has_pos = 1
+                }
+            }
+            if V.tbl_has_s(a1, "maxcount") == 1 {
+                maxcount = V.as_int(V.tbl_get_s(a1, "maxcount"))
+            }
+            if V.tbl_has_s(a1, "timeout") == 1 {
+                timeout_ms = V.as_int(V.tbl_get_s(a1, "timeout"))
+            }
+        }
+        if has_pat == 0 {
+            if ST.incs_cg_active() == 1 && str.len(ST.incs_cg_pat()) > 0 {
+                pat = ST.incs_cg_pat()
+                if has_pos == 0 && ST.incs_match_active() == 1 {
+                    pos_r = ST.incs_match_r() + 1
+                    pos_c = ST.incs_match_s()
+                }
+            } else {
+                pat = ST.last_search()
+            }
+        }
+        var out_sc = Vec.with_capacity(6)
+        out_sc.push(0); out_sc.push(0); out_sc.push(0); out_sc.push(0); out_sc.push(0)
+        if compute_searchcount(pat, pos_r, pos_c, maxcount, timeout_ms, out_sc) == 0 {
+            return V.mk_empty_dict()
+        }
+        let rd = V.mk_empty_dict()
+        V.tbl_set_s(rd, "current", V.mk_int(out_sc[0]))
+        V.tbl_set_s(rd, "exact_match", V.mk_int(out_sc[1]))
+        V.tbl_set_s(rd, "total", V.mk_int(out_sc[2]))
+        V.tbl_set_s(rd, "incomplete", V.mk_int(out_sc[3]))
+        V.tbl_set_s(rd, "maxcount", V.mk_int(out_sc[4]))
+        return rd
+    }
     if str.eq(name, "indent") == 1 {
         let ln = ST.buf_get_line(ST.cur_buf(), resolve_line_spec(a1) - 1)
         var ind: i64 = 0; var i: i64 = 0
@@ -9818,6 +10989,10 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return V.mk_str(val_ptr_id_str(a1))
     }
     if str.eq(name, "printf") == 1 {
+        if n > 20 {
+            ST.set_err("E740: Too many arguments for function printf")
+            return V.mk_str("")
+        }
         let fmt = V.as_str(a1)
         var sb = StringBuilder.with_capacity(str.len(fmt) + 32)
         var ai: i64 = 2; var i: i64 = 0
@@ -9962,6 +11137,10 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return V.mk_int(1)
     }
     if str.eq(name, "rpcnotify") == 1 {
+        if n > 20 {
+            ST.set_err("E740: Too many arguments for function rpcnotify")
+            return V.mk_int(0)
+        }
         let cid = V.as_int(a1); let m = V.as_str(a2)
         let params = V.mk_list()
         var ri: i64 = 3
@@ -9971,6 +11150,31 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     }
     g_last_fn_missing = 1
     VID_NIL
+}
+
+fn val_exceeds_depth(root: i64, limit: i64) -> i64 {
+    if V.kind(root) != VK_TABLE { return 0 }
+    var cur = root
+    var d: i64 = 0
+    var seen = Vec.with_capacity(64)
+    while d <= limit {
+        var next_t: i64 = -1
+        let tid = V.tbl_id(cur)
+        var si: i64 = 0; var cyc: i64 = 0
+        while si < seen.len() { if seen[si] == tid { cyc = 1; break }; si += 1 }
+        if cyc == 1 { return 0 }
+        if seen.len() < 4096 { seen.push(tid) }
+        var e = V.tbl_first_ent(cur)
+        while e >= 0 {
+            let ev = V.ent_val(e)
+            if V.kind(ev) == VK_TABLE { next_t = ev; break }
+            e = V.tbl_next_ent(e)
+        }
+        if next_t < 0 { return 0 }
+        cur = next_t
+        d += 1
+    }
+    1
 }
 
 fn val_ptr_id_str(v: i64) -> str {
@@ -11590,6 +12794,22 @@ fn vim_string_repr_seen(vid: i64, depth: i64, seen: Vec[i64], is_echo: i64, is_m
         sb.push_byte(39)
         return sb.finish()
     }
+    if k == VK_BLOB {
+        let bs = V.blob_bytes(vid)
+        let blen = bs.len()
+        let hex = "0123456789ABCDEF"
+        var sb_b = StringBuilder.with_capacity(blen * 2 + 8)
+        sb_b.push_str("0z")
+        var bi: i64 = 0
+        while bi < blen {
+            if bi > 0 && (bi % 4) == 0 { sb_b.push_byte(46) }
+            let bv = bs[bi] & 255
+            sb_b.push_byte(str.byte_at(hex, (bv >> 4) & 15))
+            sb_b.push_byte(str.byte_at(hex, bv & 15))
+            bi += 1
+        }
+        return sb_b.finish()
+    }
     if k == VK_TABLE {
         let tid = V.tbl_id(vid)
         var si: i64 = 0
@@ -11668,6 +12888,107 @@ pub fn vp_bind_self(fv: i64, self_dict: i64) -> i64 {
     vp_ensure_init()
     g_vp_vid.push(nfv); g_vp_args.push(pargs); g_vp_dict.push(self_dict)
     nfv
+}
+
+pub fn compute_searchcount(pat: str, pos_r: i64, pos_c: i64, maxcount_in: i64, timeout_ms: i64, out: Vec[i64]) -> i64 {
+    if str.len(pat) == 0 { return 0 }
+    let b = ST.cur_buf()
+    let lcnt = ST.buf_line_count(b)
+    let lim = if maxcount_in <= 0 { 0 } else { maxcount_in }
+    var ic = V.as_bool_i64(ST.get_option_val("ignorecase", 0, 0))
+    if ic == 1 && V.as_bool_i64(ST.get_option_val("smartcase", 0, 0)) == 1 {
+        var si: i64 = 0
+        while si < str.len(pat) {
+            let ch = str.byte_at(pat, si)
+            if ch == 92 && si + 1 < str.len(pat) {
+                let nx = str.byte_at(pat, si + 1)
+                if nx == 67 { ic = 0; break }
+                if nx == 99 { ic = 1; break }
+                si += 2; continue
+            }
+            if ch >= 65 && ch <= 90 { ic = 0; break }
+            si += 1
+        }
+    }
+    RX.set_default_magic(V.as_bool_i64(ST.get_option_val("magic", 0, 0)))
+    let tgt_r = pos_r - 1
+    let tgt_c = pos_c
+    let t0 = if timeout_ms > 0 { pos.epoch_ms() } else { 0 }
+    var cur: i64 = 0
+    var exact: i64 = 0
+    var total: i64 = 0
+    var incomplete: i64 = 0
+    if str.contains(pat, "\\n") == 1 || str.contains(pat, "\\_") == 1 {
+        var sb = StringBuilder.with_capacity(256)
+        var loffs = Vec.with_capacity(lcnt + 1)
+        var li: i64 = 0
+        while li < lcnt {
+            if li > 0 { sb.push_byte(10) }
+            loffs.push(sb.len())
+            sb.push_str(ST.buf_get_line(b, li))
+            li += 1
+        }
+        let full = sb.finish()
+        let cur_off = if tgt_r >= 0 && tgt_r < lcnt { loffs[tgt_r] + tgt_c } else { 0 }
+        var off: i64 = 0
+        while off <= str.len(full) {
+            if timeout_ms > 0 && pos.epoch_ms() - t0 >= timeout_ms { incomplete = 1; break }
+            let ok = RX.vim_search(pat, full, off, ic)
+            if RX.last_step_exceeded() == 1 { incomplete = 1; break }
+            if ok == 0 { break }
+            let ms = RX.last_match_start(0)
+            let me = RX.last_match_end(0)
+            total += 1
+            if ms < cur_off { cur = total }
+            else if ms == cur_off { cur = total; exact = 1 }
+            if lim > 0 && total > lim {
+                incomplete = 2
+                total = lim + 1
+                if cur > lim { cur = lim + 1 }
+                break
+            }
+            off = if me > ms { me } else { ms + 1 }
+        }
+    } else {
+        var r: i64 = 0
+        while r < lcnt {
+            if timeout_ms > 0 && pos.epoch_ms() - t0 >= timeout_ms { incomplete = 1; break }
+            let ln = ST.buf_get_line(b, r)
+            let ll = str.len(ln)
+            var off: i64 = 0
+            while off <= ll {
+                if timeout_ms > 0 && pos.epoch_ms() - t0 >= timeout_ms { incomplete = 1; break }
+                let ok = RX.vim_search(pat, ln, off, ic)
+                if RX.last_step_exceeded() == 1 { incomplete = 1; break }
+                if ok == 0 { break }
+                let ms = RX.last_match_start(0)
+                let me = RX.last_match_end(0)
+                total += 1
+                if r < tgt_r || (r == tgt_r && ms < tgt_c) {
+                    cur = total
+                } else if r == tgt_r && (ms == tgt_c || (ms < tgt_c && tgt_c < me)) {
+                    cur = total
+                    exact = 1
+                }
+                if lim > 0 && total > lim {
+                    incomplete = 2
+                    total = lim + 1
+                    if cur > lim { cur = lim + 1 }
+                    break
+                }
+                off = if me > ms { me } else { ms + 1 }
+            }
+            if incomplete != 0 { break }
+            r += 1
+        }
+    }
+    RX.set_default_magic(1)
+    out[0] = cur
+    out[1] = exact
+    out[2] = total
+    out[3] = incomplete
+    out[4] = lim
+    1
 }
 
 pub fn vim_echo_repr(vid: i64) -> str {

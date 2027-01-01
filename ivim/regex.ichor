@@ -127,11 +127,14 @@ const RN_SEQ: i64     = 9
 const RN_ALT: i64     = 10
 const RN_QUANT: i64   = 11
 const RN_GROUP: i64   = 12
+const RN_GROUP_END: i64 = 20
 const RN_ZS: i64      = 13
 const RN_ZE: i64      = 14
 const RN_BACKREF: i64 = 15
 const RN_IN_VIS: i64  = 16
 const RN_COL_POS: i64 = 17
+const RN_LOOK: i64    = 18
+const RN_OPTSEQ: i64  = 19
 
 static mut g_rx_init: i64 = 0
 static mut g_rk: Vec[i64] = 0
@@ -140,7 +143,10 @@ static mut g_rb: Vec[i64] = 0
 static mut g_rc: Vec[i64] = 0
 static mut g_rs: StrVec = 0
 static mut g_rx_ic: i64 = 0
+static mut g_rx_dot_nl: i64 = 0
 static mut g_rx_ign_comp: i64 = 0
+
+pub fn set_dot_matches_nl(v: i64) { g_rx_dot_nl = v }
 static mut g_rx_def_magic: i64 = 2
 static mut g_rx_magic: i64 = 2 // 0=\V, 1=\M, 2=\m(default), 3=\v
 static mut g_rx_err: str = ""
@@ -354,7 +360,8 @@ fn parse_vim_branch(pat: str, pv: Vec[i64], depth: i64) -> i64 {
                 if pv[0] + 1 < n && str.byte_at(pat, pv[0]) == 92 && str.byte_at(pat, pv[0] + 1) == 41 {
                     pv[0] = pv[0] + 2
                 }
-                atom = rx_node(RN_GROUP, inner, gid, 0, "")
+                let ge = rx_node(RN_GROUP_END, gid, 0, 0, "")
+                atom = rx_node(RN_GROUP, inner, gid, ge, "")
             } else if nx == 37 && pv[0] < n { // \%... atoms (\%#=N, \%(...), \%V, \%C, \%u/U/d/x/o, \%<N>c/l/v)
                 let pc = str.byte_at(pat, pv[0])
                 if pc == 35 {
@@ -390,6 +397,21 @@ fn parse_vim_branch(pat: str, pv: Vec[i64], depth: i64) -> i64 {
                         pv[0] = pv[0] + 2
                     }
                     atom = rx_node(RN_GROUP, inner, 0, 0, "")
+                } else if pc == 91 { // \%[...] optional sequence
+                    pv[0] = pv[0] + 1
+                    var osb = StringBuilder.with_capacity(16)
+                    while pv[0] < n {
+                        let oc = str.byte_at(pat, pv[0])
+                        if oc == 93 { pv[0] = pv[0] + 1; break }
+                        if oc == 92 && pv[0] + 1 < n {
+                            osb.push_byte(str.byte_at(pat, pv[0] + 1))
+                            pv[0] = pv[0] + 2
+                        } else {
+                            osb.push_byte(oc)
+                            pv[0] = pv[0] + 1
+                        }
+                    }
+                    atom = rx_node(RN_OPTSEQ, 0, 0, 0, osb.finish())
                 } else if pc == 86 { // \%V inside visual area
                     pv[0] = pv[0] + 1
                     atom = rx_node(RN_IN_VIS, 0, 0, 0, "")
@@ -494,7 +516,8 @@ fn parse_vim_branch(pat: str, pv: Vec[i64], depth: i64) -> i64 {
             let gid = g_rx_ngrp
             let inner = parse_vim_alt(pat, pv, depth + 1)
             if pv[0] < n && str.byte_at(pat, pv[0]) == 41 { pv[0] = pv[0] + 1 }
-            atom = rx_node(RN_GROUP, inner, gid, 0, "")
+            let ge2 = rx_node(RN_GROUP_END, gid, 0, 0, "")
+            atom = rx_node(RN_GROUP, inner, gid, ge2, "")
         } else if ch == 37 && g_rx_magic == 3 && p + 1 < n { // %(...), %V, %C, %u/U/d/x/o, %<N>c/l/v in \v
             let pc = str.byte_at(pat, p + 1)
             if pc == 67 {
@@ -523,6 +546,21 @@ fn parse_vim_branch(pat: str, pv: Vec[i64], depth: i64) -> i64 {
                 let inner = parse_vim_alt(pat, pv, depth + 1)
                 if pv[0] < n && str.byte_at(pat, pv[0]) == 41 { pv[0] = pv[0] + 1 }
                 atom = rx_node(RN_GROUP, inner, 0, 0, "")
+            } else if pc == 91 { // %[...] optional sequence in \v
+                pv[0] = p + 2
+                var osb = StringBuilder.with_capacity(16)
+                while pv[0] < n {
+                    let oc = str.byte_at(pat, pv[0])
+                    if oc == 93 { pv[0] = pv[0] + 1; break }
+                    if oc == 92 && pv[0] + 1 < n {
+                        osb.push_byte(str.byte_at(pat, pv[0] + 1))
+                        pv[0] = pv[0] + 2
+                    } else {
+                        osb.push_byte(oc)
+                        pv[0] = pv[0] + 1
+                    }
+                }
+                atom = rx_node(RN_OPTSEQ, 0, 0, 0, osb.finish())
             } else if pc == 86 {
                 pv[0] = p + 2
                 atom = rx_node(RN_IN_VIS, 0, 0, 0, "")
@@ -649,6 +687,40 @@ fn parse_vim_branch(pat: str, pv: Vec[i64], depth: i64) -> i64 {
             if qmin >= 0 {
                 let pack = (qmin << 25) | ((qmax & 16777215) << 1) | greedy
                 atom = rx_node(RN_QUANT, atom, pack, 0, "")
+            }
+        }
+        // Check postfix lookaround assertions: \@=, \@!, \@<=, \@<!, \@N<=, \@N<!, \@> (or @... in \v)
+        if atom >= 0 && pv[0] < n {
+            let lp = pv[0]
+            var lk_start: i64 = -1
+            if g_rx_magic < 3 && str.byte_at(pat, lp) == 92 && lp + 1 < n && str.byte_at(pat, lp + 1) == 64 {
+                lk_start = lp + 2
+            } else if g_rx_magic == 3 && str.byte_at(pat, lp) == 64 {
+                lk_start = lp + 1
+            }
+            if lk_start >= 0 {
+                var k = lk_start
+                var lb_max: i64 = 0
+                while k < n && is_digit(str.byte_at(pat, k)) == 1 {
+                    lb_max = lb_max * 10 + (str.byte_at(pat, k) - 48)
+                    k += 1
+                }
+                if k < n {
+                    let lc0 = str.byte_at(pat, k)
+                    var lkind: i64 = 0
+                    if lc0 == 61 { lkind = 1; k += 1 }       // \@=
+                    else if lc0 == 33 { lkind = 2; k += 1 }  // \@!
+                    else if lc0 == 62 { lkind = 5; k += 1 }  // \@>
+                    else if lc0 == 60 && k + 1 < n {
+                        let lc1 = str.byte_at(pat, k + 1)
+                        if lc1 == 61 { lkind = 3; k += 2 }      // \@<=
+                        else if lc1 == 33 { lkind = 4; k += 2 } // \@<!
+                    }
+                    if lkind > 0 {
+                        pv[0] = k
+                        atom = rx_node(RN_LOOK, atom, lkind, lb_max, "")
+                    }
+                }
             }
         }
         if atom >= 0 { seq.push(atom) }
@@ -860,7 +932,7 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
         return -1
     }
     if k == RN_ANY {
-        if pos < n && (g_ra[nid] == 1 || str.byte_at(text, pos) != 10) {
+        if pos < n && (g_ra[nid] == 1 || g_rx_dot_nl == 1 || str.byte_at(text, pos) != 10) {
             let base_end = U.vim_utf8_step(text, pos)
             let cl_end = U.vim_cluster_next_off(text, pos)
             let p_comp = g_rs.get(nid)
@@ -945,20 +1017,26 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
         let gid = g_rb[nid]
         if gid >= 1 && gid <= 9 {
             let os = g_m_start[gid]
-            let oe = g_m_end[gid]
             g_m_start[gid] = pos
-            // Match inner with empty cont, then record end and run outer cont
-            let mid = rx_exec(g_ra[nid], text, pos, g_rx_empty_c, 0)
-            if mid >= 0 {
-                g_m_end[gid] = mid
-                let r = rx_exec(-1, text, mid, cont, ci)
-                if r >= 0 { return r }
-            }
+            var nc = Vec.with_capacity(cont.len() - ci + 2)
+            nc.push(g_rc[nid])
+            var j = ci
+            while j < cont.len() { nc.push(cont[j]); j += 1 }
+            let r = rx_exec(g_ra[nid], text, pos, nc, 0)
+            if r >= 0 { return r }
             g_m_start[gid] = os
-            g_m_end[gid] = oe
             return -1
         }
         return rx_exec(g_ra[nid], text, pos, cont, ci)
+    }
+    if k == RN_GROUP_END {
+        let gid = g_ra[nid]
+        let oe = g_m_end[gid]
+        g_m_end[gid] = pos
+        let r = rx_exec(-1, text, pos, cont, ci)
+        if r >= 0 { return r }
+        g_m_end[gid] = oe
+        return -1
     }
     if k == RN_IN_VIS {
         if g_rx_vis_active == 0 { return -1 }
@@ -973,6 +1051,32 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             if s_ok == 1 && e_ok == 1 { in_v = 1 }
         }
         if in_v == 1 { return rx_exec(-1, text, pos, cont, ci) }
+        return -1
+    }
+    if k == RN_OPTSEQ {
+        let opt_s = g_rs.get(nid)
+        let olen = str.len(opt_s)
+        // Collect longest valid prefix offsets (UTF-8 char boundaries) matching text at pos
+        var offs = Vec.with_capacity(olen + 1)
+        offs.push(pos)
+        var oi: i64 = 0
+        var tp = pos
+        while oi < olen && tp < n {
+            let ocp = rx_decode_cp(opt_s, oi)
+            let onx = U.vim_utf8_step(opt_s, oi)
+            let tcp = rx_decode_cp(text, tp)
+            let tnx = U.vim_utf8_step(text, tp)
+            if char_eq_ic(tcp, ocp, g_rx_ic) == 0 { break }
+            oi = onx; tp = tnx
+            offs.push(tp)
+        }
+        // Try longest match first, backtracking down to empty (0 chars)
+        var idx = offs.len() - 1
+        while idx >= 0 {
+            let r = rx_exec(-1, text, offs[idx], cont, ci)
+            if r >= 0 { return r }
+            idx -= 1
+        }
         return -1
     }
     if k == RN_COL_POS {
@@ -997,6 +1101,42 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             i += 1
         }
         return rx_exec(-1, text, pos + sl, cont, ci)
+    }
+    if k == RN_LOOK {
+        let inner = g_ra[nid]
+        let lkind = g_rb[nid]
+        let lb_max = g_rc[nid]
+        if lkind == 1 { // \@= positive lookahead
+            let r = rx_exec(inner, text, pos, g_rx_empty_c, 0)
+            if r >= 0 { return rx_exec(-1, text, pos, cont, ci) }
+            return -1
+        }
+        if lkind == 2 { // \@! negative lookahead
+            let r = rx_exec(inner, text, pos, g_rx_empty_c, 0)
+            if r < 0 { return rx_exec(-1, text, pos, cont, ci) }
+            return -1
+        }
+        if lkind == 5 { // \@> atomic group
+            let r = rx_exec(inner, text, pos, g_rx_empty_c, 0)
+            if r >= 0 { return rx_exec(-1, text, r, cont, ci) }
+            return -1
+        }
+        // \@<= (3) / \@<! (4) lookbehind (optionally capped to lb_max bytes before pos)
+        var lo: i64 = 0
+        if lb_max > 0 && pos - lb_max > 0 { lo = pos - lb_max }
+        var found: i64 = 0
+        var st = pos
+        while st >= lo {
+            let e = rx_exec(inner, text, st, g_rx_empty_c, 0)
+            if e == pos { found = 1; break }
+            if st == lo { break }
+            st -= 1
+            while st > lo && (str.byte_at(text, st) & 0xC0) == 0x80 { st -= 1 }
+        }
+        if (lkind == 3 && found == 1) || (lkind == 4 && found == 0) {
+            return rx_exec(-1, text, pos, cont, ci)
+        }
+        return -1
     }
     if k == RN_QUANT {
         let inner = g_ra[nid]
@@ -1064,6 +1204,10 @@ pub fn vim_search(pat: str, text: str, start_off: i64, ignore_case: i64) -> i64 
     0
 }
 
+pub fn last_step_exceeded() -> i64 {
+    if g_rx_steps > 50000 { 1 } else { 0 }
+}
+
 pub fn last_match_str(grp: i64) -> str {
     rx_init()
     if grp < 0 || grp >= 16 { return "" }
@@ -1086,16 +1230,21 @@ pub fn last_match_end(grp: i64) -> i64 {
 }
 
 pub fn vim_expand_repl(repl: str, text: str) -> str {
+    vim_expand_repl_ex(repl, text, 0)
+}
+
+pub fn vim_expand_repl_ex(repl: str, text: str, is_fn: i64) -> str {
     let n = str.len(repl)
     var sb = StringBuilder.with_capacity(n + 16)
-    var case_mode: i64 = 0 // 0=normal, 1=next upper, 2=next lower, 3=all upper, 4=all lower
+    var all_case: i64 = 0  // 0=normal, 1=\U(all upper), 2=\L(all lower)
+    var next_case: i64 = 0 // 0=none, 1=\u(next upper), 2=\l(next lower)
     var i: i64 = 0
     while i < n {
         let c = str.byte_at(repl, i)
         if c == 38 { // & = \0
             let sub = if g_m_start[0] >= 0 { str.slice(text, g_m_start[0], g_m_end[0]) } else { "" }
-            push_cased(sb, sub, case_mode)
-            if case_mode == 1 || case_mode == 2 { case_mode = 0 }
+            push_cased_ex(sb, sub, all_case, next_case)
+            if str.len(sub) > 0 { next_case = 0 }
             i += 1
         } else if c == 92 && i + 1 < n {
             let e = str.byte_at(repl, i + 1)
@@ -1105,27 +1254,43 @@ pub fn vim_expand_repl(repl: str, text: str) -> str {
                 let sub = if g_m_start[g] >= 0 && g_m_end[g] >= g_m_start[g] {
                     str.slice(text, g_m_start[g], g_m_end[g])
                 } else { "" }
-                push_cased(sb, sub, case_mode)
-                if case_mode == 1 || case_mode == 2 { case_mode = 0 }
-            } else if e == 114 { sb.push_byte(10) } // \r -> newline in Vim :s!
-            else if e == 110 { sb.push_byte(0) }    // \n -> NUL in Vim :s
+                push_cased_ex(sb, sub, all_case, next_case)
+                if str.len(sub) > 0 { next_case = 0 }
+            } else if e == 114 { sb.push_byte(if is_fn == 1 { 13 } else { 10 }) }
+            else if e == 110 { sb.push_byte(if is_fn == 1 { 10 } else { 0 }) }
+            else if e == 98 { sb.push_byte(8) }
             else if e == 116 { sb.push_byte(9) }
-            else if e == 117 { case_mode = 1 }      // \u
-            else if e == 108 { case_mode = 2 }      // \l
-            else if e == 85 { case_mode = 3 }       // \U
-            else if e == 76 { case_mode = 4 }       // \L
-            else if e == 69 || e == 101 { case_mode = 0 } // \E \e
+            else if e == 117 { next_case = 1 }      // \u
+            else if e == 108 { next_case = 2 }      // \l
+            else if e == 85 { all_case = 1 }        // \U
+            else if e == 76 { all_case = 2 }        // \L
+            else if e == 69 || e == 101 { all_case = 0; next_case = 0 } // \E \e
             else { sb.push_byte(e) }
         } else {
             var out_c = c
-            if case_mode == 1 || case_mode == 3 { out_c = to_up(c) }
-            else if case_mode == 2 || case_mode == 4 { out_c = to_low(c) }
-            if case_mode == 1 || case_mode == 2 { case_mode = 0 }
+            if next_case == 1 { out_c = to_up(c); next_case = 0 }
+            else if next_case == 2 { out_c = to_low(c); next_case = 0 }
+            else if all_case == 1 { out_c = to_up(c) }
+            else if all_case == 2 { out_c = to_low(c) }
             sb.push_byte(out_c)
             i += 1
         }
     }
     sb.finish()
+}
+
+fn push_cased_ex(sb: StringBuilder, s: str, all_case: i64, next_case: i64) {
+    var nc = next_case
+    var i: i64 = 0
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if nc == 1 { sb.push_byte(to_up(c)); nc = 0 }
+        else if nc == 2 { sb.push_byte(to_low(c)); nc = 0 }
+        else if all_case == 1 { sb.push_byte(to_up(c)) }
+        else if all_case == 2 { sb.push_byte(to_low(c)) }
+        else { sb.push_byte(c) }
+        i += 1
+    }
 }
 
 fn push_cased(sb: StringBuilder, s: str, mode: i64) {
@@ -1140,10 +1305,13 @@ fn push_cased(sb: StringBuilder, s: str, mode: i64) {
 }
 
 pub fn vim_substitute(text: str, pat: str, repl: str, global: i64, ignore_case: i64) -> str {
+    let prev_dn = g_rx_dot_nl
+    g_rx_dot_nl = 1
     var sb = StringBuilder.with_capacity(str.len(text) + 16)
     var pos: i64 = 0
     let n = str.len(text)
     var prev_me: i64 = -1
+    var prev_was_empty: i64 = 0
     var count: i64 = 0
     while pos <= n {
         if vim_search(pat, text, pos, ignore_case) == 0 {
@@ -1152,23 +1320,26 @@ pub fn vim_substitute(text: str, pat: str, repl: str, global: i64, ignore_case: 
         }
         let ms = g_m_start[0]
         let me = g_m_end[0]
-        if ms == prev_me && ms == me {
+        if prev_was_empty == 1 && ms == prev_me && ms == me {
             if pos >= n { break }
             let nx = U.vim_cluster_next_off(text, pos)
             sb.push_str(str.slice(text, pos, nx))
             pos = nx
+            prev_was_empty = 0
             continue
         }
         sb.push_str(str.slice(text, pos, ms))
-        sb.push_str(vim_expand_repl(repl, text))
+        sb.push_str(vim_expand_repl_ex(repl, text, 1))
         count += 1
         if global == 0 {
             sb.push_str(str.slice(text, me, n))
             break
         }
+        prev_was_empty = if ms == me { 1 } else { 0 }
         prev_me = me
         pos = me
     }
+    g_rx_dot_nl = prev_dn
     sb.finish()
 }
 

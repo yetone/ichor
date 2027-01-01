@@ -41,6 +41,7 @@ static mut g_fp_parser_set_inc_ranges: i64 = 0
 static mut g_fp_parser_parse_str: i64 = 0
 static mut g_fp_tree_delete: i64 = 0
 static mut g_fp_tree_copy: i64 = 0
+static mut g_fp_tree_edit: i64 = 0
 static mut g_fp_tree_root: i64 = 0
 static mut g_fp_tree_inc_ranges: i64 = 0
 static mut g_fp_node_type: i64 = 0
@@ -158,6 +159,7 @@ pub fn ensure_ts() -> i64 {
     g_fp_parser_parse_str    = NDL.dl_sym(h, "ts_parser_parse_string")
     g_fp_tree_delete         = NDL.dl_sym(h, "ts_tree_delete")
     g_fp_tree_copy           = NDL.dl_sym(h, "ts_tree_copy")
+    g_fp_tree_edit           = NDL.dl_sym(h, "ts_tree_edit")
     g_fp_tree_root           = NDL.dl_sym(h, "ts_tree_root_node")
     g_fp_tree_inc_ranges     = NDL.dl_sym(h, "ts_tree_included_ranges")
     g_fp_node_type           = NDL.dl_sym(h, "ts_node_type")
@@ -519,6 +521,39 @@ pub fn tree_copy(tid: i64) -> i64 {
     let inc_r = read_tree_inc_ranges(cp)
     let out = V.mk_list()
     V.tbl_set_i(out, 1, V.mk_int(ntid))
+    V.tbl_set_i(out, 2, V.mk_int(root_nid))
+    V.tbl_set_i(out, 3, inc_r)
+    out
+}
+
+pub fn tree_edit(tid: i64, sb: i64, oeb: i64, neb: i64, sr: i64, sc: i64, oer: i64, oec: i64, ner: i64, nec: i64) -> i64 {
+    if ensure_ts() == 0 || tid <= 0 || tid > g_trees.len() || g_fp_tree_edit == 0 { return VID_NIL }
+    let tptr = g_trees[tid - 1]
+    if tptr == 0 { return VID_NIL }
+    let ebuf = NDL.alloc_bytes(36)
+    NDL.mem_store32(ebuf, 0, sb)
+    NDL.mem_store32(ebuf, 4, oeb)
+    NDL.mem_store32(ebuf, 8, neb)
+    NDL.mem_store32(ebuf, 12, sr)
+    NDL.mem_store32(ebuf, 16, sc)
+    NDL.mem_store32(ebuf, 20, oer)
+    NDL.mem_store32(ebuf, 24, oec)
+    NDL.mem_store32(ebuf, 28, ner)
+    NDL.mem_store32(ebuf, 32, nec)
+    var at = Vec.with_capacity(2); at.push(FT_PTR); at.push(FT_PTR)
+    var av = Vec.with_capacity(2); av.push(tptr); av.push(ebuf)
+    let _ = NDL.call_scalars(g_fp_tree_edit, FT_VOID, at, av)
+    NDL.free_ptr(ebuf)
+    let tp_buf = NDL.alloc_bytes(8); NDL.mem_store64(tp_buf, 0, tptr)
+    var atr = Vec.with_capacity(1); atr.push(FT_PTR)
+    var avr = Vec.with_capacity(1); avr.push(tp_buf)
+    let rbuf = NDL.alloc_bytes(32)
+    let rc = NDL.call_raw(g_fp_tree_root, g_ts_node_ft, atr, avr, rbuf)
+    let root_nid = if rc == 0 { store_node_or_zero(rbuf, tid) } else { 0 }
+    NDL.free_ptr(rbuf); NDL.free_ptr(tp_buf)
+    let inc_r = read_tree_inc_ranges(tptr)
+    let out = V.mk_list()
+    V.tbl_set_i(out, 1, V.mk_int(tid))
     V.tbl_set_i(out, 2, V.mk_int(root_nid))
     V.tbl_set_i(out, 3, inc_r)
     out

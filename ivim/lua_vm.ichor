@@ -184,6 +184,7 @@ const BI_OS_EXIT: i64     = 196
 const BI_OS_REM: i64      = 197
 const BI_OS_REN: i64      = 198
 const BI_OS_TMP: i64      = 199
+const BI_OS_SETLOCALE: i64 = 200
 
 // io.* 210..225
 const BI_IO_OPEN: i64     = 210
@@ -361,6 +362,7 @@ static mut g_stack_fn: Vec[i64] = 0
 static mut g_stack_line: Vec[i64] = 0
 static mut g_stack_tail: Vec[i64] = 0
 static mut g_err_stack: StrVec = 0
+static mut g_tb_base: i64 = 0
 static mut g_cur_co: i64 = -1
 
 // Coroutines (True Stackful Cooperative Lua 5.1/LuaJIT Coroutines via Native OS Threads!)
@@ -449,7 +451,25 @@ pub fn err_str_vim(chunk_lbl: str, host: fn(i64, i64) -> i64) -> str {
 }
 fn fmt_stack_src(raw_s: str) -> str {
     if str.len(raw_s) > 1 && (str.byte_at(raw_s, 0) == 64 || str.byte_at(raw_s, 0) == 61) {
-        return str.slice(raw_s, 1, str.len(raw_s))
+        var p = str.slice(raw_s, 1, str.len(raw_s))
+        if str.byte_at(raw_s, 0) == 64 {
+            // Shorten Neovim runtime lua paths like .../runtime/lua/vim/... -> vim/... (matching Neovim compiled chunks)
+            let rmark = "/runtime/lua/vim/"
+            let rn = str.len(p); let mn = str.len(rmark)
+            var ri: i64 = 0
+            while ri + mn <= rn {
+                if str.eq(str.slice(p, ri, ri + mn), rmark) == 1 {
+                    p = str.slice(p, ri + 13, rn)
+                    break
+                }
+                ri += 1
+            }
+            // LuaJIT LUA_IDSIZE=60 chunkid truncation
+            if str.len(p) > 59 {
+                return str.concat("...", str.slice(p, str.len(p) - 56, str.len(p)))
+            }
+        }
+        return p
     }
     raw_s
 }
@@ -457,8 +477,9 @@ fn fmt_stack_src(raw_s: str) -> str {
 fn snap_err_stack() {
     g_err_stack.clear()
     var i = g_stack_src.len() - 1
+    let min_i = if g_tb_base > 0 { g_tb_base } else { 0 }
     var cnt: i64 = 0
-    while i >= 0 && cnt < 20 {
+    while i >= min_i && cnt < 20 {
         let s = g_stack_src.get(i)
         let ln = if i < g_stack_line.len() { g_stack_line[i] } else { 0 }
         let fv = if i < g_stack_fn.len() { g_stack_fn[i] } else { VID_NIL }
@@ -480,7 +501,20 @@ fn snap_err_stack() {
                     else if cid < g_cl_ast.len() && g_cl_ast[cid] >= 0 { def_ln = LP.nline(g_cl_ast[cid]) }
                 }
             }
-            if def_ln > 0 {
+            var g_fn_nm = ""
+            if V.kind(fv) == VK_FUNC && V.func_id(fv) < 0 && g_G > 0 {
+                var ge = V.tbl_first_ent(g_G)
+                while ge >= 0 {
+                    if V.ent_val(ge) == fv && V.kind(V.ent_key(ge)) == VK_STR {
+                        g_fn_nm = V.raw_str(V.ent_key(ge))
+                        break
+                    }
+                    ge = V.tbl_next_ent(ge)
+                }
+            }
+            if str.len(g_fn_nm) > 0 {
+                g_err_stack.push(str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), str.concat(": in function '", str.concat(g_fn_nm, "'"))))))
+            } else if def_ln > 0 {
                 g_err_stack.push(str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), str.concat(": in function <", str.concat(ds, str.concat(":", str.concat(str.from_i64(def_ln), ">"))))))))
             } else {
                 g_err_stack.push(str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), ": in main chunk"))))
@@ -530,6 +564,9 @@ pub fn top_fn_name() -> str {
     let fv = g_stack_fn[g_stack_fn.len() - 1]
     if V.kind(fv) == VK_FUNC { V.func_name(fv) } else { "" }
 }
+pub fn call_depth() -> i64 { if g_vm_init == 0 { return 0 }; g_stack_src.len() }
+pub fn tb_base_get() -> i64 { g_tb_base }
+pub fn tb_base_set(b: i64) { g_tb_base = b }
 pub fn raise_err(msg: str) { g_err_flag = 1; g_err_val = V.mk_str(msg); snap_err_stack() }
 pub fn raise_err_val(v: i64) { g_err_flag = 1; g_err_val = v; snap_err_stack() }
 pub fn clear_err() { g_err_flag = 0; g_err_val = VID_NIL; g_err_is_syntax = 0 }
@@ -842,6 +879,7 @@ pub fn init() {
     reg_bi(otbl, "getenv", BI_OS_GETENV); reg_bi(otbl, "execute", BI_OS_EXEC)
     reg_bi(otbl, "exit", BI_OS_EXIT); reg_bi(otbl, "remove", BI_OS_REM)
     reg_bi(otbl, "rename", BI_OS_REN); reg_bi(otbl, "tmpname", BI_OS_TMP)
+    reg_bi(otbl, "setlocale", BI_OS_SETLOCALE)
     V.tbl_set_s(g_G, "os", otbl)
 
     // io
@@ -1955,8 +1993,13 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     let a3 = V.tbl_get_i(args, 3)
 
     if fid == BI_TYPE {
-        if V.kind(a1) == VK_TABLE && (V.tbl_has_s(a1, "__cd_id") == 1 || V.tbl_has_s(a1, "__ctype_id") == 1) {
-            let r = V.mk_str("cdata"); set_mret1(r); return r
+        if V.kind(a1) == VK_TABLE {
+            if V.tbl_has_s(a1, "__cd_id") == 1 || V.tbl_has_s(a1, "__ctype_id") == 1 {
+                let r = V.mk_str("cdata"); set_mret1(r); return r
+            }
+            if V.tbl_has_s(a1, "_nid") == 1 && V.tbl_has_s(a1, "_tree") == 1 {
+                let r = V.mk_str("userdata"); set_mret1(r); return r
+            }
         }
         let r = V.mk_str(V.lua_type_name(a1)); set_mret1(r); return r
     }
@@ -3246,6 +3289,8 @@ fn call_os_lib(fid: i64, args: i64) -> i64 {
         r = if rc == 0 { VID_TRUE } else { VID_NIL }
     } else if fid == BI_OS_TMP {
         r = V.mk_str(str.concat("/tmp/ichor_nvim_", str.concat(str.from_i64(pos.getpid()), str.concat("_", str.from_i64(pos.epoch_ms() & 65535)))))
+    } else if fid == BI_OS_SETLOCALE {
+        r = V.mk_str("C")
     }
     set_mret1(r); r
 }
@@ -3275,16 +3320,32 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
     if fid == BI_IO_OPEN {
         let p = V.as_str(a1)
         let m = if n >= 2 && V.kind(a2) == VK_STR { V.raw_str(a2) } else { "r" }
-        let is_r = if str.byte_at(m, 0) == 114 { 1 } else { 0 }
-        let is_a = if str.byte_at(m, 0) == 97 { 1 } else { 0 }
-        if is_r == 1 && pos.stat_kind(p) != 1 {
+        let is_r = if str.len(m) > 0 && str.byte_at(m, 0) == 114 { 1 } else { 0 }
+        let is_w = if str.len(m) > 0 && str.byte_at(m, 0) == 119 { 1 } else { 0 }
+        let is_a = if str.len(m) > 0 && str.byte_at(m, 0) == 97 { 1 } else { 0 }
+        let sk_p = pos.stat_kind(p)
+        if is_r == 1 && sk_p != 1 {
             g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str("No such file")); return VID_NIL
+        }
+        if (is_w == 1 || is_a == 1) && (sk_p == 2 || (sk_p == 1 && pos.access(p, 2) == 0)) {
+            g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str("Cannot open file for writing")); return VID_NIL
+        }
+        if is_w == 1 || (is_a == 1 && sk_p != 1) {
+            let par = ST.path_parent_dir(p)
+            if str.len(par) > 0 && str.eq(par, ".") == 0 && pos.stat_kind(par) != 2 {
+                g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str("No such file or directory")); return VID_NIL
+            }
+            if str.len(par) > 0 && pos.stat_kind(par) == 2 && pos.access(par, 2) == 0 && sk_p == 0 {
+                g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str("Permission denied")); return VID_NIL
+            }
         }
         let id = g_fh_path.len()
         g_fh_path.push(p); g_fh_mode.push(m)
         g_fh_buf.push(if is_r == 1 { fs.read_text(p) } else { "" })
         g_fh_pos.push(0); g_fh_open.push(1)
-        if is_a == 1 && pos.stat_kind(p) != 1 {
+        if is_w == 1 {
+            let _ = fs.write_text(p, "")
+        } else if is_a == 1 && sk_p != 1 {
             let _ = fs.write_text(p, "")
         }
         let fh = V.mk_table()
@@ -3890,7 +3951,7 @@ pub fn eval_luaeval_code(code: str, host: fn(i64, i64) -> i64) -> i64 {
     let va = V.mk_list()
     let pid = bc_compile_chunk(blk)
     if pid >= 0 {
-        return bc_exec_chunk(pid, "=luaeval()", va, host)
+        return bc_exec_chunk(pid, "[string \"luaeval()\"]", va, host)
     }
     let fe = new_env(g_root_env, va)
     let saved_ret = g_ret_flag
@@ -5096,11 +5157,15 @@ fn bc_run_frame(pid: i64, uv_off: i64, va_bp: i64, va_n: i64, host: fn(i64, i64)
     res
 }
 
-fn bc_run_frame_at(pid: i64, uv_off: i64, bp: i64, va_bp: i64, va_n: i64, host: fn(i64, i64) -> i64) -> i64 {
+fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp: i64, va_bp_in: i64, va_n_in: i64, host: fn(i64, i64) -> i64) -> i64 {
+    var pid = pid_in
+    var uv_off = uv_off_in
+    var va_bp = va_bp_in
+    var va_n = va_n_in
     var pc = g_bc_p_cstart[pid]
-    let pc_end = pc + g_bc_p_clen[pid]
-    let ks = g_bc_p_kstart[pid]
-    let frame_sp = g_bc_sp
+    var pc_end = pc + g_bc_p_clen[pid]
+    var ks = g_bc_p_kstart[pid]
+    var frame_sp = g_bc_sp
 
     while pc < pc_end {
         let inst = g_bc_code[pc]
@@ -5270,7 +5335,37 @@ fn bc_run_frame_at(pid: i64, uv_off: i64, bp: i64, va_bp: i64, va_n: i64, host: 
                 let fid = V.func_id(callee)
                 if fid < 0 {
                     let cid = (0 - fid) - 1
-                    if g_cl_proto[cid] >= 0 {
+                    let new_pid = g_cl_proto[cid]
+                    if new_pid >= 0 {
+                        // Proper Lua 5.1 tail-call frame reuse (O(1) stack space for tail-recursive iterators!)
+                        let np_t = g_bc_p_nparams[new_pid]
+                        let is_va_t = g_bc_p_isva[new_pid]
+                        let maxr_t = g_bc_p_maxregs[new_pid]
+                        if is_tail_c == 1 && (is_va_t == 0 || nargs <= np_t) && (g_co_alive == 0 || bp + maxr_t <= frame_sp) {
+                            let new_sp = bp + maxr_t
+                            while g_bc_regs.len() < new_sp { g_bc_regs.push(VID_NIL) }
+                            var pi_t: i64 = 0
+                            while pi_t < maxr_t {
+                                g_bc_regs[bp + pi_t] = if pi_t < np_t && pi_t < nargs { g_bc_regs[arg_bp + pi_t] } else { VID_NIL }
+                                pi_t += 1
+                            }
+                            if g_co_alive == 0 { g_bc_sp = new_sp }
+                            if new_sp > frame_sp { frame_sp = new_sp }
+                            pid = new_pid
+                            uv_off = g_cl_uv_off[cid]
+                            va_bp = 0; va_n = 0
+                            pc = g_bc_p_cstart[pid]
+                            pc_end = pc + g_bc_p_clen[pid]
+                            ks = g_bc_p_kstart[pid]
+                            if g_stack_src.len() > 0 {
+                                let si_t = g_stack_src.len() - 1
+                                g_stack_src.set(si_t, g_cl_src.get(cid))
+                                g_stack_fn[si_t] = callee
+                                g_stack_line[si_t] = 1
+                                g_stack_tail[si_t] = 0
+                            }
+                            continue
+                        }
                         // Direct zero-alloc bytecode-to-bytecode call!
                         if b == 0 && g_bc_top > g_bc_sp { g_bc_sp = g_bc_top }
                         r0 = bc_exec_direct(cid, callee, arg_bp, nargs, host)

@@ -4,6 +4,37 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.30.0] - 2027-01-01
+
+### Summary — `ivim`: Neovim v0.13.0 Parity Milestone (**369 / 492 Specs 100% PASS — 75.0%**, `+30` Net New Passing Specs, `0` Regressions, `0` OOMs)
+
+Completed Wave 71 of upstream Neovim v0.13.0 functional test parity across pure-Ichor `ivim` (`13` `.ichor` files updated, `0%` C / Go / Rust / Python / Lua), crossing the **75.0%** threshold from **`339 -> 369 / 492` passing upstream specs** (`+30` net new passing specs, `0` regressions, `0` OOMs, `0` orphan processes):
+
+- **Lua 5.1 Proper Tail Calls, Treesitter Incremental Edits, Diagnostics, `vim.uv`, `vim._with` & API Type Fidelity ([`ivim/lua_vm.ichor`](ivim/lua_vm.ichor), [`ivim/treesitter.ichor`](ivim/treesitter.ichor), [`ivim/engine.ichor`](ivim/engine.ichor), [`ivim/api_core.ichor`](ivim/api_core.ichor), [`ivim/vimscript.ichor`](ivim/vimscript.ichor))**:
+  - Implemented genuine Lua 5.1 O(1)-stack proper tail-call frame reuse (`is_tail_c`) inside `bc_run_frame_at`, eliminating call-stack overflow on tail-recursive Treesitter query iterators (`vim/treesitter/query.lua:1126`), plus `ts_tree_edit` FFI binding (fixing `HB_TS_TREE_EDIT` ID collision) so **`treesitter/parser_spec.lua` (`57/57`)** passes 100%.
+  - Implemented Neovim `w_allbuf_opt` / `w_onebuf_opt` window-option scoping (`g_win_allbuf_opts`) with split `winfixbuf` reset, preserving `vim.go.<win_opt>` semantics for `vim._with({ wo = ... })` without polluting global defaults across floating or quickfix windows (**`lua/with_spec.lua`**, **`lua/diagnostic_spec.lua` (`146/146`)**, **`ui/quickfix_spec.lua`**).
+  - Preserved `V.tbl_kind(v) == 2` empty-dictionary round-tripping in `lua_to_vim_val()` (**`lua/api_spec.lua` (`16/16`)**, **`lua/luaeval_spec.lua`**), added `vim.uv` / thread / diagnostic / LSP / spellfile / filetype parity (**`lua/uv_spec.lua`**, **`lua/thread_spec.lua`**, **`lua/filetype_spec.lua`**, **`ex_cmds/lsp_spec.lua`**, **`core/spellfile_spec.lua`**), and fixed `rpc.ichor` `process_stdio_rx_reentrant` `defer_input` draining so timers and redraws run live inside blocking `inputlist()`, `confirm()`, and `getchar()` (**`vimscript/timer_spec.lua` (`19/19`)**).
+- **Terminal PTY Signals (`SIGWINCH`), Synchronized Output (`?2026h`/`?2026l`), Winbar Layout & UI Compositor ([`ivim/state.ichor`](ivim/state.ichor), [`ivim/ui.ichor`](ivim/ui.ichor), [`ivim/native_dl.ichor`](ivim/native_dl.ichor))**:
+  - Unblocked inherited `pthread_sigmask` signals via `c_sigprocmask(SIG_SETMASK, empty)` in `term_spawn_pty` child processes, computed `(max_h, max_w)` across visible windows on `g_cur_tab` in `term_sync_all_sizes()`, exited `'t'` mode on non-terminal buffer switches, synced Normal-mode terminal cursor rendering, and implemented DEC private mode `?2026h`/`?2026l` synchronized output snapshot deferral (**`terminal/window_split_tab_spec.lua` (`6/6`)**, **`terminal/synchronized_output_spec.lua` (`8/8`)**, **`autocmd/signal_spec.lua` (`13/13`)**, **`ui/cursor_spec.lua`**).
+  - Implemented `lt_min_height()` winbar height enforcement + `E36: Not enough room` validation (still updating global `&winbar` for hidden tabs `#28641`), winbar-only 1-row window rendering + vertical separator `│` alignment (`#41142`), mouse bottom-statusline `cmdheight` dragging, non-minimal float `EndOfBuffer` `~`, and column-0 Pmenu left-padding elision (**`ui/winbar_spec.lua` (`24/24`)**, **`legacy/edit_spec.lua`**).
+- **Interactive `:confirm`, Debugger, CWD/Autochdir Scopes, Visual/Langmap/Operator/Location-List & Vimscript Conformance ([`ivim/vimscript.ichor`](ivim/vimscript.ichor), [`ivim/normal.ichor`](ivim/normal.ichor), [`ivim/regex.ichor`](ivim/regex.ichor), [`ivim/utf8.ichor`](ivim/utf8.ichor))**:
+  - Implemented full `:confirm` / `&confirm` dialogs (`:q`, `:qall`, `:close`, `:wq`, `:w` partial/readonly/chmod) with pre-dialog screen preservation and post-confirm hit-enter, `setfperm()`, `filecopy()`, multi-segment `globpath()`, literal `<q-args>`/`<f-args>`/`<args>` expansion (`str_replace_lit`), `:tab help`, `:normal` invalid-op/unknown-key abort (`g_in_ex_normal`), and raw `vim.uv.chdir()` dirty tracking (`g_raw_os_chdir_dirty`) across `win_execute`/`nvim_win_call`/`autochdir`/`bcd`/`tcd`/`lcd` (**`legacy/excmd_spec.lua` (`5/5`)**, **`ex_cmds/cd_spec.lua` (`37/37`)**, **`options/autochdir_spec.lua`**, **`legacy/autochdir_spec.lua`**, **`autocmd/dirchanged_spec.lua`**, **`legacy/096_location_list_spec.lua`**, **`ex_cmds/dict_notifications_spec.lua`**, **`ex_cmds/source_spec.lua`**, **`ex_cmds/help_spec.lua`**, **`plugin/matchit_spec.lua`**, **`vimscript/eval_spec.lua`**, **`vimscript/execute_spec.lua`**, **`legacy/debugger_spec.lua`**, **`legacy/108_backtrace_debug_commands_spec.lua`**, **`legacy/substitute_spec.lua`**).
+  - Fixed `'langmap'` cmdline draining, operator-pending `:` visual-mark preservation, `save_last_vis` dual-endpoint matching, Visual-Block split wide-char padding, `WinScrolled`/`WinResized` `nvim_win_call` guard, and search-stat display (**`editor/langmap_spec.lua`**, **`editor/operator_spec.lua`**, **`legacy/utf8_spec.lua`**, **`legacy/094_visual_mode_operators_spec.lua`**, **`legacy/039_visual_block_mode_commands_spec.lua`**, **`legacy/mapping_spec.lua`**, **`legacy/search_stat_spec.lua`**, **`autocmd/win_scrolled_resized_spec.lua`**).
+- **Verification**:
+  - **12/12 internal pure-Ichor conformance layers** (`ivim/test_suite.ichor`) passed on `mote` (`1398 ms`).
+  - **Full 492-spec Neovim functional verification sweep** on `mote` (`run_specs.py -j 4 -t 30`, stride-8 interleaved, 4 GiB `RLIMIT_AS` + tree killpg, `0` orphan processes, `0` OOMs, `0` regressions): **`369 / 492` specs 100% PASS (`75.00%`, `+30` net new vs `v0.29.0`)**.
+  - Bit-identical `PATH=/nonexistent` double-builds across `darwin-arm64`, `linux-x64`, and `linux-arm64` (`mote`), `codesign --verify --strict` on `darwin-arm64`, independent GitHub Release download + SHA-256 verification, and live `40×120` `~/.config/nvim` PTY smoke verification (`hq`).
+
+### Verified Cross-Arch Bit-Identical `ivim v0.30.0` Binaries
+
+```text
+392011053784d65d82e61009fbc618555815da72618448e6d8215ee0ce93043c  ivim-0.30.0-darwin-arm64  (4,723,863 B)
+b670e06dec9d2981653e90da0c199eefe756499cd0d8d53a701c303a8ec7ce3d  ivim-0.30.0-linux-x64     (5,124,744 B)
+67e44f2390a680703559ba0faa25308cfff1182fbd40535df6882a9336a4a671  ivim-0.30.0-linux-arm64   (4,731,504 B)
+```
+
+---
+
 ## [0.29.0] - 2027-01-01
 
 ### Summary — `ivim`: Neovim v0.13.0 Parity Milestone (**339 / 492 Specs 100% PASS — 68.9%**, `+26` Net New Passing Specs, `0` Regressions, `0` OOMs)
