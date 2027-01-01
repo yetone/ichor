@@ -5412,7 +5412,7 @@ fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
     if first + slots > count { first = count - slots }
     let old = fmsg0(doc, g_s_subviews)
     var n = fmsg0(old, g_s_count)
-    let editor = table_editor(wid)
+    let editor = mac_table_editor(wid)
     if editor != 0 {
         n -= 1
         if force == 1 { layout_editor(wid, editor) }
@@ -5468,7 +5468,7 @@ fn select_table_row(id: i64, row: i64, event: i64) {
     let double = if msg0(event, "clickCount") == 2 { 1 } else { 0 }
     var col: i64 = -1
     if double == 1 {
-        let x = mouse_point(root, event) >> 32
+        let x = mac_mouse_point(root, event) >> 32
         col = table_column_at(id, x)
     }
     if event != 0 { focus(id) }
@@ -5553,7 +5553,7 @@ fn table_column_at(id: i64, x: i64) -> i64 {
 
 // The document owns the editor above the reuse pool so scrolling can never
 // rebind the field to a different record. Never retain a row across a sort.
-fn table_editor(id: i64) -> i64 {
+fn mac_table_editor(id: i64) -> i64 {
     if L.kind(id) != WK_TABLE { return 0 }
     let last = msg0(fmsg0(L.get_aux2_h(id), g_s_subviews), "lastObject")
     if msg1(last, "isKindOfClass:", g_c_tf) != 0 { return last }
@@ -5593,7 +5593,7 @@ fn commit_editor(id: i64, value: i64) {
 fn objc_table_edit_end(target: i64, cmd: i64, note: i64) {
     let field = msg0(note, "object")
     let id = msg0(field, "tag")
-    if table_editor(id) != field { return }
+    if mac_table_editor(id) != field { return }
     let movement = msg1(msg0(note, "userInfo"), "objectForKey:", nsstr("NSTextMovement"))
     if msg0(movement, "integerValue") == 16 {
         commit_editor(id, msg0(field, "stringValue"))
@@ -5601,7 +5601,7 @@ fn objc_table_edit_end(target: i64, cmd: i64, note: i64) {
 }
 
 pub fn end_table_edit(id: i64, committed: i64) with sys.Ffi {
-    let field = table_editor(id)
+    let field = mac_table_editor(id)
     if field == 0 { return }
     let _ = msg1(field, "setDelegate:", 0)
     let _ = msg0(field, "abortEditing")
@@ -5732,11 +5732,11 @@ fn objc_canvas_draw(view: i64, cmd: i64, x: f64, y: f64, w: f64, h: f64) with sy
 fn objc_canvas_mouse_down(view: i64, cmd: i64, event: i64) {
     let wid = L.find_by_native_h(view)
     if event == 0 || L.kind(wid) != WK_CANVAS || L.get_enabled(wid) == 0 { return }
-    let point = mouse_point(view, event)
+    let point = mac_mouse_point(view, event)
     emit_event(wid, MAC_EV_CANVAS_CLICK, L.get_ev_id(wid), ((point >> 32) << 16) | (point & 65535))
 }
 
-fn mouse_point(view: i64, event: i64) -> i64 with sys.Ffi {
+fn mac_mouse_point(view: i64, event: i64) -> i64 with sys.Ffi {
     // Preserve fractional coordinates through both NSPoint returns, including
     // AppKit's flip, scrolling and any intervening ancestor transforms.
     let point = __raw.stack_alloc(16)
@@ -5903,7 +5903,7 @@ fn objc_split_drag(view: i64, cmd: i64, event: i64) {
     if g_drag_view != view { return }
     let id = L.find_by_native_h(view)
     if L.split_is_resizable(id) == 0 || L.get_enabled(id) == 0 { return }
-    let point = mouse_point(L.get_native_h(id), event)
+    let point = mac_mouse_point(L.get_native_h(id), event)
     let horizontal = if L.kind(id) == WK_HSPLIT { 1 } else { 0 }
     let pos = if horizontal == 1 { point >> 32 } else { (point << 32) >> 32 }
     let span = if horizontal == 1 { L.rect_w(id) } else { L.rect_h(id) }
