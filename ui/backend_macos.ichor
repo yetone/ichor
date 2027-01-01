@@ -81,6 +81,29 @@ static mut g_ax_set_attr: i64 = 0
 static mut g_ax_val_create: i64 = 0
 static mut g_cf_release: i64 = 0
 static mut g_cf_retain: i64 = 0
+static mut g_cg_key_event: i64 = 0
+static mut g_cg_set_flags: i64 = 0
+static mut g_cg_post_pid: i64 = 0
+
+// Keep both the board and its selector off the allocation path of every timer tick.
+static mut g_pasteboard: i64 = 0
+static mut g_private_board: i64 = 0
+static mut g_s_change_count: i64 = 0
+static mut g_clip_sha256: i64 = 0
+static mut g_clip_open: i64 = 0
+static mut g_clip_fstat: i64 = 0
+static mut g_clip_read_fd: i64 = 0
+static mut g_clip_close: i64 = 0
+static mut g_clip_w: i64 = 0
+static mut g_clip_h: i64 = 0
+static mut g_clip_bundle: str = ""
+static mut g_clip_body: i64 = 0
+static mut g_clip_paste_timer: i64 = 0
+static mut g_clip_paste_pid: i64 = 0
+static mut g_clip_paste_serial: i64 = 0
+static mut g_clip_paste_retries: i64 = 0
+const MAC_CLIP_SLOTS: i64 = 7
+const MAC_ROW_STRIDE: i64 = 65536
 
 // Callback dispatch hook registered by std.nui (wid, ev_kind, ev_id, val)
 static mut g_dispatch_fn: fn(i64, i64, i64, i64) = 0
@@ -297,6 +320,13 @@ fn cstr_read_wid_buf(wid: i64, addr: i64) -> str with sys.Ffi {
     if g_mac_ready == 0 || wid < 0 { return cstr_read(addr) }
     var ln: i64 = 0
     while ln < 1048576 && (__raw.load8(p, ln) & 255) != 0 { ln += 1 }
+    read_utf8_slot(MAC_CLIP_SLOTS + wid, addr, ln)
+}
+
+// Slots 0..5 are clipboard getters, 6 is key input, the rest are text widgets.
+fn read_utf8_slot(wid: i64, addr: i64, ln: i64) -> str with sys.Ffi {
+    if addr == 0 || ln <= 0 { return "" }
+    let p = __raw.i64_to_ptr(addr)
     while g_in_cap.len() <= wid {
         g_in_cap.push(0)
         g_in_str.push("")
@@ -579,7 +609,8 @@ fn objc_perform_key_eq(self_p: i64, cmd_p: i64, ev_p: i64) -> i64 {
     let has_cmd = if (flags & 0x100000) != 0 { 1 } else { 0 }
     let has_ctrl = if (flags & 0x40000) != 0 { 1 } else { 0 }
     let has_shift = if (flags & 0x20000) != 0 { 1 } else { 0 }
-    let ch = from_nsstr(msg0(ev_p, "charactersIgnoringModifiers"))
+    let key = msg0(ev_p, "charactersIgnoringModifiers")
+    let ch = read_utf8_slot(6, msg0(key, "UTF8String"), msg1(key, "lengthOfBytesUsingEncoding:", 4))
     let keycode = msg0(ev_p, "keyCode")
     let tgt = if L.valid(g_primary_input) == 1 { g_primary_input } else { g_active_win }
     if L.valid(tgt) == 0 { return 0 }
@@ -590,7 +621,7 @@ fn objc_perform_key_eq(self_p: i64, cmd_p: i64, ev_p: i64) -> i64 {
         else if str.eq(ch, "p") == 1 || str.eq(ch, "P") == 1 { kc = MAC_KEY_CMD_P }
         else if str.eq(ch, ",") == 1 { kc = MAC_KEY_CMD_COMMA }
         else if str.eq(ch, "d") == 1 || str.eq(ch, "D") == 1 { kc = MAC_KEY_CMD_D }
-        else if has_shift == 1 && (str.eq(ch, "c") == 1 || str.eq(ch, "C") == 1) { kc = MAC_KEY_CMD_C }
+        else if (has_shift == 1 || g_clip_list != 0) && (str.eq(ch, "c") == 1 || str.eq(ch, "C") == 1) { kc = MAC_KEY_CMD_C }
         else if str.len(ch) == 1 && str.byte_at(ch, 0) >= 49 && str.byte_at(ch, 0) <= 57 {
             kc = 16 + (str.byte_at(ch, 0) - 49)
         }
@@ -656,11 +687,11 @@ fn objc_on_action(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
         emit_event(g_active_win, MAC_EV_MENU, mev, 0)
         return 0
     }
-    // List/Grid row click tags encode: 1000000 + wid * 1000 + row_idx
+    // Leave room for 1000 entries plus section headers and separators.
     if tag >= 1000000 {
         let rem = tag - 1000000
-        let lw = rem / 1000
-        let ridx = rem % 1000
+        let lw = rem / MAC_ROW_STRIDE
+        let ridx = rem % MAC_ROW_STRIDE
         let was_same = if g_last_sel_wid == lw && g_last_sel_idx == ridx { 1 } else { 0 }
         g_last_sel_wid = lw
         g_last_sel_idx = ridx
@@ -720,7 +751,7 @@ fn objc_tv_did_change(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     let obj = msg0(notif_p, "object")
     if obj == 0 { return 0 }
     let wid = L.find_by_native_h(obj)
-    if L.valid(wid) == 0 { return 0 }
+    if L.valid(wid) == 0 || wid == g_clip_body { return 0 }
     let txt = from_nsstr(msg0(obj, "string"))
     L.set_text(wid, txt)
     emit_event(wid, MAC_EV_CHANGE, L.get_ev_id(wid), str.len(txt))
@@ -784,6 +815,7 @@ fn objc_win_close(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
 }
 
 fn objc_on_timer(self_p: i64, cmd_p: i64, timer_p: i64) -> i64 {
+    if timer_p != 0 && timer_p == g_clip_paste_timer { finish_clip_paste(); return 0 }
     var i: i64 = 0
     while i < g_timer_ptrs.len() {
         if g_timer_ptrs[i] == timer_p {
@@ -870,6 +902,9 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
         g_carb_reg_hk = __raw.ptr_to_i64(__libc.dlsym(h_carb, "RegisterEventHotKey"))
     }
     if __raw.is_null(h_as) == 0 {
+        g_cg_key_event = __raw.ptr_to_i64(__libc.dlsym(h_as, "CGEventCreateKeyboardEvent"))
+        g_cg_set_flags = __raw.ptr_to_i64(__libc.dlsym(h_as, "CGEventSetFlags"))
+        g_cg_post_pid = __raw.ptr_to_i64(__libc.dlsym(h_as, "CGEventPostToPid"))
         g_ax_trusted = __raw.ptr_to_i64(__libc.dlsym(h_as, "AXIsProcessTrusted"))
         g_ax_create_app = __raw.ptr_to_i64(__libc.dlsym(h_as, "AXUIElementCreateApplication"))
         g_ax_copy_attr = __raw.ptr_to_i64(__libc.dlsym(h_as, "AXUIElementCopyAttributeValue"))
@@ -879,6 +914,17 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     if __raw.is_null(h_cf) == 0 {
         g_cf_release = __raw.ptr_to_i64(__libc.dlsym(h_cf, "CFRelease"))
         g_cf_retain = __raw.ptr_to_i64(__libc.dlsym(h_cf, "CFRetain"))
+    }
+    let h_cc = __libc.dlopen("/usr/lib/system/libcommonCrypto.dylib", 1)
+    if __raw.is_null(h_cc) == 0 {
+        g_clip_sha256 = __raw.ptr_to_i64(__libc.dlsym(h_cc, "CC_SHA256"))
+    }
+    let h_sys = __libc.dlopen("/usr/lib/libSystem.B.dylib", 1)
+    if __raw.is_null(h_sys) == 0 {
+        g_clip_open = __raw.ptr_to_i64(__libc.dlsym(h_sys, "open"))
+        g_clip_fstat = __raw.ptr_to_i64(__libc.dlsym(h_sys, "fstat"))
+        g_clip_read_fd = __raw.ptr_to_i64(__libc.dlsym(h_sys, "read"))
+        g_clip_close = __raw.ptr_to_i64(__libc.dlsym(h_sys, "close"))
     }
 
     g_objc_cls = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_getClass"))
@@ -1027,7 +1073,10 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     }
 
     g_ns_app = msg0(cls("NSApplication"), "sharedApplication")
+    g_s_change_count = sel("changeCount")
     if g_headless == 0 {
+        g_pasteboard = fmsg0(msg0(cls("NSPasteboard"), "generalPasteboard"), g_s_retain)
+        capture_frontmost_pid()
         let _ = msg1(g_ns_app, "setActivationPolicy:", 0)
     } else {
         let _ = msg1(g_ns_app, "setActivationPolicy:", 1)
@@ -1085,6 +1134,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_target = msg0(msg0(tc, "alloc"), "init")
 
     g_mac_ready = 1
+    if g_headless == 1 { let _ = clipboard_private_board(1) }
     1
 }
 
@@ -1272,6 +1322,7 @@ fn map_sf_symbol_name(token: str) -> str {
     if str.eq(token, "@eye-off") == 1 { return "eye.slash" }
     if str.eq(token, "@hash") == 1 { return "number" }
     if str.eq(token, "@file") == 1 { return "doc.text.fill" }
+    if str.eq(token, "@image") == 1 { return "photo.fill" }
     if str.eq(token, "@json") == 1 { return "curlybraces" }
     if str.eq(token, "@win-left") == 1 { return "rectangle.lefthalf.filled" }
     if str.eq(token, "@win-right") == 1 { return "rectangle.righthalf.filled" }
@@ -1403,7 +1454,22 @@ fn apply_badge_content(wid: i64, txt: str, dark: i64) with sys.Ffi {
     }
 }
 
-pub fn create_widget(wid: i64) with sys.Ffi {
+// NSImageView retains the current image and releases it on replacement.
+// Keep temporary decoding objects local even during a long batch update.
+fn bind_preview_image(wid: i64, iv: i64, path: str) with sys.Ffi, fs.Read {
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    var img: i64 = 0
+    if str.len(path) > 0 {
+        let data = clip_image_data(path)
+        if data != 0 { img = msg1(fmsg0(g_c_img, g_s_alloc), "initWithData:", data) }
+    }
+    let _ = fmsg1(iv, g_s_set_img, img)
+    release_obj(img)
+    L.set_val(wid, if msg0(iv, "image") != 0 { 1 } else { 0 })
+    let _ = msg0(pool, "drain")
+}
+
+pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
     if g_mac_ready == 0 { return }
     let k = L.kind(wid)
     let txt = L.get_text(wid)
@@ -1769,6 +1835,16 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         if pview != 0 { let _ = msg1(pview, "addSubview:", v) }
         apply_popover_chrome(v, dark)
         L.set_native_h(wid, v)
+        return
+    }
+
+    if k == WK_IMAGE {
+        if pview == 0 { return }
+        let iv = alloc_init_frame(g_c_iv, 0, 0, 200, 140)
+        let _ = msg1(iv, "setImageScaling:", 3) // NSImageScaleProportionallyUpOrDown
+        add_subview_owned(pview, iv)
+        L.set_native_h(wid, iv)
+        bind_preview_image(wid, iv, txt)
         return
     }
 
@@ -2378,7 +2454,8 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
             let _ = fmsg1(albl, g_s_set_hidden, 0)
         } else {
             let _ = fmsg1(apill, g_s_set_hidden, 1)
-            let ma = measure_text_w(acc, 115, 0) + 10
+            // Clipboard strings are evictable. Never lend them to the lifetime width cache.
+            let ma = if wid == g_clip_list { 64 } else { measure_text_w(acc, 115, 0) + 10 }
             let max_aw = if row_w < 360 { 98 } else { 122 }
             acc_w = if ma > max_aw { max_aw } else if ma < 22 { 22 } else { ma }
             set_frame(albl, row_w - acc_w - 10, (rh - 17) / 2, acc_w, 17)
@@ -2394,7 +2471,14 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
     let ty_main = (rh - 18) / 2
     let ty_sub = (rh - 16) / 2
     let fsz_10x: i64 = if in_pop == 1 { 130 } else { 135 }
-    if str.len(sub) > 0 {
+    if wid == g_clip_list {
+        set_frame(tlbl, tx_x, 1, avail_w, 19)
+        set_frame(slbl, tx_x, 20, row_w - tx_x - 12, 16)
+        let _ = fmsg1(tlbl, g_s_set_str, nsstr(txt))
+        let _ = fmsg1(slbl, g_s_set_str, nsstr(sub))
+        let _ = fmsg1(slbl, g_s_set_hidden, 0)
+        if acc_w > 0 { set_frame(albl, row_w - acc_w - 10, 2, acc_w, 17) }
+    } else if str.len(sub) > 0 {
         let measured = measure_text_w(txt, fsz_10x, 0) + 6
         let max_tw = (avail_w * 64) / 100
         let tw = if measured > 0 && measured < max_tw { measured } else { max_tw }
@@ -2415,7 +2499,7 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
     }
 
     set_frame(hit, 0, 0, row_w, rh)
-    let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * 1000 + idx)
+    let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * MAC_ROW_STRIDE + idx)
 
     let is_sel = if idx == sel_idx { 1 } else { 0 }
     let want_s = is_sel * 2 + dark
@@ -2491,7 +2575,7 @@ fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64,
     let _ = msg1(hit, "setTransparent:", 1)
     let _ = msg1(hit, "setTarget:", g_target)
     let _ = msg1(hit, "setAction:", g_s_on_action)
-    let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * 1000 + idx)
+    let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * MAC_ROW_STRIDE + idx)
     add_subview_owned(card, hit)
     add_subview_owned(doc, card)
     card
@@ -2527,7 +2611,7 @@ fn sync_visible_list_rows(wid: i64, reset_scroll: i64) with sys.Ffi {
             let _ = fmsg1(rb, g_s_set_align, 0)
             let _ = msg1(rb, "setTarget:", g_target)
             let _ = msg1(rb, "setAction:", g_s_on_action)
-            let _ = fmsg1(rb, g_s_set_tag, 1000000 + wid * 1000 + i)
+            let _ = fmsg1(rb, g_s_set_tag, 1000000 + wid * MAC_ROW_STRIDE + i)
             add_subview_owned(doc, rb)
             cur_y += row_h + 2
             i += 1
@@ -2801,7 +2885,7 @@ fn rebuild_grid_cells(wid: i64) {
         let _ = msg1(hit, "setTransparent:", 1)
         let _ = msg1(hit, "setTarget:", g_target)
         let _ = msg1(hit, "setAction:", g_s_on_action)
-        let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * 1000 + i)
+        let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * MAC_ROW_STRIDE + i)
         add_subview_owned(cell, hit)
         add_subview_owned(doc, cell)
         i += 1
@@ -2947,6 +3031,8 @@ pub fn set_text(wid: i64, s: str) {
     if h == 0 { return }
     if k == WK_WINDOW {
         let _ = msg1(h, "setTitle:", nsstr(s))
+    } else if k == WK_IMAGE {
+        bind_preview_image(wid, h, s)
     } else if k == WK_BUTTON || k == WK_PRIMARY_BTN || k == WK_DANGER_BTN {
         let win = L.window_of(wid)
         let dark = if win > 0 { L.get_dark(win) } else { 1 }
@@ -2973,6 +3059,7 @@ pub fn set_text(wid: i64, s: str) {
 }
 
 pub fn get_text(wid: i64) -> str {
+    if wid == g_clip_body { return L.get_text(wid) }
     if g_mac_ready == 0 { return L.get_text(wid) }
     let k = L.kind(wid)
     let h = L.get_native_h(wid)
@@ -3312,19 +3399,475 @@ pub fn save_file_dialog(win: i64, title: str) -> str {
     ""
 }
 
+static mut g_clip_list: i64 = 0
+pub fn clipboard_list(wid: i64, body: i64) {
+    g_clip_list = wid
+    g_clip_body = if wid != 0 { body } else { 0 }
+    let tv = L.get_aux_h(body)
+    let editable = if wid == 0 { 1 } else { 0 }
+    let _ = msg1(tv, "setEditable:", editable)
+    let _ = msg1(tv, "setAllowsUndo:", editable)
+}
+
+pub fn clipboard_time_offset(epoch: i64) -> i64 {
+    if g_mac_ready == 0 { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let date = msg_f64(cls("NSDate"), "dateWithTimeIntervalSince1970:", epoch as f64)
+    let offset = msg1(msg0(cls("NSTimeZone"), "localTimeZone"), "secondsFromGMTForDate:", date)
+    let _ = msg0(pool, "drain")
+    offset
+}
+
+pub fn clipboard_change_count() -> i64 {
+    fmsg0(g_pasteboard, g_s_change_count)
+}
+
+// Integration tests use a real, isolated AppKit board. Never touch the
+// user's clipboard, including when creating or destroying this board.
+pub fn clipboard_private_board(enable: i64) -> i64 {
+    if g_mac_ready == 0 { return 0 }
+    if enable != 0 && g_private_board == 0 {
+        let pb = msg0(cls("NSPasteboard"), "pasteboardWithUniqueName")
+        if pb == 0 { return 0 }
+        release_obj(g_pasteboard)
+        g_pasteboard = fmsg0(pb, g_s_retain)
+        g_private_board = 1
+    } else if enable == 0 && g_private_board != 0 {
+        let _ = msg0(g_pasteboard, "releaseGlobally")
+        release_obj(g_pasteboard)
+        g_pasteboard = 0
+        if g_headless == 0 {
+            g_pasteboard = fmsg0(msg0(cls("NSPasteboard"), "generalPasteboard"), g_s_retain)
+        }
+        g_private_board = 0
+    }
+    1
+}
+
+// Each result is borrowed until the next call to the same getter. Copy into
+// history storage before then. Drain AppKit temporaries even in headless tests.
+fn clip_result(pool: i64, slot: i64, ns: i64) -> str {
+    let n = msg1(ns, "lengthOfBytesUsingEncoding:", 4)
+    let s = read_utf8_slot(slot, msg0(ns, "UTF8String"), n)
+    let _ = msg0(pool, "drain")
+    s
+}
+
+pub fn frontmost_app_name() -> str {
+    if g_mac_ready == 0 { return "" }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let app = msg0(g_ws, "frontmostApplication")
+    // Keep the source pair on the same NSRunningApplication, even when
+    // the user is switching apps between two pasteboard reads.
+    let bid = msg0(app, "bundleIdentifier")
+    g_clip_bundle = read_utf8_slot(1, msg0(bid, "UTF8String"), msg1(bid, "lengthOfBytesUsingEncoding:", 4))
+    clip_result(pool, 0, msg0(app, "localizedName"))
+}
+
+pub fn clipboard_source_bundle() -> str { g_clip_bundle }
+
+pub fn frontmost_app_bundle_id() -> str {
+    let _ = frontmost_app_name()
+    g_clip_bundle
+}
+
+pub fn clipboard_is_sensitive() -> i64 {
+    if g_pasteboard == 0 { return 1 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let types = msg0(g_pasteboard, "types")
+    var sensitive: i64 = 0
+    if msg1(types, "containsObject:", nsstr("org.nspasteboard.ConcealedType")) != 0 ||
+       msg1(types, "containsObject:", nsstr("org.nspasteboard.TransientType")) != 0 ||
+       msg1(types, "containsObject:", nsstr("org.nspasteboard.AutoGeneratedType")) != 0 ||
+       msg1(types, "containsObject:", nsstr("com.agilebits.onepassword")) != 0 { sensitive = 1 }
+    let _ = msg0(pool, "drain")
+    sensitive
+}
+
+pub fn clipboard_set_marked(text: str, marker: str) -> i64 {
+    if g_pasteboard == 0 { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    // Publish one complete item. A password must never appear unmarked,
+    // even briefly between two successive writes to the general pasteboard.
+    let item = msg0(cls("NSPasteboardItem"), "new")
+    var ok = msg2(item, "setString:forType:", nsstr(text), nsstr("public.utf8-plain-text"))
+    if ok != 0 && str.len(marker) > 0 {
+        ok = msg2(item, "setData:forType:", msg0(cls("NSData"), "data"), nsstr(marker))
+    }
+    if ok != 0 {
+        let items = msg1(cls("NSArray"), "arrayWithObject:", item)
+        let _ = msg1(g_pasteboard, "prepareForNewContentsWithOptions:", if str.len(marker) > 0 { 1 } else { 0 })
+        ok = msg1(g_pasteboard, "writeObjects:", items)
+    }
+    release_obj(item)
+    let _ = msg0(pool, "drain")
+    ok
+}
+
 pub fn clipboard_set(text: str) {
-    if g_mac_ready == 0 { return }
-    let pb = msg0(cls("NSPasteboard"), "generalPasteboard")
-    if pb == 0 { return }
-    let _ = msg0(pb, "clearContents")
-    let _ = msg2(pb, "setString:forType:", nsstr(text), nsstr("public.utf8-plain-text"))
+    let _ = clipboard_set_marked(text, "")
 }
 
 pub fn clipboard_get() -> str {
+    if g_pasteboard == 0 { return "" }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    var txt = msg1(g_pasteboard, "stringForType:", nsstr("public.utf8-plain-text"))
+    if txt == 0 { txt = msg1(g_pasteboard, "stringForType:", nsstr("public.url")) }
+    if txt == 0 {
+        let rtf = msg1(g_pasteboard, "dataForType:", nsstr("public.rtf"))
+        if rtf != 0 {
+            let rich = msg2(msg0(cls("NSAttributedString"), "alloc"), "initWithRTF:documentAttributes:", rtf, 0)
+            txt = msg0(msg0(rich, "autorelease"), "string")
+        }
+    }
+    clip_result(pool, 2, txt)
+}
+
+// Do not rely on file-url strings being UTF-8 paths. Let NSURL decode
+// percent escapes, and reject ambiguous newline-containing filenames.
+fn clip_file_list() -> i64 {
+    let types = msg0(g_pasteboard, "types")
+    let is_url = msg1(types, "containsObject:", nsstr("public.file-url"))
+    var items: i64 = 0
+    if is_url != 0 {
+        let classes = msg1(cls("NSArray"), "arrayWithObject:", cls("NSURL"))
+        items = msg2(g_pasteboard, "readObjectsForClasses:options:", classes, 0)
+    } else if msg1(types, "containsObject:", nsstr("NSFilenamesPboardType")) != 0 {
+        items = msg1(g_pasteboard, "propertyListForType:", nsstr("NSFilenamesPboardType"))
+        if msg1(items, "isKindOfClass:", cls("NSArray")) == 0 { return 0 }
+    }
+    let count = fmsg0(items, g_s_count)
+    if count == 0 { return 0 }
+    let paths = msg1(g_c_marr, "arrayWithCapacity:", count)
+    let newline = nsstr("\n")
+    var i: i64 = 0
+    while i < count {
+        var p = fmsg1(items, g_s_obj_at, i)
+        if is_url != 0 {
+            if msg0(p, "isFileURL") == 0 { return 0 }
+            p = msg0(p, "path")
+        }
+        if msg1(p, "isKindOfClass:", g_c_str) == 0 || msg0(p, "isAbsolutePath") == 0 ||
+           msg1(p, "containsString:", newline) != 0 { return 0 }
+        let _ = msg1(paths, "addObject:", p)
+        i += 1
+    }
+    msg1(paths, "componentsJoinedByString:", newline)
+}
+
+pub fn clipboard_get_file_paths() -> str {
+    if g_pasteboard == 0 { return "" }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    clip_result(pool, 3, clip_file_list())
+}
+
+fn clip_urls(paths: str) -> i64 {
+    if str.len(paths) == 0 { return 0 }
+    let names = msg1(nsstr(paths), "componentsSeparatedByString:", nsstr("\n"))
+    let count = fmsg0(names, g_s_count)
+    if count == 0 { return 0 }
+    let urls = msg1(g_c_marr, "arrayWithCapacity:", count)
+    let url_cls = cls("NSURL")
+    var i: i64 = 0
+    while i < count {
+        let p = fmsg1(names, g_s_obj_at, i)
+        if msg0(p, "isAbsolutePath") == 0 { return 0 }
+        let url = msg1(url_cls, "fileURLWithPath:", p)
+        if url == 0 { return 0 }
+        let _ = msg1(urls, "addObject:", url)
+        i += 1
+    }
+    urls
+}
+
+pub fn clipboard_set_file_path(paths: str) -> i64 {
+    if g_pasteboard == 0 { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let urls = clip_urls(paths)
+    var ok: i64 = 0
+    if urls != 0 {
+        let _ = msg0(g_pasteboard, "clearContents")
+        ok = msg1(g_pasteboard, "writeObjects:", urls)
+    }
+    let _ = msg0(pool, "drain")
+    ok
+}
+
+pub fn reveal_in_finder(paths: str) -> i64 {
+    if g_mac_ready == 0 || g_headless != 0 { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let urls = clip_urls(paths)
+    if urls != 0 { let _ = msg1(g_ws, "activateFileViewerSelectingURLs:", urls) }
+    let _ = msg0(pool, "drain")
+    if urls != 0 { 1 } else { 0 }
+}
+
+pub fn clipboard_open_paths(paths: str) -> i64 {
+    if g_mac_ready == 0 || g_headless != 0 { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let urls = clip_urls(paths)
+    var ok = if urls != 0 { 1 } else { 0 }
+    var i: i64 = 0
+    while i < fmsg0(urls, g_s_count) {
+        if msg1(g_ws, "openURL:", fmsg1(urls, g_s_obj_at, i)) == 0 { ok = 0 }
+        i += 1
+    }
+    let _ = msg0(pool, "drain")
+    ok
+}
+
+pub fn file_size_bytes(path: str) -> i64 with fs.Read {
+    if os.stat_kind(path) == 0 { return -1 }
+    os.stat_size(path)
+}
+
+// Bound the actual read, not only the initial size check. O_NOFOLLOW and
+// O_NONBLOCK also guard against a path being replaced while we open it.
+fn clip_read_data(path: str, size_limit: i64, read_limit: i64) -> i64 with sys.Ffi, fs.Read {
+    if g_clip_open == 0 || g_clip_fstat == 0 || g_clip_read_fd == 0 || g_clip_close == 0 { return 0 }
+    if os.lstat_kind(path) != 1 { return 0 }
+    let p = cstr_alloc(path)
+    let fd = __raw.call_c2_i64(g_clip_open, p, 0x01000104)
+    cstr_free(p)
+    if fd < 0 || fd > 2147483647 { return 0 }
+    let st = __raw.stack_alloc(192)
+    let rc = __raw.call_c2_i64(g_clip_fstat, fd, __raw.ptr_to_i64(st))
+    // Darwin arm64 struct stat offsets as in runtime.rt_stat_field.
+    if rc != 0 || (__raw.load8(st, 5) & 240) != 128 {
+        let _ = __raw.call_c1_i64(g_clip_close, fd)
+        return 0
+    }
+    let size = __raw.load64(st, 96)
+    if size <= 0 || size > size_limit {
+        let _ = __raw.call_c1_i64(g_clip_close, fd)
+        return 0
+    }
+    let n = if size > read_limit { read_limit } else { size }
+    let data = msg1(cls("NSMutableData"), "dataWithLength:", n)
+    let buf = msg0(data, "mutableBytes")
+    var pos: i64 = 0
+    while buf != 0 && pos < n {
+        let got = __raw.call_c3_i64(g_clip_read_fd, fd, buf + pos, n - pos)
+        if got <= 0 { break }
+        pos += got
+    }
+    let _ = __raw.call_c1_i64(g_clip_close, fd)
+    if pos == n { data } else { 0 }
+}
+
+fn clip_image_data(path: str) -> i64 {
+    clip_read_data(path, 536870912, 536870912)
+}
+
+fn clip_preview_data(path: str) -> i64 with sys.Ffi, fs.Read {
+    let data = clip_read_data(path, 65536, 4097)
+    var n = msg0(data, "length")
+    if n <= 0 { return 0 }
+    let buf = __raw.i64_to_ptr(msg0(data, "bytes"))
+    if n > 4096 {
+        n = 4096
+        while n > 0 && (__raw.load8(buf, n) & 192) == 128 { n -= 1 }
+    }
+    var i: i64 = 0
+    while i < n {
+        let b = __raw.load8(buf, i) & 255
+        if b < 32 && b != 10 && b != 13 && b != 9 { return 0 }
+        i += 1
+    }
+    let ns = msg3(msg0(g_c_str, "alloc"), "initWithBytes:length:encoding:", __raw.ptr_to_i64(buf), n, 4)
+    msg0(ns, "autorelease")
+}
+
+pub fn clipboard_file_preview(path: str) -> str {
     if g_mac_ready == 0 { return "" }
-    let pb = msg0(cls("NSPasteboard"), "generalPasteboard")
-    if pb == 0 { return "" }
-    from_nsstr(msg1(pb, "stringForType:", nsstr("public.utf8-plain-text")))
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    clip_result(pool, 4, clip_preview_data(path))
+}
+
+// Hash the exact PNG that will be written back, without copying the payload
+// through a string. The PNG storage type is NSBitmapImageFileTypePNG (4).
+fn clip_png_name(data: i64) -> i64 with sys.Ffi {
+    let n = msg0(data, "length")
+    if n <= 0 || n > 536870912 || g_clip_sha256 == 0 { return 0 }
+    let digest = __raw.stack_alloc(32)
+    let hex = __raw.stack_alloc(72)
+    let result = __raw.call_c3_i64(g_clip_sha256, msg0(data, "bytes"), n, __raw.ptr_to_i64(digest))
+    if result == 0 { return 0 }
+    let alphabet = "0123456789abcdef"
+    var i: i64 = 0
+    while i < 32 {
+        let b = __raw.load8(digest, i) & 255
+        __raw.store8(hex, 2 * i, str.byte_at(alphabet, b >> 4))
+        __raw.store8(hex, 2 * i + 1, str.byte_at(alphabet, b & 15))
+        i += 1
+    }
+    __raw.store8(hex, 64, 0)
+    let hash = fmsg1(g_c_str, g_s_str_utf8, __raw.ptr_to_i64(hex))
+    msg1(hash, "stringByAppendingString:", nsstr(".png"))
+}
+
+fn clip_is_png(data: i64) -> i64 with sys.Ffi {
+    if msg0(data, "length") < 24 { return 0 }
+    let buf = __raw.i64_to_ptr(msg0(data, "bytes"))
+    if __raw.load64(buf, 0) == 0x0A1A0A0D474E5089 { 1 } else { 0 }
+}
+
+fn clip_save_png(dir: str, data: i64) -> i64 with sys.Ffi, fs.Read {
+    let name = clip_png_name(data)
+    if name == 0 { return 0 }
+    let folder = nsstr(dir)
+    if msg0(folder, "isAbsolutePath") == 0 { return 0 }
+    let fm = msg0(cls("NSFileManager"), "defaultManager")
+    let kind = os.lstat_kind(dir)
+    if kind == 0 {
+        let perms = msg1(cls("NSNumber"), "numberWithUnsignedLong:", 448)
+        let attrs = msg2(cls("NSDictionary"), "dictionaryWithObject:forKey:", perms, nsstr("NSFilePosixPermissions"))
+        let ok = __raw.call_c6_i64(g_objc_msg, fm, sel("createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), folder, 1, attrs, 0)
+        if ok == 0 { return 0 }
+    } else if kind != 2 { return 0 }
+    let path = msg1(folder, "stringByAppendingPathComponent:", name)
+    if path == 0 { return 0 }
+    // Avoid re-writing a duplicate screenshot. Atomic writes replace, never
+    // append to, an interrupted or truncated copy of a previous capture.
+    let info = msg2(fm, "attributesOfItemAtPath:error:", path, 0)
+    if msg0(info, "fileSize") != msg0(data, "length") ||
+       msg1(msg0(info, "fileType"), "isEqualToString:", nsstr("NSFileTypeRegular")) == 0 {
+        if msg2(data, "writeToFile:atomically:", path, 1) == 0 { return 0 }
+    }
+    path
+}
+
+fn clip_capture_png(dir: str) -> i64 {
+    let serial = clipboard_change_count()
+    let types = msg0(g_pasteboard, "types")
+    let png_type = nsstr("public.png")
+    let tiff_type = nsstr("public.tiff")
+    var data: i64 = 0
+    if msg1(types, "containsObject:", png_type) != 0 {
+        data = msg1(g_pasteboard, "dataForType:", png_type)
+    }
+    let png = clip_is_png(data)
+    if png == 0 && msg1(types, "containsObject:", tiff_type) != 0 {
+        data = msg1(g_pasteboard, "dataForType:", tiff_type)
+    }
+    if data == 0 || msg0(data, "length") > 536870912 { return 0 }
+    let bitmap = msg1(cls("NSBitmapImageRep"), "imageRepWithData:", data)
+    let w = msg0(bitmap, "pixelsWide")
+    let h = msg0(bitmap, "pixelsHigh")
+    if w <= 0 || h <= 0 { return 0 }
+    if png == 0 {
+        data = msg2(bitmap, "representationUsingType:properties:", 4, msg0(cls("NSDictionary"), "dictionary"))
+    }
+    if data == 0 || serial != clipboard_change_count() { return 0 }
+    let path = clip_save_png(dir, data)
+    if path != 0 {
+        g_clip_w = w
+        g_clip_h = h
+    }
+    path
+}
+
+pub fn clipboard_capture_image(dir: str) -> str {
+    g_clip_w = 0
+    g_clip_h = 0
+    if g_pasteboard == 0 || str.len(dir) == 0 { return "" }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    clip_result(pool, 5, clip_capture_png(dir))
+}
+
+pub fn clipboard_image_width() -> i64 { g_clip_w }
+pub fn clipboard_image_height() -> i64 { g_clip_h }
+
+pub fn clipboard_set_image_path(path: str) -> i64 {
+    if g_pasteboard == 0 { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let data = clip_image_data(path)
+    var ok: i64 = 0
+    if clip_is_png(data) == 1 && msg1(cls("NSBitmapImageRep"), "imageRepWithData:", data) != 0 {
+        let _ = msg0(g_pasteboard, "clearContents")
+        ok = msg2(g_pasteboard, "setData:forType:", data, nsstr("public.png"))
+    }
+    let _ = msg0(pool, "drain")
+    ok
+}
+
+// Exercise TIFF-only screen captures on an isolated integration-test board.
+pub fn clipboard_set_tiff_path(path: str) -> i64 {
+    if g_private_board == 0 || g_pasteboard == 0 { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let data = clip_image_data(path)
+    var ok: i64 = 0
+    if clip_is_png(data) == 1 {
+        let bitmap = msg1(cls("NSBitmapImageRep"), "imageRepWithData:", data)
+        let tiff = msg0(bitmap, "TIFFRepresentation")
+        if msg0(tiff, "length") > 0 {
+            let _ = msg0(g_pasteboard, "clearContents")
+            ok = msg2(g_pasteboard, "setData:forType:", tiff, nsstr("public.tiff"))
+        }
+    }
+    let _ = msg0(pool, "drain")
+    ok
+}
+
+pub fn clipboard_image_bytes_match(path: str) -> i64 {
+    if g_pasteboard == 0 { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let data = msg1(g_pasteboard, "dataForType:", nsstr("public.png"))
+    let ok = msg1(data, "isEqualToData:", clip_image_data(path))
+    let _ = msg0(pool, "drain")
+    ok
+}
+
+// App activation is asynchronous. Post only to the original target after it
+// has come to the front, and never paste a subsequently changed clipboard.
+fn finish_clip_paste() with sys.Ffi {
+    let pid = g_clip_paste_pid
+    let app = msg0(g_ws, "frontmostApplication")
+    let ready = if msg0(app, "processIdentifier") == pid { 1 } else { 0 }
+    let valid = if g_win_visible == 0 && g_clip_paste_serial == clipboard_change_count() { 1 } else { 0 }
+    g_clip_paste_retries -= 1
+    if ready == 0 && valid != 0 && g_clip_paste_retries > 0 { return }
+    let _ = msg0(g_clip_paste_timer, "invalidate")
+    g_clip_paste_timer = 0
+    if ready == 0 || valid == 0 { return }
+    let down = __raw.call_c3_i64(g_cg_key_event, 0, 9, 1)
+    let up = __raw.call_c3_i64(g_cg_key_event, 0, 9, 0)
+    if down != 0 && up != 0 {
+        let _ = __raw.call_c2_i64(g_cg_set_flags, down, 0x100000)
+        let _ = __raw.call_c2_i64(g_cg_set_flags, up, 0x100000)
+        let _ = __raw.call_c2_i64(g_cg_post_pid, pid, down)
+        let _ = __raw.call_c2_i64(g_cg_post_pid, pid, up)
+    }
+    if down != 0 { let _ = __raw.call_c1_i64(g_cf_release, down) }
+    if up != 0 { let _ = __raw.call_c1_i64(g_cf_release, up) }
+}
+
+// If permission is missing leave the data available for manual paste.
+pub fn clipboard_paste_active() -> i64 with sys.Ffi {
+    if g_mac_ready == 0 || g_headless != 0 || g_private_board != 0 { return 0 }
+    if g_ax_trusted == 0 || __raw.call_c0_i64(g_ax_trusted) == 0 { return 0 }
+    if g_cg_key_event == 0 || g_cg_set_flags == 0 || g_cg_post_pid == 0 || g_cf_release == 0 { return 0 }
+    let pid = g_prev_app_pid
+    if pid <= 0 || pid == os.getpid() { return 0 }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let target = msg1(cls("NSRunningApplication"), "runningApplicationWithProcessIdentifier:", pid)
+    var ok: i64 = 0
+    let serial = clipboard_change_count()
+    if target != 0 && msg1(target, "activateWithOptions:", 2) != 0 {
+        let _ = msg0(g_clip_paste_timer, "invalidate")
+        g_clip_paste_pid = pid
+        g_clip_paste_serial = serial
+        g_clip_paste_retries = 12
+        g_clip_paste_timer = __raw.call_objc_timer(g_objc_msg, cls("NSTimer"),
+            sel("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
+            0.025, g_target, sel("onTimer:"), 0, 1)
+        if g_clip_paste_timer != 0 {
+            hide_window(g_active_win)
+            ok = 1
+        }
+    }
+    let _ = msg0(pool, "drain")
+    ok
 }
 
 pub fn set_timer(win: i64, interval_ms: i64, ev_id: i64) -> i64 with sys.Ffi {
@@ -3390,6 +3933,8 @@ pub fn simulate_click(wid: i64) {
 
 pub fn simulate_text(wid: i64, s: str) {
     if g_mac_ready == 0 { return }
+    // A simulated edit runs outside NSApplication's event autorelease pool.
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
     set_text(wid, s)
     let k = L.kind(wid)
     let h = if k == WK_TEXTAREA { L.get_aux_h(wid) } else { L.get_native_h(wid) }
@@ -3397,6 +3942,18 @@ pub fn simulate_text(wid: i64, s: str) {
         L.set_text(wid, get_text(wid))
         emit_event(wid, MAC_EV_CHANGE, L.get_ev_id(wid), str.len(L.get_text(wid)))
     }
+    let _ = msg0(pool, "drain")
+}
+
+// A headless test has no NSApplication event loop to service queued layout
+// work. Drain it between batches, outside the measured search loop.
+pub fn clipboard_settle() {
+    if g_headless == 0 || g_mac_ready == 0 { return }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let loop_obj = msg0(cls("NSRunLoop"), "currentRunLoop")
+    let until = msg_f64(cls("NSDate"), "dateWithTimeIntervalSinceNow:", 0.05)
+    let _ = msg1(loop_obj, "runUntilDate:", until)
+    let _ = msg0(pool, "drain")
 }
 
 pub fn simulate_value(wid: i64, v: i64) {

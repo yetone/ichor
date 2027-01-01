@@ -1,0 +1,323 @@
+// Run from the repository root with HOME=$(mktemp -d) ICHOR_NUI_HEADLESS=1.
+// The AppKit path uses a real, uniquely named NSPasteboard and SQLite.
+// Regression codes are kept below 256 so failures survive POSIX exit status.
+use std.nui as ui
+use raycast.clipboard as clip
+use raycast.app as app
+
+fn add_text(s: str) -> i64 { clip.add(s, 0, "Safari", "com.apple.Safari", 0, 0, 0) }
+
+fn record_delta(key: str, delta: i64) {
+    let value = ui.str_from_i64(delta)
+    ui.clipboard_kv_set(key, value)
+    ui.clipboard_dispose(value)
+}
+
+fn legacy_record() -> str {
+    ui.fmt_begin()
+    ui.fmt_str("1"); ui.fmt_byte(31); ui.fmt_str("1700000000"); ui.fmt_byte(31)
+    ui.fmt_str("before"); ui.fmt_byte(31); ui.fmt_str("after\nline two")
+    ui.fmt_end()
+}
+
+fn action_named(s: str) {
+    ui.simulate_key(app.state_slot(ST_SEARCH), NUI_KEY_CMD_K)
+    ui.simulate_text(app.state_slot(ST_ACT_INP), s)
+    app.on_event(RC_EV_ACT_SEL, 0, 0)
+}
+
+fn text_checks() -> i64 {
+    let old = clip.at(0)
+    if clip.count() != 1 || clip.pinned(old) != 1 || clip.timestamp(old) != 1700000000 { return 10 }
+    if str.len(clip.value(old)) != 21 || str.byte_at(clip.value(old), 6) != 31 { return 11 }
+    if str.len(ui.kv_get("clip:0")) != 0 { return 12 }
+    clip.reload()
+    if clip.pinned(clip.at(0)) != 1 || str.len(clip.value(clip.at(0))) != 21 { return 13 }
+    clip.clear(0)
+    let t = add_text("A clipboard entry")
+    let l = add_text("https://ichorlang.org")
+    let c = add_text("#18AAFE")
+    let j = add_text(" { \"field\": true } ")
+    if clip.kind(t) != CLIP_TEXT || clip.kind(l) != CLIP_LINK || clip.kind(c) != CLIP_COLOR || clip.kind(j) != CLIP_JSON { return 14 }
+    if clip.color(c) != 0x18AAFE || clip.classify("#xyz") != CLIP_TEXT { return 15 }
+    if clip.matches(t, 1, "sAFari ENTRY") != 1 || clip.matches(j, 1, "field") != 1 { return 16 }
+    if clip.matches(c, 5, "") != 1 || clip.matches(l, 4, "com.apple") != 1 || clip.matches(l, 1, "") != 0 { return 17 }
+    if add_text("A clipboard entry") != t || clip.at(0) != t || clip.count() != 4 { return 18 }
+    app.push_view(VIEW_CLIPBOARD)
+    let search = app.state_slot(ST_SEARCH)
+    let filter = app.state_slot(ST_FILTER)
+    if app.state_slot(ST_ROW_CNT) != 5 { return 19 }
+    ui.simulate_select(filter, 1)
+    if app.state_slot(ST_ROW_CNT) != 3 { return 20 }
+    ui.simulate_select(filter, 4)
+    if app.state_slot(ST_ROW_CNT) != 2 || ui.str_eq(ui.get_text(app.state_slot(ST_DET_TITLE)), "Link") == 0 { return 21 }
+    ui.simulate_select(filter, 5)
+    ui.simulate_key(search, NUI_KEY_CMD_P)
+    ui.simulate_select(filter, 6)
+    if app.state_slot(ST_ROW_CNT) != 2 || clip.pinned(c) != 1 { return 22 }
+    ui.simulate_select(filter, 0)
+    ui.simulate_text(search, "SAFARI field")
+    if app.state_slot(ST_ROW_CNT) != 2 || ui.str_eq(ui.get_text(app.state_slot(ST_DET_TITLE)), "JSON") == 0 { return 23 }
+    ui.simulate_text(search, "")
+    action_named("Clear Unpinned History")
+    if clip.count() != 1 || clip.at(0) != c { return 24 }
+    action_named("Clear All History")
+    if clip.count() != 0 || app.state_slot(ST_ROW_SEL) != -1 { return 25 }
+    app.on_event(RC_EV_BACK, 0, 0)
+    0
+}
+
+fn marked(s: str) -> i64 {
+    if ui.clipboard_set_marked("must-not-be-stored", s) == 0 || ui.clipboard_is_sensitive() == 0 { return 0 }
+    if clip.poll() >= 0 || clip.count() != 0 || str.len(clip.snippet_text()) != 0 { return 0 }
+    1
+}
+
+fn privacy_checks() -> i64 {
+    if add_text("") >= 0 || clip.add("ignore me", 0, "1Password", "", 0, 0, 0) >= 0 { return 30 }
+    if clip.excluded("Local Name", "com.apple.keychainaccess") != 1 || clip.excluded("Bitwarden", "") != 1 { return 31 }
+    clip.add_exclusion("com.apple.Safari")
+    if add_text("private") >= 0 || clip.count() != 0 { return 32 }
+    clip.set_exclusions_enabled(0)
+    clip.reload()
+    if clip.exclusions_enabled() != 0 || add_text("public") < 0 { return 33 }
+    clip.set_exclusions_enabled(1)
+    clip.remove_exclusion("com.apple.Safari")
+    clip.clear(0)
+    clip.reload()
+    if clip.excluded("Safari", "com.apple.Safari") != 0 || clip.count() != 0 { return 34 }
+    app.push_view(VIEW_PREFS)
+    let input = app.state_slot(ST_CLIP_APPS)
+    let toggle = app.state_slot(ST_CLIP_EXCLUDE)
+    ui.simulate_text(input, "1Password, com.apple.Safari")
+    ui.simulate_click(toggle)
+    clip.reload()
+    if clip.exclusions_enabled() != 0 || clip.excluded("1Password", "") != 0 { return 43 }
+    ui.simulate_click(toggle)
+    clip.reload()
+    if clip.excluded("Safari", "com.apple.Safari") != 1 { return 44 }
+    ui.simulate_text(input, "")
+    clip.reload()
+    if str.len(clip.exclusions()) != 0 || clip.excluded("1Password", "") != 0 { return 45 }
+    ui.simulate_text(input, "1Password, Bitwarden, Keychain Access, KeePassXC, Secrets, Enpass")
+    app.on_event(RC_EV_BACK, 0, 0)
+    if ui.platform() == NUI_PLAT_MACOS {
+        app.push_view(VIEW_DEV_TOOLS)
+        ui.simulate_text(app.state_slot(ST_SEARCH), "password")
+        app.on_event(RC_EV_PRI_ACT, 0, 0)
+        if ui.clipboard_is_sensitive() == 0 || clip.poll() >= 0 || clip.count() != 0 || str.len(clip.snippet_text()) != 0 { return 46 }
+        app.on_event(RC_EV_BACK, 0, 0)
+        if marked("org.nspasteboard.ConcealedType") == 0 { return 35 }
+        if marked("org.nspasteboard.TransientType") == 0 { return 36 }
+        if marked("org.nspasteboard.AutoGeneratedType") == 0 { return 37 }
+        if marked("com.agilebits.onepassword") == 0 { return 38 }
+        let name = ui.str_dup(ui.frontmost_app_name())
+        let bid = ui.str_dup(ui.frontmost_app_bundle_id())
+        if str.len(name) > 0 {
+            clip.add_exclusion(name)
+            ui.clipboard_set("private application")
+            if clip.poll() >= 0 || clip.count() != 0 { return 39 }
+            clip.remove_exclusion(name)
+            if str.len(clip.snippet_text()) != 0 { return 42 }
+        }
+        ui.clipboard_set("ordinary text")
+        let i = clip.poll()
+        if i < 0 || clip.count() != 1 || clip.poll() >= 0 { return 40 }
+        if ui.str_eq(clip.source(i), name) == 0 || ui.str_eq(clip.bundle(i), bid) == 0 { return 41 }
+        ui.clipboard_dispose(name)
+        ui.clipboard_dispose(bid)
+        clip.clear(0)
+    }
+    0
+}
+
+fn media_checks() -> i64 {
+    let png = "assets/ichor-logo.png"
+    let n = ui.file_size_bytes(png)
+    if n <= 0 || ui.clipboard_set_image_path(png) == 0 { return 50 }
+    let i = clip.poll()
+    if i < 0 || clip.kind(i) != CLIP_IMAGE || clip.width(i) != 3200 || clip.height(i) != 1040 { return 51 }
+    let saved = ui.str_dup(clip.value(i))
+    if clip.size(i) != n || ui.file_size_bytes(saved) != n || ui.clipboard_image_bytes_match(saved) == 0 { return 52 }
+    if ui.clipboard_set_image_path(png) == 0 || clip.poll() != i || clip.count() != 1 { return 53 }
+    clip.reload()
+    if ui.str_eq(clip.value(i), saved) == 0 || clip.width(i) != 3200 || clip.height(i) != 1040 { return 54 }
+    app.push_view(VIEW_CLIPBOARD)
+    let image = app.state_slot(ST_CLIP_IMAGE)
+    let search = app.state_slot(ST_SEARCH)
+    if ui.native_handle(image) == 0 || ui.image_loaded(image) != 1 || ui.str_eq(ui.get_text(image), saved) == 0 { return 55 }
+    if ui.rect_w(image) <= 0 || ui.rect_h(image) <= 0 { return 56 }
+    ui.clipboard_set("replace")
+    action_named("Copy to Clipboard")
+    if ui.clipboard_image_bytes_match(png) == 0 || clip.poll() >= 0 { return 57 }
+    ui.clipboard_set("replace again")
+    app.on_event(RC_EV_PRI_ACT, 0, 0)
+    if ui.clipboard_image_bytes_match(png) == 0 { return 58 }
+    ui.simulate_key(search, NUI_KEY_CTRL_X)
+    if ui.file_size_bytes(saved) >= 0 || clip.count() != 0 || ui.image_loaded(image) != 0 { return 59 }
+    ui.clipboard_dispose(saved)
+    if ui.clipboard_set_tiff_path(png) == 0 { return 60 }
+    app.on_event(RC_EV_CLIP_POLL, 0, 0)
+    let ti = clip.at(0)
+    if clip.kind(ti) != CLIP_IMAGE || clip.width(ti) != 3200 || ui.image_loaded(image) != 1 { return 61 }
+    let converted = ui.str_dup(clip.value(ti))
+    if ui.clipboard_set_image_path(converted) == 0 || ui.clipboard_image_bytes_match(converted) == 0 { return 62 }
+    if ui.clipboard_set_file_path(converted) == 0 { return 63 }
+    app.on_event(RC_EV_CLIP_POLL, 0, 0)
+    if clip.kind(clip.at(0)) != CLIP_FILE || ui.image_loaded(image) != 1 { return 64 }
+    app.on_event(RC_EV_BACK, 0, 0)
+    clip.delete(ti)
+    if ui.file_size_bytes(converted) <= 0 { return 65 }
+    clip.clear(0)
+    if ui.file_size_bytes(converted) >= 0 { return 66 }
+    ui.clipboard_dispose(converted)
+    0
+}
+
+fn file_checks() -> i64 {
+    let file = ui.str_concat(ui.home_dir(), "/clipboard 样例 #1.ichor")
+    let text = "pub fn message() -> i64 { 42 }\n"
+    if ui.write_file_text(file, text) == 0 || ui.clipboard_set_file_path(file) == 0 { return 70 }
+    let i = clip.poll()
+    if i < 0 || clip.kind(i) != CLIP_FILE || ui.str_eq(clip.value(i), file) == 0 || clip.size(i) != str.len(text) { return 71 }
+    if ui.str_eq(clip.extension(i), "ichor") == 0 || clip.matches(i, 3, "样例") == 0 { return 72 }
+    app.push_view(VIEW_CLIPBOARD)
+    if ui.str_eq(ui.get_text(app.state_slot(ST_DET_BODY)), text) == 0 { return 73 }
+    action_named("Copy File Path")
+    if ui.str_eq(ui.clipboard_get(), file) == 0 { return 74 }
+    action_named("Copy to Clipboard")
+    if ui.str_eq(ui.clipboard_get_file_paths(), file) == 0 { return 75 }
+    let other = ui.str_concat(ui.home_dir(), "/second.txt")
+    if ui.write_file_text(other, "hello") == 0 { return 76 }
+    let paths = ui.slot_concat3(4, other, "\n", file)
+    if ui.clipboard_set_file_path(paths) == 0 { return 77 }
+    app.on_event(RC_EV_CLIP_POLL, 0, 0)
+    let multi = clip.at(0)
+    if clip.file_count(multi) != 2 || ui.str_eq(clip.value(multi), paths) == 0 || clip.size(multi) != str.len(text) + 5 { return 78 }
+    ui.clipboard_set("replace")
+    ui.simulate_key(app.state_slot(ST_SEARCH), NUI_KEY_CMD_C)
+    if ui.str_eq(ui.clipboard_get_file_paths(), paths) == 0 { return 79 }
+    app.on_event(RC_EV_BACK, 0, 0)
+    clip.clear(0)
+    if ui.file_size_bytes(file) != str.len(text) || ui.file_size_bytes(other) != 5 { return 80 }
+    ui.clipboard_dispose(file)
+    ui.clipboard_dispose(other)
+    0
+}
+
+fn stress_checks() -> i64 {
+    let base = ui.clipboard_owned_bytes()
+    let pinned = add_text("pinned sentinel")
+    clip.toggle_pin(pinned)
+    if ui.platform() == NUI_PLAT_MACOS {
+        if ui.clipboard_set_image_path("assets/ichor-logo.png") == 0 || clip.poll() < 0 { return 90 }
+    }
+    let orphan = ui.str_dup(clip.value(clip.at(0)))
+    var j: i64 = 0
+    while j < 1010 {
+        ui.fmt_begin(); ui.fmt_str("record "); ui.fmt_i64(j)
+        let s = ui.fmt_end()
+        let i = add_text(s)
+        ui.clipboard_dispose(s)
+        if i < 0 { return 91 }
+        j += 1
+    }
+    if ui.platform() == NUI_PLAT_MACOS && ui.file_size_bytes(orphan) >= 0 { return 92 }
+    ui.clipboard_dispose(orphan)
+    clip.reload()
+    if clip.count() != 1000 || clip.at(999) != pinned || clip.pinned(pinned) != 1 { return 93 }
+    j = 0
+    while j < 999 {
+        ui.fmt_begin(); ui.fmt_str("record "); ui.fmt_i64(1009 - j)
+        let s = ui.fmt_end()
+        if ui.str_eq(clip.value(clip.at(j)), s) == 0 { return 94 }
+        ui.clipboard_dispose(s)
+        j += 1
+    }
+    app.push_view(VIEW_CLIPBOARD)
+    let search = app.state_slot(ST_SEARCH)
+    if app.state_slot(ST_ROW_CNT) != 1002 { return 95 }
+    ui.simulate_text(search, "Safari 1009")
+    if app.state_slot(ST_ROW_CNT) != 2 { return 96 }
+    let live = ui.clipboard_owned_bytes()
+    if live <= 0 || clip.poll() >= 0 { return 97 }
+    let start = ui.clipboard_heap_bytes()
+    if start <= 0 { return 98 }
+    var hits: i64 = 0
+    j = 0
+    while j < 100 {
+        if clip.poll() >= 0 { return 99 }
+        var k: i64 = 0
+        while k < 1000 {
+            hits += clip.matches(clip.at(k), 0, "Safari 1009")
+            k += 1
+        }
+        j += 1
+    }
+    let end = ui.clipboard_heap_bytes()
+    record_delta("test:poll_live_delta", end - start)
+    if hits != 100 || ui.clipboard_owned_bytes() != live { return 100 }
+    // Warm the AppKit text system and layer transaction caches before
+    // sampling the live allocation count across 100 more UI edits.
+    j = 0
+    let warmup = if ui.platform() == NUI_PLAT_MACOS { 400 } else { 50 }
+    while j < warmup {
+        ui.simulate_text(search, if j % 2 == 0 { "Safari 1008" } else { "Safari 1009" })
+        j += 1
+        if j % 100 == 0 { ui.clipboard_settle() }
+    }
+    let before_ui = ui.clipboard_heap_bytes()
+    j = 0
+    while j < 100 {
+        app.on_event(RC_EV_CLIP_POLL, 0, 0)
+        ui.simulate_text(search, if j % 2 == 0 { "Safari 1008" } else { "Safari 1009" })
+        if app.state_slot(ST_ROW_CNT) != 2 || ui.clipboard_owned_bytes() != live { return 101 }
+        j += 1
+    }
+    ui.clipboard_settle()
+    let after_ui = ui.clipboard_heap_bytes()
+    record_delta("test:search_live_delta", after_ui - before_ui)
+    record_delta("test:owned_delta", ui.clipboard_owned_bytes() - live)
+    app.on_event(RC_EV_BACK, 0, 0)
+    j = 0
+    while j < 999 { clip.toggle_pin(clip.at(j)); j += 1 }
+    if add_text("all pinned") >= 0 || clip.count() != 1000 || clip.at(999) != pinned { return 104 }
+    clip.reload()
+    j = 0
+    while j < 999 {
+        if clip.pinned(clip.at(j)) != 1 { return 105 }
+        clip.toggle_pin(clip.at(j))
+        j += 1
+    }
+    clip.clear(1)
+    clip.reload()
+    if clip.count() != 1 || clip.at(0) != pinned || clip.pinned(pinned) != 1 { return 102 }
+    clip.clear(0)
+    clip.reload()
+    if clip.count() != 0 { return 103 }
+    if ui.clipboard_owned_bytes() != base { return 106 }
+    0
+}
+
+pub fn main() -> i64 {
+    // Never seed or clear an existing installation.
+    if ui.platform() != NUI_PLAT_WEB && ui.is_headless() == 0 { return 1 }
+    if str.len(ui.kv_get("clip:cnt")) > 0 || str.len(ui.kv_get("clip2:limit")) > 0 { return 2 }
+    if ui.platform() == NUI_PLAT_MACOS && ui.clipboard_private_board(1) == 0 { return 3 }
+    ui.kv_set("clip:cnt", "1")
+    ui.kv_set("clip:0", legacy_record())
+    if app.build_app() <= 0 { return 4 }
+    let text = text_checks()
+    if text != 0 { return text }
+    let privacy = privacy_checks()
+    if privacy != 0 { return privacy }
+    if ui.platform() == NUI_PLAT_MACOS {
+        let images = media_checks()
+        if images != 0 { return images }
+        let files = file_checks()
+        if files != 0 { return files }
+    }
+    let result = stress_checks()
+    if ui.platform() == NUI_PLAT_MACOS { let _ = ui.clipboard_private_board(0) }
+    result
+}

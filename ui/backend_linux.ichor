@@ -92,6 +92,10 @@ static mut g_gtk_label_new: i64 = 0
 static mut g_gtk_label_set_text: i64 = 0
 static mut g_gtk_label_get_text: i64 = 0
 static mut g_gtk_label_set_xalign: i64 = 0
+static mut g_gtk_image_new: i64 = 0
+static mut g_gtk_image_set_pixbuf: i64 = 0
+static mut g_pixbuf_from_file_scaled: i64 = 0
+static mut g_image_unref: i64 = 0
 static mut g_gtk_btn_new: i64 = 0
 static mut g_gtk_btn_set_lbl: i64 = 0
 static mut g_gtk_btn_get_lbl: i64 = 0
@@ -103,6 +107,12 @@ static mut g_gtk_entry_set_ph: i64 = 0
 static mut g_gtk_entry_set_vis: i64 = 0
 static mut g_gtk_tv_new: i64 = 0
 static mut g_gtk_tv_get_buf: i64 = 0
+static mut g_gtk_tv_editable: i64 = 0
+static mut g_clip_search: i64 = 0
+static mut g_clip_query: str = ""
+static mut g_clip_atom: i64 = 0
+static mut g_clip_owner: i64 = 0
+static mut g_gdk_selection_owner: i64 = 0
 static mut g_gtk_tb_set_text: i64 = 0
 static mut g_gtk_tb_get_start: i64 = 0
 static mut g_gtk_tb_get_end: i64 = 0
@@ -273,17 +283,31 @@ fn gtk_cb_switch(w: i64, pspec: i64, wid: i64) -> i64 {
     0
 }
 
+pub fn clipboard_list(search: i64, body: i64) with sys.Ffi {
+    g_clip_search = search
+    let tv = L.get_aux_h(body)
+    if tv != 0 && g_gtk_tv_editable != 0 {
+        let _ = __raw.call_c2_i64(g_gtk_tv_editable, tv, if search == 0 { 1 } else { 0 })
+    }
+}
+
+fn clip_replace_query(s: str) with sys.Ffi {
+    if str.len(g_clip_query) > 0 { __raw.free(__raw.add(g_clip_query, -16)) }
+    g_clip_query = s
+}
+
 fn gtk_cb_entry_changed(w: i64, wid: i64) -> i64 {
     if g_in_sync == 1 || L.valid(wid) == 0 { return 0 }
     let txt = cstr_read(ffi_c1_i64(g_gtk_entry_get_text, w))
     L.set_text(wid, txt)
+    if wid == g_clip_search { clip_replace_query(txt) }
     emit_event(wid, LIN_EV_CHANGE, L.get_ev_id(wid), str.len(txt))
     0
 }
 
 fn gtk_cb_entry_activate(w: i64, wid: i64) -> i64 {
     if g_in_sync == 1 || L.valid(wid) == 0 { return 0 }
-    let txt = cstr_read(ffi_c1_i64(g_gtk_entry_get_text, w))
+    let txt = if wid == g_clip_search { L.get_text(wid) } else { cstr_read(ffi_c1_i64(g_gtk_entry_get_text, w)) }
     L.set_text(wid, txt)
     emit_event(wid, LIN_EV_SUBMIT, L.get_ev_id(wid), str.len(txt))
     0
@@ -314,7 +338,7 @@ fn gtk_cb_key_press(w: i64, ev_p: i64, wid: i64) -> i64 {
         else if kv == 0x2C { kc = LIN_KEY_CMD_COMMA }
         else if kv == 0x78 || kv == 0x58 { kc = LIN_KEY_CTRL_X }
         else if kv == 0x64 || kv == 0x44 { kc = LIN_KEY_CMD_D }
-        else if has_shift == 1 && (kv == 0x63 || kv == 0x43) { kc = LIN_KEY_CMD_C }
+        else if (has_shift == 1 || wid == g_clip_search) && (kv == 0x63 || kv == 0x43) { kc = LIN_KEY_CMD_C }
         else if kv == 0x6E { kc = LIN_KEY_DOWN }
     }
     if kc != 0 {
@@ -506,6 +530,11 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_gtk_label_set_text = sym(h_gtk, "gtk_label_set_text")
     g_gtk_label_get_text = sym(h_gtk, "gtk_label_get_text")
     g_gtk_label_set_xalign = sym(h_gtk, "gtk_label_set_xalign")
+    g_gtk_image_new = sym(h_gtk, "gtk_image_new")
+    g_gtk_image_set_pixbuf = sym(h_gtk, "gtk_image_set_from_pixbuf")
+    g_pixbuf_from_file_scaled = sym(h_gtk, "gdk_pixbuf_new_from_file_at_scale")
+    g_image_unref = sym(h_gob, "g_object_unref")
+    if g_gtk_image_set_pixbuf == 0 || g_pixbuf_from_file_scaled == 0 || g_image_unref == 0 { g_gtk_image_new = 0 }
     g_gtk_btn_new = sym(h_gtk, "gtk_button_new_with_label")
     g_gtk_btn_set_lbl = sym(h_gtk, "gtk_button_set_label")
     g_gtk_btn_get_lbl = sym(h_gtk, "gtk_button_get_label")
@@ -517,6 +546,8 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_gtk_entry_set_vis = sym(h_gtk, "gtk_entry_set_visibility")
     g_gtk_tv_new = sym(h_gtk, "gtk_text_view_new")
     g_gtk_tv_get_buf = sym(h_gtk, "gtk_text_view_get_buffer")
+    g_gtk_tv_editable = sym(h_gtk, "gtk_text_view_set_editable")
+    g_gdk_selection_owner = sym(h_gdk, "gdk_selection_owner_get")
     g_gtk_tb_set_text = sym(h_gtk, "gtk_text_buffer_set_text")
     g_gtk_tb_get_start = sym(h_gtk, "gtk_text_buffer_get_start_iter")
     g_gtk_tb_get_end = sym(h_gtk, "gtk_text_buffer_get_end_iter")
@@ -587,6 +618,24 @@ fn parent_fixed_for(wid: i64) -> i64 {
     if pk == WK_WINDOW || pk == WK_SCROLL { return L.get_aux_h(p) }
     if pk == WK_TABS { return 0 }
     L.get_native_h(p)
+}
+
+// Decode to the viewport size. GtkImage keeps its own reference to the
+// pixbuf. Passing null clears stale pixels after removal or a failed load.
+fn bind_gtk_image(wid: i64, h: i64, path: str) with sys.Ffi {
+    let w = if L.rect_w(wid) > 0 { L.rect_w(wid) } else { 200 }
+    let ht = if L.rect_h(wid) > 0 { L.rect_h(wid) } else { 140 }
+    L.set_aux_h(wid, w)
+    L.set_aux2_h(wid, ht)
+    var pix: i64 = 0
+    if str.len(path) > 0 {
+        let cs = cstr_alloc(path)
+        pix = __raw.call_c5_i64(g_pixbuf_from_file_scaled, cs, w, ht, 1, 0)
+        cstr_free(cs)
+    }
+    let _ = __raw.call_c2_i64(g_gtk_image_set_pixbuf, h, pix)
+    if pix != 0 { let _ = __raw.call_c1_i64(g_image_unref, pix) }
+    L.set_val(wid, if pix != 0 { 1 } else { 0 })
 }
 
 pub fn create_widget(wid: i64) with sys.Ffi {
@@ -670,7 +719,16 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         return
     }
 
-    if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE {
+    if k == WK_IMAGE && g_gtk_image_new != 0 {
+        if pfix == 0 { return }
+        let iv = __raw.call_c0_i64(g_gtk_image_new)
+        let _ = __raw.call_c4_i64(g_gtk_fixed_put, pfix, iv, 0, 0)
+        L.set_native_h(wid, iv)
+        bind_gtk_image(wid, iv, txt)
+        return
+    }
+
+    if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE || k == WK_IMAGE {
         let cs = cstr_alloc(txt)
         let lbl = __raw.call_c1_i64(g_gtk_label_new, cs)
         cstr_free(cs)
@@ -972,6 +1030,9 @@ fn apply_layout_rec(wid: i64) with sys.Ffi {
         let rh = if L.rect_h(wid) > 0 { L.rect_h(wid) } else { 1 }
         let _ = __raw.call_c3_i64(g_gtk_widget_set_sz, h, rw, rh)
         if L.get_visible(wid) == 1 {
+            if k == WK_IMAGE && g_gtk_image_new != 0 && (L.get_aux_h(wid) != rw || L.get_aux2_h(wid) != rh) {
+                bind_gtk_image(wid, h, L.get_text(wid))
+            }
             let _ = __raw.call_c1_i64(g_gtk_widget_show, h)
         } else {
             let _ = __raw.call_c1_i64(g_gtk_widget_hide, h)
@@ -998,11 +1059,12 @@ pub fn set_text(wid: i64, s: str) with sys.Ffi {
     let k = L.kind(wid)
     let h = L.get_native_h(wid)
     if h == 0 { return }
+    if k == WK_IMAGE && g_gtk_image_new != 0 { bind_gtk_image(wid, h, s); return }
     let cs = cstr_alloc(s)
     g_in_sync = 1
     if k == WK_WINDOW {
         let _ = __raw.call_c2_i64(g_gtk_win_set_title, h, cs)
-    } else if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE {
+    } else if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE || k == WK_IMAGE {
         let _ = __raw.call_c2_i64(g_gtk_label_set_text, h, cs)
     } else if k == WK_BUTTON || k == WK_PRIMARY_BTN || k == WK_DANGER_BTN || k == WK_CHECKBOX {
         let _ = __raw.call_c2_i64(g_gtk_btn_set_lbl, h, cs)
@@ -1023,6 +1085,7 @@ pub fn set_text(wid: i64, s: str) with sys.Ffi {
 }
 
 pub fn get_text(wid: i64) -> str with sys.Ffi {
+    if wid == g_clip_search { return L.get_text(wid) }
     if g_gtk_ready == 0 { return L.get_text(wid) }
     let k = L.kind(wid)
     let h = L.get_native_h(wid)
@@ -1236,6 +1299,33 @@ pub fn save_file_dialog(win: i64, title: str) -> str with sys.Ffi {
     res
 }
 
+static mut g_lin_clip_seq: i64 = 0
+
+fn clipboard_owner_changed(clip: i64, event: i64, data: i64) -> i64 {
+    // GTK delivers ownership notifications asynchronously. Do not import
+    // our own writes (in particular a generated password) on the next tick.
+    if g_clip_owner != 0 && ffi_c1_i64(g_gdk_selection_owner, g_clip_atom) == g_clip_owner { return 0 }
+    g_clip_owner = 0
+    g_lin_clip_seq += 1
+    0
+}
+
+// GTK emits owner-change when another client claims the selection.
+pub fn clipboard_change_count() -> i64 with sys.Ffi {
+    if g_lin_clip_seq == 0 && g_gtk_ready != 0 && g_gtk_clip_get != 0 && g_gdk_atom_intern != 0 {
+        let name = cstr_alloc("CLIPBOARD")
+        let atom = __raw.call_c2_i64(g_gdk_atom_intern, name, 0)
+        cstr_free(name)
+        g_clip_atom = atom
+        let board = __raw.call_c1_i64(g_gtk_clip_get, atom)
+        if board != 0 {
+            g_lin_clip_seq = 1
+            connect_sig(board, "owner-change", __raw.fn_ptr(clipboard_owner_changed), 0)
+        }
+    }
+    g_lin_clip_seq
+}
+
 pub fn clipboard_set(text: str) with sys.Ffi {
     if g_gtk_ready == 0 || g_gtk_clip_get == 0 || g_gdk_atom_intern == 0 { return }
     let ca = cstr_alloc("CLIPBOARD")
@@ -1245,6 +1335,10 @@ pub fn clipboard_set(text: str) with sys.Ffi {
     if clip != 0 {
         let cs = cstr_alloc(text)
         let _ = __raw.call_c3_i64(g_gtk_clip_set_txt, clip, cs, str.len(text))
+        if g_gdk_selection_owner != 0 && g_clip_atom != 0 {
+            g_clip_owner = __raw.call_c1_i64(g_gdk_selection_owner, g_clip_atom)
+            g_lin_clip_seq += 1
+        }
         cstr_free(cs)
     }
 }

@@ -5,7 +5,7 @@
 // pure-Ichor application source compiles unchanged to macOS AppKit, Linux GTK3, Windows Win32,
 // AND Web Wasm32 (Native Browser DOM + CSSOM Flexbox, zero virtual DOM, zero Electron!).
 //
-// Wasm32 Linear Memory Map (36 pages = 2.25 MiB):
+// Wasm32 Linear Memory Map (768 pages = 48 MiB):
 //   [512 .. 2047]            NUI Engine Registers (cmd cursor, next wid, handler fn idx, theme, ...)
 //   [2048 .. 10239]          Reactive i64 State Slots (1024 x 8B)
 //   [10240 .. 18431]         Reactive str State Slots (1024 x 8B packed ptr|len)
@@ -13,11 +13,15 @@
 //   [34816 .. 59391]         Widget Metadata Table (512 x 48B: kind, val, checked, sel, text_str, ev_id)
 //   [65536 .. 131071]        Compiler Struct Bump Heap
 //   [131072 .. 524287]       Compiler Static UTF-8 String Data Segment
-//   [524288 .. 1048575]      Binary NUI-DOM Command Stream (512 KiB, 4-byte u32 opcode words)
-//   [1048576 .. 1572863]     Dynamic UTF-8 String Formatting Arena (512 KiB, zero-GC)
-//   [1572864 .. 2097151]     Host-to-Wasm Bidirectional Text Sync Heap (512 KiB)
+//   [524288 .. 2097151]      Binary NUI-DOM Command Stream
+//   [2097152 .. 3145727]     Array headers and cells
+//   [3145728 .. 6291455]     UI strings
+//   [6291456 .. 6356991]     KV table (4096 pairs of packed strings)
+//   [6356992 .. 14680063]    Dynamic UTF-8 formatting arena
+//   [14680064 .. 23068671]   Host-to-Wasm sync buffer
+//   [23068672 .. 50331647]   Reusable KV and clipboard strings
 
-const WASM_PAGES: i64 = 128
+const WASM_PAGES: i64 = 768
 
 // Public Constants (100% identical to std/nui.ichor)
 pub const NUI_EV_CLICK: i64    = 1
@@ -123,18 +127,23 @@ const REG_WIN_VIS: i64   = 688
 const REG_KV_CNT: i64    = 696
 const REG_HTTP_PTR: i64  = 704
 const REG_HTTP_LEN: i64  = 712
+const REG_CLIP_SERIAL: i64 = 744
+const REG_CLIP_PRIVATE: i64 = 752
+const REG_FREE_STR: i64  = 800
+const REG_CLIP_BYTES: i64 = 808
 
 const BASE_ST_I64: i64   = 2048
 const BASE_ST_STR: i64   = 10240
 const BASE_BINDS: i64    = 18432
 const BASE_WIDGETS: i64  = 34816
 const BASE_CMD: i64      = 524288
-const BASE_STR: i64      = 1048576
-const BASE_SYNC: i64     = 1572864
 const BASE_ARR_HDR: i64  = 2097152
 const BASE_ARR_DATA: i64 = 2105344
 const BASE_STR_PERM: i64 = 3145728
-const BASE_KV_TBL: i64   = 6291456 // 512 x 16B (key_packed, val_packed)
+const BASE_KV_TBL: i64   = 6291456
+const BASE_STR: i64      = 6356992
+const BASE_SYNC: i64     = 14680064
+const BASE_OWNED: i64    = 23068672
 
 // Binary Native-DOM Opcodes (u32 words)
 const WOP_WINDOW: i64       = 1   // (wid, w, h, title_ptr, title_len)
@@ -202,6 +211,7 @@ const W_SPACER: i64      = 26
 const W_GRID: i64        = 27
 const W_POPOVER: i64     = 28
 const W_SWATCH: i64      = 29
+const W_IMAGE: i64       = 30
 
 // Style Property IDs for WOP_STYLE_I64
 const SP_PAD: i64        = 1
@@ -222,6 +232,7 @@ const SP_ENABLED: i64    = 15
 const SP_SPLIT: i64      = 16
 const SP_BORDERLESS: i64 = 17
 const SP_SURFACE: i64    = 18
+const SP_CLIP_PREVIEW: i64 = 30
 
 fn ensure_init() {
     if mem.load(REG_INIT) == 1 { return }
@@ -241,10 +252,14 @@ fn ensure_init() {
     mem.store(REG_KV_CNT, 0)
     mem.store(REG_HTTP_PTR, 0)
     mem.store(REG_HTTP_LEN, 0)
+    mem.store(REG_FREE_STR, BASE_OWNED)
+    mem.store(BASE_OWNED, WASM_PAGES * 65536 - BASE_OWNED)
+    mem.store(BASE_OWNED + 8, 0)
 }
 
 fn emit_u32(v: i64) {
     let p = mem.load(REG_CMD_POS)
+    if p >= BASE_ARR_HDR { return }
     mem.store32(p, v)
     mem.store(REG_CMD_POS, p + 4)
 }
@@ -277,17 +292,21 @@ pub fn begin_patch() {
 
 pub fn sync_alloc(nbytes: i64) -> i64 {
     ensure_init()
+    if nbytes < 0 || nbytes > BASE_OWNED - BASE_SYNC - 8 { return 0 }
     var p = mem.load(REG_SYNC_POS)
-    if p + nbytes + 8 > BASE_SYNC + 524280 { p = BASE_SYNC }
+    if p + nbytes + 8 > BASE_OWNED { p = BASE_SYNC }
     mem.store(REG_SYNC_POS, p + nbytes + 8)
     p
 }
 
 pub fn sync_text(wid: i64, ptr: i64, nlen: i64) {
     ensure_init()
-    let s = str.from_parts(ptr, nlen)
-    mem.store(wmeta(wid) + 32, (ptr << 32) | (nlen & 4294967295))
-    let _ = s
+    let m = wmeta(wid)
+    if mem.load(m) == W_TEXTAREA {
+        let _ = store_owned(m + 32, str.from_parts(ptr, nlen))
+    } else {
+        mem.store(m + 32, (ptr << 32) | (nlen & 4294967295))
+    }
 }
 
 pub fn sync_state(wid: i64, val: i64, checked: i64, selected: i64) {
@@ -319,77 +338,166 @@ fn kv_unpack(packed: i64) -> str {
     str.from_parts((packed >> 32) & 4294967295, packed & 4294967295)
 }
 
+// Records must outlive both UI scratch arenas. Free blocks are sorted by
+// address and coalesced on return so deletion and repeated reloads reclaim
+// space even when consecutive entries differ greatly in size.
+fn reserve_string(n: i64) -> i64 {
+    let size = ((n + 23) / 8) * 8 // 16-byte header, aligned payload
+    var link = REG_FREE_STR
+    var block = mem.load(link)
+    while block != 0 {
+        let available = mem.load(block)
+        if available >= size {
+            let next = mem.load(block + 8)
+            if available - size >= 24 {
+                let rest = block + size
+                mem.store(rest, available - size)
+                mem.store(rest + 8, next)
+                mem.store(link, rest)
+                mem.store(block, size)
+            } else { mem.store(link, next) }
+            return block + 16
+        }
+        link = block + 8
+        block = mem.load(link)
+    }
+    0
+}
+
+fn release_string(ptr: i64) {
+    if ptr < BASE_OWNED { return }
+    let block = ptr - 16
+    var link = REG_FREE_STR
+    var next = mem.load(link)
+    while next != 0 && next < block {
+        link = next + 8
+        next = mem.load(link)
+    }
+    if block + mem.load(block) == next {
+        mem.store(block, mem.load(block) + mem.load(next))
+        next = mem.load(next + 8)
+    }
+    if link != REG_FREE_STR && link - 8 + mem.load(link - 8) == block {
+        mem.store(link - 8, mem.load(link - 8) + mem.load(block))
+        mem.store(link, next)
+    } else {
+        mem.store(block + 8, next)
+        mem.store(link, block)
+    }
+}
+
+// Only use on slots that exclusively own their strings. The source may be
+// a slice of the previous value, so finish copying before releasing it.
+fn store_owned(slot: i64, s: str) -> i64 {
+    let old = (mem.load(slot) >> 32) & 4294967295
+    let n = str.len(s)
+    if n == 0 {
+        mem.store(slot, 0)
+        release_string(old)
+        return 1
+    }
+    var dst = old
+    if old < BASE_OWNED || mem.load(old - 16) < n + 16 {
+        dst = reserve_string(n)
+        if dst == 0 { return 0 }
+    }
+    let src = str.ptr(s)
+    if src != dst {
+        var i: i64 = 0
+        while i < n {
+            mem.store8(dst + i, mem.load8(src + i))
+            i += 1
+        }
+    }
+    mem.store(slot, (dst << 32) | n)
+    if dst != old {
+        release_string(old)
+    } else {
+        // A large preview replaced by a short one should give back its tail.
+        let size = ((n + 23) / 8) * 8
+        let extra = mem.load(dst - 16) - size
+        if extra >= 24 {
+            mem.store(dst - 16, size)
+            mem.store(dst + size - 16, extra)
+            release_string(dst + size)
+        }
+    }
+    1
+}
+
+pub fn clipboard_store(h: i64, idx: i64, s: str) {
+    let hdr = BASE_ARR_HDR + (h & 255) * 16
+    if idx < 0 || idx >= mem.load(hdr + 8) { return }
+    let slot = mem.load(hdr) + idx * 8
+    let old_len = mem.load(slot) & 4294967295
+    if store_owned(slot, s) == 1 {
+        mem.store(REG_CLIP_BYTES, mem.load(REG_CLIP_BYTES) + str.len(s) - old_len)
+    }
+}
+
+pub fn clipboard_dispose(s: str) { let _ = s }
+pub fn clipboard_owned_bytes() -> i64 { mem.load(REG_CLIP_BYTES) }
+pub fn clipboard_kv_get(k: str) -> str { kv_get(k) }
+pub fn clipboard_kv_done() {}
+pub fn clipboard_kv_del(k: str) { kv_del(k) }
+pub fn clipboard_kv_set(k: str, v: str) { kv_set(k, v) }
+
+fn kv_find(key: str) -> i64 {
+    let end = BASE_KV_TBL + mem.load(REG_KV_CNT) * 16
+    var slot = BASE_KV_TBL
+    while slot < end {
+        if str_eq(kv_unpack(mem.load(slot)), key) == 1 { return slot }
+        slot += 16
+    }
+    0
+}
+
+fn kv_write(key: str, val: str) -> i64 {
+    let found = kv_find(key)
+    if found != 0 { return store_owned(found + 8, val) }
+    let cnt = mem.load(REG_KV_CNT)
+    let slot = BASE_KV_TBL + cnt * 16
+    if slot >= BASE_STR || store_owned(slot, key) == 0 { return 0 }
+    if store_owned(slot + 8, val) == 0 {
+        let _ = store_owned(slot, "")
+        return 0
+    }
+    mem.store(REG_KV_CNT, cnt + 1)
+    1
+}
+
 pub fn sync_kv(kp: i64, kl: i64, vp: i64, vl: i64) {
     ensure_init()
-    let k = str.from_parts(kp, kl)
-    let v = str.from_parts(vp, vl)
-    let cnt = mem.load(REG_KV_CNT)
-    var i: i64 = 0
-    while i < cnt {
-        let slot = BASE_KV_TBL + i * 16
-        if str_eq(kv_unpack(mem.load(slot)), k) == 1 {
-            mem.store(slot + 8, persist_str(v))
-            return
-        }
-        i += 1
-    }
-    if cnt < 512 {
-        let slot = BASE_KV_TBL + cnt * 16
-        mem.store(slot, persist_str(k))
-        mem.store(slot + 8, persist_str(v))
-        mem.store(REG_KV_CNT, cnt + 1)
-    }
+    let _ = kv_write(str.from_parts(kp, kl), str.from_parts(vp, vl))
 }
 
 pub fn kv_get(key: str) -> str {
     ensure_init()
-    let cnt = mem.load(REG_KV_CNT)
-    var i: i64 = 0
-    while i < cnt {
-        let slot = BASE_KV_TBL + i * 16
-        if str_eq(kv_unpack(mem.load(slot)), key) == 1 {
-            return kv_unpack(mem.load(slot + 8))
-        }
-        i += 1
-    }
-    ""
+    let slot = kv_find(key)
+    if slot == 0 { return "" }
+    kv_unpack(mem.load(slot + 8))
 }
 
 pub fn kv_set(key: str, val: str) {
     ensure_init()
-    let cnt = mem.load(REG_KV_CNT)
-    var found: i64 = 0
-    var i: i64 = 0
-    while i < cnt {
-        let slot = BASE_KV_TBL + i * 16
-        if str_eq(kv_unpack(mem.load(slot)), key) == 1 {
-            mem.store(slot + 8, persist_str(val))
-            found = 1
-            break
-        }
-        i += 1
+    if kv_write(key, val) == 1 {
+        emit_u32(WOP_KV_SET); emit_str(key); emit_str(val)
     }
-    if found == 0 && cnt < 512 {
-        let slot = BASE_KV_TBL + cnt * 16
-        mem.store(slot, persist_str(key))
-        mem.store(slot + 8, persist_str(val))
-        mem.store(REG_KV_CNT, cnt + 1)
-    }
-    emit_u32(WOP_KV_SET); emit_str(key); emit_str(val)
 }
 
 pub fn kv_del(key: str) {
     ensure_init()
-    let cnt = mem.load(REG_KV_CNT)
-    var i: i64 = 0
-    while i < cnt {
-        let slot = BASE_KV_TBL + i * 16
-        if str_eq(kv_unpack(mem.load(slot)), key) == 1 {
-            mem.store(slot, 0)
-            mem.store(slot + 8, 0)
-            break
-        }
-        i += 1
+    let slot = kv_find(key)
+    if slot != 0 {
+        let _ = store_owned(slot, "")
+        let _ = store_owned(slot + 8, "")
+        let count = mem.load(REG_KV_CNT) - 1
+        let last = BASE_KV_TBL + count * 16
+        mem.store(slot, mem.load(last))
+        mem.store(slot + 8, mem.load(last + 8))
+        mem.store(last, 0)
+        mem.store(last + 8, 0)
+        mem.store(REG_KV_CNT, count)
     }
     emit_u32(WOP_KV_DEL); emit_str(key)
 }
@@ -445,6 +553,7 @@ pub fn str_eq(a: str, b: str) -> i64 {
 
 fn arena_byte(ch: i64) {
     let p = mem.load(REG_STR_POS)
+    if p >= BASE_SYNC { return }
     mem.store8(p, ch)
     mem.store(REG_STR_POS, p + 1)
 }
@@ -453,6 +562,7 @@ fn arena_str(s: str) {
     let src = str.ptr(s)
     let n = str.len(s)
     let dst = mem.load(REG_STR_POS)
+    if dst + n > BASE_SYNC { return }
     var i: i64 = 0
     while i < n {
         mem.store8(dst + i, mem.load8(src + i))
@@ -594,7 +704,8 @@ fn persist_str(s: str) -> i64 {
     // Keep static data strings as-is; copy transient arena/sync strings into persistent slab
     if ptr >= 131072 && ptr < 524288 { return (ptr << 32) | (n & 4294967295) }
     var dst = mem.load(REG_STRP_POS)
-    if dst + n + 4 > 6291400 { dst = BASE_STR_PERM }
+    if n + 4 > BASE_KV_TBL - BASE_STR_PERM { return 0 }
+    if dst + n + 4 > BASE_KV_TBL { dst = BASE_STR_PERM }
     var i: i64 = 0
     while i < n {
         mem.store8(dst + i, mem.load8(ptr + i))
@@ -802,7 +913,7 @@ pub fn http_last_resp() -> str {
 pub fn http_post(url: str, body: str, auth_hdr: str) -> str { let _ = url; let _ = body; let _ = auth_hdr; "" }
 pub fn paste_text(text: str) { clipboard_set(text) }
 
-pub fn host_info() -> str { "Web Wasm32 DOM | Sandbox: 8 MiB Linear Memory | LocalStorage Sync | 0% Electron" }
+pub fn host_info() -> str { "Web Wasm32 DOM | Sandbox: 48 MiB Linear Memory | LocalStorage Sync | 0% Electron" }
 
 pub fn str_concat(a: str, b: str) -> str {
     ensure_init()
@@ -946,7 +1057,12 @@ fn alloc_wid(kind: i64, ev_id: i64, init_txt: str) -> i64 {
     mem.store(m + 8, 0)
     mem.store(m + 16, 0)
     mem.store(m + 24, 0)
-    mem.store(m + 32, (str.ptr(init_txt) << 32) | (str.len(init_txt) & 4294967295))
+    if kind == W_IMAGE || kind == W_TEXTAREA {
+        mem.store(m + 32, 0)
+        let _ = store_owned(m + 32, init_txt)
+    } else {
+        mem.store(m + 32, (str.ptr(init_txt) << 32) | (str.len(init_txt) & 4294967295))
+    }
     mem.store(m + 40, ev_id)
     id
 }
@@ -1001,6 +1117,19 @@ pub fn swatch(parent: i64, rgb: i64, w: i64, h: i64) -> i64 {
     set_bg(id, rgb)
     set_size(id, w, h)
     id
+}
+
+pub fn image(parent: i64, path: str) -> i64 {
+    create_node(parent, W_IMAGE, path, "", 0)
+}
+
+pub fn image_set_path(wid: i64, path: str) {
+    if mem.load(wmeta(wid)) == W_IMAGE { set_text(wid, path) }
+}
+
+pub fn image_loaded(wid: i64) -> i64 {
+    if mem.load(wmeta(wid)) != W_IMAGE { return 0 }
+    mem.load(wmeta(wid) + 8)
 }
 
 pub fn vstack(parent: i64) -> i64 { create_node(parent, W_VSTACK, "", "", 0) }
@@ -1120,7 +1249,11 @@ pub fn set_enabled(wid: i64, en: i64) { emit_style(wid, SP_ENABLED, en, 0) }
 pub fn set_text(wid: i64, s: str) {
     let m = wmeta(wid)
     let k = mem.load(m)
-    if k == W_INPUT || k == W_PASSWORD || k == W_TEXTAREA {
+    if k == W_IMAGE || k == W_TEXTAREA {
+        if k == W_IMAGE && str_eq(get_text(wid), s) == 1 { return }
+        if store_owned(m + 32, s) == 0 { return }
+        if k == W_IMAGE { mem.store(m + 8, 0) }
+    } else if k == W_INPUT || k == W_PASSWORD {
         mem.store(m + 32, persist_str(s))
     } else {
         mem.store(m + 32, (str.ptr(s) << 32) | (str.len(s) & 4294967295))
@@ -1189,7 +1322,10 @@ pub fn open_file_dialog(win: i64, title: str) -> str { let _ = win; let _ = titl
 pub fn save_file_dialog(win: i64, title: str) -> str { let _ = win; let _ = title; "" }
 
 pub fn clipboard_set(text: str) {
-    mem.store(REG_CLIP_STR, persist_str(text))
+    ensure_init()
+    if store_owned(REG_CLIP_STR, text) == 0 { return }
+    mem.store(REG_CLIP_SERIAL, mem.load(REG_CLIP_SERIAL) + 1)
+    mem.store(REG_CLIP_PRIVATE, 0)
     emit_u32(WOP_CLIP_SET); emit_str(text)
 }
 
@@ -1310,3 +1446,40 @@ pub fn tile_window(layout_id: i64) -> str {
     emit_u32(WOP_TILE_WIN); emit_u32(layout_id)
     "Window tiled on desktop workspace"
 }
+
+// The browser can write text after a user gesture. Never request background
+// clipboard access, read host file paths, or synthesize OS paste events.
+pub fn clipboard_change_count() -> i64 { mem.load(REG_CLIP_SERIAL) }
+pub fn clipboard_is_sensitive() -> i64 { mem.load(REG_CLIP_PRIVATE) }
+pub fn clipboard_set_marked(text: str, marker: str) -> i64 {
+    clipboard_set(text)
+    if str.len(marker) > 0 { mem.store(REG_CLIP_PRIVATE, 1) }
+    1
+}
+pub fn frontmost_app_name() -> str { "IchorCast" }
+pub fn frontmost_app_bundle_id() -> str { "" }
+pub fn clipboard_get_file_paths() -> str { "" }
+pub fn clipboard_media_dir() -> str { "" }
+pub fn clipboard_capture_image() -> str { "" }
+pub fn clipboard_image_width() -> i64 { 0 }
+pub fn clipboard_image_height() -> i64 { 0 }
+pub fn clipboard_set_image_path(path: str) -> i64 { 0 }
+pub fn clipboard_set_file_path(paths: str) -> i64 { clipboard_set(paths); 1 }
+pub fn clipboard_remove_media(path: str) { let _ = path }
+pub fn clipboard_file_preview(path: str) -> str { "" }
+pub fn file_size_bytes(path: str) -> i64 { -1 }
+pub fn reveal_in_finder(paths: str) -> i64 { 0 }
+pub fn clipboard_open_paths(paths: str) -> i64 { 0 }
+pub fn clipboard_paste_active() -> i64 { 0 }
+pub fn paste_image_path(path: str) -> i64 { -1 }
+pub fn clipboard_private_board(enable: i64) -> i64 { 0 }
+pub fn clipboard_image_bytes_match(path: str) -> i64 { 0 }
+pub fn clipboard_visibility(wid: i64, visible: i64) { set_visible(wid, visible) }
+pub fn clipboard_list(wid: i64, body: i64, search: i64) {
+    emit_style(body, SP_CLIP_PREVIEW, wid, search)
+}
+pub fn clipboard_time_offset(epoch: i64) -> i64 { 0 }
+pub fn clipboard_set_tiff_path(path: str) -> i64 { 0 }
+pub fn clipboard_heap_bytes() -> i64 { clipboard_owned_bytes() }
+pub fn clipboard_settle() {}
+pub fn clipboard_source_bundle() -> str { "" }

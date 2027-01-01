@@ -1,0 +1,909 @@
+// IchorCast clipboard history. Stable slots own their strings and KV records.
+// Only integer slot IDs move when a duplicate is promoted or a row is deleted.
+// at(0) is newest. Pin grouping is a presentation choice, independent of age.
+
+use std.nui as ui
+use raycast.calc as calc
+
+pub const CLIP_CAP: i64   = 1000
+pub const CLIP_TEXT: i64  = 1
+pub const CLIP_IMAGE: i64 = 2
+pub const CLIP_FILE: i64  = 3
+pub const CLIP_LINK: i64  = 4
+pub const CLIP_COLOR: i64 = 5
+pub const CLIP_JSON: i64  = 6
+
+// Preserve app's original four history handles. Slots 130..149 are reserved
+// for the model, including the cached strings used by the virtualized list.
+const CB_TEXT: i64     = 71
+const CB_PIN: i64      = 72
+const CB_TIME: i64     = 73
+const CB_COUNT: i64    = 74
+const CB_ORDER: i64    = 130
+const CB_SERIAL: i64   = 131
+const CB_KIND: i64     = 132
+const CB_SIZE: i64     = 133
+const CB_WIDTH: i64    = 134
+const CB_HEIGHT: i64   = 135
+const CB_APP: i64      = 136
+const CB_BUNDLE: i64   = 137
+const CB_TITLE: i64    = 138
+const CB_PATH: i64     = 139
+const CB_EXT: i64      = 140
+const CB_FILES: i64    = 141
+const CB_PREFS: i64    = 142
+const CB_EXCLUDE: i64  = 143
+const CB_NEWEST: i64   = 144
+const CB_LIMIT: i64    = 145
+const CB_HEADER: i64   = 146
+const CB_READY: i64    = 147
+const CB_BLOCKED: i64  = 148
+
+pub fn count() -> i64 { ui.state_get(CB_COUNT) }
+pub fn at(pos: i64) -> i64 {
+    let n = count()
+    if pos < 0 || pos >= n { return -1 }
+    ui.arr_get(ui.state_get(CB_ORDER), n - pos - 1)
+}
+
+pub fn value(i: i64) -> str     { ui.sarr_get(ui.state_get(CB_TEXT), i) }
+pub fn source(i: i64) -> str    { ui.sarr_get(ui.state_get(CB_APP), i) }
+pub fn bundle(i: i64) -> str    { ui.sarr_get(ui.state_get(CB_BUNDLE), i) }
+pub fn title(i: i64) -> str     { ui.sarr_get(ui.state_get(CB_TITLE), i) }
+pub fn first_path(i: i64) -> str { ui.sarr_get(ui.state_get(CB_PATH), i) }
+pub fn extension(i: i64) -> str { ui.sarr_get(ui.state_get(CB_EXT), i) }
+pub fn file_count(i: i64) -> i64 { ui.arr_get(ui.state_get(CB_FILES), i) }
+pub fn kind(i: i64) -> i64      { ui.arr_get(ui.state_get(CB_KIND), i) }
+pub fn pinned(i: i64) -> i64    { ui.arr_get(ui.state_get(CB_PIN), i) }
+pub fn timestamp(i: i64) -> i64 { ui.arr_get(ui.state_get(CB_TIME), i) }
+pub fn size(i: i64) -> i64      { ui.arr_get(ui.state_get(CB_SIZE), i) }
+pub fn width(i: i64) -> i64     { ui.arr_get(ui.state_get(CB_WIDTH), i) }
+pub fn height(i: i64) -> i64    { ui.arr_get(ui.state_get(CB_HEIGHT), i) }
+
+pub fn label(i: i64) -> str {
+    let ty = kind(i)
+    if ty == CLIP_IMAGE { return "Image" }
+    if ty == CLIP_FILE { return "File" }
+    if ty == CLIP_LINK { return "Link" }
+    if ty == CLIP_COLOR { return "Color" }
+    if ty == CLIP_JSON { return "JSON" }
+    "Text"
+}
+
+// All search and preference comparisons operate on ranges of the original
+// UTF-8 bytes. Even the 1,000-row case allocates no lowercase string copies.
+fn lower(ch: i64) -> i64 {
+    if ch >= 65 && ch <= 90 { return ch + 32 }
+    ch
+}
+
+fn whitespace(ch: i64) -> i64 {
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 { return 1 }
+    0
+}
+
+fn same_at(s: str, off: i64, q: str, start: i64, n: i64) -> i64 {
+    if off + n > str.len(s) { return 0 }
+    var j: i64 = 0
+    while j < n {
+        if lower(str.byte_at(s, off + j)) != lower(str.byte_at(q, start + j)) { return 0 }
+        j += 1
+    }
+    1
+}
+
+fn starts(s: str, prefix: str) -> i64 { same_at(s, 0, prefix, 0, str.len(prefix)) }
+
+fn contains_word(s: str, q: str, start: i64, n: i64) -> i64 {
+    let last = str.len(s) - n
+    let first = lower(str.byte_at(q, start))
+    var j: i64 = 0
+    while j <= last {
+        if lower(str.byte_at(s, j)) == first && same_at(s, j, q, start, n) == 1 { return 1 }
+        j += 1
+    }
+    0
+}
+
+// The picker has no separate JSON entry. It belongs to Text. Position 6
+// shows pins regardless of kind. Query words can match different fields.
+pub fn matches(i: i64, filter: i64, q: str) -> i64 {
+    let ty = kind(i)
+    if ty == 0 { return 0 }
+    if filter == 6 {
+        if pinned(i) == 0 { return 0 }
+    } else if filter > 0 && filter != ty && (filter != CLIP_TEXT || ty != CLIP_JSON) {
+        return 0
+    }
+    let n = str.len(q)
+    if n == 0 { return 1 }
+    let text = value(i)
+    let app = source(i)
+    let bid = bundle(i)
+    var j: i64 = 0
+    while j < n {
+        if whitespace(str.byte_at(q, j)) == 1 { j += 1; continue }
+        let start = j
+        while j < n && whitespace(str.byte_at(q, j)) == 0 { j += 1 }
+        let len = j - start
+        if contains_word(text, q, start, len) == 0 && contains_word(app, q, start, len) == 0 &&
+           contains_word(bid, q, start, len) == 0 && contains_word(label(i), q, start, len) == 0 { return 0 }
+    }
+    1
+}
+
+fn hex_value(ch: i64) -> i64 {
+    if ch >= 48 && ch <= 57 { return ch - 48 }
+    let c = lower(ch)
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+
+fn hex_color(s: str) -> i64 {
+    let n = str.len(s)
+    if n != 4 && n != 5 && n != 7 && n != 9 { return -1 }
+    if str.byte_at(s, 0) != 35 { return -1 }
+    var rgb: i64 = 0
+    var j: i64 = 1
+    while j < n {
+        let d = hex_value(str.byte_at(s, j))
+        if d < 0 { return -1 }
+        // The swatch accepts opaque RGB, validate (but omit) alpha.
+        if n <= 5 {
+            if j <= 3 { rgb = rgb * 256 + d * 17 }
+        } else if j <= 6 { rgb = rgb * 16 + d }
+        j += 1
+    }
+    rgb
+}
+
+pub fn color(i: i64) -> i64 { hex_color(value(i)) }
+
+pub fn classify(s: str) -> i64 {
+    let n = str.len(s)
+    if n == 0 { return CLIP_TEXT }
+    if hex_color(s) >= 0 { return CLIP_COLOR }
+    let scheme = if starts(s, "http://") == 1 { 7 } else if starts(s, "https://") == 1 { 8 } else { 0 }
+    if scheme > 0 && n > scheme {
+        let first = str.byte_at(s, scheme)
+        if first == 47 || first == 63 || first == 35 { return CLIP_TEXT }
+        var j = scheme
+        while j < n {
+            let ch = str.byte_at(s, j)
+            if ch <= 32 || ch == 34 || ch == 60 || ch == 62 || ch == 127 { return CLIP_TEXT }
+            j += 1
+        }
+        return CLIP_LINK
+    }
+    var lo: i64 = 0
+    var hi = n
+    while lo < hi && whitespace(str.byte_at(s, lo)) == 1 { lo += 1 }
+    while hi > lo && whitespace(str.byte_at(s, hi - 1)) == 1 { hi -= 1 }
+    if hi - lo >= 2 {
+        let a = str.byte_at(s, lo)
+        let b = str.byte_at(s, hi - 1)
+        // Avoid labelling arbitrary bracketed prose or snippets as JSON.
+        var j = lo + 1
+        while j < hi && whitespace(str.byte_at(s, j)) == 1 { j += 1 }
+        let first = str.byte_at(s, j)
+        if a == 123 && b == 125 && (first == 34 || first == 125) { return CLIP_JSON }
+        if a == 91 && b == 93 && (first == 34 || first == 45 || (first >= 48 && first <= 57) ||
+            first == 91 || first == 93 || first == 123 || same_at(s, j, "null", 0, 4) == 1 ||
+            same_at(s, j, "true", 0, 4) == 1 || same_at(s, j, "false", 0, 5) == 1) { return CLIP_JSON }
+    }
+    CLIP_TEXT
+}
+
+// Exclusions accept application names or bundle identifiers. An empty saved
+// list must stay empty after restart, independently of the enable toggle.
+pub fn exclusions() -> str { ui.sarr_get(ui.state_get(CB_PREFS), 0) }
+pub fn exclusions_enabled() -> i64 { ui.state_get(CB_EXCLUDE) }
+
+pub fn set_exclusions_enabled(flag: i64) {
+    let enabled = if flag == 0 { 0 } else { 1 }
+    ui.state_set(CB_EXCLUDE, enabled)
+    ui.clipboard_kv_set("pref:clip:enabled", if enabled == 1 { "1" } else { "0" })
+}
+
+pub fn set_exclusions(csv: str) {
+    ui.clipboard_store(ui.state_get(CB_PREFS), 0, csv)
+    ui.clipboard_kv_set("pref:clip:exclude", if str.len(csv) == 0 { " " } else { exclusions() })
+}
+
+fn load_exclusions() {
+    let enabled = ui.clipboard_kv_get("pref:clip:enabled")
+    ui.state_set(CB_EXCLUDE, if ui.str_eq(enabled, "0") == 1 { 0 } else { 1 })
+    let csv = ui.clipboard_kv_get("pref:clip:exclude")
+    let defaults = "1Password, Bitwarden, Keychain Access, KeePassXC, Secrets, Enpass"
+    ui.clipboard_store(ui.state_get(CB_PREFS), 0, if str.len(csv) == 0 { defaults } else if ui.str_eq(csv, " ") == 1 { "" } else { csv })
+}
+
+fn token_matches(csv: str, a: i64, len: i64, name: str) -> i64 {
+    if len == 0 || len != str.len(name) { return 0 }
+    same_at(csv, a, name, 0, len)
+}
+
+fn listed(app: str, bid: str) -> i64 {
+    let csv = exclusions()
+    let n = str.len(csv)
+    var j: i64 = 0
+    while j < n {
+        while j < n && whitespace(str.byte_at(csv, j)) == 1 { j += 1 }
+        let a = j
+        while j < n && str.byte_at(csv, j) != 44 && str.byte_at(csv, j) != 10 { j += 1 }
+        var b = j
+        while b > a && whitespace(str.byte_at(csv, b - 1)) == 1 { b -= 1 }
+        if token_matches(csv, a, b - a, app) == 1 || token_matches(csv, a, b - a, bid) == 1 { return 1 }
+        j += 1
+    }
+    0
+}
+
+pub fn excluded(app: str, bid: str) -> i64 {
+    if exclusions_enabled() == 0 { return 0 }
+    if listed(app, bid) == 1 { return 1 }
+    // Match the default entries even when macOS localizes the display name
+    // or a password manager includes a version in it.
+    if starts(bid, "com.agilebits.onepassword") == 1 || starts(bid, "com.1password.") == 1 { return listed("1Password", "") }
+    if starts(bid, "com.bitwarden.") == 1 { return listed("Bitwarden", "") }
+    if starts(bid, "com.apple.keychainaccess") == 1 { return listed("Keychain Access", "") }
+    if starts(bid, "org.keepassxc.") == 1 { return listed("KeePassXC", "") }
+    if starts(bid, "com.outercorner.secrets") == 1 { return listed("Secrets", "") }
+    if starts(bid, "in.sinew.enpass") == 1 { return listed("Enpass", "") }
+    0
+}
+
+pub fn add_exclusion(app: str) {
+    if str.len(app) == 0 || listed(app, "") == 1 { return }
+    let csv = exclusions()
+    ui.fmt_begin()
+    if str.len(csv) > 0 { ui.fmt_str(csv); ui.fmt_str(", ") }
+    ui.fmt_str(app)
+    let updated = ui.fmt_end()
+    set_exclusions(updated)
+    ui.clipboard_dispose(updated)
+}
+
+pub fn remove_exclusion(app: str) {
+    if str.len(app) == 0 || listed(app, "") == 0 { return }
+    let csv = exclusions()
+    let n = str.len(csv)
+    var j: i64 = 0
+    var wrote: i64 = 0
+    ui.fmt_begin()
+    while j < n {
+        while j < n && whitespace(str.byte_at(csv, j)) == 1 { j += 1 }
+        let a = j
+        while j < n && str.byte_at(csv, j) != 44 && str.byte_at(csv, j) != 10 { j += 1 }
+        var b = j
+        while b > a && whitespace(str.byte_at(csv, b - 1)) == 1 { b -= 1 }
+        if b > a && token_matches(csv, a, b - a, app) == 0 {
+            if wrote == 1 { ui.fmt_str(", ") }
+            var k = a
+            while k < b { ui.fmt_byte(str.byte_at(csv, k)); k += 1 }
+            wrote = 1
+        }
+        j += 1
+    }
+    if wrote == 0 { set_exclusions(""); return }
+    let updated = ui.fmt_end()
+    set_exclusions(updated)
+    ui.clipboard_dispose(updated)
+}
+
+// A string slice is allocated on native targets only for strict subranges.
+// Copy into the slot before releasing the temporary (Wasm slices are views).
+fn store_range(slot: i64, i: i64, s: str, a: i64, b: i64) {
+    let part = ui.str_slice(s, a, b)
+    ui.clipboard_store(ui.state_get(slot), i, part)
+    if a != 0 || b != str.len(s) { ui.clipboard_dispose(part) }
+}
+
+fn store_formatted(slot: i64, i: i64) {
+    let text = ui.fmt_end()
+    ui.clipboard_store(ui.state_get(slot), i, text)
+    ui.clipboard_dispose(text)
+}
+
+fn line_end(s: str, start: i64) -> i64 {
+    var end = start
+    let n = str.len(s)
+    while end < n && str.byte_at(s, end) != 10 { end += 1 }
+    end
+}
+
+fn cache_file(i: i64, s: str) {
+    let end = line_end(s, 0)
+    store_range(CB_PATH, i, s, 0, end)
+    var files: i64 = 1
+    var j = end + 1
+    while j < str.len(s) {
+        let next = line_end(s, j)
+        if next > j { files += 1 }
+        j = next + 1
+    }
+    ui.arr_set(ui.state_get(CB_FILES), i, files)
+    var start = end
+    var dot = end
+    while start > 0 {
+        let ch = str.byte_at(s, start - 1)
+        if ch == 47 || ch == 92 { break }
+        start -= 1
+        if ch == 46 && dot == end { dot = start }
+    }
+    if dot > start && dot + 1 < end {
+        ui.fmt_begin()
+        j = dot + 1
+        while j < end { ui.fmt_byte(lower(str.byte_at(s, j))); j += 1 }
+        store_formatted(CB_EXT, i)
+    } else { ui.clipboard_store(ui.state_get(CB_EXT), i, "") }
+    ui.fmt_begin()
+    j = if start == end { 0 } else { start }
+    while j < end { ui.fmt_byte(str.byte_at(s, j)); j += 1 }
+    if files > 1 { ui.fmt_str(" + "); ui.fmt_i64(files - 1) }
+    store_formatted(CB_TITLE, i)
+}
+
+fn refresh_slot(i: i64) {
+    let ty = kind(i)
+    let s = value(i)
+    if ty == CLIP_FILE {
+        cache_file(i, s)
+    } else {
+        ui.arr_set(ui.state_get(CB_FILES), i, 0)
+        ui.clipboard_store(ui.state_get(CB_PATH), i, "")
+        ui.clipboard_store(ui.state_get(CB_EXT), i, "")
+        if ty == 0 { ui.clipboard_store(ui.state_get(CB_TITLE), i, "") }
+        else if ty == CLIP_IMAGE {
+            ui.fmt_begin()
+            ui.fmt_str("Image · "); ui.fmt_i64(width(i)); ui.fmt_str(" × "); ui.fmt_i64(height(i))
+            store_formatted(CB_TITLE, i)
+        } else {
+            let n = str.len(s)
+            var j: i64 = 0
+            var chars: i64 = 0
+            ui.fmt_begin()
+            while j < n {
+                let ch = str.byte_at(s, j)
+                if (ch & 192) != 128 {
+                    if chars == 54 { break }
+                    chars += 1
+                }
+                ui.fmt_byte(if ch < 32 { 32 } else { ch })
+                j += 1
+            }
+            if j < n { ui.fmt_str("…") }
+            store_formatted(CB_TITLE, i)
+        }
+    }
+    refresh_metadata(i)
+}
+
+// Exact path comparisons matter here. File records can themselves reference
+// a cached image, including as one item in a multi-file pasteboard.
+fn references(paths: str, path: str) -> i64 {
+    let len = str.len(path)
+    var j: i64 = 0
+    while j < str.len(paths) {
+        let end = line_end(paths, j)
+        if end - j == len {
+            var k: i64 = 0
+            while k < len && str.byte_at(paths, j + k) == str.byte_at(path, k) { k += 1 }
+            if k == len { return 1 }
+        }
+        j = end + 1
+    }
+    0
+}
+
+fn release_path(path: str, except: i64, incoming: str) {
+    if references(incoming, path) == 1 { return }
+    var j: i64 = 0
+    let n = count()
+    while j < n {
+        let slot = at(j)
+        if slot != except {
+            let ty = kind(slot)
+            if ty == CLIP_IMAGE && ui.str_eq(value(slot), path) == 1 { return }
+            if ty == CLIP_FILE && references(value(slot), path) == 1 { return }
+        }
+        j += 1
+    }
+    // NUI unlinks only a direct <sha256>.png child of clipboard_media.
+    ui.clipboard_remove_media(path)
+}
+
+pub fn discard_media(path: str) { release_path(path, -1, "") }
+
+fn release_media(i: i64, incoming: str) {
+    let s = value(i)
+    if kind(i) == CLIP_IMAGE { release_path(s, i, incoming); return }
+    if kind(i) != CLIP_FILE { return }
+    let dir = ui.clipboard_media_dir()
+    var j: i64 = 0
+    while j < str.len(s) {
+        let end = line_end(s, j)
+        if end - j == str.len(dir) + 69 && same_at(s, j, dir, 0, str.len(dir)) == 1 {
+            let path = ui.str_slice(s, j, end)
+            release_path(path, i, incoming)
+            if j != 0 || end < str.len(s) { ui.clipboard_dispose(path) }
+        }
+        j = end + 1
+    }
+}
+
+// Incremental storage. Each mutation writes a single independently loadable
+// row. The serial breaks same-second ties, including across an app restart.
+// Only the numeric header uses separators. The byte counts preserve arbitrary
+// app names, URLs, newlines and even U+001F in the three trailing fields.
+fn key_for(prefix: str, i: i64) -> str {
+    ui.fmt_begin(); ui.fmt_str(prefix); ui.fmt_i64(i)
+    ui.fmt_end()
+}
+
+fn read_row(prefix: str, i: i64) -> str {
+    let key = key_for(prefix, i)
+    let row = ui.clipboard_kv_get(key)
+    ui.clipboard_dispose(key)
+    row
+}
+
+fn delete_row(prefix: str, i: i64) {
+    let key = key_for(prefix, i)
+    if ui.str_eq(prefix, "clip2:") == 1 { ui.clipboard_kv_del(key) } else { ui.kv_del(key) }
+    ui.clipboard_dispose(key)
+}
+
+fn save(i: i64) {
+    let key = key_for("clip2:", i)
+    ui.fmt_begin()
+    ui.fmt_i64(ui.arr_get(ui.state_get(CB_SERIAL), i)); ui.fmt_byte(31)
+    ui.fmt_i64(pinned(i)); ui.fmt_byte(31)
+    ui.fmt_i64(timestamp(i)); ui.fmt_byte(31)
+    ui.fmt_i64(kind(i)); ui.fmt_byte(31)
+    // Keep unknown sizes (-1) distinct from empty files in an unsigned header.
+    ui.fmt_i64(size(i) + 1); ui.fmt_byte(31)
+    ui.fmt_i64(width(i)); ui.fmt_byte(31)
+    ui.fmt_i64(height(i)); ui.fmt_byte(31)
+    ui.fmt_i64(str.len(source(i))); ui.fmt_byte(31)
+    ui.fmt_i64(str.len(bundle(i))); ui.fmt_byte(31)
+    ui.fmt_str(source(i)); ui.fmt_str(bundle(i)); ui.fmt_str(value(i))
+    let record = ui.fmt_end()
+    ui.clipboard_kv_set(key, record)
+    ui.clipboard_dispose(record)
+    ui.clipboard_dispose(key)
+}
+
+fn parse_header(row: str, fields: i64) -> i64 {
+    let header = ui.state_get(CB_HEADER)
+    let n = str.len(row)
+    var j: i64 = 0
+    var field: i64 = 0
+    while field < fields {
+        let start = j
+        var num: i64 = 0
+        while j < n && str.byte_at(row, j) != 31 {
+            let d = str.byte_at(row, j) - 48
+            if d < 0 || d > 9 || j - start >= 18 { return -1 }
+            num = num * 10 + d
+            j += 1
+        }
+        if j == start || j == n { return -1 }
+        ui.arr_set(header, field, num)
+        field += 1
+        j += 1
+    }
+    if j >= n { return -1 }
+    j
+}
+
+fn load_row(i: i64, row: str) {
+    let a = parse_header(row, 9)
+    if a < 0 { return }
+    let h = ui.state_get(CB_HEADER)
+    let serial = ui.arr_get(h, 0)
+    let ty = ui.arr_get(h, 3)
+    let b = a + ui.arr_get(h, 7)
+    let c = b + ui.arr_get(h, 8)
+    if serial <= 0 || ty < CLIP_TEXT || ty > CLIP_JSON || c >= str.len(row) { return }
+    ui.arr_set(ui.state_get(CB_PIN), i, ui.arr_get(h, 1) & 1)
+    ui.arr_set(ui.state_get(CB_TIME), i, ui.arr_get(h, 2))
+    ui.arr_set(ui.state_get(CB_KIND), i, ty)
+    ui.arr_set(ui.state_get(CB_SIZE), i, ui.arr_get(h, 4) - 1)
+    ui.arr_set(ui.state_get(CB_WIDTH), i, ui.arr_get(h, 5))
+    ui.arr_set(ui.state_get(CB_HEIGHT), i, ui.arr_get(h, 6))
+    store_range(CB_APP, i, row, a, b)
+    store_range(CB_BUNDLE, i, row, b, c)
+    store_range(CB_TEXT, i, row, c, str.len(row))
+    refresh_slot(i)
+    let seq = ui.state_get(CB_SERIAL)
+    let order = ui.state_get(CB_ORDER)
+    ui.arr_set(seq, i, serial)
+    if serial > ui.state_get(CB_NEWEST) { ui.state_set(CB_NEWEST, serial) }
+    let n = count()
+    var j = n
+    while j > 0 && ui.arr_get(seq, ui.arr_get(order, j - 1)) > serial {
+        ui.arr_set(order, j, ui.arr_get(order, j - 1))
+        j -= 1
+    }
+    ui.arr_set(order, j, i)
+    ui.state_set(CB_COUNT, n + 1)
+}
+
+fn ensure_limit(i: i64) {
+    if i < ui.state_get(CB_LIMIT) { return }
+    // Reserve keys in blocks so startup never needs to probe 1,000 keys
+    // for a nearly empty history. The limit is a high-water mark, not a count.
+    var limit = (i / 64 + 1) * 64
+    if limit > CLIP_CAP { limit = CLIP_CAP }
+    let s = ui.str_from_i64(limit)
+    ui.clipboard_kv_set("clip2:limit", s)
+    ui.clipboard_dispose(s)
+    ui.state_set(CB_LIMIT, limit)
+}
+
+fn detach(order: i64, pos: i64, n: i64) {
+    var j = pos
+    while j + 1 < n {
+        ui.arr_set(order, j, ui.arr_get(order, j + 1))
+        j += 1
+    }
+}
+
+// Passing ty=0 classifies a text payload. A fresh copy of a pinned item
+// retains its pin, but gets the current source, timestamp and file metadata.
+pub fn add(text: str, ty: i64, app: str, bid: str, bytes: i64, w: i64, h: i64) -> i64 {
+    if str.len(text) == 0 { return -1 }
+    if excluded(app, bid) == 1 {
+        if ty == CLIP_IMAGE { discard_media(text) }
+        return -1
+    }
+    let t = if ty == 0 { classify(text) } else { ty }
+    if t < CLIP_TEXT || t > CLIP_JSON { return -1 }
+    let n = count()
+    let order = ui.state_get(CB_ORDER)
+    let types = ui.state_get(CB_KIND)
+    let texts = ui.state_get(CB_TEXT)
+    let pins = ui.state_get(CB_PIN)
+    var pos = n - 1
+    var victim: i64 = -1
+    while pos >= 0 {
+        let slot = ui.arr_get(order, pos)
+        if ui.arr_get(types, slot) == t && ui.str_eq(ui.sarr_get(texts, slot), text) == 1 { break }
+        if n == CLIP_CAP && ui.arr_get(pins, slot) == 0 { victim = pos }
+        pos -= 1
+    }
+    var i: i64 = 0
+    if pos < 0 && n < CLIP_CAP {
+        while i < CLIP_CAP && ui.arr_get(types, i) != 0 { i += 1 }
+        ensure_limit(i)
+        ui.state_set(CB_COUNT, n + 1)
+    } else {
+        if pos < 0 {
+            if victim < 0 {
+                if t == CLIP_IMAGE { discard_media(text) }
+                return -1
+            }
+            pos = victim
+            release_media(ui.arr_get(order, pos), if t == CLIP_FILE || t == CLIP_IMAGE { text } else { "" })
+        }
+        i = ui.arr_get(order, pos)
+        detach(order, pos, n)
+    }
+    ui.arr_set(order, count() - 1, i)
+    let serial = ui.state_get(CB_NEWEST) + 1
+    ui.state_set(CB_NEWEST, serial)
+    ui.arr_set(ui.state_get(CB_SERIAL), i, serial)
+    ui.arr_set(types, i, t)
+    ui.arr_set(ui.state_get(CB_TIME), i, ui.now_unix())
+    ui.arr_set(ui.state_get(CB_SIZE), i, if t != CLIP_FILE && t != CLIP_IMAGE { str.len(text) } else if bytes < 0 { -1 } else { bytes })
+    ui.arr_set(ui.state_get(CB_WIDTH), i, if w > 0 { w } else { 0 })
+    ui.arr_set(ui.state_get(CB_HEIGHT), i, if h > 0 { h } else { 0 })
+    ui.clipboard_store(texts, i, text)
+    ui.clipboard_store(ui.state_get(CB_APP), i, app)
+    ui.clipboard_store(ui.state_get(CB_BUNDLE), i, bid)
+    refresh_slot(i)
+    save(i)
+    i
+}
+
+pub fn toggle_pin(i: i64) {
+    if kind(i) == 0 { return }
+    ui.arr_set(ui.state_get(CB_PIN), i, 1 - pinned(i))
+    save(i)
+}
+
+fn reset_slot(i: i64) {
+    ui.arr_set(ui.state_get(CB_KIND), i, 0)
+    ui.arr_set(ui.state_get(CB_PIN), i, 0)
+    ui.arr_set(ui.state_get(CB_TIME), i, 0)
+    ui.arr_set(ui.state_get(CB_SIZE), i, 0)
+    ui.arr_set(ui.state_get(CB_WIDTH), i, 0)
+    ui.arr_set(ui.state_get(CB_HEIGHT), i, 0)
+    ui.clipboard_store(ui.state_get(CB_TEXT), i, "")
+    ui.clipboard_store(ui.state_get(CB_APP), i, "")
+    ui.clipboard_store(ui.state_get(CB_BUNDLE), i, "")
+    refresh_slot(i)
+}
+
+fn delete_at(pos: i64) {
+    let order = ui.state_get(CB_ORDER)
+    let i = ui.arr_get(order, pos)
+    let n = count()
+    delete_row("clip2:", i)
+    release_media(i, "")
+    reset_slot(i)
+    detach(order, pos, n)
+    ui.state_set(CB_COUNT, n - 1)
+}
+
+pub fn delete(i: i64) {
+    if kind(i) == 0 { return }
+    let order = ui.state_get(CB_ORDER)
+    var pos = count() - 1
+    while pos >= 0 {
+        if ui.arr_get(order, pos) == i { delete_at(pos); return }
+        pos -= 1
+    }
+}
+
+pub fn clear(keep_pinned: i64) {
+    let order = ui.state_get(CB_ORDER)
+    var pos = count() - 1
+    while pos >= 0 {
+        if keep_pinned == 0 || pinned(ui.arr_get(order, pos)) == 0 { delete_at(pos) }
+        pos -= 1
+    }
+}
+
+// Old clip:N rows store pin, timestamp, then the entire remaining body.
+// Write the migration marker only after copying the rows. A partial import
+// can be repeated without duplicating entries or reviving deleted history.
+fn migrate() {
+    let legacy = ui.clipboard_kv_get("clip:cnt")
+    if str.len(legacy) == 0 { return }
+    let n = ui.str_to_i64(legacy)
+    if n < 0 || n > 64 { return }
+    ui.state_set(CB_LIMIT, 64)
+    var j = n - 1
+    while j >= 0 {
+        let row = read_row("clip:", j)
+        let start = parse_header(row, 2)
+        if start > 0 {
+            let pin = ui.arr_get(ui.state_get(CB_HEADER), 0)
+            let ts = ui.arr_get(ui.state_get(CB_HEADER), 1)
+            let text = ui.str_slice(row, start, str.len(row))
+            let i = add(text, 0, "", "", 0, 0, 0)
+            ui.clipboard_dispose(text)
+            if i >= 0 {
+                if pin == 1 { ui.arr_set(ui.state_get(CB_PIN), i, 1) }
+                ui.arr_set(ui.state_get(CB_TIME), i, ts)
+                refresh_metadata(i)
+                save(i)
+            }
+        }
+        j -= 1
+    }
+    // Keep the legacy source intact if the new store is not writable.
+    j = 0
+    while j < count() {
+        if str.len(read_row("clip2:", at(j))) == 0 { return }
+        j += 1
+    }
+    ui.clipboard_kv_set("clip2:limit", "64")
+    if ui.str_eq(ui.clipboard_kv_get("clip2:limit"), "64") == 0 { return }
+    // Legacy clear operations left stale rows beyond clip:cnt.
+    j = 0
+    while j < 64 {
+        if j < n || str.len(read_row("clip:", j)) > 0 { delete_row("clip:", j) }
+        j += 1
+    }
+    ui.kv_del("clip:cnt")
+}
+
+pub fn reload() {
+    var j = count() - 1
+    while j >= 0 { reset_slot(at(j)); j -= 1 }
+    ui.state_set(CB_COUNT, 0)
+    ui.state_set(CB_NEWEST, 0)
+    load_exclusions()
+    let lim = ui.str_to_i64(ui.clipboard_kv_get("clip2:limit"))
+    ui.state_set(CB_LIMIT, if lim < 0 || lim > CLIP_CAP { 0 } else { lim })
+    if lim == 0 { migrate(); ui.clipboard_kv_done(); return }
+    j = 0
+    while j < ui.state_get(CB_LIMIT) {
+        let row = read_row("clip2:", j)
+        if str.len(row) > 0 { load_row(j, row) }
+        j += 1
+    }
+    ui.clipboard_kv_done()
+}
+
+pub fn init() {
+    if ui.state_get(CB_READY) == 0 {
+        ui.state_set(CB_TEXT, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_PIN, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_TIME, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_ORDER, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_SERIAL, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_KIND, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_SIZE, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_WIDTH, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_HEIGHT, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_APP, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_BUNDLE, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_TITLE, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_PATH, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_EXT, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_FILES, ui.arr_new(CLIP_CAP))
+        ui.state_set(CB_PREFS, ui.sarr_new(1))
+        ui.state_set(CB_HEADER, ui.arr_new(9))
+        ui.state_set(CB_READY, 1)
+    }
+    reload()
+}
+
+// Cache display strings on mutation, never on an idle timer or a keystroke.
+const CB_SUBTITLE: i64 = 150
+const CB_DETAILS: i64  = 151
+const CB_BADGE: i64    = 152
+const CB_SEEN: i64     = 153
+const CB_CLOCK: i64    = 154
+
+pub fn subtitle(i: i64) -> str { ui.sarr_get(ui.state_get(CB_SUBTITLE), i) }
+pub fn details(i: i64) -> str { ui.sarr_get(ui.state_get(CB_DETAILS), i) }
+pub fn badge(i: i64) -> str { ui.sarr_get(ui.state_get(CB_BADGE), i) }
+
+fn refresh_metadata(i: i64) {
+    if ui.state_get(CB_CLOCK) == 0 {
+        ui.state_set(CB_SUBTITLE, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_DETAILS, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_BADGE, ui.sarr_new(CLIP_CAP))
+        ui.state_set(CB_CLOCK, ui.arr_new(16))
+    }
+    let ty = kind(i)
+    if ty == 0 {
+        ui.clipboard_store(ui.state_get(CB_SUBTITLE), i, "")
+        ui.clipboard_store(ui.state_get(CB_DETAILS), i, "")
+        ui.clipboard_store(ui.state_get(CB_BADGE), i, "")
+        return
+    }
+    let ts = timestamp(i)
+    let stamp = calc.fmt_utc_iso(ui.state_get(CB_CLOCK), ts + ui.clipboard_time_offset(ts))
+    let app = if str.len(source(i)) > 0 { source(i) } else if str.len(bundle(i)) > 0 { bundle(i) } else { "Unknown" }
+    let hm = ui.str_slice(stamp, 11, 16)
+    ui.fmt_begin()
+    ui.fmt_str("Copied from "); ui.fmt_str(app); ui.fmt_str(" · "); ui.fmt_str(hm)
+    if ty == CLIP_FILE { ui.fmt_str(" · "); ui.fmt_str(first_path(i)) }
+    store_formatted(CB_SUBTITLE, i)
+    ui.clipboard_dispose(hm)
+
+    let bytes = size(i)
+    ui.fmt_begin()
+    if ty == CLIP_FILE || ty == CLIP_IMAGE {
+        if bytes < 0 { ui.fmt_str("—") }
+        else if bytes < 1024 { ui.fmt_i64(bytes); ui.fmt_str(" B") }
+        else if bytes < 1048576 { ui.fmt_i64(bytes / 1024); ui.fmt_str(" KB") }
+        else { ui.fmt_i64(bytes / 1048576); ui.fmt_str(" MB") }
+    } else { ui.fmt_str(label(i)) }
+    store_formatted(CB_BADGE, i)
+
+    let date = ui.str_slice(stamp, 0, 19)
+    ui.fmt_begin()
+    if ty == CLIP_IMAGE {
+        ui.fmt_i64(width(i)); ui.fmt_str(" × "); ui.fmt_i64(height(i)); ui.fmt_str(" px  ·  ")
+    } else if ty == CLIP_FILE && str.len(extension(i)) > 0 {
+        ui.fmt_str(extension(i)); ui.fmt_str("  ·  ")
+    }
+    if bytes >= 0 { ui.fmt_i64(bytes); ui.fmt_str(" bytes  ·  ") }
+    ui.fmt_str(date)
+    if ui.platform() != NUI_PLAT_MACOS { ui.fmt_str(" UTC") }
+    store_formatted(CB_DETAILS, i)
+    ui.clipboard_dispose(date)
+    ui.clipboard_dispose(stamp)
+}
+
+pub fn preview_image(i: i64) -> str {
+    if kind(i) == CLIP_IMAGE { return value(i) }
+    if kind(i) != CLIP_FILE || file_count(i) != 1 { return "" }
+    let ext = extension(i)
+    if ui.str_eq(ext, "png") == 1 || ui.str_eq(ext, "jpg") == 1 || ui.str_eq(ext, "jpeg") == 1 ||
+       ui.str_eq(ext, "gif") == 1 || ui.str_eq(ext, "tif") == 1 || ui.str_eq(ext, "tiff") == 1 ||
+       ui.str_eq(ext, "heic") == 1 || ui.str_eq(ext, "webp") == 1 || ui.str_eq(ext, "bmp") == 1 {
+        return first_path(i)
+    }
+    ""
+}
+
+fn file_bytes(paths: str) -> i64 {
+    var total: i64 = 0
+    var j: i64 = 0
+    while j < str.len(paths) {
+        let end = line_end(paths, j)
+        let path = ui.str_slice(paths, j, end)
+        let n = ui.file_size_bytes(path)
+        if j != 0 || end < str.len(paths) { ui.clipboard_dispose(path) }
+        if n < 0 { return -1 }
+        total += n
+        j = end + 1
+    }
+    total
+}
+
+// Establish a baseline at startup and after any write by IchorCast. Avoid
+// re-importing a password or changing a restored item's original source.
+pub fn acknowledge() { ui.state_set(CB_SEEN, ui.clipboard_change_count()) }
+
+pub fn acknowledge_private() {
+    acknowledge()
+    ui.state_set(CB_BLOCKED, ui.state_get(CB_SEEN) + 1)
+}
+
+// A snippet containing {clipboard} must not smuggle a previously ignored
+// password into history after the user switches back to the launcher.
+pub fn snippet_text() -> str {
+    let serial = ui.clipboard_change_count()
+    if serial + 1 == ui.state_get(CB_BLOCKED) || ui.clipboard_is_sensitive() != 0 { return "" }
+    if serial != ui.state_get(CB_SEEN) {
+        let app = ui.frontmost_app_name()
+        if excluded(app, ui.clipboard_source_bundle()) == 1 { return "" }
+    }
+    let s = ui.clipboard_get()
+    if serial != ui.clipboard_change_count() { return "" }
+    s
+}
+
+fn capture(serial: i64, app: str, bid: str) -> i64 {
+    ui.state_set(CB_SEEN, serial)
+    if excluded(app, bid) == 1 || ui.clipboard_is_sensitive() != 0 {
+        ui.state_set(CB_BLOCKED, serial + 1)
+        return -1
+    }
+    // A file may advertise a thumbnail or text as well. Restore file URLs first.
+    let paths = ui.clipboard_get_file_paths()
+    if str.len(paths) > 0 {
+        if serial != ui.clipboard_change_count() { return -1 }
+        return add(paths, CLIP_FILE, app, bid, file_bytes(paths), 0, 0)
+    }
+    let png = ui.clipboard_capture_image()
+    if str.len(png) > 0 {
+        if serial != ui.clipboard_change_count() { discard_media(png); return -1 }
+        return add(png, CLIP_IMAGE, app, bid, ui.file_size_bytes(png), ui.clipboard_image_width(), ui.clipboard_image_height())
+    }
+    let text = ui.clipboard_get()
+    var slot: i64 = -1
+    if str.len(text) > 0 && serial == ui.clipboard_change_count() {
+        slot = add(text, 0, app, bid, str.len(text), 0, 0)
+    }
+    // AppKit returns reusable borrowed buffers. GTK and Win32 return copies.
+    if ui.platform() == NUI_PLAT_LINUX || ui.platform() == NUI_PLAT_WINDOWS { ui.clipboard_dispose(text) }
+    slot
+}
+
+pub fn poll() -> i64 {
+    let serial = ui.clipboard_change_count()
+    if serial == ui.state_get(CB_SEEN) { return -1 }
+    let app = ui.frontmost_app_name()
+    capture(serial, app, ui.clipboard_source_bundle())
+}
+
+pub fn restore(i: i64, paste: i64) -> i64 {
+    let ty = kind(i)
+    let s = value(i)
+    if ty == 0 || str.len(s) == 0 { return -1 }
+    var result: i64 = 0
+    if ty == CLIP_IMAGE && paste == 1 {
+        result = ui.paste_image_path(s)
+    } else {
+        if ty == CLIP_IMAGE {
+            if ui.clipboard_set_image_path(s) == 0 { return -1 }
+        } else if ty == CLIP_FILE {
+            if ui.clipboard_set_file_path(s) == 0 { return -1 }
+        } else {
+            if ui.clipboard_set_marked(s, "") == 0 { return -1 }
+        }
+        if paste == 1 { result = ui.clipboard_paste_active() }
+    }
+    acknowledge()
+    result
+}

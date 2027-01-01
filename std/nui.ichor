@@ -517,8 +517,10 @@ pub fn random_u64() -> i64 {
 }
 
 fn is_headless_env() -> i64 {
-    if str.eq(os.getenv("ICHOR_NUI_HEADLESS"), "1") == 1 { return 1 }
-    0
+    let flag = os.getenv("ICHOR_NUI_HEADLESS")
+    let result = str.eq(flag, "1")
+    clipboard_dispose(flag)
+    result
 }
 
 fn shell_safe_quote(s: str) -> str {
@@ -840,12 +842,16 @@ fn kv_flush_file() {
         if str.len(k) > 0 {
             sb.push_str(k)
             sb.push_byte(9)
-            sb.push_str(kv_escape(g_kv_mem_v.get(i)))
+            let encoded = kv_escape(g_kv_mem_v.get(i))
+            sb.push_str(encoded)
+            clipboard_dispose(encoded)
             sb.push_byte(10)
         }
         i += 1
     }
-    let _ = fs.write_text(g_kv_file, sb.finish())
+    let serialized = sb.finish()
+    let _ = fs.write_text(g_kv_file, serialized)
+    clipboard_dispose(serialized)
 }
 
 pub fn kv_get(key: str) -> str {
@@ -1367,6 +1373,30 @@ pub fn swatch(parent: i64, rgb: i64, w: i64, h: i64) -> i64 {
     id
 }
 
+// Image paths may come from evictable history slots. Keep a widget-owned
+// copy so readback and the unchanged-path fast path never use a stale slot.
+pub fn image(parent: i64, path: str) -> i64 {
+    ensure_runtime()
+    let id = L.create(WK_IMAGE, parent, str_dup(path), "", 0)
+    backend_create(id)
+    id
+}
+
+pub fn image_set_path(wid: i64, path: str) {
+    if L.kind(wid) == WK_IMAGE { set_text(wid, path) }
+}
+
+pub fn image_loaded(wid: i64) -> i64 {
+    if L.kind(wid) != WK_IMAGE { return 0 }
+    L.get_val(wid)
+}
+
+fn image_replace_path(wid: i64, path: str) with sys.Ffi {
+    let old = L.get_text(wid)
+    L.set_text(wid, str_dup(path))
+    if str.len(old) > 0 { __raw.free(__raw.add(old, -16)) }
+}
+
 pub fn vstack(parent: i64) -> i64 {
     ensure_runtime()
     let id = L.create(WK_VSTACK, parent, "", "", 0)
@@ -1664,7 +1694,12 @@ pub fn set_enabled(wid: i64, en: i64) {
 // ===========================================================================
 
 pub fn set_text(wid: i64, s: str) {
-    L.set_text(wid, s)
+    if L.kind(wid) == WK_IMAGE {
+        if str.eq(L.get_text(wid), s) == 1 { return }
+        image_replace_path(wid, s)
+    } else {
+        L.set_text(wid, s)
+    }
     if g_backend_ok == 0 { return }
     let os_id = nui_target_os()
     if os_id == 1 { mac.set_text(wid, s) }
@@ -1673,7 +1708,7 @@ pub fn set_text(wid: i64, s: str) {
 }
 
 pub fn get_text(wid: i64) -> str {
-    if g_backend_ok == 0 { return L.get_text(wid) }
+    if g_backend_ok == 0 || L.kind(wid) == WK_IMAGE { return L.get_text(wid) }
     let os_id = nui_target_os()
     if os_id == 1 { return mac.get_text(wid) }
     if os_id == 2 { return lin.get_text(wid) }
@@ -1812,6 +1847,262 @@ pub fn clipboard_get() -> str {
     ""
 }
 
+// Clipboard history owns its strings. Regular sarr_set borrows its argument,
+// which is unsafe for the reusable pasteboard/SQLite buffers.
+static mut g_clip_read: str = ""
+static mut g_clip_media: str = ""
+static mut g_clip_owned: i64 = 0
+
+pub fn clipboard_dispose(s: str) with sys.Ffi {
+    // Only for owned nonempty runtime strings, never literals or borrowed text.
+    if str.len(s) > 0 { __raw.free(__raw.add(s, -16)) }
+}
+
+pub fn clipboard_store(h: i64, idx: i64, s: str) {
+    let old = sarr_get(h, idx)
+    if str.eq(old, s) == 1 { return }
+    sarr_set(h, idx, str_dup(s))
+    g_clip_owned += str.len(s) - str.len(old)
+    clipboard_dispose(old)
+}
+
+// Tracks live payload bytes (including cached display strings), not high-water RSS.
+pub fn clipboard_owned_bytes() -> i64 { g_clip_owned }
+
+pub fn clipboard_kv_get(k: str) -> str {
+    ensure_kv()
+    if g_kv_db <= 0 { return kv_get(k) }
+    let next = kv_get(k)
+    clipboard_dispose(g_clip_read)
+    g_clip_read = next
+    next
+}
+
+pub fn clipboard_kv_done() {
+    clipboard_dispose(g_clip_read)
+    g_clip_read = ""
+}
+
+// Only for records created by clipboard_kv_set. Legacy kv_set callers
+// may supply borrowed literals, so they keep using kv_del instead.
+pub fn clipboard_kv_del(k: str) {
+    ensure_kv()
+    if g_kv_db > 0 { kv_del(k); return }
+    var i: i64 = 0
+    while i < g_kv_mem_k.len() {
+        let key = g_kv_mem_k.get(i)
+        if str.eq(key, k) == 1 {
+            let val = g_kv_mem_v.get(i)
+            g_kv_mem_k.set(i, "")
+            g_kv_mem_v.set(i, "")
+            clipboard_dispose(key)
+            clipboard_dispose(val)
+            kv_flush_file()
+            return
+        }
+        i += 1
+    }
+}
+
+pub fn clipboard_kv_set(k: str, v: str) {
+    ensure_kv()
+    if g_kv_db > 0 { kv_set(k, v); return }
+    // The flat-file backend borrows keys and values. Keep stable owned
+    // copies, including when the caller is about to release a packed record.
+    var i: i64 = 0
+    var vacant: i64 = -1
+    while i < g_kv_mem_k.len() {
+        let key = g_kv_mem_k.get(i)
+        if str.len(key) == 0 { vacant = i }
+        if str.eq(key, k) == 1 {
+            let old = g_kv_mem_v.get(i)
+            g_kv_mem_v.set(i, str_dup(v))
+            clipboard_dispose(old)
+            kv_flush_file()
+            return
+        }
+        i += 1
+    }
+    if vacant >= 0 {
+        g_kv_mem_k.set(vacant, str_dup(k))
+        g_kv_mem_v.set(vacant, str_dup(v))
+    } else {
+        g_kv_mem_k.push(str_dup(k))
+        g_kv_mem_v.push(str_dup(v))
+    }
+    kv_flush_file()
+}
+
+pub fn clipboard_media_dir() -> str {
+    if str.len(g_clip_media) == 0 {
+        let base = str.concat(home_dir(), "/.ichorcast")
+        let _ = os.mkdir(base, 448)
+        g_clip_media = str.concat(base, "/clipboard_media")
+        clipboard_dispose(base)
+        let _ = os.mkdir(g_clip_media, 448)
+    }
+    g_clip_media
+}
+
+pub fn clipboard_remove_media(path: str) {
+    let dir = clipboard_media_dir()
+    let n = str.len(dir)
+    if str.len(path) != n + 69 || str.byte_at(path, n) != 47 { return }
+    var i: i64 = 0
+    while i < n {
+        if str.byte_at(dir, i) != str.byte_at(path, i) { return }
+        i += 1
+    }
+    i = n + 1
+    while i < n + 65 {
+        let b = str.byte_at(path, i)
+        if (b < 48 || b > 57) && (b < 97 || b > 102) { return }
+        i += 1
+    }
+    if str.byte_at(path, i) == 46 && str.byte_at(path, i+1) == 112 && str.byte_at(path, i+2) == 110 && str.byte_at(path, i+3) == 103 {
+        let _ = os.unlink(path)
+    }
+}
+
+pub fn clipboard_visibility(wid: i64, visible: i64) {
+    if L.get_visible(wid) != visible { set_visible(wid, visible) }
+}
+
+pub fn clipboard_list(wid: i64, body: i64, search: i64) {
+    if g_backend_ok == 0 { return }
+    let input = if wid == 0 { 0 } else { search }
+    let plat = nui_target_os()
+    if plat == 1 { mac.clipboard_list(wid, body) }
+    if plat == 2 { lin.clipboard_list(input, body) }
+    if plat == 3 { win32.clipboard_list(input, body) }
+}
+
+pub fn clipboard_time_offset(epoch: i64) -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_time_offset(epoch) }
+    0
+}
+
+pub fn clipboard_change_count() -> i64 {
+    if g_backend_ok == 0 { return 0 }
+    let plat = nui_target_os()
+    if plat == 1 { return mac.clipboard_change_count() }
+    if plat == 2 { return lin.clipboard_change_count() }
+    if plat == 3 { return win32.clipboard_change_count() }
+    0
+}
+
+pub fn clipboard_is_sensitive() -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_is_sensitive() }
+    0
+}
+
+pub fn clipboard_set_marked(text: str, marker: str) -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_set_marked(text, marker) }
+    clipboard_set(text)
+    g_backend_ok
+}
+
+pub fn frontmost_app_name() -> str {
+    if nui_target_os() == 1 { return mac.frontmost_app_name() }
+    ""
+}
+pub fn frontmost_app_bundle_id() -> str {
+    if nui_target_os() == 1 { return mac.frontmost_app_bundle_id() }
+    ""
+}
+// Same snapshot as the preceding frontmost_app_name call.
+pub fn clipboard_source_bundle() -> str {
+    if nui_target_os() == 1 { return mac.clipboard_source_bundle() }
+    ""
+}
+
+pub fn clipboard_get_file_paths() -> str {
+    if nui_target_os() == 1 { return mac.clipboard_get_file_paths() }
+    ""
+}
+pub fn clipboard_capture_image() -> str {
+    if nui_target_os() == 1 { return mac.clipboard_capture_image(clipboard_media_dir()) }
+    ""
+}
+pub fn clipboard_image_width() -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_image_width() }
+    0
+}
+pub fn clipboard_image_height() -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_image_height() }
+    0
+}
+pub fn clipboard_set_image_path(path: str) -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_set_image_path(path) }
+    0
+}
+pub fn clipboard_set_file_path(paths: str) -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_set_file_path(paths) }
+    clipboard_set(paths)
+    g_backend_ok
+}
+pub fn file_size_bytes(path: str) -> i64 {
+    if nui_target_os() == 1 { return mac.file_size_bytes(path) }
+    if os.stat_kind(path) == 0 { return -1 }
+    os.stat_size(path)
+}
+pub fn clipboard_file_preview(path: str) -> str {
+    if nui_target_os() == 1 { return mac.clipboard_file_preview(path) }
+    ""
+}
+pub fn reveal_in_finder(paths: str) -> i64 {
+    if nui_target_os() == 1 { return mac.reveal_in_finder(paths) }
+    0
+}
+pub fn clipboard_open_paths(paths: str) -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_open_paths(paths) }
+    0
+}
+
+// -1: write failed, 0: copied (manual paste required), 1: paste scheduled.
+pub fn clipboard_paste_active() -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_paste_active() }
+    0
+}
+pub fn paste_image_path(path: str) -> i64 {
+    if clipboard_set_image_path(path) == 0 { return -1 }
+    clipboard_paste_active()
+}
+pub fn clipboard_private_board(enable: i64) -> i64 {
+    ensure_runtime()
+    if nui_target_os() == 1 { return mac.clipboard_private_board(enable) }
+    0
+}
+pub fn clipboard_set_tiff_path(path: str) -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_set_tiff_path(path) }
+    0
+}
+
+// malloc_statistics_t.size_in_use reports live bytes, unlike peak RSS.
+// Used to verify the warmed polling and search paths in integration tests.
+static mut g_clip_stats: i64 = 0
+pub fn clipboard_settle() {
+    if nui_target_os() == 1 { mac.clipboard_settle() }
+}
+
+pub fn clipboard_heap_bytes() -> i64 with sys.Ffi {
+    if nui_target_os() != 1 { return clipboard_owned_bytes() }
+    if g_clip_stats == 0 {
+        let lib = __libc.dlopen("/usr/lib/libSystem.B.dylib", 1)
+        if __raw.is_null(lib) == 1 { return -1 }
+        g_clip_stats = __raw.ptr_to_i64(__libc.dlsym(lib, "malloc_zone_statistics"))
+        if g_clip_stats == 0 { return -1 }
+    }
+    let stats = __raw.stack_alloc(48)
+    let _ = __raw.call_c2_i64(g_clip_stats, 0, __raw.ptr_to_i64(stats))
+    __raw.load64(stats, 8)
+}
+
+pub fn clipboard_image_bytes_match(path: str) -> i64 {
+    if nui_target_os() == 1 { return mac.clipboard_image_bytes_match(path) }
+    0
+}
+
 pub fn set_timer(win: i64, interval_ms: i64, ev_id: i64) -> i64 {
     if g_backend_ok == 0 { return 0 }
     let os_id = nui_target_os()
@@ -1896,6 +2187,7 @@ pub fn simulate_click(wid: i64) {
 }
 
 pub fn simulate_text(wid: i64, s: str) {
+    if L.kind(wid) == WK_IMAGE { image_set_path(wid, s); return }
     if g_backend_ok == 0 {
         L.set_text(wid, s)
         nui_dispatch(wid, NUI_EV_CHANGE, L.get_ev_id(wid), str.len(s))

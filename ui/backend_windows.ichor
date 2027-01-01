@@ -132,6 +132,7 @@ static mut g_set_menu: i64 = 0
 static mut g_msg_box: i64 = 0
 static mut g_set_timer: i64 = 0
 static mut g_kill_timer: i64 = 0
+static mut g_win_clip_seq: i64 = 0
 static mut g_open_clip: i64 = 0
 static mut g_close_clip: i64 = 0
 static mut g_empty_clip: i64 = 0
@@ -279,6 +280,22 @@ fn emit_event(wid: i64, ev_kind: i64, ev_id: i64, val: i64) {
     }
 }
 
+static mut g_clip_search: i64 = 0
+static mut g_clip_query: str = ""
+
+pub fn clipboard_list(search: i64, body: i64) {
+    g_clip_search = search
+    let h = L.get_native_h(body)
+    if h != 0 && g_send_msg != 0 {
+        let _ = ffi_c4_i64(g_send_msg, h, 0x00CF, if search != 0 { 1 } else { 0 }, 0) // EM_SETREADONLY
+    }
+}
+
+fn clip_replace_query(s: str) with sys.Ffi {
+    if str.len(g_clip_query) > 0 { __raw.free(__raw.add(g_clip_query, -16)) }
+    g_clip_query = s
+}
+
 fn read_hwnd_text(hwnd: i64) -> str with sys.Ffi {
     if hwnd == 0 || g_get_wtext_len == 0 || g_get_wtext == 0 { return "" }
     let n = __raw.call_c1_i32(g_get_wtext_len, hwnd)
@@ -341,6 +358,7 @@ fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
             } else if (k == WK_INPUT || k == WK_PASSWORD || k == WK_TEXTAREA) && code == 0x0300 {
                 let txt = read_hwnd_text(ch_hwnd)
                 L.set_text(wid, txt)
+                if wid == g_clip_search { clip_replace_query(txt) }
                 emit_event(wid, WIN_EV_CHANGE, eid, str.len(txt))
             } else if k == WK_SELECT && code == 1 {
                 let idx = ffi_c4_i64(g_send_msg, ch_hwnd, CB_GETCURSEL, 0, 0)
@@ -485,6 +503,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_msg_box = wproc(h_u32, "MessageBoxW")
     g_set_timer = wproc(h_u32, "SetTimer")
     g_kill_timer = wproc(h_u32, "KillTimer")
+    g_win_clip_seq = wproc(h_u32, "GetClipboardSequenceNumber")
     g_open_clip = wproc(h_u32, "OpenClipboard")
     g_close_clip = wproc(h_u32, "CloseClipboard")
     g_empty_clip = wproc(h_u32, "EmptyClipboard")
@@ -647,7 +666,9 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         return
     }
 
-    if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE {
+    // The Win32 STATIC image control only accepts GDI bitmaps. Show the
+    // source path as plain Unicode text when no PNG decoder is available.
+    if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE || k == WK_IMAGE {
         let hwnd = create_ctl(0, "STATIC", txt, WS_CHILD | WS_VISIBLE | 0x0100, 0, 0, 120, 24, p_hwnd, wid)
         apply_ctl_font(hwnd, wid)
         L.set_native_h(wid, hwnd)
@@ -828,6 +849,7 @@ pub fn set_text(wid: i64, s: str) with sys.Ffi {
 }
 
 pub fn get_text(wid: i64) -> str {
+    if wid == g_clip_search { return L.get_text(wid) }
     if g_win_ready == 0 { return L.get_text(wid) }
     let h = L.get_native_h(wid)
     if h == 0 { return L.get_text(wid) }
@@ -992,6 +1014,11 @@ pub fn save_file_dialog(win: i64, title: str) -> str with sys.Ffi {
     res
 }
 
+pub fn clipboard_change_count() -> i64 with sys.Ffi {
+    if g_win_clip_seq == 0 { return 0 }
+    __raw.call_c0_i64(g_win_clip_seq) & 4294967295
+}
+
 pub fn clipboard_set(text: str) with sys.Ffi {
     if g_win_ready == 0 || g_open_clip == 0 { return }
     let hwnd = if g_active_win > 0 { L.get_native_h(g_active_win) } else { 0 }
@@ -1107,6 +1134,7 @@ pub fn run(win: i64) -> i64 {
                     else if vk == 0x08 && str.len(L.get_text(mwid)) == 0 { kc = WIN_KEY_BKSP_EMPTY }
                     else if ctrl == 1 && vk == 0x4B { kc = WIN_KEY_CMD_K }
                     else if ctrl == 1 && vk == 0x50 { kc = WIN_KEY_CMD_P }
+                    else if ctrl == 1 && vk == 0x43 && mwid == g_clip_search { kc = WIN_KEY_CMD_C }
                     else if ctrl == 1 && vk == 0xBC { kc = WIN_KEY_CMD_COMMA }
                     else if ctrl == 1 && vk == 0x58 { kc = WIN_KEY_CTRL_X }
                     else if ctrl == 1 && vk == 0x44 { kc = WIN_KEY_CMD_D }

@@ -19,6 +19,7 @@ use raycast.calc as calc
 use raycast.tools as tools
 use raycast.emoji as emoji
 use raycast.store as store
+use raycast.clipboard as clip
 use raycast.plugins as plugins
 
 // ===========================================================================
@@ -51,6 +52,10 @@ pub const RC_EV_MNU_QUIT: i64     = 124
 pub const RC_EV_MNU_PREFS: i64    = 125
 pub const RC_EV_FX_RESP: i64      = 126
 pub const RC_EV_QUICK_AI: i64     = 127
+
+pub const RC_EV_CLIP_POLL: i64    = 130
+pub const RC_EV_CLIP_EXCLUDE: i64 = 131
+pub const RC_EV_CLIP_APPS: i64    = 132
 
 // Navigation Stack View IDs
 pub const VIEW_ROOT: i64          = 0
@@ -260,8 +265,14 @@ pub const ST_QAI_BTN: i64       = 118
 pub const ST_QAI_KC: i64        = 119
 pub const ST_POP_HDR: i64       = 120
 
+// Clipboard model owns 130..154. Only widget IDs follow.
+pub const ST_CLIP_IMAGE: i64   = 155
+pub const ST_CLIP_SOURCE: i64  = 156
+pub const ST_CLIP_PATH: i64    = 157
+pub const ST_CLIP_APPS: i64    = 158
+pub const ST_CLIP_EXCLUDE: i64 = 159
+
 // String State Slots
-const SSTR_LAST_OSCL: i64   = 0
 const SSTR_CUR_VAL: i64     = 1
 const SSTR_OUT_TTL: i64     = 2
 const SSTR_OUT_BODY: i64    = 3
@@ -283,6 +294,11 @@ const ACT_HIDE_HUD: i64      = 12
 const ACT_AI_CONFIG: i64     = 13
 const ACT_AI_CLEAR: i64      = 14
 const ACT_FX_REFRESH: i64    = 15
+const ACT_CLIP_COPY: i64     = 20
+const ACT_CLIP_PATH: i64     = 21
+const ACT_CLIP_REVEAL: i64   = 22
+const ACT_CLIP_OPEN: i64     = 23
+const ACT_CLIP_CLEAR: i64    = 24
 
 // ===========================================================================
 // Helpers: Toast HUD, Keycaps, Filtering & View Switching
@@ -336,64 +352,26 @@ fn clip_preview_line(s: str) -> str {
     ui.fmt_end()
 }
 
-fn clip_type_label(s: str) -> str {
-    let n = str.len(s)
-    if n >= 7 && (ui.str_eq(ui.str_slice(s, 0, 7), "http://") == 1 || (n >= 8 && ui.str_eq(ui.str_slice(s, 0, 8), "https://") == 1)) {
-        return "Link"
-    }
-    if n == 7 && str.byte_at(s, 0) == 35 { return "Color" }
-    if n > 2 && (str.byte_at(s, 0) == 123 || str.byte_at(s, 0) == 91) { return "JSON" }
-    "Text"
+fn copy_password(pw: str) {
+    let ok = ui.clipboard_set_marked(pw, "org.nspasteboard.ConcealedType")
+    clip.acknowledge_private()
+    ui.str_state_set(SSTR_CUR_VAL, "")
+    if ok == 1 { show_toast(0, "Copied password privately") }
+    else { show_toast(2, "Could not copy password") }
 }
 
-fn clip_push(txt: str, pin_flag: i64, persist: i64) {
-    if str.len(txt) == 0 { return }
-    let arr_t = ui.state_get(ST_CLIP_TXT)
-    let arr_p = ui.state_get(ST_CLIP_PIN)
-    let arr_ts = ui.state_get(ST_CLIP_TS)
-    var cnt = ui.state_get(ST_CLIP_CNT)
-    var existing: i64 = -1
-    var old_pin = pin_flag
-    var i: i64 = 0
-    while i < cnt {
-        if ui.str_eq(ui.sarr_get(arr_t, i), txt) == 1 {
-            existing = i
-            if ui.arr_get(arr_p, i) == 1 { old_pin = 1 }
-            break
-        }
-        i += 1
-    }
-    if existing >= 0 {
-        var j = existing
-        while j > 0 {
-            ui.sarr_set(arr_t, j, ui.sarr_get(arr_t, j - 1))
-            ui.arr_set(arr_p, j, ui.arr_get(arr_p, j - 1))
-            ui.arr_set(arr_ts, j, ui.arr_get(arr_ts, j - 1))
-            j -= 1
-        }
-    } else {
-        if cnt < 64 { cnt += 1 }
-        var j = cnt - 1
-        while j > 0 {
-            ui.sarr_set(arr_t, j, ui.sarr_get(arr_t, j - 1))
-            ui.arr_set(arr_p, j, ui.arr_get(arr_p, j - 1))
-            ui.arr_set(arr_ts, j, ui.arr_get(arr_ts, j - 1))
-            j -= 1
-        }
-    }
-    ui.sarr_set(arr_t, 0, txt)
-    ui.arr_set(arr_p, 0, old_pin)
-    ui.arr_set(arr_ts, 0, ui.now_unix())
-    ui.state_set(ST_CLIP_CNT, cnt)
-    if persist == 1 { store.save_clipboard(arr_t, arr_p, arr_ts, cnt) }
+fn is_password_tool() -> i64 {
+    if ui.state_get(ST_CUR_VIEW) == VIEW_DEV_TOOLS && ui.state_get(ST_DEV_MODE) == 1 { return 1 }
+    0
 }
 
 fn copy_and_notify(val: str, toast_msg: str) {
+    if is_password_tool() == 1 { copy_password(val); return }
     if str.len(val) == 0 { return }
     ui.clipboard_set(val)
-    ui.str_state_set(SSTR_LAST_OSCL, val)
+    clip.acknowledge()
     ui.str_state_set(SSTR_CUR_VAL, val)
-    clip_push(val, 0, 1)
+    let _ = clip.add(val, 0, "IchorCast", "", str.len(val), 0, 0)
     show_toast(0, toast_msg)
 }
 
@@ -478,12 +456,15 @@ fn configure_header_for_view(v: i64) {
         ui.select_add(flt, "Scripts")
         ui.set_visible(flt, 0)
     } else if v == VIEW_CLIPBOARD {
+        set_footer("Clipboard History", "Paste to Active App")
         ui.set_placeholder(search, "Type to filter clipboard history...")
         ui.select_add(flt, "All Types")
-        ui.select_add(flt, "Pinned")
+        ui.select_add(flt, "Text")
+        ui.select_add(flt, "Images")
+        ui.select_add(flt, "Files")
         ui.select_add(flt, "Links")
         ui.select_add(flt, "Colors")
-        ui.select_add(flt, "JSON")
+        ui.select_add(flt, "Pinned")
         ui.set_visible(flt, 1)
     } else if v == VIEW_EMOJI {
         ui.set_placeholder(search, "Search emojis & symbols...")
@@ -567,6 +548,16 @@ fn apply_pane_visibility(v: i64) {
     ui.set_visible(ui.state_get(ST_PANE_SPLIT), if lm == 1 { 1 } else { 0 })
     ui.set_visible(ui.state_get(ST_PANE_GRID), if lm == 2 { 1 } else { 0 })
     ui.set_visible(ui.state_get(ST_PANE_FORM), if lm == 3 { 1 } else { 0 })
+
+    ui.clipboard_list(if v == VIEW_CLIPBOARD { ui.state_get(ST_SPLIT_LIST) } else { 0 },
+        ui.state_get(ST_DET_BODY), ui.state_get(ST_SEARCH))
+    if v != VIEW_CLIPBOARD {
+        ui.image_set_path(ui.state_get(ST_CLIP_IMAGE), "")
+        ui.set_visible(ui.state_get(ST_CLIP_IMAGE), 0)
+        ui.set_visible(ui.state_get(ST_CLIP_SOURCE), 0)
+        ui.set_visible(ui.state_get(ST_CLIP_PATH), 0)
+        ui.set_visible(ui.state_get(ST_DET_BODY), 1)
+    }
 
     // Use clean proportional typography for Store/AI/Focus/Notes, monospace for Code/Clipboard/Output
     let use_mono = if v == VIEW_CLIPBOARD || v == VIEW_DEV_TOOLS || v == VIEW_OUTPUT || v == VIEW_SNIPPETS { 1 } else { 0 }
@@ -678,7 +669,20 @@ fn apply_pane_visibility(v: i64) {
 
 pub fn state_slot(slot: i64) -> i64 { ui.state_get(slot) }
 
+// The split list and detail labels borrow model strings. Drop those
+// references before another view can evict or clear history in the background.
+fn leave_clipboard() {
+    if ui.state_get(ST_CUR_VIEW) != VIEW_CLIPBOARD { return }
+    ui.list_clear(ui.state_get(ST_SPLIT_LIST))
+    ui.set_text(ui.state_get(ST_DET_TITLE), "")
+    ui.set_text(ui.state_get(ST_DET_BODY), "")
+    ui.set_text(ui.state_get(ST_DET_META), "")
+    ui.set_text(ui.state_get(ST_CLIP_PATH), "")
+    ui.set_text(ui.state_get(ST_CLIP_SOURCE), "")
+}
+
 pub fn push_view(new_v: i64) {
+    leave_clipboard()
     close_popover()
     let cur = ui.state_get(ST_CUR_VIEW)
     if cur != new_v {
@@ -707,6 +711,7 @@ pub fn push_view(new_v: i64) {
 }
 
 fn pop_view() {
+    leave_clipboard()
     close_popover()
     let dep = ui.state_get(ST_NAV_DEPTH)
     if dep <= 0 {
@@ -753,7 +758,7 @@ fn row_reset() {
 
 fn row_push(lw: i64, rkind: i64, item_kind: i64, item_idx: i64, icon: str, title: str, sub: str, acc: str, ipath: str, col: i64) {
     let cnt = ui.state_get(ST_ROW_CNT)
-    if cnt >= 120 { return }
+    if cnt >= CLIP_CAP + 2 { return }
     ui.arr_set(ui.state_get(ST_ROW_KIND), cnt, item_kind)
     ui.arr_set(ui.state_get(ST_ROW_IDX), cnt, item_idx)
     ui.state_set(ST_ROW_CNT, cnt + 1)
@@ -1000,42 +1005,87 @@ fn rebuild_root(q: str) {
 
 fn rebuild_clipboard(q: str) {
     let lw = ui.state_get(ST_SPLIT_LIST)
-    let flt = ui.state_get(ST_FILTER_IDX) // 0=All, 1=Pinned, 2=Links, 3=Colors, 4=Code
-    let ql = ui.str_lower_slot(0, q)
-    let arr_t = ui.state_get(ST_CLIP_TXT)
-    let arr_p = ui.state_get(ST_CLIP_PIN)
-    let cnt = ui.state_get(ST_CLIP_CNT)
-    var pass: i64 = 0
-    while pass < 2 {
-        let want_pin = if pass == 0 { 1 } else { 0 }
+    let filter = ui.state_get(ST_FILTER_IDX)
+    let cnt = clip.count()
+    var group: i64 = 1
+    while group >= 0 {
         var hdr: i64 = 0
-        var i: i64 = 0
-        while i < cnt {
-            let is_p = ui.arr_get(arr_p, i)
-            if is_p == want_pin {
-                let txt = ui.sarr_get(arr_t, i)
-                let ty = clip_type_label(txt)
-                var ok: i64 = 1
-                if flt == 1 && is_p == 0 { ok = 0 }
-                else if flt == 2 && ui.str_eq(ty, "Link") == 0 { ok = 0 }
-                else if flt == 3 && ui.str_eq(ty, "Color") == 0 { ok = 0 }
-                else if flt == 4 && ui.str_eq(ty, "JSON") == 0 { ok = 0 }
-                if ok == 1 && str.len(ql) > 0 && tools.fuzzy_match(ql, txt) <= 0 { ok = 0 }
-                if ok == 1 {
-                    if hdr == 0 {
-                        row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", if want_pin == 1 { "Pinned" } else { "History" }, "", "", "", -1)
-                        hdr = 1
-                    }
-                    let col = if ui.str_eq(ty, "Color") == 1 { calc.eval_color_rgb(ui.state_get(ST_CCTX), txt) } else if ui.str_eq(ty, "Link") == 1 { 0x3B82F6 } else if ui.str_eq(ty, "JSON") == 1 { 0x1D9A7C } else if want_pin == 1 { 0xD9822B } else { 0x464B58 }
-                    let ic = if ui.str_eq(ty, "Link") == 1 { "@link" } else if ui.str_eq(ty, "Color") == 1 { "" } else if ui.str_eq(ty, "JSON") == 1 { "@json" } else if want_pin == 1 { "@pin" } else { "@file" }
-                    row_push(lw, NUI_RITEM_ROW, IK_CMD, i, ic, clip_preview_line(txt), "", ty, "", col)
+        var pos: i64 = 0
+        while pos < cnt {
+            let i = clip.at(pos)
+            if clip.pinned(i) == group && clip.matches(i, filter, q) == 1 {
+                if hdr == 0 {
+                    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", if group == 1 { "Pinned" } else { "History" }, "", "", "", -1)
+                    hdr = 1
                 }
+                let ty = clip.kind(i)
+                let col = if ty == CLIP_COLOR { clip.color(i) } else if ty == CLIP_LINK || ty == CLIP_FILE { 0x3B82F6 } else if ty == CLIP_IMAGE { 0x8567D7 } else if ty == CLIP_JSON { 0x1D9A7C } else { 0x64748B }
+                let ic = if ty == CLIP_IMAGE { "@image" } else if ty == CLIP_FILE { "@folder" } else if ty == CLIP_LINK { "@link" } else if ty == CLIP_COLOR { "" } else if ty == CLIP_JSON { "@json" } else { "@file" }
+                row_push(lw, NUI_RITEM_ROW, IK_CMD, i, ic, clip.title(i), clip.subtitle(i), clip.badge(i), "", col)
             }
-            i += 1
+            pos += 1
         }
-        pass += 1
+        group -= 1
     }
-    set_footer("Clipboard History", "Copy to Clipboard")
+    if ui.state_get(ST_ROW_SEL) < 0 { clipboard_detail(-1) }
+}
+
+fn clipboard_detail(idx: i64) {
+    let pic = ui.state_get(ST_CLIP_IMAGE)
+    let body = ui.state_get(ST_DET_BODY)
+    let sw = ui.state_get(ST_DET_SWATCH)
+    let path = ui.state_get(ST_CLIP_PATH)
+    let src = ui.state_get(ST_CLIP_SOURCE)
+    let ty = clip.kind(idx)
+    let png = clip.preview_image(idx)
+    ui.image_set_path(pic, png)
+    let image = if str.len(png) > 0 && (ui.image_loaded(pic) == 1 || ui.platform() == NUI_PLAT_WEB) { 1 } else { 0 }
+    ui.clipboard_visibility(pic, image)
+    ui.clipboard_visibility(body, 1 - image)
+    ui.clipboard_visibility(sw, if ty == CLIP_COLOR { 1 } else { 0 })
+    if ty == CLIP_COLOR { ui.set_bg(sw, clip.color(idx)) }
+    let single = if ty == CLIP_FILE && clip.file_count(idx) == 1 { 1 } else { 0 }
+    var preview = clip.value(idx)
+    if single == 1 && image == 0 {
+        let sample = ui.clipboard_file_preview(clip.first_path(idx))
+        if str.len(sample) > 0 { preview = sample }
+    }
+    if ty == CLIP_IMAGE && image == 0 { preview = "Image unavailable" }
+    if idx < 0 { preview = if clip.count() == 0 { "Copy text, an image or a file to get started." } else { "Try another search or type filter." } }
+    ui.state_set(ST_IN_SUPPRESS, 1)
+    ui.set_text(body, if image == 1 { "" } else { preview })
+    ui.state_set(ST_IN_SUPPRESS, 0)
+    ui.set_text(ui.state_get(ST_DET_TITLE), if idx < 0 { "No entries" } else if ty == CLIP_FILE { clip.title(idx) } else { clip.label(idx) })
+    ui.set_text(ui.state_get(ST_DET_BADGE), if idx < 0 { "" } else if clip.pinned(idx) == 1 { "Pinned" } else { "Clipboard" })
+    ui.set_text(path, if single == 1 { clip.first_path(idx) } else { "" })
+    ui.clipboard_visibility(path, single)
+    ui.clipboard_visibility(src, if idx < 0 { 0 } else { 1 })
+    let from = if str.len(clip.source(idx)) > 0 { clip.source(idx) } else { "Unknown" }
+    let bid = clip.bundle(idx)
+    let prefix = ui.slot_concat3(6, "Copied from ", from, if str.len(bid) > 0 { "  ·  " } else { "" })
+    ui.set_text(src, if idx < 0 { "" } else { ui.slot_concat3(7, prefix, bid, "") })
+    ui.set_text(ui.state_get(ST_DET_META), clip.details(idx))
+}
+
+fn selected_clip() -> i64 {
+    let sel = ui.state_get(ST_ROW_SEL)
+    if sel < 0 || sel >= ui.state_get(ST_ROW_CNT) { return -1 }
+    ui.arr_get(ui.state_get(ST_ROW_IDX), sel)
+}
+
+fn restore_clip(i: i64, paste: i64) {
+    if i < 0 { return }
+    let result = clip.restore(i, paste)
+    if result < 0 { show_toast(2, "Could not restore entry") }
+    else if paste == 0 { show_toast(0, "Copied to clipboard") }
+    else if result == 0 { show_toast(3, "Copied · Paste manually") }
+}
+
+fn poll_clipboard() {
+    if clip.poll() < 0 || ui.state_get(ST_CUR_VIEW) != VIEW_CLIPBOARD { return }
+    // An open action panel must never silently retarget a different entry.
+    close_popover()
+    rebuild_active_view()
 }
 
 fn rebuild_snippets(q: str) {
@@ -1703,28 +1753,15 @@ fn update_selection_detail() {
     let bdg = ui.state_get(ST_DET_BADGE)
     let body = ui.state_get(ST_DET_BODY)
     let meta = ui.state_get(ST_DET_META)
-    ui.set_visible(sw, 0)
+    if v != VIEW_CLIPBOARD { ui.set_visible(sw, 0) }
 
     if v == VIEW_CLIPBOARD {
-        let txt = ui.sarr_get(ui.state_get(ST_CLIP_TXT), idx)
-        let pin = ui.arr_get(ui.state_get(ST_CLIP_PIN), idx)
-        let ts = ui.arr_get(ui.state_get(ST_CLIP_TS), idx)
-        let ty = clip_type_label(txt)
-        let rgb = if ui.str_eq(ty, "Color") == 1 { calc.eval_color_rgb(ui.state_get(ST_CCTX), txt) } else { -1 }
-        if rgb >= 0 { ui.set_bg(sw, rgb); ui.set_visible(sw, 1) }
-        ui.set_text(ttl, if pin == 1 { ui.str_concat("Pinned ", ty) } else { ty })
-        ui.set_text(bdg, if pin == 1 { "Pinned" } else { "Clipboard" })
-        ui.state_set(ST_IN_SUPPRESS, 1)
-        ui.set_text(body, txt)
-        ui.state_set(ST_IN_SUPPRESS, 0)
-        ui.str_state_set(SSTR_CUR_VAL, txt)
-        let dt = calc.fmt_utc_iso(ui.state_get(ST_CCTX), ts)
-        ui.set_text(meta, ui.str_concat(tools.text_stats(txt), ui.str_concat("  •  Copied ", dt)))
+        clipboard_detail(idx)
     } else if v == VIEW_SNIPPETS {
         let kw = ui.sarr_get(ui.state_get(ST_SNIP_KW), idx)
         let nm = ui.sarr_get(ui.state_get(ST_SNIP_TTL), idx)
         let tpl = ui.sarr_get(ui.state_get(ST_SNIP_TPL), idx)
-        let exp = tools.expand_snippet(ui.state_get(ST_CCTX), tpl, ui.now_unix(), ui.clipboard_get())
+        let exp = tools.expand_snippet(ui.state_get(ST_CCTX), tpl, ui.now_unix(), clip.snippet_text())
         ui.set_text(ttl, nm)
         ui.set_text(bdg, kw)
         ui.state_set(ST_IN_SUPPRESS, 1)
@@ -1769,7 +1806,7 @@ fn update_selection_detail() {
         ui.state_set(ST_IN_SUPPRESS, 1)
         ui.set_text(body, out)
         ui.state_set(ST_IN_SUPPRESS, 0)
-        ui.str_state_set(SSTR_CUR_VAL, out)
+        ui.str_state_set(SSTR_CUR_VAL, if idx == 1 { "" } else { out })
         ui.set_text(meta, ui.str_concat("Edit text above & click Run Transform  •  ", tools.text_stats(out)))
     } else if v == VIEW_NOTES {
         let nm = ui.sarr_get(ui.state_get(ST_NOTE_TTL), idx)
@@ -1914,7 +1951,8 @@ fn execute_builtin_cmd(act: i64) {
     }
     if act == CMD_PASS {
         let pw = tools.gen_password(ui.state_get(ST_TCTX), 24, 1, 1, 1)
-        copy_and_notify(pw, "Copied 24-char cryptographic password")
+        copy_password(pw)
+        ui.clipboard_dispose(pw)
         return
     }
     if act == CMD_WIN_LEFT { show_toast(1, ui.tile_window(1)); return }
@@ -1984,7 +2022,7 @@ fn execute_selected(secondary: i64) {
             let _ = ui.open_url(u)
             show_toast(0, ui.str_concat("Opened ", ui.sarr_get(ui.state_get(ST_QL_NAME), idx)))
         } else if ik == IK_SNIP {
-            let exp = tools.expand_snippet(ui.state_get(ST_CCTX), ui.sarr_get(ui.state_get(ST_SNIP_TPL), idx), ui.now_unix(), ui.clipboard_get())
+            let exp = tools.expand_snippet(ui.state_get(ST_CCTX), ui.sarr_get(ui.state_get(ST_SNIP_TPL), idx), ui.now_unix(), clip.snippet_text())
             copy_and_notify(exp, ui.str_concat("Copied Snippet: ", ui.sarr_get(ui.state_get(ST_SNIP_TTL), idx)))
         } else if ik == IK_FALLBACK {
             let tpl = if idx == 0 { "https://www.google.com/search?q={query}" } else { "https://github.com/search?q={query}" }
@@ -1996,16 +2034,9 @@ fn execute_selected(secondary: i64) {
     }
 
     if v == VIEW_CLIPBOARD {
-        let txt = ui.sarr_get(ui.state_get(ST_CLIP_TXT), idx)
-        if secondary == 1 {
-            toggle_clip_pin(idx)
-        } else {
-            ui.paste_text(txt)
-            ui.str_state_set(SSTR_LAST_OSCL, txt)
-            show_toast(0, "Copied entry back to clipboard")
-        }
+        restore_clip(idx, 1 - secondary)
     } else if v == VIEW_SNIPPETS {
-        let exp = tools.expand_snippet(ui.state_get(ST_CCTX), ui.sarr_get(ui.state_get(ST_SNIP_TPL), idx), ui.now_unix(), ui.clipboard_get())
+        let exp = tools.expand_snippet(ui.state_get(ST_CCTX), ui.sarr_get(ui.state_get(ST_SNIP_TPL), idx), ui.now_unix(), clip.snippet_text())
         copy_and_notify(exp, ui.str_concat("Copied ", ui.sarr_get(ui.state_get(ST_SNIP_TTL), idx)))
     } else if v == VIEW_EMOJI {
         let eh = ui.state_get(ST_EMOJI_H)
@@ -2120,15 +2151,8 @@ fn execute_selected(secondary: i64) {
 }
 
 fn toggle_clip_pin(idx: i64) {
-    let arr_t = ui.state_get(ST_CLIP_TXT)
-    let arr_p = ui.state_get(ST_CLIP_PIN)
-    let arr_ts = ui.state_get(ST_CLIP_TS)
-    let cnt = ui.state_get(ST_CLIP_CNT)
-    if idx < 0 || idx >= cnt { return }
-    let nv = 1 - ui.arr_get(arr_p, idx)
-    ui.arr_set(arr_p, idx, nv)
-    store.save_clipboard(arr_t, arr_p, arr_ts, cnt)
-    show_toast(1, if nv == 1 { "Pinned to top" } else { "Unpinned entry" })
+    clip.toggle_pin(idx)
+    show_toast(1, if clip.pinned(idx) == 1 { "Pinned to top" } else { "Unpinned entry" })
     rebuild_active_view()
 }
 
@@ -2138,23 +2162,10 @@ fn delete_selected_item() {
     if sel < 0 || sel >= ui.state_get(ST_ROW_CNT) { return }
     let idx = ui.arr_get(ui.state_get(ST_ROW_IDX), sel)
     if v == VIEW_CLIPBOARD {
-        let arr_t = ui.state_get(ST_CLIP_TXT)
-        let arr_p = ui.state_get(ST_CLIP_PIN)
-        let arr_ts = ui.state_get(ST_CLIP_TS)
-        let cnt = ui.state_get(ST_CLIP_CNT)
-        if idx >= 0 && idx < cnt {
-            var j = idx
-            while j < cnt - 1 {
-                ui.sarr_set(arr_t, j, ui.sarr_get(arr_t, j + 1))
-                ui.arr_set(arr_p, j, ui.arr_get(arr_p, j + 1))
-                ui.arr_set(arr_ts, j, ui.arr_get(arr_ts, j + 1))
-                j += 1
-            }
-            ui.state_set(ST_CLIP_CNT, cnt - 1)
-            store.save_clipboard(arr_t, arr_p, arr_ts, cnt - 1)
-            show_toast(2, "Deleted clipboard entry")
-            rebuild_active_view()
-        }
+        leave_clipboard()
+        clip.delete(idx)
+        show_toast(2, "Deleted clipboard entry")
+        rebuild_active_view()
     } else if v == VIEW_SNIPPETS {
         let sk = ui.state_get(ST_SNIP_KW)
         let st = ui.state_get(ST_SNIP_TTL)
@@ -2335,11 +2346,22 @@ fn rebuild_action_panel() {
     ui.state_set(ST_ACT_CNT, 0)
     let v = ui.state_get(ST_CUR_VIEW)
 
-    pop_push(al, ACT_RUN_PRIMARY, "@return", ui.get_text(ui.state_get(ST_PRI_BTN)), "↵", 0x5E6AD2, fq)
+    if v != VIEW_CLIPBOARD || selected_clip() >= 0 {
+        pop_push(al, ACT_RUN_PRIMARY, "@return", ui.get_text(ui.state_get(ST_PRI_BTN)), "↵", 0x5E6AD2, fq)
+    }
     if v == VIEW_CLIPBOARD {
-        pop_push(al, ACT_PIN_TOGGLE, "@pin", "Pin / Unpin Entry", "⌘ P", 0xF59E0B, fq)
-        pop_push(al, ACT_DELETE_ITEM, "@trash", "Delete Entry", "⌃ X", 0xF87171, fq)
+        let idx = selected_clip()
+        let ty = clip.kind(idx)
+        if idx >= 0 {
+            pop_push(al, ACT_CLIP_COPY, "@copy", "Copy to Clipboard", "⌘ C", 0x38BDF8, fq)
+            if ty == CLIP_FILE { pop_push(al, ACT_CLIP_PATH, "@link", "Copy File Path", "", 0x38BDF8, fq) }
+            if ty == CLIP_FILE || ty == CLIP_IMAGE { pop_push(al, ACT_CLIP_REVEAL, "@folder", "Show in Finder", "", 0x38BDF8, fq) }
+            if ty == CLIP_LINK || ty == CLIP_FILE || ty == CLIP_IMAGE { pop_push(al, ACT_CLIP_OPEN, "@arrow-right", "Open", "", 0x38BDF8, fq) }
+            pop_push(al, ACT_PIN_TOGGLE, "@pin", if clip.pinned(idx) == 1 { "Unpin Entry" } else { "Pin Entry" }, "⌘ P", 0xF59E0B, fq)
+            pop_push(al, ACT_DELETE_ITEM, "@trash", "Delete Entry", "⌃ X", 0xF87171, fq)
+        }
         pop_push(al, ACT_CLEAR_ALL, "@broom", "Clear Unpinned History", "", 0xF87171, fq)
+        pop_push(al, ACT_CLIP_CLEAR, "@trash", "Clear All History", "", 0xF87171, fq)
     } else if v == VIEW_SNIPPETS {
         pop_push(al, ACT_CREATE_NEW, "@plus", "Create New Snippet", "⌘ N", 0xA78BFA, fq)
         pop_push(al, ACT_DELETE_ITEM, "@trash", "Delete Snippet", "⌃ X", 0xF87171, fq)
@@ -2416,6 +2438,7 @@ fn run_popover_action(idx: i64) {
     if aid == ACT_RUN_PRIMARY { execute_selected(0) }
     else if aid == ACT_RUN_SECONDARY { execute_selected(1) }
     else if aid == ACT_COPY_VAL {
+        if is_password_tool() == 1 { copy_password(ui.get_text(ui.state_get(ST_DET_BODY))); return }
         let cv = ui.str_state_get(SSTR_CUR_VAL)
         if str.len(cv) > 0 { copy_and_notify(cv, "Copied to clipboard") }
         else { execute_selected(0) }
@@ -2423,26 +2446,23 @@ fn run_popover_action(idx: i64) {
         let sel = ui.state_get(ST_ROW_SEL)
         if sel >= 0 { toggle_clip_pin(ui.arr_get(ui.state_get(ST_ROW_IDX), sel)) }
     } else if aid == ACT_DELETE_ITEM { delete_selected_item() }
-    else if aid == ACT_CLEAR_ALL {
-        let arr_t = ui.state_get(ST_CLIP_TXT)
-        let arr_p = ui.state_get(ST_CLIP_PIN)
-        let arr_ts = ui.state_get(ST_CLIP_TS)
-        let c = ui.state_get(ST_CLIP_CNT)
-        var wr: i64 = 0
-        var i: i64 = 0
-        while i < c {
-            if ui.arr_get(arr_p, i) == 1 {
-                ui.sarr_set(arr_t, wr, ui.sarr_get(arr_t, i))
-                ui.arr_set(arr_p, wr, 1)
-                ui.arr_set(arr_ts, wr, ui.arr_get(arr_ts, i))
-                wr += 1
-            }
-            i += 1
-        }
-        ui.state_set(ST_CLIP_CNT, wr)
-        store.save_clipboard(arr_t, arr_p, arr_ts, wr)
-        show_toast(1, "Cleared unpinned clipboard entries")
+    else if aid == ACT_CLEAR_ALL || aid == ACT_CLIP_CLEAR {
+        leave_clipboard()
+        clip.clear(if aid == ACT_CLEAR_ALL { 1 } else { 0 })
+        show_toast(1, if aid == ACT_CLEAR_ALL { "Cleared unpinned entries" } else { "Cleared clipboard history" })
         rebuild_active_view()
+    } else if aid == ACT_CLIP_COPY {
+        restore_clip(selected_clip(), 0)
+    } else if aid == ACT_CLIP_PATH {
+        ui.clipboard_set(clip.value(selected_clip()))
+        clip.acknowledge()
+        show_toast(0, "Copied file path")
+    } else if aid == ACT_CLIP_REVEAL {
+        if ui.reveal_in_finder(clip.value(selected_clip())) == 0 { show_toast(2, "File unavailable") }
+    } else if aid == ACT_CLIP_OPEN {
+        let i = selected_clip()
+        let ok = if clip.kind(i) == CLIP_LINK { ui.open_url(clip.value(i)) } else { ui.clipboard_open_paths(clip.value(i)) }
+        if ok == 0 { show_toast(2, "Could not open entry") }
     } else if aid == ACT_CREATE_NEW {
         if v == VIEW_SNIPPETS { push_view(VIEW_FORM_SNIP) }
         else if v == VIEW_QUICKLINKS { push_view(VIEW_FORM_QL) }
@@ -2477,6 +2497,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
         if ui.is_window_visible(win) == 1 {
             ui.hide_window(win)
         } else {
+            poll_clipboard()
             ui.show_window(win)
             ui.focus(ui.state_get(ST_SEARCH))
         }
@@ -2514,7 +2535,9 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
         return
     }
 
-    // 1-Second Real OS Timer: Pomodoro + Toast Auto-Dismiss + Live FX TTL Refresh + OS Clipboard Watcher
+    if ev_id == RC_EV_CLIP_POLL { poll_clipboard(); return }
+
+    // 1-Second Real OS Timer: Pomodoro + Toast Auto-Dismiss + Live FX TTL Refresh
     if ev_id == RC_EV_TICK {
         let fxb = ui.state_get(ST_FX_BOOT)
         if ui.is_headless() == 0 && (fxb == 0 || fxb == 1) {
@@ -2551,14 +2574,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
                 if ui.state_get(ST_CUR_VIEW) == VIEW_FOCUS { update_focus_detail() }
             }
         }
-        if ui.platform() != NUI_PLAT_WEB {
-            let os_c = ui.clipboard_get()
-            if str.len(os_c) > 0 && ui.str_eq(os_c, ui.str_state_get(SSTR_LAST_OSCL)) == 0 {
-                ui.str_state_set(SSTR_LAST_OSCL, os_c)
-                clip_push(os_c, 0, 1)
-                if ui.state_get(ST_CUR_VIEW) == VIEW_CLIPBOARD { rebuild_active_view() }
-            }
-        }
+        poll_clipboard()
         return
     }
 
@@ -2616,6 +2632,8 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
             if val == NUI_KEY_CMD_ENTER { execute_selected(1); return }
             if val == NUI_KEY_CTRL_X { delete_selected_item(); return }
             if val == NUI_KEY_CMD_C {
+                if is_password_tool() == 1 { copy_password(ui.get_text(ui.state_get(ST_DET_BODY))); return }
+                if ui.state_get(ST_CUR_VIEW) == VIEW_CLIPBOARD { restore_clip(selected_clip(), 0); return }
                 let cv = ui.str_state_get(SSTR_CUR_VAL)
                 if str.len(cv) > 0 { copy_and_notify(cv, "Copied to clipboard") }
                 return
@@ -2828,10 +2846,14 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
         show_toast(1, if val == 1 { "Compact HUD height (390px)" } else { "Standard Raycast height (475px)" })
         return
     }
+    if ev_id == RC_EV_CLIP_EXCLUDE { clip.set_exclusions_enabled(val); return }
+    if ev_id == RC_EV_CLIP_APPS {
+        if evk == NUI_EV_CHANGE { clip.set_exclusions(ui.get_text(ui.state_get(ST_CLIP_APPS))) }
+        return
+    }
     if ev_id == RC_EV_PREF_CLR {
-        ui.state_set(ST_CLIP_CNT, 0)
+        clip.clear(0)
         ui.state_set(ST_CH_CNT, 0)
-        store.save_clipboard(ui.state_get(ST_CLIP_TXT), ui.state_get(ST_CLIP_PIN), ui.state_get(ST_CLIP_TS), 0)
         store.save_calc_hist(ui.state_get(ST_CH_EXPR), ui.state_get(ST_CH_ANS), 0)
         show_toast(0, "Cleared persisted clipboard & calculator history")
         return
@@ -2855,7 +2877,7 @@ pub fn build_app() -> i64 {
     ui.set_theme(win, dark_pref)
 
     var si: i64 = 0
-    while si <= 128 { let _ = ui.state_new(0); si += 1 }
+    while si <= 159 { let _ = ui.state_new(0); si += 1 }
     var ss: i64 = 0
     while ss <= 6 { let _ = ui.str_state_new(""); ss += 1 }
 
@@ -2909,8 +2931,8 @@ pub fn build_app() -> i64 {
     ui.state_set(ST_CMD_ACTS, ui.arr_new(48))
     ui.state_set(ST_CMD_ALIAS, ui.sarr_new(48))
     ui.state_set(ST_CMD_ACC, ui.sarr_new(48))
-    ui.state_set(ST_ROW_KIND, ui.arr_new(128))
-    ui.state_set(ST_ROW_IDX, ui.arr_new(128))
+    ui.state_set(ST_ROW_KIND, ui.arr_new(CLIP_CAP + 2))
+    ui.state_set(ST_ROW_IDX, ui.arr_new(CLIP_CAP + 2))
     ui.state_set(ST_ACT_IDS, ui.arr_new(24))
 
     let sch_tm = ui.sarr_new(32)
@@ -2925,12 +2947,8 @@ pub fn build_app() -> i64 {
     ui.state_set(ST_AI_ROLE, ai_r)
     ui.state_set(ST_AI_MSG, ai_m)
 
-    let c_txt = ui.sarr_new(64)
-    let c_pin = ui.arr_new(64)
-    let c_ts = ui.arr_new(64)
-    ui.state_set(ST_CLIP_TXT, c_txt)
-    ui.state_set(ST_CLIP_PIN, c_pin)
-    ui.state_set(ST_CLIP_TS, c_ts)
+    clip.init()
+    clip.acknowledge()
 
     let s_kw = ui.sarr_new(48)
     let s_tl = ui.sarr_new(48)
@@ -2995,16 +3013,6 @@ pub fn build_app() -> i64 {
     reg_cmd("Preferences", "Hotkey, Theme, Hide-on-Blur, Storage", "preferences settings config hotkey", "@settings", 0x464B58, CMD_PREFS, "")
 
     // Hydrate from Real Persistent Store (SQLite WAL / File KV / localStorage) — seed defaults if first boot!
-    let c_loaded = store.load_clipboard(c_txt, c_pin, c_ts, 64)
-    if c_loaded > 0 {
-        ui.state_set(ST_CLIP_CNT, c_loaded)
-    } else {
-        clip_push("#5E6AD2", 0, 0)
-        clip_push("https://ichorlang.org/ichorcast.html", 1, 0)
-        clip_push("{\"app\":\"IchorCast\",\"electron\":false,\"native\":true}", 0, 0)
-        clip_push("IchorCast — 100% Pure Native HUD & Wasm32", 0, 0)
-    }
-
     let s_loaded = store.load_snippets(s_kw, s_tl, s_tp, 48)
     if s_loaded > 0 {
         ui.state_set(ST_SNIP_CNT, s_loaded)
@@ -3160,6 +3168,11 @@ pub fn build_app() -> i64 {
     ui.set_font_size(det_body, 13)
     ui.set_borderless(det_body, 1)
 
+    let picture = ui.image(det_col, "")
+    ui.set_flex(picture, 1)
+    ui.set_visible(picture, 0)
+    ui.state_set(ST_CLIP_IMAGE, picture)
+
     let det_tools = ui.hstack(det_col)
     ui.set_align(det_tools, NUI_ALIGN_CENTER)
     ui.set_gap(det_tools, 8)
@@ -3172,6 +3185,16 @@ pub fn build_app() -> i64 {
     ui.set_size(tb3, 104, 30)
 
     let _ = ui.separator(det_col)
+    let clip_path = ui.label(det_col, "")
+    ui.set_height(clip_path, 16)
+    ui.set_font_size(clip_path, 11)
+    ui.set_visible(clip_path, 0)
+    ui.state_set(ST_CLIP_PATH, clip_path)
+    let clip_source = ui.label(det_col, "")
+    ui.set_height(clip_source, 16)
+    ui.set_font_size(clip_source, 12)
+    ui.set_visible(clip_source, 0)
+    ui.state_set(ST_CLIP_SOURCE, clip_source)
     let det_meta = ui.label(det_col, "")
     ui.set_height(det_meta, 20)
     ui.set_font_size(det_meta, 11)
@@ -3230,11 +3253,17 @@ pub fn build_app() -> i64 {
 
     // Preferences Panel (inside Layout D)
     let pref_box = ui.vstack(p_form)
-    ui.set_gap(pref_box, 12)
+    ui.set_gap(pref_box, 5)
     ui.set_visible(pref_box, 0)
     let p_t1 = ui.toggle(pref_box, "Dark Glass Appearance (IchorCast Obsidian)", dark_pref, RC_EV_PREF_THEME)
     let p_t2 = ui.toggle(pref_box, "Auto-Hide Floating HUD When Clicking Outside", blur_pref, RC_EV_PREF_BLUR)
     let p_t3 = ui.toggle(pref_box, "Compact HUD Height (390px vs 475px)", comp_pref, RC_EV_PREF_COMPACT)
+    let exclude = ui.toggle(pref_box, "Ignore clipboard changes from these apps", clip.exclusions_enabled(), RC_EV_CLIP_EXCLUDE)
+    ui.state_set(ST_CLIP_EXCLUDE, exclude)
+    let apps = ui.input(pref_box, "App names or bundle IDs, separated by commas", RC_EV_CLIP_APPS)
+    ui.set_height(apps, 28)
+    ui.set_text(apps, clip.exclusions())
+    ui.state_set(ST_CLIP_APPS, apps)
     let _ = ui.separator(pref_box)
     let _ = ui.label(pref_box, "Global Hotkey:  Option/Alt + Space   ·   Action Panel: Cmd/Ctrl + K   ·   Quick AI: Tab")
     let _ = ui.label(pref_box, ui.str_concat("Persistence:    SQLite WAL / localStorage   ·   ", ui.host_info()))
@@ -3371,6 +3400,7 @@ pub fn build_app() -> i64 {
     ui.end_update()
 
     let _ = ui.set_timer(win, 1000, RC_EV_TICK)
+    if ui.platform() == NUI_PLAT_MACOS { let _ = ui.set_timer(win, 250, RC_EV_CLIP_POLL) }
     ui.set_handler(on_event)
     ui.focus(search)
     win
