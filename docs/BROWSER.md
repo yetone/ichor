@@ -1,14 +1,14 @@
-# Ichor Browser 0.1.0 — 100% Pure-Ichor Web Browser Engine & Desktop App
+# Ichor Browser 0.8.6 — 100% Pure-Ichor Web Browser Engine & Desktop App
 
-To prove Ichor's systems-programming completeness beyond compiler benchmarks, `browser/` implements a **complete web browser engine and native macOS desktop browser app in 100% pure `.ichor`** — **zero C, zero Go, zero Rust, zero JavaScript, zero OpenSSL, zero libcurl, zero FreeType, zero libpng**.
+To prove Ichor's systems-programming completeness beyond compiler benchmarks, `browser/` implements a **complete web browser engine and Chrome-grade native macOS desktop browser app in 100% pure `.ichor`** — **zero C, zero Go, zero Rust, zero JavaScript, zero OpenSSL, zero libcurl, zero FreeType, zero libpng**.
 
 ---
 
-## 1. Architecture (27 Pure-Ichor Modules, Bare Sockets to Pixels & Audio/Video)
+## 1. Architecture (28 Pure-Ichor Modules, Bare Sockets to Pixels & Audio/Video)
 
 | Module | Layer | Capabilities |
 |---|---|---|
-| [`std/net.ichor`](../std/net.ichor) & [`std/gui.ichor`](../std/gui.ichor) | OS Primitives | POSIX TCP (`getaddrinfo`/`socket`/`connect`/`send`/`recv` with 6s timeout) + native AppKit/CoreGraphics window bridge via `dlopen`/`objc_msgSend` (graceful headless fallback on Linux) |
+| [`std/net.ichor`](../std/net.ichor) & [`browser/platform_gui.ichor`](../browser/platform_gui.ichor) | OS Primitives & Native AppKit Bridge | POSIX TCP (`getaddrinfo`/`socket`/`connect`/`send`/`recv` with 6s timeout) + Chrome-grade pure-Ichor macOS AppKit/CoreGraphics bridge via `dlopen`/`objc_msgSend`: `finishLaunching`, native macOS menu bar & Light/Dark `NSAppearance` title bar, zero-beep `keyDown` with TSM `(timestamp, keyCode)` deduplication, full `Cmd`/`Shift`/`Option`/`Ctrl` modifiers & UTF-8/CJK text input, `NSPasteboard` clipboard, `NSCursor` (arrow/hand/I-beam), live window resize, 60fps smooth trackpad scrolling, mouse up/drag/right-click/middle-click/clickCount, and crisp `NSImageScaleNone` presentation (graceful headless fallback on Linux/Windows) |
 | [`browser/url.ichor`](../browser/url.ichor) | WHATWG URL | Full WHATWG URL parser, base resolution, dot-segment canonicalization, IPv4/IPv6 host parsing, URL setters (`protocol`/`username`/`password`/`host`/`hostname`/`port`/`pathname`/`search`/`hash`), UTF-8 query percent-encoding, and RFC 2397 `data:` URI decoder |
 | [`browser/inflate.ichor`](../browser/inflate.ichor) | Compression | Pure-Ichor RFC 1951/1950/1952 Deflate, Zlib, Gzip, IEEE CRC-32 (`0xcbf43926`), and Adler-32 |
 | [`browser/tls.ichor`](../browser/tls.ichor) | TLS 1.3 & 1.2 | Pure-Ichor X25519 (RFC 7748), HKDF-SHA256, AES-128-GCM (NIST SP 800-38D), ChaCha20-Poly1305 (RFC 8439), and TLS 1.2 ECDHE-P256 |
@@ -90,25 +90,30 @@ Honest remaining gaps in `test262`: cross-realm `$262.createRealm()`, ES module 
 | **Headless Google Chrome Differential Rendering** | — | **`example.com`: `94.59%` exact (`98.09%` sim, MAE 4.87)** · **`ichorlang.org` (live Wasm32): `88.53%` sim** · **`httpbin.org/html`: `83.37%` sim** | — |
 | **Offline Standards Suite (`ichor-browser test-standards`)** | 12 / 12 (`100%`) | **`12 / 12 (100%)`** | CI-enforced on Ubuntu & macOS |
 
-### 2.4 Official Chrome / Chromium WPT Media, WebVTT, Web Audio & CJK Typography Suites (`v0.8.3` → `v0.8.5`)
+### 2.4 Official Chrome / Chromium WPT Media, WebVTT, Web Audio & CJK Typography Suites (`v0.8.3` → `v0.8.6`)
 
 Executed **blind across ALL 1,353 unmodified upstream files** in 6 official Chromium `external/wpt` directories via `ichor-browser run-wpt-chrome` (ES2025 `js_vm.ichor` + native dense TypedArrays + Pure-Ichor DSP/FFT kernels + DOM/CSSOM/Media/WebVTT/WebAudio/AudioWorklet host, gated by mandatory pass+fail canary assertions, **0 / 1,353 crashes**, **0 hangs**):
 
-| Official Chrome/WPT Suite (Full Unmodified Directory) | `v0.8.3` Files | `v0.8.4` Files | **`v0.8.5` Files (After)** | `v0.8.4` Subtests | **`v0.8.5` Subtests (After)** |
+| Official Chrome/WPT Suite (Full Unmodified Directory) | `v0.8.4` Files | `v0.8.5` Files | **`v0.8.6` Files (After)** | `v0.8.5` Subtests | **`v0.8.6` Subtests (After)** |
 |---|---:|---:|---:|---:|---:|
-| **`webaudio`** (301 files) | 17 / 301 (`5.6%`) | 40 / 301 (`13.2%`) | **`264 / 301 (87.7%)`** | 1,619 / 2,373 (`68.2%`) | **`4,476 / 4,631 (96.6%)`** |
-| **`webvtt`** (74 files) | 2 / 74 (`2.7%`) | 51 / 74 (`68.9%`) | **`51 / 74 (68.9%)`** | 107 / 195 (`54.8%`) | **`107 / 195 (54.8%)`** |
-| **`css/css-text`** (385 files) | 51 / 385 (`13.2%`) | 194 / 385 (`50.3%`) | **`193 / 385 (50.1%)`** | 1,204 / 2,730 (`44.1%`) | **`1,238 / 2,824 (43.8%)`** |
-| **`html/semantics/embedded-content/media-elements`** (322 files) | 51 / 322 (`15.8%`) | 128 / 322 (`39.7%`) | **`128 / 322 (39.7%)`** | 483 / 823 (`58.6%`) | **`484 / 828 (58.4%)`** |
-| **`css/css-writing-modes`** (92 files) | 9 / 92 (`9.7%`) | 21 / 92 (`22.8%`) | **`21 / 92 (22.8%)`** | 125 / 300 (`41.6%`) | **`127 / 302 (42.0%)`** |
-| **`css/css-fonts`** (179 files) | 24 / 179 (`13.4%`) | 41 / 179 (`22.9%`) | **`40 / 179 (22.3%)`** | 1,236 / 3,129 (`39.5%`) | **`2,464 / 5,133 (48.0%)`** |
-| **Combined Total (6 Chrome WPT Suites)** | **154 / 1,353 (`11.4%`)** | **475 / 1,353 (`35.1%`)** | **`697 / 1,353 (51.5%)`** | **4,774 / 9,550 (`50.0%`)** | **`8,896 / 13,913 (63.9%)`** |
+| **`webaudio`** (301 files) | 40 / 301 (`13.2%`) | 264 / 301 (`87.7%`) | **`280 / 301 (93.0%)`** | 4,476 / 4,631 (`96.6%`) | **`4,640 / 4,693 (98.8%)`** |
+| **`webvtt`** (74 files) | 51 / 74 (`68.9%`) | 51 / 74 (`68.9%`) | **`51 / 74 (68.9%)`** | 107 / 195 (`54.8%`) | **`107 / 195 (54.8%)`** |
+| **`css/css-text`** (385 files) | 194 / 385 (`50.3%`) | 193 / 385 (`50.1%`) | **`195 / 385 (50.6%)`** | 1,238 / 2,824 (`43.8%`) | **`1,258 / 2,824 (44.5%)`** |
+| **`html/semantics/embedded-content/media-elements`** (322 files) | 128 / 322 (`39.7%`) | 128 / 322 (`39.7%`) | **`129 / 322 (40.0%)`** | 484 / 828 (`58.4%`) | **`526 / 900 (58.4%)`** |
+| **`css/css-writing-modes`** (92 files) | 21 / 92 (`22.8%`) | 21 / 92 (`22.8%`) | **`21 / 92 (22.8%)`** | 127 / 302 (`42.0%`) | **`127 / 302 (42.0%)`** |
+| **`css/css-fonts`** (179 files) | 41 / 179 (`22.9%`) | 40 / 179 (`22.3%`) | **`46 / 179 (25.6%)`** | 2,464 / 5,133 (`48.0%`) | **`2,508 / 5,133 (48.8%)`** |
+| **Combined Total (6 Chrome WPT Suites)** | **475 / 1,353 (`35.1%`)** | **697 / 1,353 (`51.5%`)** | **`722 / 1,353 (53.4%)`** | **8,896 / 13,913 (`63.9%`)** | **`9,166 / 14,047 (65.3%)`** |
+
+**`v0.8.6` Highlights (Chrome-Grade Desktop UX + Google/Real-Web Layout Parity + WebAudio `93.0%` / `98.8%` Subtests)**:
+- **Chrome-Grade Native macOS Desktop Experience (`browser/platform_gui.ichor`, `browser/chrome.ichor`, `browser/engine.ichor`, `browser/layout.ichor`)**: Verified live end-to-end on macOS via real interactive GUI clicks, typing, shortcuts, and screenshots — connected Chrome tab strip with Light/Dark Aqua window appearance sync, `Cmd+L` select-all Omnibox with smart live web search & UTF-8/CJK editing, interactive `<input>`/`<textarea>`/`<select>`/checkbox/radio controls & GET/POST `<form>` submission, `Cmd+F` Find-in-Page with orange/yellow match highlights, `Cmd+T`/`Cmd+W`/`Cmd+Shift+T`/`Cmd+1..9`/`Ctrl+Tab` per-tab history & instant cached tab switching, `Cmd+[/]` Back/Forward, `Cmd+R` Reload, `Cmd+C/V/X/A` macOS clipboard + drag text selection, right-click context menu, interactive scrollbar drag, 60fps coalesced trackpad scroll, native `NSCursor` (arrow/hand/I-beam), live window resize re-layout, and `Escape` dismissal (never quits on `Escape`; clean exit on `Cmd+Q`).
+- **Google & Modern Web Layout Engine Fixes (`browser/css.ichor`, `browser/layout.ichor`, `browser/paint.ichor`, `browser/html_tree.ichor`)**: True CSS 2.1 Appendix E stacking contexts, Selectors Level 4 `:has(...)`, `background-size: contain|cover` (`pos/size` shorthand), `width: max-content`/`fit-content`, abspos `top + bottom` (`inset: 0`) height, subtree `opacity` multiplication, compact native `<select>` controls, `<noscript>` skipping when scripting is enabled, Chrome UA `table { text-align: left }`, bounds-safe GIF LZW decoding, and HTML5 `<td><script>` `IM_IN_CELL` restore — lifting Google Homepage parity to **`97.70%` similarity (`95.20%` close)** on modern Google and **`98.98%` similarity (`96.50%` exact)** on classic Google vs real Headless Chrome.
+- **Cross-Origin `<iframe>` Visibility Policy & `MediaElement`/`MediaStream` Audio Piping (`264/301 → 280/301` files, `4,476 → 4,640` subtests)**: All 6 `media-playback-while-not-visible-permission-policy/*` tests, all 6 `MediaElementAudioSourceNode`/`MediaStreamAudioSourceNode` tests (including CORS tainting, volume changes, sample-rate conversion & routing), and `audiocontext-not-fully-active.html` now pass **13/13 files (`167/167` subtests, 100%)**.
+- **Honest Remaining WebAudio Gaps (21 / 301 files)**: Web `Worker` / `bfcache` navigation tests, sinc/cubic buffer resampling at mismatched sample rates, and a small set of edge cases (`AudioWorklet` Wasm `Module` postMessage, non-COOP/COEP `SharedArrayBuffer` transfer, `no-dezippering` modulation).
 
 **`v0.8.5` Pure-Ichor Web Audio DSP & Conformance Highlights (`40/301 → 264/301` files, `1,619 → 4,476` subtests)**:
 - **Bit-Exact IEEE-754 `f32`/`Math.fround` + Native Dense TypedArrays (`OK_TA`)**: Native dense `TA_DATA` storage in `browser/js_vm.ichor` with `O(1)` fast paths, shared-buffer `.subarray()`, `ArrayBuffer` detachment & `SharedArrayBuffer` checks, and bit-exact IEEE-754 binary32 ties-to-even `Math.fround` in `browser/ieee754.ichor` / `browser/js_stdlib.ichor`.
 - **Native Pure-Ichor DSP & Uniform Partitioned Radix-2 FFT Kernels (`__ichor_dsp`)**: Direct `TA_DATA` kernels for all 8 W3C Biquad filter types (exact dB-Q & frequency response), arbitrary-order IIR filters, sub-sample linear-interpolated `DelayNode` with feedback-cycle support, `WaveShaperNode`, `StereoPannerNode`, full 3D `PannerNode` (linear/inverse/exponential distance, directional cones, listener frame, HRTF elevation), `AudioBufferSourceNode` (sub-sample scheduling, buffer-time duration scaling, negative/zero playbackRate, looping), `OscillatorNode` + `PeriodicWave` Fourier synthesis, `AnalyserNode` Blackman-windowed Radix-2 FFT, and zero-latency **Uniform Partitioned Overlap-Add Radix-2 FFT `ConvolverNode`** (passing `convolution-mono-mono.html` at `< -124.41 dB` deviation in milliseconds).
 - **Full Per-Quantum Cycle-Aware Graph, `AudioParam` & `AudioWorklet`**: W3C `speakers`/`discrete` up-mixing and down-mixing, delay-less cycle muting & cyclic `DelayNode` flushing, exact `AudioParam` `a-rate`/`k-rate` automation (`setValueAtTime`, `linearRampToValueAtTime`, `exponentialRampToValueAtTime`, `setTargetAtTime`, `setValueCurveAtTime`, `cancelScheduledValues`, `cancelAndHoldAtTime`, audio-rate modulation summing), real `AudioWorklet`/`AudioWorkletProcessor`/`AudioWorkletNode` with `MessagePort` & frozen buffers, `OfflineAudioContext` `suspend`/`resume`/`close`/incremental rendering, `AudioContext` `sinkId`/`setSinkId`/`playbackStats`/`getOutputTimestamp`.
-- **Honest Remaining WebAudio Gaps (37 / 301 files)**: Cross-origin iframe visibility permission-policy (`media-playback-while-not-visible-permission-policy/`, 6 files), live `<audio>`/`<video>` MediaElement & MediaStream real-time audio piping (6 files), Web `Worker` / `bfcache` navigation tests (2 files), sinc/cubic buffer resampling (`buffer-resampling.html` & `buffer-stitching-2` at mismatched sample rates), and a few subtle edge cases (e.g. `AudioWorklet` Wasm `Module` postMessage, non-COOP/COEP `SharedArrayBuffer` transfer, `no-dezippering` modulation).
 
 ### 2.5 Official Chromium `media/test/data`, Blink `images/resources` & WPT `media/` Binary Codec Verification (vs `ffmpeg` / `libjpeg` / `libwebp`)
 

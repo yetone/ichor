@@ -342,54 +342,66 @@ pub fn decode_bmp(src: Bytes) -> ImageBuf {
     ImageBuf { w: w, h: h, rgba: rgba, ok: 1 }
 }
 
+fn gif_u8(b: Bytes, idx: i64) -> i64 {
+    if idx < 0 || idx >= b.len() { return 0 }
+    b[idx]
+}
+
 pub fn decode_gif(src: Bytes) -> ImageBuf {
     let empty = Bytes.with_capacity(16)
-    if src.len() < 14 || src[0] != 71 || src[1] != 73 || src[2] != 70 {
+    let slen = src.len()
+    if slen < 14 || gif_u8(src, 0) != 71 || gif_u8(src, 1) != 73 || gif_u8(src, 2) != 70 {
         return ImageBuf { w: 0, h: 0, rgba: empty, ok: 0 }
     }
-    let w = src[6] | (src[7] << 8)
-    let h = src[8] | (src[9] << 8)
+    let w = gif_u8(src, 6) | (gif_u8(src, 7) << 8)
+    let h = gif_u8(src, 8) | (gif_u8(src, 9) << 8)
     if w <= 0 || h <= 0 || w > 2048 || h > 2048 { return ImageBuf { w: 0, h: 0, rgba: empty, ok: 0 } }
-    let packed = src[10]
+    let packed = gif_u8(src, 10)
     var pos: i64 = 13
-    var gct = Bytes.with_capacity(768)
+    var gct_off: i64 = -1
+    var gct_len: i64 = 0
     if (packed & 128) != 0 {
         let gsz = (1 << ((packed & 7) + 1)) * 3
-        if pos + gsz <= src.len() { gct = src.slice(pos, pos + gsz); pos += gsz }
+        if pos + gsz <= slen { gct_off = pos; gct_len = gsz; pos += gsz }
     }
     var trans_idx: i64 = -1
     // Find first image descriptor (0x2c)
-    while pos < src.len() {
-        let b = src[pos]; pos += 1
+    while pos < slen {
+        let b = gif_u8(src, pos); pos += 1
         if b == 0x21 {
-            let lbl = if pos < src.len() { src[pos] } else { 0 }; pos += 1
-            if lbl == 0xf9 && pos + 5 <= src.len() {
-                let bsz = src[pos]
-                if bsz == 4 && (src[pos + 1] & 1) != 0 { trans_idx = src[pos + 4] }
+            let lbl = gif_u8(src, pos); pos += 1
+            if lbl == 0xf9 && pos + 5 <= slen {
+                let bsz = gif_u8(src, pos)
+                if bsz == 4 && (gif_u8(src, pos + 1) & 1) != 0 { trans_idx = gif_u8(src, pos + 4) }
             }
-            while pos < src.len() {
-                let ssz = src[pos]; pos += 1
+            while pos < slen {
+                let ssz = gif_u8(src, pos); pos += 1
                 if ssz == 0 { break }
                 pos += ssz
             }
-        } else if b == 0x2c && pos + 9 <= src.len() {
-            let iw = src[pos + 4] | (src[pos + 5] << 8)
-            let ih = src[pos + 6] | (src[pos + 7] << 8)
-            let ipack = src[pos + 8]
+        } else if b == 0x2c && pos + 9 <= slen {
+            let iw = gif_u8(src, pos + 4) | (gif_u8(src, pos + 5) << 8)
+            let ih = gif_u8(src, pos + 6) | (gif_u8(src, pos + 7) << 8)
+            let ipack = gif_u8(src, pos + 8)
             pos += 9
-            var ct = gct
+            var ct_off = gct_off
+            var ct_len = gct_len
             if (ipack & 128) != 0 {
                 let lsz = (1 << ((ipack & 7) + 1)) * 3
-                if pos + lsz <= src.len() { ct = src.slice(pos, pos + lsz); pos += lsz }
+                if pos + lsz <= slen { ct_off = pos; ct_len = lsz; pos += lsz }
             }
-            if pos >= src.len() || iw <= 0 || ih <= 0 || iw > 2048 || ih > 2048 { break }
-            let min_cs = src[pos]; pos += 1
+            if pos >= slen || iw <= 0 || ih <= 0 || iw > 2048 || ih > 2048 { break }
+            let min_cs = gif_u8(src, pos); pos += 1
             if min_cs < 2 || min_cs > 8 { break }
             var lzw = Bytes.with_capacity(4096)
-            while pos < src.len() {
-                let ssz = src[pos]; pos += 1
+            while pos < slen {
+                let ssz = gif_u8(src, pos); pos += 1
                 if ssz == 0 { break }
-                if pos + ssz <= src.len() { lzw.append(src.slice(pos, pos + ssz)) }
+                var si: i64 = 0
+                while si < ssz && pos + si < slen {
+                    lzw.push(gif_u8(src, pos + si))
+                    si += 1
+                }
                 pos += ssz
             }
             // LZW decode (strictly bounded)
@@ -412,7 +424,7 @@ pub fn decode_gif(src: Bytes) -> ImageBuf {
                 var bi: i64 = 0
                 while bi < code_sz {
                     let bp = bit_pos + bi
-                    let bit = (lzw[bp >> 3] >> (bp & 7)) & 1
+                    let bit = (gif_u8(lzw, bp >> 3) >> (bp & 7)) & 1
                     code = code | (bit << bi)
                     bi += 1
                 }
@@ -445,15 +457,32 @@ pub fn decode_gif(src: Bytes) -> ImageBuf {
                 }
                 prev_c = code
             }
+            let interlaced = if (ipack & 64) != 0 { 1 } else { 0 }
             var rgba = Bytes.zeroed(iw * ih * 4)
             var i: i64 = 0
             while i < pix.len() && i < iw * ih {
-                let idx = pix[i]
-                let di = i * 4
+                let idx = gif_u8(pix, i)
+                var dst_i = i
+                if interlaced == 1 {
+                    let row = i / iw; let col = i - row * iw
+                    var dy: i64 = row
+                    let p0 = (ih + 7) / 8
+                    let p1 = p0 + (ih + 3) / 8
+                    let p2 = p1 + (ih + 1) / 4
+                    if row < p0 { dy = row * 8 }
+                    else if row < p1 { dy = (row - p0) * 8 + 4 }
+                    else if row < p2 { dy = (row - p1) * 4 + 2 }
+                    else { dy = (row - p2) * 2 + 1 }
+                    if dy < ih { dst_i = dy * iw + col }
+                }
+                let di = dst_i * 4
                 if idx == trans_idx {
                     rgba[di + 3] = 0
-                } else if idx * 3 + 2 < ct.len() {
-                    rgba[di] = ct[idx * 3]; rgba[di + 1] = ct[idx * 3 + 1]; rgba[di + 2] = ct[idx * 3 + 2]; rgba[di + 3] = 255
+                } else if ct_off >= 0 && idx * 3 + 2 < ct_len {
+                    rgba[di] = gif_u8(src, ct_off + idx * 3)
+                    rgba[di + 1] = gif_u8(src, ct_off + idx * 3 + 1)
+                    rgba[di + 2] = gif_u8(src, ct_off + idx * 3 + 2)
+                    rgba[di + 3] = 255
                 }
                 i += 1
             }

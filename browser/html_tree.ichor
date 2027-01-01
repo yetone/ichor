@@ -2020,6 +2020,7 @@ fn process_token() {
                str.eq(HTB_TNAME, "tfoot") == 1 || str.eq(HTB_TNAME, "th") == 1 || str.eq(HTB_TNAME, "thead") == 1 || str.eq(HTB_TNAME, "tr") == 1) { return }
             let sm = HTB_MODE; HTB_MODE = IM_IN_BODY; process_token()
             if HTB_MODE == IM_IN_BODY { HTB_MODE = sm }
+            else if HTB_MODE == IM_TEXT && HTB_ORIG_MODE == IM_IN_BODY { HTB_ORIG_MODE = sm }
             return
         }
         if mode == IM_IN_COLGROUP {
@@ -2085,6 +2086,7 @@ fn process_token() {
             let sm = HTB_MODE; HTB_MODE = IM_IN_TABLE; process_token()
             if HTB_MODE == IM_IN_TABLE { HTB_MODE = sm }
             else if HTB_MODE == IM_IN_TABLE_TEXT { HTB_ORIG_MODE = sm }
+            else if HTB_MODE == IM_TEXT && HTB_ORIG_MODE == IM_IN_TABLE { HTB_ORIG_MODE = sm }
             return
         }
         if mode == IM_IN_ROW {
@@ -2124,6 +2126,7 @@ fn process_token() {
             let sm = HTB_MODE; HTB_MODE = IM_IN_TABLE; process_token()
             if HTB_MODE == IM_IN_TABLE { HTB_MODE = sm }
             else if HTB_MODE == IM_IN_TABLE_TEXT { HTB_ORIG_MODE = sm }
+            else if HTB_MODE == IM_TEXT && HTB_ORIG_MODE == IM_IN_TABLE { HTB_ORIG_MODE = sm }
             return
         }
         if mode == IM_IN_CELL {
@@ -2150,6 +2153,7 @@ fn process_token() {
             }
             let sm = HTB_MODE; HTB_MODE = IM_IN_BODY; process_token()
             if HTB_MODE == IM_IN_BODY { HTB_MODE = sm }
+            else if HTB_MODE == IM_TEXT && HTB_ORIG_MODE == IM_IN_BODY { HTB_ORIG_MODE = sm }
             return
         }
         if mode == IM_IN_SELECT {

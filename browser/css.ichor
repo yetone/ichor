@@ -18,6 +18,7 @@ const DISP_TABLE_ROW: i64 = 8
 const DISP_TABLE_CELL: i64 = 9
 const DISP_LIST_ITEM: i64 = 10
 const DISP_TABLE_GROUP: i64 = 11
+const DISP_CONTENTS: i64 = 12
 
 // Position constants
 const POS_STATIC: i64 = 0
@@ -32,6 +33,8 @@ const UNIT_PX: i64 = 1
 const UNIT_PCT: i64 = 2
 const UNIT_NONE: i64 = 3
 const UNIT_INVALID: i64 = 4
+const UNIT_CALC: i64 = 5
+const UNIT_MAX_CONTENT: i64 = 6
 
 // ComputedStyle — rich CSS4 computed property bag per DOM node
 struct Style {
@@ -42,6 +45,7 @@ struct Style {
     width_u: i64,
     height: f64,
     height_u: i64,
+    height_pct: f64,
     min_width: f64,
     min_width_u: i64,
     max_width: f64,
@@ -78,6 +82,7 @@ struct Style {
     bg_img: str,
     bg_attach: i64,  // 0=scroll, 1=fixed
     bg_repeat: i64,  // 0=repeat, 1=no-repeat, 2=repeat-x, 3=repeat-y
+    bg_size: i64,    // 0=auto, 1=contain, 2=cover
     bg_pos_x: f64,
     bg_pos_y: f64,
     content: str,
@@ -184,6 +189,8 @@ static mut CSS_FF_SRC: StrVec = 0
 static mut CSS_VW: f64 = 1280.0
 static mut CSS_VH: f64 = 800.0
 static mut CSS_CB_W: f64 = 1280.0
+static mut CSS_PARENT_BG: i64 = 0
+static mut CSS_PARENT_RAD: f64 = 0.0
 static mut CSS_COLOR_MAP: StrMap = 0
 static mut CSS_COLOR_READY: i64 = 0
 
@@ -432,7 +439,7 @@ fn is_simple_selector(sel: str) -> i64 {
 pub fn clone_style(s: Style) -> Style {
     Style {
         display: s.display, position: s.position, box_sizing: s.box_sizing,
-        width: s.width, width_u: s.width_u, height: s.height, height_u: s.height_u,
+        width: s.width, width_u: s.width_u, height: s.height, height_u: s.height_u, height_pct: s.height_pct,
         min_width: s.min_width, min_width_u: s.min_width_u, max_width: s.max_width, max_width_u: s.max_width_u,
         min_height: s.min_height, min_height_u: s.min_height_u, max_height: s.max_height, max_height_u: s.max_height_u,
         mt: s.mt, mr: s.mr, mb: s.mb, ml: s.ml, mt_auto: s.mt_auto, mb_auto: s.mb_auto, ml_auto: s.ml_auto, mr_auto: s.mr_auto,
@@ -448,7 +455,7 @@ pub fn clone_style(s: Style) -> Style {
         visibility: s.visibility, opacity: s.opacity,
         color: s.color, bg_color: s.bg_color,
         bg_grad: s.bg_grad, bg_grad_ang: s.bg_grad_ang, bg_grad_c1: s.bg_grad_c1, bg_grad_c2: s.bg_grad_c2,
-        bg_img: s.bg_img, bg_attach: s.bg_attach, bg_repeat: s.bg_repeat, bg_pos_x: s.bg_pos_x, bg_pos_y: s.bg_pos_y,
+        bg_img: s.bg_img, bg_attach: s.bg_attach, bg_repeat: s.bg_repeat, bg_size: s.bg_size, bg_pos_x: s.bg_pos_x, bg_pos_y: s.bg_pos_y,
         content: s.content, has_content: s.has_content, parent_float: s.parent_float,
         shadow_x: s.shadow_x, shadow_y: s.shadow_y, shadow_blur: s.shadow_blur, shadow_color: s.shadow_color,
         font_size: s.font_size, font_weight: s.font_weight, font_italic: s.font_italic,
@@ -514,7 +521,7 @@ pub fn parse_color(raw: str, cur_color: i64) -> i64 {
     let s = url.lower_ascii(url.trim_ws(raw))
     let n = str.len(s)
     if n == 0 { return -1 }
-    if str.eq(s, "currentcolor") == 1 || str.eq(s, "inherit") == 1 { return cur_color }
+    if str.eq(s, "currentcolor") == 1 { return cur_color }
     if str.starts_with(s, "light-dark(") == 1 {
         var cm: i64 = 11
         var par: i64 = 0
@@ -649,26 +656,44 @@ pub fn parse_length(raw: str, font_px: f64, ref_px: f64) -> LenVal {
     if str.starts_with(s, "calc(") == 1 || str.starts_with(s, "min(") == 1 || str.starts_with(s, "max(") == 1 || str.starts_with(s, "clamp(") == 1 {
         return eval_css_math(s, font_px, ref_px)
     }
-    let num = str.to_f64(s)
-    if str.contains(s, "%") == 1 { return LenVal { val: num, unit: UNIT_PCT } }
-    if str.contains(s, "rem") == 1 { return LenVal { val: num * 16.0, unit: UNIT_PX } }
-    if str.contains(s, "em") == 1 { return LenVal { val: num * font_px, unit: UNIT_PX } }
-    if str.contains(s, "ex") == 1 { return LenVal { val: num * font_px * 0.5, unit: UNIT_PX } }
-    if str.contains(s, "vw") == 1 { return LenVal { val: num * CSS_VW / 100.0, unit: UNIT_PX } }
-    if str.contains(s, "vh") == 1 { return LenVal { val: num * CSS_VH / 100.0, unit: UNIT_PX } }
-    if str.contains(s, "vmin") == 1 { return LenVal { val: num * math.min(CSS_VW, CSS_VH) / 100.0, unit: UNIT_PX } }
-    if str.contains(s, "vmax") == 1 { return LenVal { val: num * math.max(CSS_VW, CSS_VH) / 100.0, unit: UNIT_PX } }
-    if str.contains(s, "pt") == 1 { return LenVal { val: num * 1.3333333, unit: UNIT_PX } }
-    if str.contains(s, "pc") == 1 { return LenVal { val: num * 16.0, unit: UNIT_PX } }
-    if str.contains(s, "in") == 1 { return LenVal { val: num * 96.0, unit: UNIT_PX } }
-    if str.contains(s, "cm") == 1 { return LenVal { val: num * 37.7952756, unit: UNIT_PX } }
-    if str.contains(s, "mm") == 1 { return LenVal { val: num * 3.77952756, unit: UNIT_PX } }
-    if str.contains(s, "ch") == 1 { return LenVal { val: num * font_px * 0.55, unit: UNIT_PX } }
-    if str.contains(s, "px") == 1 { return LenVal { val: num, unit: UNIT_PX } }
-    // Unitless 0 is valid; unitless non-zero length is INVALID per CSS2.1!
-    if num == 0.0 && (str.byte_at(s, 0) == 48 || str.byte_at(s, 0) == 43 || str.byte_at(s, 0) == 45 || str.byte_at(s, 0) == 46) {
-        return LenVal { val: 0.0, unit: UNIT_PX }
+    var di: i64 = 0
+    if di < n && (str.byte_at(s, di) == 43 || str.byte_at(s, di) == 45) { di += 1 }
+    var has_digit: i64 = 0
+    while di < n && str.byte_at(s, di) >= 48 && str.byte_at(s, di) <= 57 { has_digit = 1; di += 1 }
+    if di < n && str.byte_at(s, di) == 46 {
+        di += 1
+        while di < n && str.byte_at(s, di) >= 48 && str.byte_at(s, di) <= 57 { has_digit = 1; di += 1 }
     }
+    if has_digit == 0 { return LenVal { val: 0.0, unit: UNIT_INVALID } }
+    if di < n && (str.byte_at(s, di) == 101 || str.byte_at(s, di) == 69) {
+        var e2 = di + 1
+        if e2 < n && (str.byte_at(s, e2) == 43 || str.byte_at(s, e2) == 45) { e2 += 1 }
+        if e2 < n && str.byte_at(s, e2) >= 48 && str.byte_at(s, e2) <= 57 {
+            while e2 < n && str.byte_at(s, e2) >= 48 && str.byte_at(s, e2) <= 57 { e2 += 1 }
+            di = e2
+        }
+    }
+    let num = str.to_f64(str.slice(s, 0, di))
+    let unit_s = url.trim_ws(str.slice(s, di, n))
+    if str.len(unit_s) == 0 {
+        if num == 0.0 { return LenVal { val: 0.0, unit: UNIT_PX } }
+        return LenVal { val: 0.0, unit: UNIT_INVALID }
+    }
+    if str.eq(unit_s, "%") == 1 { return LenVal { val: num, unit: UNIT_PCT } }
+    if str.eq(unit_s, "px") == 1 { return LenVal { val: num, unit: UNIT_PX } }
+    if str.eq(unit_s, "rem") == 1 { return LenVal { val: num * 16.0, unit: UNIT_PX } }
+    if str.eq(unit_s, "em") == 1 { return LenVal { val: num * font_px, unit: UNIT_PX } }
+    if str.eq(unit_s, "ex") == 1 { return LenVal { val: num * font_px * 0.5, unit: UNIT_PX } }
+    if str.eq(unit_s, "vw") == 1 { return LenVal { val: num * CSS_VW / 100.0, unit: UNIT_PX } }
+    if str.eq(unit_s, "vh") == 1 { return LenVal { val: num * CSS_VH / 100.0, unit: UNIT_PX } }
+    if str.eq(unit_s, "vmin") == 1 { return LenVal { val: num * math.min(CSS_VW, CSS_VH) / 100.0, unit: UNIT_PX } }
+    if str.eq(unit_s, "vmax") == 1 { return LenVal { val: num * math.max(CSS_VW, CSS_VH) / 100.0, unit: UNIT_PX } }
+    if str.eq(unit_s, "pt") == 1 { return LenVal { val: num * 1.3333333, unit: UNIT_PX } }
+    if str.eq(unit_s, "pc") == 1 { return LenVal { val: num * 16.0, unit: UNIT_PX } }
+    if str.eq(unit_s, "in") == 1 { return LenVal { val: num * 96.0, unit: UNIT_PX } }
+    if str.eq(unit_s, "cm") == 1 { return LenVal { val: num * 37.7952756, unit: UNIT_PX } }
+    if str.eq(unit_s, "mm") == 1 { return LenVal { val: num * 3.77952756, unit: UNIT_PX } }
+    if str.eq(unit_s, "ch") == 1 { return LenVal { val: num * font_px * 0.55, unit: UNIT_PX } }
     LenVal { val: 0.0, unit: UNIT_INVALID }
 }
 
@@ -752,6 +777,9 @@ fn eval_media_branch(q: str) -> i64 {
     if str.contains(q, "print") == 1 && str.contains(q, "screen") == 0 { return 0 }
     if str.contains(q, "speech") == 1 || str.contains(q, "braille") == 1 || str.contains(q, "tty") == 1 { return 0 }
     if str.contains(q, "prefers-color-scheme") == 1 && str.contains(q, "dark") == 1 { return 0 }
+    if str.contains(q, "forced-colors") == 1 && str.contains(q, "active") == 1 { return 0 }
+    if str.contains(q, "prefers-contrast") == 1 && str.contains(q, "more") == 1 { return 0 }
+    if str.contains(q, "hover") == 1 && str.contains(q, "none") == 1 { return 0 }
     let n = str.len(q)
     var i: i64 = 0
     while i < n {
@@ -1042,7 +1070,7 @@ pub fn add_rule(sel_list: str, decls: str, origin: i64) {
                 if is_ps == 0 && str.contains(sel, "::") == 0 && str.contains(sel, ":before") == 0 && str.contains(sel, ":after") == 0 &&
                    str.contains(sel, ":first-line") == 0 && str.contains(sel, ":first-letter") == 0 &&
                    str.contains(sel, ":hover") == 0 && str.contains(sel, ":focus") == 0 && str.contains(sel, ":active") == 0 &&
-                   str.contains(sel, ":visited") == 0 {
+                   str.contains(sel, ":visited") == 0 && str.contains(sel, ":placeholder") == 0 {
                     let rid = CSS_RULE_SEL.len()
                     CSS_RULE_SEL.push(sel)
                     CSS_RULE_DECL_START.push(dstart)
@@ -1177,6 +1205,18 @@ pub fn parse_stylesheet(raw_css: str, origin: i64) {
 // ===========================================================================
 // Selectors Level 4 Matcher (compound + combinators ' ', '>', '+', '~', attrs, :not, :nth-child)
 // ===========================================================================
+fn match_has_desc(node: i64, sel_list: str, direct_only: i64) -> i64 {
+    var ch = dom.first_child(node)
+    while ch >= 0 {
+        if dom.kind(ch) == NODE_ELEM {
+            if match_selector_list(ch, sel_list) == 1 { return 1 }
+            if direct_only == 0 && match_has_desc(ch, sel_list, 0) == 1 { return 1 }
+        }
+        ch = dom.next_sib(ch)
+    }
+    0
+}
+
 fn match_simple_compound(node: i64, comp: str) -> i64 {
     if node < 0 || dom.kind(node) != NODE_ELEM { return 0 }
     let n = str.len(comp)
@@ -1345,13 +1385,30 @@ fn match_simple_compound(node: i64, comp: str) -> i64 {
                 } else {
                     if idx != str.to_i64(pa) { return 0 }
                 }
-            } else if str.eq(pname, "link") == 1 {
+            } else if str.eq(pname, "has") == 1 {
+                let ha = url.trim_ws(parg)
+                if str.len(ha) == 0 { return 0 }
+                if str.byte_at(ha, 0) == 62 {
+                    if match_has_desc(node, url.trim_ws(str.slice(ha, 1, str.len(ha))), 1) == 0 { return 0 }
+                } else {
+                    if match_has_desc(node, ha, 0) == 0 { return 0 }
+                }
+            } else if str.eq(pname, "dir") == 1 {
+                if str.eq(url.lower_ascii(parg), "ltr") == 0 { return 0 }
+            } else if str.eq(pname, "link") == 1 || str.eq(pname, "any-link") == 1 {
                 if str.eq(dom.tag(node), "a") == 0 || dom.has_attr(node, "href") == 0 { return 0 }
             } else if str.eq(pname, "disabled") == 1 {
                 if dom.has_attr(node, "disabled") == 0 { return 0 }
+            } else if str.eq(pname, "enabled") == 1 {
+                if dom.has_attr(node, "disabled") == 1 { return 0 }
             } else if str.eq(pname, "checked") == 1 {
                 if dom.has_attr(node, "checked") == 0 { return 0 }
-            } else if str.eq(pname, "hover") == 1 || str.eq(pname, "focus") == 1 || str.eq(pname, "active") == 1 || str.eq(pname, "visited") == 1 {
+            } else if str.eq(pname, "required") == 1 {
+                if dom.has_attr(node, "required") == 0 { return 0 }
+            } else if str.eq(pname, "optional") == 1 {
+                if dom.has_attr(node, "required") == 1 { return 0 }
+            } else {
+                // Interactive or unsupported pseudo-classes (:hover, :focus, :focus-visible, :focus-within, :active, :visited, :target, etc.) do not match in static layout!
                 return 0
             }
         } else if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) {
@@ -1500,7 +1557,7 @@ fn match_chain_rtl(node: i64, parts: StrVec, combs: Vec, pidx: i64) -> i64 {
 pub fn default_style() -> Style {
     Style {
         display: DISP_INLINE, position: POS_STATIC, box_sizing: 0,
-        width: 0.0, width_u: UNIT_AUTO, height: 0.0, height_u: UNIT_AUTO,
+        width: 0.0, width_u: UNIT_AUTO, height: 0.0, height_u: UNIT_AUTO, height_pct: 0.0,
         min_width: 0.0, min_width_u: UNIT_AUTO, max_width: 0.0, max_width_u: UNIT_NONE,
         min_height: 0.0, min_height_u: UNIT_AUTO, max_height: 0.0, max_height_u: UNIT_NONE,
         mt: 0.0, mr: 0.0, mb: 0.0, ml: 0.0, mt_auto: 0, mb_auto: 0, ml_auto: 0, mr_auto: 0,
@@ -1515,7 +1572,7 @@ pub fn default_style() -> Style {
         visibility: 0, opacity: 1.0,
         color: rgba(17, 17, 17, 255), bg_color: 0,
         bg_grad: 0, bg_grad_ang: 180.0, bg_grad_c1: 0, bg_grad_c2: 0,
-        bg_img: "", bg_attach: 0, bg_repeat: 0, bg_pos_x: 0.0, bg_pos_y: 0.0,
+        bg_img: "", bg_attach: 0, bg_repeat: 0, bg_size: 0, bg_pos_x: 0.0, bg_pos_y: 0.0,
         content: "", has_content: 0, parent_float: 0,
         shadow_x: 0.0, shadow_y: 0.0, shadow_blur: 0.0, shadow_color: 0,
         font_size: 16.0, font_weight: 400, font_italic: 0, font_family: 0, font_family_raw: "sans-serif",
@@ -1557,7 +1614,6 @@ pub fn inherit_from(parent: Style) -> Style {
     st.list_style = parent.list_style
     st.border_collapse = parent.border_collapse
     st.border_spacing = parent.border_spacing
-    st.z_index = parent.z_index
     st.parent_float = parent.float_mode
     st
 }
@@ -1693,6 +1749,7 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
         else if str.eq(vlow, "table-row") == 1 { st.display = DISP_TABLE_ROW }
         else if str.eq(vlow, "table-cell") == 1 { st.display = DISP_TABLE_CELL }
         else if str.eq(vlow, "list-item") == 1 { st.display = DISP_LIST_ITEM }
+        else if str.eq(vlow, "contents") == 1 { st.display = DISP_CONTENTS }
         else if str.eq(vlow, "table-row-group") == 1 || str.eq(vlow, "table-header-group") == 1 || str.eq(vlow, "table-footer-group") == 1 { st.display = DISP_TABLE_GROUP }
         return
     }
@@ -1708,13 +1765,27 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
         st.box_sizing = if str.eq(vlow, "border-box") == 1 { 1 } else { 0 }; return
     }
     if str.eq(prop, "width") == 1 || str.eq(prop, "inline-size") == 1 {
+        if str.eq(vlow, "max-content") == 1 || str.eq(vlow, "-webkit-max-content") == 1 ||
+           str.eq(vlow, "fit-content") == 1 || str.eq(vlow, "-webkit-fit-content") == 1 ||
+           str.eq(vlow, "min-content") == 1 {
+            st.width = 0.0; st.width_u = UNIT_MAX_CONTENT; return
+        }
         let l = parse_length(vlow, st.font_size, CSS_VW)
         if l.unit != UNIT_INVALID { st.width = l.val; st.width_u = l.unit }
         return
     }
     if str.eq(prop, "height") == 1 || str.eq(prop, "block-size") == 1 {
+        if str.starts_with(vlow, "calc(") == 1 && str.contains(vlow, "%") == 1 {
+            // Preserve percentage + px offset for deferred containing-block height resolution!
+            let v0 = eval_css_math(vlow, st.font_size, 0.0).val
+            let v100 = eval_css_math(vlow, st.font_size, 100.0).val
+            st.height = v0
+            st.height_pct = v100 - v0
+            st.height_u = UNIT_CALC
+            return
+        }
         let l = parse_length(vlow, st.font_size, CSS_VH)
-        if l.unit != UNIT_INVALID { st.height = l.val; st.height_u = l.unit }
+        if l.unit != UNIT_INVALID { st.height = l.val; st.height_u = l.unit; st.height_pct = 0.0 }
         return
     }
     if str.eq(prop, "min-width") == 1 || str.eq(prop, "min-inline-size") == 1 {
@@ -1895,6 +1966,7 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
     if str.eq(prop, "border-bottom-color") == 1 { let c = parse_color(vlow, st.color); if c >= 0 { st.bbc = c }; return }
     if str.eq(prop, "border-left-color") == 1 { let c = parse_color(vlow, st.color); if c >= 0 { st.blc = c }; return }
     if str.eq(prop, "border-radius") == 1 {
+        if str.eq(vlow, "inherit") == 1 { st.radius = CSS_PARENT_RAD; return }
         let ts = split_ws_tokens(vlow)
         if ts.len() > 0 { st.radius = len_to_px_val(parse_length(ts.get(0), st.font_size, 32.0), 32.0) }; return
     }
@@ -1903,22 +1975,26 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
         let c = parse_color(vlow, st.color); if c >= 0 { st.color = c }; return
     }
     if str.eq(prop, "background-color") == 1 {
+        if str.eq(vlow, "inherit") == 1 { st.bg_color = CSS_PARENT_BG; st.bg_grad = 0; return }
         let c = parse_color(vlow, st.color); if c >= 0 { st.bg_color = c; st.bg_grad = 0 }; return
     }
     if str.eq(prop, "background") == 1 || str.eq(prop, "background-image") == 1 {
+        if str.eq(prop, "background") == 1 && str.eq(vlow, "inherit") == 1 {
+            st.bg_color = CSS_PARENT_BG; st.bg_grad = 0; return
+        }
         if str.contains(vlow, "gradient(") == 1 {
             parse_linear_grad(val, st)
             return
         }
         if str.eq(vlow, "none") == 1 {
-            if str.eq(prop, "background") == 1 { st.bg_color = 0; st.bg_grad = 0; st.bg_img = ""; st.bg_attach = 0; st.bg_repeat = 0; st.bg_pos_x = 0.0; st.bg_pos_y = 0.0 }
+            if str.eq(prop, "background") == 1 { st.bg_color = 0; st.bg_grad = 0; st.bg_img = ""; st.bg_attach = 0; st.bg_repeat = 0; st.bg_size = 0; st.bg_pos_x = 0.0; st.bg_pos_y = 0.0 }
             else { st.bg_img = ""; st.bg_grad = 0 }
             return
         }
         let ts = split_ws_tokens(val)
         var col_cnt: i64 = 0; var col_val: i64 = -1
         var img_u = ""; var has_img: i64 = 0
-        var attach: i64 = 0; var rep: i64 = 0
+        var attach: i64 = 0; var rep: i64 = 0; var bsz: i64 = 0
         var px_cnt: i64 = 0; var px_v: f64 = 0.0; var py_v: f64 = 0.0
         var ti: i64 = 0
         while ti < ts.len() {
@@ -1938,14 +2014,24 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
             else if str.eq(tl, "repeat-x") == 1 { rep = 2 }
             else if str.eq(tl, "repeat-y") == 1 { rep = 3 }
             else if str.eq(tl, "repeat") == 1 { rep = 0 }
+            else if str.eq(tl, "contain") == 1 { bsz = 1 }
+            else if str.eq(tl, "cover") == 1 { bsz = 2 }
+            else if str.contains(tl, "/") == 1 && str.starts_with(tl, "rgb") == 0 && str.starts_with(tl, "hsl") == 0 {
+                // Shorthand pos/size e.g. `50%/contain`, `center/cover`
+                var slp: i64 = 0
+                while slp < str.len(tl) && str.byte_at(tl, slp) != 47 { slp += 1 }
+                let rhs = str.slice(tl, slp + 1, str.len(tl))
+                if str.eq(rhs, "contain") == 1 { bsz = 1 }
+                else if str.eq(rhs, "cover") == 1 { bsz = 2 }
+            }
             else if str.eq(tl, "none") == 1 { img_u = "" }
             else {
                 let tc = parse_color(tk, st.color)
                 if tc >= 0 { col_val = tc; col_cnt += 1 }
                 else {
                     let lv = parse_length(tl, st.font_size, CSS_VW)
-                    if lv.unit == UNIT_PX || lv.unit == UNIT_PCT {
-                        let pv = len_to_px_val(lv, CSS_VW)
+                    if lv.unit == UNIT_PX {
+                        let pv = lv.val
                         if px_cnt == 0 { px_v = pv; px_cnt = 1 } else if px_cnt == 1 { py_v = pv; px_cnt = 2 }
                     }
                 }
@@ -1956,11 +2042,17 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
         if col_cnt > 1 { return }
         if str.eq(prop, "background") == 1 {
             st.bg_color = if col_val >= 0 { col_val } else { 0 }
-            st.bg_grad = 0; st.bg_img = img_u; st.bg_attach = attach; st.bg_repeat = rep
+            st.bg_grad = 0; st.bg_img = img_u; st.bg_attach = attach; st.bg_repeat = rep; st.bg_size = bsz
             st.bg_pos_x = px_v; st.bg_pos_y = py_v
         } else if has_img == 1 {
             st.bg_img = img_u; st.bg_grad = 0
         }
+        return
+    }
+    if str.eq(prop, "background-size") == 1 {
+        if str.eq(vlow, "contain") == 1 { st.bg_size = 1 }
+        else if str.eq(vlow, "cover") == 1 { st.bg_size = 2 }
+        else { st.bg_size = 0 }
         return
     }
     if str.eq(prop, "background-attachment") == 1 { st.bg_attach = if str.eq(vlow, "fixed") == 1 { 1 } else { 0 }; return }
@@ -2436,10 +2528,39 @@ pub fn apply_decl(st: Style, prop: str, raw_val: str, parent_color: i64) {
         if parts.len() >= 4 { apply_decl(st, "grid-column-end", parts.get(3), parent_color) }
         return
     }
-    if str.eq(prop, "top") == 1 { let l = parse_length(vlow, st.font_size, CSS_VH); st.top = l.val; st.top_u = l.unit; return }
-    if str.eq(prop, "right") == 1 { let l = parse_length(vlow, st.font_size, CSS_VW); st.right = l.val; st.right_u = l.unit; return }
-    if str.eq(prop, "bottom") == 1 { let l = parse_length(vlow, st.font_size, CSS_VH); st.bottom = l.val; st.bottom_u = l.unit; return }
-    if str.eq(prop, "left") == 1 { let l = parse_length(vlow, st.font_size, CSS_VW); st.left = l.val; st.left_u = l.unit; return }
+    if str.eq(prop, "inset") == 1 {
+        let ts = split_ws_tokens(vlow)
+        let tn = ts.len()
+        if tn == 1 {
+            let l0 = parse_length(ts.get(0), st.font_size, CSS_VW)
+            let lv0 = parse_length(ts.get(0), st.font_size, CSS_VH)
+            st.top = lv0.val; st.top_u = lv0.unit; st.bottom = lv0.val; st.bottom_u = lv0.unit
+            st.left = l0.val; st.left_u = l0.unit; st.right = l0.val; st.right_u = l0.unit
+        } else if tn == 2 {
+            let lv = parse_length(ts.get(0), st.font_size, CSS_VH)
+            let lh = parse_length(ts.get(1), st.font_size, CSS_VW)
+            st.top = lv.val; st.top_u = lv.unit; st.bottom = lv.val; st.bottom_u = lv.unit
+            st.left = lh.val; st.left_u = lh.unit; st.right = lh.val; st.right_u = lh.unit
+        } else if tn == 3 {
+            let lt = parse_length(ts.get(0), st.font_size, CSS_VH)
+            let lh = parse_length(ts.get(1), st.font_size, CSS_VW)
+            let lb = parse_length(ts.get(2), st.font_size, CSS_VH)
+            st.top = lt.val; st.top_u = lt.unit; st.bottom = lb.val; st.bottom_u = lb.unit
+            st.left = lh.val; st.left_u = lh.unit; st.right = lh.val; st.right_u = lh.unit
+        } else if tn >= 4 {
+            let lt = parse_length(ts.get(0), st.font_size, CSS_VH)
+            let lr = parse_length(ts.get(1), st.font_size, CSS_VW)
+            let lb = parse_length(ts.get(2), st.font_size, CSS_VH)
+            let ll = parse_length(ts.get(3), st.font_size, CSS_VW)
+            st.top = lt.val; st.top_u = lt.unit; st.right = lr.val; st.right_u = lr.unit
+            st.bottom = lb.val; st.bottom_u = lb.unit; st.left = ll.val; st.left_u = ll.unit
+        }
+        return
+    }
+    if str.eq(prop, "top") == 1 || str.eq(prop, "inset-block-start") == 1 { let l = parse_length(vlow, st.font_size, CSS_VH); st.top = l.val; st.top_u = l.unit; return }
+    if str.eq(prop, "right") == 1 || str.eq(prop, "inset-inline-end") == 1 { let l = parse_length(vlow, st.font_size, CSS_VW); st.right = l.val; st.right_u = l.unit; return }
+    if str.eq(prop, "bottom") == 1 || str.eq(prop, "inset-block-end") == 1 { let l = parse_length(vlow, st.font_size, CSS_VH); st.bottom = l.val; st.bottom_u = l.unit; return }
+    if str.eq(prop, "left") == 1 || str.eq(prop, "inset-inline-start") == 1 { let l = parse_length(vlow, st.font_size, CSS_VW); st.left = l.val; st.left_u = l.unit; return }
     if str.eq(prop, "z-index") == 1 { st.z_index = str.to_i64(vlow); return }
     if str.eq(prop, "float") == 1 {
         if str.eq(vlow, "left") == 1 { st.float_mode = 1 }
@@ -2600,6 +2721,8 @@ pub fn compute_style_for_node(node: i64, parent_st: Style) -> Style {
     }
 
     // 2.5. Pass A: resolve `font-size` and `font` FIRST relative to `parent_st.font_size` (CSS Values §5.1)!
+    CSS_PARENT_BG = parent_st.bg_color
+    CSS_PARENT_RAD = parent_st.radius
     let inline_s = dom.style_attr(node)
     var in_start: i64 = 0
     var in_len: i64 = 0
@@ -2820,6 +2943,7 @@ fn load_ua_stylesheet() {
     let ua = "head, script, style, meta, link, title, template, noscript { display: none; } "
     parse_stylesheet(ua, 0)
     parse_stylesheet("html, body, div, section, article, header, footer, main, nav, aside, figure, figcaption, address, details, summary, dl, dt, dd, form, fieldset, legend, center { display: block; }", 0)
+    parse_stylesheet("center { text-align: center; }", 0)
     parse_stylesheet("html { color: #111111; font-size: 16px; line-height: 1.4; } body { margin: 8px; }", 0)
     parse_stylesheet("h1 { display: block; font-size: 2em; font-weight: 700; margin-top: 0.67em; margin-bottom: 0.67em; }", 0)
     parse_stylesheet("h2 { display: block; font-size: 1.5em; font-weight: 700; margin-top: 0.83em; margin-bottom: 0.83em; }", 0)
@@ -2837,13 +2961,13 @@ fn load_ua_stylesheet() {
     parse_stylesheet("a { color: #0b57d0; text-decoration: underline; }", 0)
     parse_stylesheet("b, strong { font-weight: 700; } i, em, cite, var { font-style: italic; } small { font-size: 13px; }", 0)
     parse_stylesheet("hr { display: block; height: 1px; background-color: #cccccc; margin-top: 12px; margin-bottom: 12px; }", 0)
-    parse_stylesheet("table { display: table; border-spacing: 2px; }", 0)
+    parse_stylesheet("table { display: table; border-spacing: 2px; text-align: left; }", 0)
     parse_stylesheet("thead, tbody, tfoot { display: table-row-group; }", 0)
     parse_stylesheet("tr { display: table-row; }", 0)
     parse_stylesheet("td { display: table-cell; padding: 2px; } th { display: table-cell; font-weight: 700; padding: 4px; text-align: center; }", 0)
     parse_stylesheet("img, svg, canvas, video, audio { display: inline-block; }", 0)
-    parse_stylesheet("input, button, select, textarea { display: inline-block; border: 1px solid #999999; padding: 4px 8px; background-color: #f4f4f4; color: #111111; border-radius: 3px; }", 0)
-    parse_stylesheet("button { background-color: #e8e8e8; text-align: center; }", 0)
+    parse_stylesheet("input, button, select, textarea { display: inline-block; border: 1px solid #999999; padding: 4px 8px; background-color: #ffffff; color: #111111; border-radius: 3px; }", 0)
+    parse_stylesheet("button, input[type=\"submit\"], input[type=\"button\"], input[type=\"reset\"] { background-color: #efefef; text-align: center; }", 0)
 }
 
 fn rgb_str(col: i64) -> str {

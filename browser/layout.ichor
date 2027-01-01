@@ -11,6 +11,7 @@ use browser.paint
 use browser.http
 use browser.media
 use browser.web_media
+use browser.js_stdlib
 
 const BOX_BLOCK: i64 = 0
 const BOX_TEXT: i64 = 1
@@ -68,9 +69,11 @@ static mut LAY_IMG_URL: StrVec = 0
 static mut LAY_BG_IMG: StrVec = 0
 static mut LAY_BG_ATTACH: Vec = 0
 static mut LAY_BG_REPEAT: Vec = 0
+static mut LAY_BG_SIZE: Vec = 0
 static mut LAY_BG_PX: Vec[f64] = 0
 static mut LAY_BG_PY: Vec[f64] = 0
 static mut LAY_PL: Vec = 0
+static mut LAY_CUR_OPACITY: f64 = 1.0
 static mut LAY_CLIP_ON: Vec = 0
 static mut LAY_CX0: Vec[f64] = 0
 static mut LAY_CY0: Vec[f64] = 0
@@ -113,7 +116,121 @@ static mut LAY_IMGC_W: Vec = 0
 static mut LAY_IMGC_H: Vec = 0
 static mut LAY_IMGC_B64: StrVec = 0
 
+// Interactive UI state (focused input caret, find-in-page matches, drag text selection)
+static mut LAY_FOCUS_NODE: i64 = -1
+static mut LAY_FOCUS_CARET: i64 = 0
+static mut LAY_FOCUS_SEL_ALL: i64 = 0
+static mut LAY_FIND_QUERY: str = ""
+static mut LAY_FIND_ACTIVE: i64 = 0
+static mut LAY_FIND_BOXES: Vec = 0
+static mut LAY_FIND_STARTS: Vec = 0
+static mut LAY_FIND_ENDS: Vec = 0
+static mut LAY_SEL_ON: i64 = 0
+static mut LAY_SEL_X0: f64 = 0.0
+static mut LAY_SEL_Y0: f64 = 0.0
+static mut LAY_SEL_X1: f64 = 0.0
+static mut LAY_SEL_Y1: f64 = 0.0
+
+pub fn set_focus_input(node: i64, caret: i64, sel_all: i64) {
+    LAY_FOCUS_NODE = node
+    LAY_FOCUS_CARET = caret
+    LAY_FOCUS_SEL_ALL = sel_all
+}
+
+pub fn set_text_selection(on: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
+    LAY_SEL_ON = on
+    LAY_SEL_X0 = x0; LAY_SEL_Y0 = y0
+    LAY_SEL_X1 = x1; LAY_SEL_Y1 = y1
+}
+
+pub fn set_find_query(q_raw: str, active: i64) -> i64 {
+    LAY_FIND_QUERY = url.lower_ascii(q_raw)
+    LAY_FIND_ACTIVE = active
+    if LAY_READY == 0 { return 0 }
+    LAY_FIND_BOXES.clear(); LAY_FIND_STARTS.clear(); LAY_FIND_ENDS.clear()
+    let qn = str.len(LAY_FIND_QUERY)
+    if qn == 0 { return 0 }
+    var i: i64 = 0
+    while i < LAY_KIND.len() {
+        if LAY_KIND[i] == BOX_TEXT && LAY_VIS[i] == 0 {
+            let low = url.lower_ascii(LAY_TEXT.get(i))
+            let tn = str.len(low)
+            var p: i64 = 0
+            while p + qn <= tn {
+                if str.eq(str.slice(low, p, p + qn), LAY_FIND_QUERY) == 1 {
+                    LAY_FIND_BOXES.push(i)
+                    LAY_FIND_STARTS.push(p)
+                    LAY_FIND_ENDS.push(p + qn)
+                    p += qn
+                } else {
+                    p += 1
+                }
+            }
+        }
+        i += 1
+    }
+    LAY_FIND_BOXES.len()
+}
+
+pub fn find_match_y(idx: i64) -> f64 {
+    if LAY_READY == 0 || idx < 0 || idx >= LAY_FIND_BOXES.len() { return -1.0 }
+    LAY_Y[LAY_FIND_BOXES[idx]]
+}
+
+fn sel_box_intersects(bx: f64, by: f64, bw: f64, bh: f64) -> i64 {
+    if LAY_SEL_ON == 0 { return 0 }
+    var sy0 = LAY_SEL_Y0; var sy1 = LAY_SEL_Y1
+    var sx0 = LAY_SEL_X0; var sx1 = LAY_SEL_X1
+    if sy0 > sy1 || (math.abs(sy1 - sy0) < 12.0 && sx0 > sx1) {
+        let tx = sx0; sx0 = sx1; sx1 = tx
+        let ty = sy0; sy0 = sy1; sy1 = ty
+    }
+    let mid_y = by + bh * 0.5
+    if mid_y < sy0 - bh * 0.4 || mid_y > sy1 + bh * 0.4 { return 0 }
+    if math.abs(sy1 - sy0) < math.max(18.0, bh * 1.1) {
+        // Single-line horizontal selection
+        if bx + bw < sx0 || bx > sx1 { return 0 }
+        return 1
+    }
+    // Multi-line selection
+    if by + bh * 0.8 < sy0 + bh && bx + bw < sx0 { return 0 }
+    if by > sy1 - bh && bx > sx1 { return 0 }
+    1
+}
+
+pub fn get_selected_text() -> str {
+    if LAY_READY == 0 || LAY_SEL_ON == 0 { return "" }
+    var sb = StringBuilder.with_capacity(256)
+    var has_any: i64 = 0
+    var last_y: f64 = -99999.0
+    var i: i64 = 0
+    while i < LAY_KIND.len() {
+        if LAY_KIND[i] == BOX_TEXT && LAY_VIS[i] == 0 {
+            if sel_box_intersects(LAY_X[i], LAY_Y[i], LAY_W[i], LAY_H[i]) == 1 {
+                let t = LAY_TEXT.get(i)
+                if str.len(t) > 0 {
+                    if has_any == 1 {
+                        if math.abs(LAY_Y[i] - last_y) > 8.0 { sb.push_byte(10) }
+                        else { sb.push_byte(32) }
+                    }
+                    sb.push_str(t)
+                    has_any = 1
+                    last_y = LAY_Y[i]
+                }
+            }
+        }
+        i += 1
+    }
+    sb.finish()
+}
+
 pub fn reset(base_url: str, fetch_imgs: i64) {
+    LAY_FOCUS_NODE = -1
+    LAY_FOCUS_CARET = 0
+    LAY_FOCUS_SEL_ALL = 0
+    LAY_FIND_QUERY = ""
+    LAY_FIND_ACTIVE = 0
+    LAY_SEL_ON = 0
     LAY_BASE_URL = base_url
     LAY_FETCH_IMGS = fetch_imgs
     LAY_DOC_H = 0.0
@@ -122,6 +239,7 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
     LAY_FL_BASE = 0
     LAY_CUR_PL = 0
     LAY_CUR_CLIP = 0
+    LAY_CUR_OPACITY = 1.0
     LAY_CB_X = 0.0; LAY_CB_Y = 0.0; LAY_CB_W = 800.0; LAY_CB_H = 600.0
     if LAY_READY == 0 {
         LAY_KIND = Vec.with_capacity(4096)
@@ -163,6 +281,7 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
         LAY_BG_IMG = StrVec.with_capacity(4096)
         LAY_BG_ATTACH = Vec.with_capacity(4096)
         LAY_BG_REPEAT = Vec.with_capacity(4096)
+        LAY_BG_SIZE = Vec.with_capacity(4096)
         LAY_BG_PX = Vec.with_capacity(4096)
         LAY_BG_PY = Vec.with_capacity(4096)
         LAY_PL = Vec.with_capacity(4096)
@@ -180,8 +299,12 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
         LAY_FL_X1 = Vec.with_capacity(64)
         LAY_FL_Y0 = Vec.with_capacity(64)
         LAY_FL_Y1 = Vec.with_capacity(64)
+        LAY_FIND_BOXES = Vec.with_capacity(64)
+        LAY_FIND_STARTS = Vec.with_capacity(64)
+        LAY_FIND_ENDS = Vec.with_capacity(64)
         LAY_READY = 1
     } else {
+        LAY_FIND_BOXES.clear(); LAY_FIND_STARTS.clear(); LAY_FIND_ENDS.clear()
         LAY_FL_SIDE.clear(); LAY_FL_X0.clear(); LAY_FL_X1.clear(); LAY_FL_Y0.clear(); LAY_FL_Y1.clear()
         LAY_KIND.clear(); LAY_NODE.clear(); LAY_PARENT.clear()
         LAY_X.clear(); LAY_Y.clear(); LAY_W.clear(); LAY_H.clear()
@@ -194,21 +317,39 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
         LAY_WMODE.clear(); LAY_TORIENT.clear(); LAY_FFAM.clear()
         LAY_LSP.clear(); LAY_TDEC.clear(); LAY_VIS.clear()
         LAY_LINK_HREF.clear(); LAY_IMG_URL.clear()
-        LAY_BG_IMG.clear(); LAY_BG_ATTACH.clear(); LAY_BG_REPEAT.clear(); LAY_BG_PX.clear(); LAY_BG_PY.clear()
+        LAY_BG_IMG.clear(); LAY_BG_ATTACH.clear(); LAY_BG_REPEAT.clear(); LAY_BG_SIZE.clear(); LAY_BG_PX.clear(); LAY_BG_PY.clear()
         LAY_PL.clear(); LAY_CLIP_ON.clear(); LAY_CX0.clear(); LAY_CY0.clear(); LAY_CX1.clear(); LAY_CY1.clear()
         LAY_PT_PAD.clear(); LAY_PR_PAD.clear(); LAY_PB_PAD.clear(); LAY_PL_PAD.clear()
     }
 }
 
-pub fn box_count() -> i64 { LAY_KIND.len() }
+pub fn box_count() -> i64 { if LAY_READY == 0 { return 0 }; LAY_KIND.len() }
+pub fn dump_boxes() {
+    var i: i64 = 0
+    while i < LAY_KIND.len() {
+        let nd = LAY_NODE[i]
+        let tg = if nd >= 0 { dom.tag(nd) } else { "" }
+        let cls = if nd >= 0 { dom.class_attr(nd) } else { "" }
+        println(str.concat("#", str.concat(str.from_i64(i), str.concat(" p=", str.concat(str.from_i64(LAY_PARENT[i]),
+            str.concat(" k=", str.concat(str.from_i64(LAY_KIND[i]), str.concat(" <", str.concat(tg, str.concat(" .", str.concat(cls,
+            str.concat("> (", str.concat(str.from_i64(LAY_X[i] as i64), str.concat(",", str.concat(str.from_i64(LAY_Y[i] as i64),
+            str.concat(" ", str.concat(str.from_i64(LAY_W[i] as i64), str.concat("x", str.concat(str.from_i64(LAY_H[i] as i64),
+            str.concat(") z=", str.concat(str.from_i64(LAY_Z[i]), str.concat(" pos=", str.concat(str.from_i64(LAY_POS[i]),
+            str.concat(" bg=", str.concat(str.from_i64(LAY_BG[i]), str.concat(" op=", str.concat(str.from_i64((LAY_OPACITY[i] * 100.0) as i64),
+            str.concat(" vis=", str.concat(str.from_i64(LAY_VIS[i]), str.concat(" txt=", LAY_TEXT.get(i)))))))))))))))))))))))))))))))
+        i += 1
+    }
+}
 pub fn doc_height() -> f64 { LAY_DOC_H }
-pub fn page_bg() -> i64 { LAY_PAGE_BG }
+pub fn page_bg() -> i64 { if LAY_READY == 0 { return css.rgba(255, 255, 255, 255) }; LAY_PAGE_BG }
 pub fn box_x(i: i64) -> f64 { LAY_X[i] }
 pub fn box_y(i: i64) -> f64 { LAY_Y[i] }
 pub fn box_w(i: i64) -> f64 { LAY_W[i] }
 pub fn box_h(i: i64) -> f64 { LAY_H[i] }
 pub fn box_node(i: i64) -> i64 { LAY_NODE[i] }
 pub fn box_kind(i: i64) -> i64 { LAY_KIND[i] }
+pub fn box_pos(i: i64) -> i64 { LAY_POS[i] }
+pub fn box_text(i: i64) -> str { if i < 0 || i >= LAY_TEXT.len() { return "" }; LAY_TEXT.get(i) }
 
 pub fn find_box_for_node(node: i64) -> i64 {
     var i: i64 = 0
@@ -228,7 +369,7 @@ fn push_box(kind: i64, node: i64, parent_box: i64, x: f64, y: f64, w: f64, h: f6
     LAY_Z.push(st.z_index)
     LAY_POS.push(st.position)
     LAY_CLIP.push(if st.overflow_x == 1 || st.overflow_y == 1 { 1 } else { 0 })
-    LAY_OPACITY.push(st.opacity)
+    LAY_OPACITY.push(st.opacity * LAY_CUR_OPACITY)
     LAY_BG.push(st.bg_color); LAY_BG_GRAD.push(st.bg_grad); LAY_BG_ANG.push(st.bg_grad_ang)
     LAY_BG_C1.push(st.bg_grad_c1); LAY_BG_C2.push(st.bg_grad_c2)
     LAY_RADIUS.push(st.radius)
@@ -251,6 +392,7 @@ fn push_box(kind: i64, node: i64, parent_box: i64, x: f64, y: f64, w: f64, h: f6
     LAY_BG_IMG.push(bgi)
     LAY_BG_ATTACH.push(st.bg_attach)
     LAY_BG_REPEAT.push(st.bg_repeat)
+    LAY_BG_SIZE.push(st.bg_size)
     LAY_BG_PX.push(st.bg_pos_x)
     LAY_BG_PY.push(st.bg_pos_y)
     LAY_PL.push(LAY_CUR_PL)
@@ -280,7 +422,7 @@ fn pop_box() {
     let _ = LAY_FITALIC.pop(); let _ = LAY_WMODE.pop(); let _ = LAY_TORIENT.pop()
     let _ = LAY_FFAM.pop(); let _ = LAY_LSP.pop(); let _ = LAY_TDEC.pop()
     let _ = LAY_VIS.pop(); let _ = LAY_LINK_HREF.pop(); let _ = LAY_IMG_URL.pop()
-    let _ = LAY_BG_IMG.pop(); let _ = LAY_BG_ATTACH.pop(); let _ = LAY_BG_REPEAT.pop()
+    let _ = LAY_BG_IMG.pop(); let _ = LAY_BG_ATTACH.pop(); let _ = LAY_BG_REPEAT.pop(); let _ = LAY_BG_SIZE.pop()
     let _ = LAY_BG_PX.pop(); let _ = LAY_BG_PY.pop(); let _ = LAY_PL.pop()
     let _ = LAY_CLIP_ON.pop(); let _ = LAY_CX0.pop(); let _ = LAY_CY0.pop()
     let _ = LAY_CX1.pop(); let _ = LAY_CY1.pop()
@@ -478,7 +620,7 @@ fn resolve_track_cue(node: i64) -> str {
 fn compute_box_width(st: Style, avail_w: f64, is_shrink: i64) -> f64 {
     let hpad = st.pl + st.pr + st.bl + st.br
     var w: f64 = avail_w - st.ml - st.mr
-    if st.width_u != UNIT_AUTO {
+    if st.width_u != UNIT_AUTO && st.width_u != UNIT_MAX_CONTENT {
         let raw_w = resolve_dim(st.width, st.width_u, avail_w)
         w = if st.box_sizing == 1 { raw_w } else { raw_w + hpad }
     } else if is_shrink == 1 {
@@ -1117,8 +1259,10 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
         return
     }
     if str.eq(tg, "svg") == 1 {
-        var sw: f64 = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, fl.max_w) } else { 24.0 }
-        var sh: f64 = if st.height_u != UNIT_AUTO { resolve_dim(st.height, st.height_u, 400.0) } else { 24.0 }
+        let aw_a = str.to_f64(dom.get_attr(node, "width"))
+        let ah_a = str.to_f64(dom.get_attr(node, "height"))
+        var sw: f64 = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, fl.max_w) } else if aw_a > 0.0 { aw_a } else { 24.0 }
+        var sh: f64 = if st.height_u != UNIT_AUTO { resolve_dim(st.height, st.height_u, 400.0) } else if ah_a > 0.0 { ah_a } else { 24.0 }
         if sw <= 0.0 { sw = 24.0 }
         if sh <= 0.0 { sh = 24.0 }
         if sw > fl.max_w { sw = fl.max_w }
@@ -1128,7 +1272,7 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
         if fl.line_h < sh { fl.line_h = sh }
         return
     }
-    if str.eq(tg, "input") == 1 || str.eq(tg, "button") == 1 || str.eq(tg, "select") == 1 {
+    if str.eq(tg, "input") == 1 || str.eq(tg, "button") == 1 || str.eq(tg, "select") == 1 || str.eq(tg, "textarea") == 1 {
         let tp = url.lower_ascii(dom.get_attr(node, "type"))
         if str.eq(tp, "hidden") == 1 { return }
         if str.eq(tg, "input") == 1 && (str.eq(tp, "radio") == 1 || str.eq(tp, "checkbox") == 1) {
@@ -1145,12 +1289,29 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
             return
         }
         var lbl = dom.get_attr(node, "value")
+        if str.eq(tg, "select") == 1 {
+            lbl = ""
+            var opt = dom.first_child(node)
+            while opt >= 0 {
+                if dom.kind(opt) == NODE_ELEM && str.eq(dom.tag(opt), "option") == 1 {
+                    let ot = url.trim_ws(dom.text_content(opt))
+                    if str.len(lbl) == 0 || dom.has_attr(opt, "selected") == 1 { lbl = ot }
+                }
+                opt = dom.next_sib(opt)
+            }
+        }
         if str.len(lbl) == 0 { lbl = dom.get_attr(node, "placeholder") }
-        if str.len(lbl) == 0 && str.eq(tg, "button") == 1 { lbl = url.trim_ws(dom.text_content(node)) }
+        if str.len(lbl) == 0 && (str.eq(tg, "button") == 1 || str.eq(tg, "textarea") == 1) { lbl = url.trim_ws(dom.text_content(node)) }
         let tw = font.measure_text(st.font_family, st.font_size, st.letter_spacing, lbl)
+        let sz_attr = str.to_f64(dom.get_attr(node, "size"))
         var bw = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, fl.max_w) }
-                 else if str.eq(tg, "input") == 1 && str.eq(tp, "submit") == 0 && str.eq(tp, "button") == 0 { math.max(160.0, tw + 16.0) }
-                 else { math.max(54.0, tw + st.pl + st.pr + 12.0) }
+                 else if str.eq(tg, "select") == 1 { math.max(90.0, tw + 28.0) }
+                 else if str.eq(tg, "textarea") == 1 { math.max(180.0, tw + 16.0) }
+                 else if str.eq(tg, "input") == 1 && str.eq(tp, "submit") == 0 && str.eq(tp, "button") == 0 {
+                     let sz_w = if sz_attr > 0.0 { sz_attr * st.font_size * 0.58 + 16.0 } else { 160.0 }
+                     math.max(sz_w, tw + 16.0)
+                 }
+                 else { math.max(54.0, tw + st.pl + st.pr + st.bl + st.br + 16.0) }
         var bh = if st.height_u != UNIT_AUTO { resolve_dim(st.height, st.height_u, 400.0) }
                  else { st.font_size * 1.4 + st.pt + st.pb + st.bt + st.bb }
         if bw > fl.max_w { bw = fl.max_w }
@@ -1181,6 +1342,17 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
     }
     var ch = dom.first_child(node)
     while ch >= 0 {
+        if dom.kind(ch) == NODE_ELEM {
+            let cst = css.compute_style_for_node(ch, st)
+            if cst.display != DISP_NONE && is_inline_display(cst.display) == 0 && cst.position != POS_ABSOLUTE && cst.position != POS_FIXED {
+                if fl.cur_x > fl.base_x + 0.1 || fl.line_h > 0.0 { iflow_finish_line(fl) }
+                let bh = layout_element_styled(ch, cst, fl.parent_box, fl.base_x, fl.cur_y + cst.mt, fl.max_w, -1.0, href, depth + 1, 0)
+                fl.cur_y += cst.mt + bh + cst.mb
+                fl.cur_x = fl.base_x; fl.line_h = 0.0; fl.line_start_box = LAY_KIND.len()
+                ch = dom.next_sib(ch)
+                continue
+            }
+        }
         layout_inline_node(fl, ch, st, href, depth + 1)
         ch = dom.next_sib(ch)
     }
@@ -1195,9 +1367,43 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
 }
 
 fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
-    if st.width_u != UNIT_AUTO { return compute_box_width(st, max_w, 1) }
+    if st.width_u != UNIT_AUTO && st.width_u != UNIT_MAX_CONTENT { return compute_box_width(st, max_w, 1) }
     let hpad = st.pl + st.pr + st.bl + st.br
     let tg = dom.tag(node)
+    if str.eq(tg, "svg") == 1 {
+        let aw_a = str.to_f64(dom.get_attr(node, "width"))
+        return math.min(max_w, (if aw_a > 0.0 { aw_a } else { 24.0 }) + hpad)
+    }
+    let is_flex_or_grid = if st.display == DISP_FLEX || st.display == DISP_INLINE_FLEX || st.display == DISP_GRID { 1 } else { 0 }
+    var btn_has_elems: i64 = 0
+    if str.eq(tg, "button") == 1 {
+        var bch = dom.first_child(node)
+        while bch >= 0 {
+            if dom.kind(bch) == NODE_ELEM {
+                let btg = dom.tag(bch)
+                if str.eq(btg, "style") == 0 && str.eq(btg, "script") == 0 { btn_has_elems = 1; break }
+            }
+            bch = dom.next_sib(bch)
+        }
+    }
+    if str.eq(tg, "input") == 1 || (str.eq(tg, "button") == 1 && is_flex_or_grid == 0 && btn_has_elems == 0) || str.eq(tg, "select") == 1 || str.eq(tg, "textarea") == 1 {
+        let tp = url.lower_ascii(dom.get_attr(node, "type"))
+        if str.eq(tp, "hidden") == 1 { return 0.0 }
+        if str.eq(tg, "input") == 1 && (str.eq(tp, "radio") == 1 || str.eq(tp, "checkbox") == 1) { return 18.0 }
+        var lbl = dom.get_attr(node, "value")
+        if str.len(lbl) == 0 { lbl = dom.get_attr(node, "placeholder") }
+        if str.len(lbl) == 0 && (str.eq(tg, "button") == 1 || str.eq(tg, "textarea") == 1) { lbl = url.trim_ws(dom.text_content(node)) }
+        let tw = font.measure_text(st.font_family, st.font_size, st.letter_spacing, lbl)
+        if str.eq(tg, "textarea") == 1 { return math.min(max_w, math.max(180.0, tw + 16.0) + hpad) }
+        if str.eq(tg, "input") == 1 && str.eq(tp, "submit") == 0 && str.eq(tp, "button") == 0 {
+            let sz_attr = str.to_f64(dom.get_attr(node, "size"))
+            let sz_w = if sz_attr > 0.0 { sz_attr * st.font_size * 0.58 + 16.0 } else { 160.0 }
+            return math.min(max_w, math.max(sz_w, tw + 16.0) + hpad)
+        }
+        if str.len(lbl) == 0 && dom.first_child(node) < 0 { return math.min(max_w, hpad) }
+        let extra = if hpad > 0.0 { 4.0 } else { 16.0 }
+        return math.min(max_w, math.max(54.0, tw + hpad + extra))
+    }
     if str.eq(tg, "img") == 1 {
         let raw_src = dom.src_attr(node)
         let abs_u = if str.len(raw_src) > 0 { url.resolve(LAY_BASE_URL, raw_src) } else { "" }
@@ -1210,8 +1416,10 @@ fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
         let img_i = fetch_or_get_img(abs_u)
         if img_i >= 0 { return math.min(max_w, (LAY_IMGC_W[img_i] as f64) + hpad) }
     }
+    let is_row_flex = if (st.display == DISP_FLEX || st.display == DISP_INLINE_FLEX) && (st.flex_dir == 0 || st.flex_dir == 2) { 1 } else { 0 }
     var child_max: f64 = 0.0
     var inline_run: f64 = 0.0
+    var flex_cnt: i64 = 0
     var ch = dom.first_child(node)
     while ch >= 0 {
         let ck = dom.kind(ch)
@@ -1219,14 +1427,28 @@ fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
             let raw = url.trim_ws(dom.text(ch))
             if str.len(raw) > 0 {
                 let txt = transform_text(collapse_ws(raw, 0), st.text_transform)
+                if is_row_flex == 1 {
+                    if flex_cnt > 0 { inline_run += st.col_gap }
+                    flex_cnt += 1
+                }
                 inline_run += font.measure_text(st.font_family, st.font_size, st.letter_spacing, txt) + 2.0
                 if inline_run > child_max { child_max = inline_run }
             }
         } else if ck == NODE_ELEM {
+            if str.eq(dom.tag(ch), "br") == 1 {
+                inline_run = 0.0
+                ch = dom.next_sib(ch)
+                continue
+            }
             let cst = css.compute_style_for_node(ch, st)
             if cst.display != DISP_NONE && cst.position != POS_ABSOLUTE && cst.position != POS_FIXED {
                 let cw = measure_intrinsic_width(ch, cst, max_w) + cst.ml + cst.mr
-                if is_inline_display(cst.display) == 1 || st.display == DISP_FLEX || st.display == DISP_INLINE_FLEX || st.display == DISP_TABLE {
+                if is_row_flex == 1 {
+                    if flex_cnt > 0 { inline_run += st.col_gap }
+                    flex_cnt += 1
+                    inline_run += cw
+                    if inline_run > child_max { child_max = inline_run }
+                } else if is_inline_display(cst.display) == 1 || st.display == DISP_TABLE {
                     inline_run += cw
                     if inline_run > child_max { child_max = inline_run }
                 } else {
@@ -1237,29 +1459,31 @@ fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
         }
         ch = dom.next_sib(ch)
     }
-    let w = child_max + hpad
+    var w = child_max + hpad
+    if st.max_width_u != UNIT_NONE && st.max_width_u != UNIT_AUTO {
+        let mx = resolve_dim(st.max_width, st.max_width_u, max_w)
+        let lim = if st.box_sizing == 1 { mx } else { mx + hpad }
+        if w > lim { w = lim }
+    }
     if st.min_width_u != UNIT_AUTO && st.min_width_u != UNIT_NONE {
         let mn = resolve_dim(st.min_width, st.min_width_u, max_w)
         let lim = if st.box_sizing == 1 { mn } else { mn + hpad }
-        if w < lim { return math.min(max_w, lim) }
+        if w < lim { w = lim }
     }
     math.min(max_w, w)
 }
 
-// Layout CSS Flexbox container (supports element AND anonymous text flex items!)
-fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_in: f64, href: str, depth: i64) -> f64 {
-    let is_col = if st.flex_dir == 1 || st.flex_dir == 3 { 1 } else { 0 }
-    let is_rev = if st.flex_dir == 2 || st.flex_dir == 3 { 1 } else { 0 }
-    // Collect visible flex items (and lay out out-of-flow abspos children separately!)
-    var items = Vec.with_capacity(16)
-    var orders = Vec.with_capacity(16)
-    var abs_items = Vec.with_capacity(4)
-    var ch = dom.first_child(node)
+// Collect flex items (flattening display:contents wrappers per CSS Display Level 3!)
+fn collect_flex_items(parent: i64, st: Style, items: Vec, orders: Vec, abs_items: Vec, depth: i64) {
+    if depth > 8 { return }
+    var ch = dom.first_child(parent)
     while ch >= 0 {
         let ck = dom.kind(ch)
         if ck == NODE_ELEM {
             let cst = css.compute_style_for_node(ch, st)
-            if cst.display != DISP_NONE {
+            if cst.display == DISP_CONTENTS {
+                collect_flex_items(ch, cst, items, orders, abs_items, depth + 1)
+            } else if cst.display != DISP_NONE {
                 if cst.position == POS_ABSOLUTE || cst.position == POS_FIXED {
                     abs_items.push(ch)
                 } else {
@@ -1275,22 +1499,48 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
         }
         ch = dom.next_sib(ch)
     }
+}
+
+// Layout CSS Flexbox container (supports element AND anonymous text flex items!)
+fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_in: f64, href: str, depth: i64) -> f64 {
+    let is_col = if st.flex_dir == 1 || st.flex_dir == 3 { 1 } else { 0 }
+    let is_rev = if st.flex_dir == 2 || st.flex_dir == 3 { 1 } else { 0 }
+    // Collect visible flex items (and lay out out-of-flow abspos children separately!)
+    var items = Vec.with_capacity(16)
+    var orders = Vec.with_capacity(16)
+    var abs_items = Vec.with_capacity(4)
+    collect_flex_items(node, st, items, orders, abs_items, 0)
     // Lay out abspos children of flex container without affecting flex flow!
     var ai: i64 = 0
     while ai < abs_items.len() {
         let ach = abs_items[ai]
-        let ast = css.compute_style_for_node(ach, st)
+        var ast = css.compute_style_for_node(ach, st)
         let ref_x = if ast.position == POS_FIXED { 0.0 } else { cx }
         let ref_y = if ast.position == POS_FIXED { 0.0 } else { cy }
         let ref_w = if ast.position == POS_FIXED { CSS_VW } else { cw }
-        let ref_h = if ast.position == POS_FIXED { CSS_VH } else { math.max(0.0, ch_in) }
-        let aw = if ast.width_u != UNIT_AUTO { compute_box_width(ast, ref_w, 1) } else { measure_intrinsic_width(ach, ast, ref_w) }
+        let ref_h = if ast.position == POS_FIXED { CSS_VH } else { ch_in }
+        var aw: f64 = 0.0
+        if ast.width_u != UNIT_AUTO { aw = compute_box_width(ast, ref_w, 1) }
+        else if ast.left_u != UNIT_AUTO && ast.right_u != UNIT_AUTO {
+            aw = math.max(0.0, ref_w - resolve_dim(ast.left, ast.left_u, ref_w) - resolve_dim(ast.right, ast.right_u, ref_w) - ast.ml - ast.mr)
+        } else {
+            aw = measure_intrinsic_width(ach, ast, ref_w)
+        }
+        if ast.height_u == UNIT_AUTO && ast.top_u != UNIT_AUTO && ast.bottom_u != UNIT_AUTO && ref_h >= 0.0 {
+            let th_a = math.max(0.0, ref_h - resolve_dim(ast.top, ast.top_u, ref_h) - resolve_dim(ast.bottom, ast.bottom_u, ref_h) - ast.mt - ast.mb)
+            ast.height = th_a; ast.height_u = UNIT_PX; ast.box_sizing = 1
+        }
         var ax = ref_x
-        if ast.left_u != UNIT_AUTO { ax = ref_x + resolve_dim(ast.left, ast.left_u, ref_w) }
-        else if ast.right_u != UNIT_AUTO { ax = ref_x + ref_w - resolve_dim(ast.right, ast.right_u, ref_w) - aw }
+        if ast.left_u != UNIT_AUTO { ax = ref_x + resolve_dim(ast.left, ast.left_u, ref_w) + ast.ml }
+        else if ast.right_u != UNIT_AUTO { ax = ref_x + ref_w - resolve_dim(ast.right, ast.right_u, ref_w) - aw - ast.mr }
         var ay = ref_y
-        if ast.top_u != UNIT_AUTO { ay = ref_y + resolve_dim(ast.top, ast.top_u, ref_h) }
-        let _ = layout_element_styled(ach, ast, box_id, ax, ay, aw, ref_h, href, depth + 1, 1)
+        if ast.top_u != UNIT_AUTO { ay = ref_y + resolve_dim(ast.top, ast.top_u, math.max(0.0, ref_h)) + ast.mt }
+        let sb_abs = LAY_KIND.len()
+        let ah = layout_element_styled(ach, ast, box_id, ax, ay, aw, ref_h, href, depth + 1, 1)
+        if ast.top_u == UNIT_AUTO && ast.bottom_u != UNIT_AUTO && ref_h >= 0.0 {
+            let target_y = ref_y + ref_h - resolve_dim(ast.bottom, ast.bottom_u, ref_h) - ah - ast.mb
+            shift_subtree(sb_abs, LAY_KIND.len(), 0.0, target_y - ay)
+        }
         ai += 1
     }
     let ni = items.len()
@@ -1536,6 +1786,8 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
         if ist.flex_basis_u != UNIT_AUTO {
             let fb = resolve_dim(ist.flex_basis, ist.flex_basis_u, cw)
             bw = if ist.box_sizing == 1 { fb } else { fb + ist.bl + ist.br + ist.pl + ist.pr }
+        } else if ist.width_u == UNIT_MAX_CONTENT {
+            bw = measure_intrinsic_width(it, ist, CSS_VW)
         } else if ist.width_u != UNIT_AUTO { bw = compute_box_width(ist, cw, 1) }
         else { bw = measure_intrinsic_width(it, ist, cw) }
         var mnw: f64 = 0.0
@@ -1609,7 +1861,8 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
             tot_w += fw + mls[k] + mrs[k]
             k += 1
         }
-        let free_sp = math.max(0.0, cw - tot_w)
+        let raw_free = cw - tot_w
+        let free_sp = math.max(0.0, raw_free)
         let auto_mx_each = if auto_mx_cnt > 0 { free_sp / (auto_mx_cnt as f64) } else { 0.0 }
         let eff_free = if auto_mx_cnt > 0 { 0.0 } else { free_sp }
         var cur_x = cx
@@ -1619,8 +1872,8 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
         if st.flex_dir == 2 {
             if eff_just == 0 { eff_just = 2 } else if eff_just == 2 { eff_just = 0 }
         }
-        if eff_just == 1 { cur_x = cx + eff_free * 0.5 }
-        else if eff_just == 2 { cur_x = cx + eff_free }
+        if eff_just == 1 { cur_x = cx + (if auto_mx_cnt > 0 { 0.0 } else { raw_free }) * 0.5 }
+        else if eff_just == 2 { cur_x = cx + (if auto_mx_cnt > 0 { 0.0 } else { raw_free }) }
         else if eff_just == 3 && lcnt > 1 { extra_gap = eff_free / ((lcnt - 1) as f64) }
         else if eff_just == 4 && lcnt > 0 { extra_gap = eff_free / (lcnt as f64); cur_x = cx + extra_gap * 0.5 }
         else if eff_just == 5 && lcnt > 0 { extra_gap = eff_free / ((lcnt + 1) as f64); cur_x = cx + extra_gap }
@@ -2418,6 +2671,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
     if depth > 48 || node < 0 || dom.kind(node) != NODE_ELEM { return 0.0 }
     if st.display == DISP_NONE { return 0.0 }
     let tg = dom.tag(node)
+    if str.eq(tg, "noscript") == 1 { return 0.0 }
     var href = cur_href
     if str.eq(tg, "a") == 1 {
         let h = dom.href_attr(node)
@@ -2429,7 +2683,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         if LAY_HTML_HAS_BG == 0 && (st.bg_color & 255) > 0 { LAY_PAGE_BG = st.bg_color }
     }
 
-    var box_w = if force_width == 1 { avail_w } else { compute_box_width(st, avail_w, 0) }
+    var box_w = if force_width == 1 { avail_w } else if st.width_u == UNIT_MAX_CONTENT { measure_intrinsic_width(node, st, CSS_VW) } else { compute_box_width(st, avail_w, 0) }
     if force_width == 0 && st.width_u == UNIT_AUTO && str.eq(tg, "button") == 1 {
         box_w = measure_intrinsic_width(node, st, avail_w)
     }
@@ -2455,16 +2709,33 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
     if st.float_mode != 0 && LAY_CUR_PL < 1 { LAY_CUR_PL = 1 }
 
     let box_id = push_box(BOX_BLOCK, node, parent_box, box_x, box_y, box_w, 0.0, "", st, href, "")
+    let sv_op = LAY_CUR_OPACITY
+    LAY_CUR_OPACITY = sv_op * st.opacity
     let content_x = box_x + st.bl + st.pl
     let content_y = box_y + st.bt + st.pt
     let content_w = math.max(0.0, box_w - st.bl - st.br - st.pl - st.pr)
     // CSS 2.1 §10.5: containing block height for percentage children is definite ONLY if this box has a definite height!
     var child_avail_h: f64 = -1.0
-    if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || avail_h >= 0.0) {
+    if st.height_u == UNIT_CALC && avail_h >= 0.0 {
+        let eh_c = math.max(0.0, avail_h * st.height_pct / 100.0 + st.height)
+        child_avail_h = math.max(0.0, if st.box_sizing == 1 { eh_c - st.bt - st.bb - st.pt - st.pb } else { eh_c })
+    } else if st.height_u != UNIT_AUTO && st.height_u != UNIT_CALC && (st.height_u != UNIT_PCT || avail_h >= 0.0) {
         let eh_c = resolve_dim(st.height, st.height_u, math.max(0.0, avail_h))
         child_avail_h = math.max(0.0, if st.box_sizing == 1 { eh_c - st.bt - st.bb - st.pt - st.pb } else { eh_c })
     } else if str.eq(tg, "html") == 1 && st.height_u == UNIT_PCT {
         child_avail_h = math.max(0.0, CSS_VH * st.height * 0.01)
+    }
+    if child_avail_h >= 0.0 {
+        if st.max_height_u != UNIT_NONE && st.max_height_u != UNIT_AUTO && (st.max_height_u != UNIT_PCT || avail_h >= 0.0) {
+            let mxh_c = resolve_dim(st.max_height, st.max_height_u, math.max(0.0, avail_h))
+            let mxh_inner = math.max(0.0, if st.box_sizing == 1 { mxh_c - st.bt - st.bb - st.pt - st.pb } else { mxh_c })
+            if child_avail_h > mxh_inner { child_avail_h = mxh_inner }
+        }
+        if st.min_height_u != UNIT_AUTO && st.min_height_u != UNIT_NONE && (st.min_height_u != UNIT_PCT || avail_h >= 0.0) {
+            let mnh_c = resolve_dim(st.min_height, st.min_height_u, math.max(0.0, avail_h))
+            let mnh_inner = math.max(0.0, if st.box_sizing == 1 { mnh_c - st.bt - st.bb - st.pt - st.pb } else { mnh_c })
+            if child_avail_h < mnh_inner { child_avail_h = mnh_inner }
+        }
     }
 
     // Save/set abspos containing block if this box is positioned (padding box per CSS2.1 §10.1!)
@@ -2498,22 +2769,63 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         }
     }
 
-    // Replaced block elements: <canvas>, <img>, <svg>, <hr>
+    // Replaced block elements: <canvas>, <img>, <svg>, <hr>, <input>, <textarea>
     var content_h: f64 = 0.0
     var prop_cm_pos: f64 = 0.0
     var prop_cm_neg: f64 = 0.0
     var is_self_empty: i64 = 0
     if str.eq(tg, "hr") == 1 {
         content_h = 1.0
+    } else if str.eq(tg, "input") == 1 || str.eq(tg, "textarea") == 1 || str.eq(tg, "select") == 1 {
+        let tp = url.lower_ascii(dom.get_attr(node, "type"))
+        if str.eq(tp, "hidden") == 1 {
+            LAY_W[box_id] = 0.0; LAY_H[box_id] = 0.0
+            LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
+            LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+            return 0.0
+        }
+        var lbl = dom.get_attr(node, "value")
+        if str.eq(tg, "select") == 1 {
+            lbl = ""
+            var opt = dom.first_child(node)
+            while opt >= 0 {
+                if dom.kind(opt) == NODE_ELEM && str.eq(dom.tag(opt), "option") == 1 {
+                    let ot = url.trim_ws(dom.text_content(opt))
+                    if str.len(lbl) == 0 || dom.has_attr(opt, "selected") == 1 { lbl = ot }
+                }
+                opt = dom.next_sib(opt)
+            }
+        } else {
+            if str.len(lbl) == 0 && str.eq(tg, "textarea") == 1 { lbl = url.trim_ws(dom.text_content(node)) }
+            if str.len(lbl) == 0 { lbl = dom.get_attr(node, "placeholder") }
+        }
+        var ih = if child_avail_h >= 0.0 { child_avail_h + st.pt + st.pb + st.bt + st.bb }
+                 else { st.font_size * 1.45 + st.pt + st.pb + st.bt + st.bb }
+        if st.min_height_u != UNIT_AUTO && st.min_height_u != UNIT_NONE {
+            let mnh = resolve_dim(st.min_height, st.min_height_u, math.max(0.0, avail_h))
+            if ih < mnh { ih = mnh }
+        }
+        var iw_eff = box_w
+        if str.eq(tg, "select") == 1 && st.width_u == UNIT_AUTO && force_width == 0 {
+            let tw = font.measure_text(st.font_family, st.font_size, st.letter_spacing, lbl)
+            iw_eff = math.min(avail_w, math.max(90.0, tw + 28.0))
+        }
+        LAY_KIND[box_id] = BOX_INPUT
+        LAY_TEXT.set(box_id, lbl)
+        LAY_W[box_id] = iw_eff
+        LAY_H[box_id] = ih
+        LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
+        LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
+        return ih
     } else if str.eq(tg, "svg") == 1 {
-        var sw: f64 = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, avail_w) } else { str.to_i64(dom.get_attr(node, "width")) as f64 }
-        var sh: f64 = if st.height_u != UNIT_AUTO { resolve_dim(st.height, st.height_u, math.max(0.0, avail_h)) } else { str.to_i64(dom.get_attr(node, "height")) as f64 }
+        var sw: f64 = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, avail_w) } else { str.to_f64(dom.get_attr(node, "width")) }
+        var sh: f64 = if st.height_u != UNIT_AUTO { resolve_dim(st.height, st.height_u, math.max(0.0, avail_h)) } else { str.to_f64(dom.get_attr(node, "height")) }
         if sw <= 0.0 { sw = 20.0 }
         if sh <= 0.0 { sh = 20.0 }
         if sw > content_w && content_w > 10.0 { sw = content_w }
         LAY_KIND[box_id] = BOX_SVG
         LAY_W[box_id] = sw; LAY_H[box_id] = sh
-        LAY_CUR_PL = sv_pl; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
+        LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
         LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return sh
     } else if str.eq(tg, "video") == 1 {
@@ -2558,7 +2870,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_IMG_URL.set(box_id, frame_key)
         LAY_TEXT.set(box_id, str.concat(dur_s, str.concat("|", cue)))
         LAY_W[box_id] = vw; LAY_H[box_id] = vh
-        LAY_CUR_PL = sv_pl; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
+        LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
         LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return vh
     } else if str.eq(tg, "audio") == 1 {
@@ -2580,7 +2892,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_IMG_URL.set(box_id, msrc)
         LAY_TEXT.set(box_id, str.concat(dur_s, str.concat("|", codec_lbl)))
         LAY_W[box_id] = aw; LAY_H[box_id] = ah
-        LAY_CUR_PL = sv_pl; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
+        LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
         LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return ah
     } else if str.eq(tg, "canvas") == 1 {
@@ -2592,7 +2904,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         if cw > content_w && content_w > 20.0 { let sc = content_w / cw; cw = content_w; ch = ch * sc }
         LAY_KIND[box_id] = BOX_CANVAS
         LAY_W[box_id] = cw; LAY_H[box_id] = ch
-        LAY_CUR_PL = sv_pl; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
+        LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
         LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return ch
     } else if str.eq(tg, "img") == 1 {
@@ -2609,7 +2921,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         LAY_TEXT.set(box_id, dom.get_attr(node, "alt"))
         LAY_W[box_id] = math.max(0.0, iw + st.bl + st.br + st.pl + st.pr)
         LAY_H[box_id] = math.max(0.0, ih + st.bt + st.bb + st.pt + st.pb)
-        LAY_CUR_PL = sv_pl; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
+        LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
         LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return LAY_H[box_id]
     } else if st.display == DISP_FLEX || st.display == DISP_INLINE_FLEX {
@@ -2695,13 +3007,23 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
                         } else {
                             aw = measure_intrinsic_width(ch, cst, ref_w)
                         }
-                        var ax = content_x + cst.ml
-                        if cst.left_u != UNIT_AUTO { ax = ref_x + resolve_dim(cst.left, cst.left_u, ref_w) + cst.ml }
-                        else if cst.right_u != UNIT_AUTO { ax = ref_x + ref_w - resolve_dim(cst.right, cst.right_u, ref_w) - aw - cst.mr }
-                        else { ax = ref_x + cst.ml }
-                        var ay = cur_y + cst.mt
-                        if cst.top_u != UNIT_AUTO { ay = ref_y + resolve_dim(cst.top, cst.top_u, ref_h) + cst.mt }
-                        let _ = layout_element_styled(ch, cst, box_id, ax, ay, aw, ref_h, href, depth + 1, 1)
+                        var ast_b = cst
+                        if ast_b.height_u == UNIT_AUTO && ast_b.top_u != UNIT_AUTO && ast_b.bottom_u != UNIT_AUTO && ref_h >= 0.0 {
+                            let th_b = math.max(0.0, ref_h - resolve_dim(ast_b.top, ast_b.top_u, ref_h) - resolve_dim(ast_b.bottom, ast_b.bottom_u, ref_h) - ast_b.mt - ast_b.mb)
+                            ast_b.height = th_b; ast_b.height_u = UNIT_PX; ast_b.box_sizing = 1
+                        }
+                        var ax = content_x + ast_b.ml
+                        if ast_b.left_u != UNIT_AUTO { ax = ref_x + resolve_dim(ast_b.left, ast_b.left_u, ref_w) + ast_b.ml }
+                        else if ast_b.right_u != UNIT_AUTO { ax = ref_x + ref_w - resolve_dim(ast_b.right, ast_b.right_u, ref_w) - aw - ast_b.mr }
+                        else { ax = ref_x + ast_b.ml }
+                        var ay = cur_y + ast_b.mt
+                        if ast_b.top_u != UNIT_AUTO { ay = ref_y + resolve_dim(ast_b.top, ast_b.top_u, ref_h) + ast_b.mt }
+                        let sb_abs = LAY_KIND.len()
+                        let ah = layout_element_styled(ch, ast_b, box_id, ax, ay, aw, ref_h, href, depth + 1, 1)
+                        if ast_b.top_u == UNIT_AUTO && ast_b.bottom_u != UNIT_AUTO && ref_h >= 0.0 {
+                            let target_y = ref_y + ref_h - resolve_dim(ast_b.bottom, ast_b.bottom_u, ref_h) - ah - ast_b.mb
+                            shift_subtree(sb_abs, LAY_KIND.len(), 0.0, target_y - ay)
+                        }
                         LAY_LAST_CM_POS = 0.0; LAY_LAST_CM_NEG = 0.0; LAY_LAST_EMPTY = 0
                     } else if cst.float_mode != 0 {
                         if in_inline == 1 { iflow_finish_line(fl); cur_y = fl.cur_y; had_content = 1; in_inline = 0 }
@@ -2780,7 +3102,11 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
                         if cst.mt < eff_neg { eff_neg = cst.mt }
                         // Parent-first-child top margin collapse when parent has no top border/padding and is non-BFC
                         let parent_top_collapse = if had_content == 0 && st.pt == 0.0 && st.bt == 0.0 && creates_bfc == 0 { 1 } else { 0 }
-                        var next_y = if parent_top_collapse == 1 { cur_y } else { cur_y + eff_pos + eff_neg }
+                        var next_y = if parent_top_collapse == 1 {
+                            let rem_pos = if st.mt > 0.0 { math.max(0.0, eff_pos - st.mt) } else { eff_pos }
+                            let rem_neg = if st.mt < 0.0 { math.min(0.0, eff_neg - st.mt) } else { eff_neg }
+                            cur_y + rem_pos + rem_neg
+                        } else { cur_y + eff_pos + eff_neg }
                         // CSS2.1 §9.5.2 clearance: if float bottom exceeds hypothetical border-top, snap directly to float bottom!
                         var clear_y: f64 = -1000000000.0
                         if cst.clear_mode == 1 || cst.clear_mode == 3 {
@@ -2793,7 +3119,12 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
                         }
                         if clear_y > next_y { next_y = clear_y }
 
+                        let sb_ch = LAY_KIND.len()
                         let ch_h = layout_element_styled(ch, cst, box_id, content_x, next_y, content_w, child_avail_h, href, depth + 1, 0)
+                        if str.eq(tg, "center") == 1 && sb_ch < LAY_KIND.len() && LAY_W[sb_ch] > 0.0 && LAY_W[sb_ch] < content_w - 0.5 && cst.ml_auto == 0 && cst.mr_auto == 0 {
+                            let dx_c = (content_w - LAY_W[sb_ch]) * 0.5
+                            if dx_c > 0.5 { shift_subtree(sb_ch, LAY_KIND.len(), dx_c, 0.0) }
+                        }
                         let ch_empty = LAY_LAST_EMPTY
                         let ch_cm_p = LAY_LAST_CM_POS
                         let ch_cm_n = LAY_LAST_CM_NEG
@@ -2836,7 +3167,7 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
                 let _ = LAY_FL_SIDE.pop(); let _ = LAY_FL_X0.pop(); let _ = LAY_FL_X1.pop(); let _ = LAY_FL_Y0.pop(); let _ = LAY_FL_Y1.pop()
             }
             LAY_FL_BASE = saved_fl_base
-        } else if st.bb == 0.0 && st.pb == 0.0 && (st.height_u == UNIT_AUTO || (st.height_u == UNIT_PCT && avail_h < 0.0)) {
+        } else if st.bb == 0.0 && st.pb == 0.0 && (st.height_u == UNIT_AUTO || ((st.height_u == UNIT_PCT || st.height_u == UNIT_CALC) && avail_h < 0.0)) {
             // Propagate bottom margin chain out through non-BFC auto-height block without bottom border/padding!
             prop_cm_pos = cm_pos; prop_cm_neg = cm_neg
             if had_content == 0 && st.bt == 0.0 && st.pt == 0.0 { is_self_empty = 1 }
@@ -2847,11 +3178,17 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
     }
 
     LAY_CUR_PL = sv_pl
+    LAY_CUR_OPACITY = sv_op
     LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
     LAY_CUR_CLIP = sv_clip; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
 
     var box_h = content_h + st.bt + st.bb + st.pt + st.pb
-    if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || avail_h >= 0.0) {
+    if st.height_u == UNIT_CALC && avail_h >= 0.0 {
+        let eh = math.max(0.0, avail_h * st.height_pct / 100.0 + st.height)
+        let target_h = if st.box_sizing == 1 { eh } else { eh + st.bt + st.bb + st.pt + st.pb }
+        if str.eq(tg, "html") == 0 && str.eq(tg, "body") == 0 { box_h = target_h }
+        else if target_h > box_h { box_h = target_h }
+    } else if st.height_u != UNIT_AUTO && st.height_u != UNIT_CALC && (st.height_u != UNIT_PCT || avail_h >= 0.0) {
         let eh = resolve_dim(st.height, st.height_u, math.max(0.0, avail_h))
         let target_h = if st.box_sizing == 1 { eh } else { eh + st.bt + st.bb + st.pt + st.pb }
         if str.eq(tg, "html") == 0 && str.eq(tg, "body") == 0 {
@@ -2872,6 +3209,24 @@ fn layout_element_styled(node: i64, st: Style, parent_box: i64, x_in: f64, y_in:
         if box_h < mh { box_h = mh }
     }
     LAY_H[box_id] = math.max(0.0, box_h)
+    // Native HTML <button> vertically centers its in-flow content inside an explicit height!
+    if str.eq(tg, "button") == 1 && st.display != DISP_FLEX && st.display != DISP_INLINE_FLEX && st.display != DISP_GRID {
+        let extra_v = LAY_H[box_id] - (content_h + st.bt + st.bb + st.pt + st.pb)
+        if extra_v > 0.5 {
+            var bi = box_id + 1
+            let bend = LAY_KIND.len()
+            while bi < bend {
+                if LAY_PARENT[bi] == box_id && LAY_POS[bi] != POS_ABSOLUTE && LAY_POS[bi] != POS_FIXED {
+                    var sub_end = bi + 1
+                    while sub_end < bend && LAY_PARENT[sub_end] >= bi { sub_end += 1 }
+                    shift_subtree(bi, sub_end, 0.0, extra_v * 0.5)
+                    bi = sub_end
+                } else {
+                    bi += 1
+                }
+            }
+        }
+    }
     if st.position != POS_FIXED {
         let bot = box_y + LAY_H[box_id]
         if bot > LAY_DOC_H { LAY_DOC_H = bot }
@@ -2946,8 +3301,9 @@ fn svg_scan_fill_edges(cv: Canvas2D, ex0: Vec[f64], ey0: Vec[f64], ex1: Vec[f64]
 fn svg_parse_path_edges(d: str, bx: f64, by: f64, sx: f64, sy: f64,
                         ex0: Vec[f64], ey0: Vec[f64], ex1: Vec[f64], ey1: Vec[f64]) {
     let n = str.len(d)
-    var p: i64 = 0; var cmd: i64 = 0
+    var p: i64 = 0; var cmd: i64 = 0; var prev_cmd: i64 = 0
     var cx: f64 = 0.0; var cy: f64 = 0.0; var mx: f64 = 0.0; var my: f64 = 0.0
+    var lcx: f64 = 0.0; var lcy: f64 = 0.0
     while p < n {
         while p < n && (str.byte_at(d, p) <= 32 || str.byte_at(d, p) == 44) { p += 1 }
         if p >= n { break }
@@ -2956,14 +3312,24 @@ fn svg_parse_path_edges(d: str, bx: f64, by: f64, sx: f64, sy: f64,
             cmd = ch; p += 1
             if cmd == 90 || cmd == 122 {
                 if math.abs(my - cy) > 0.001 { ex0.push(bx + cx * sx); ey0.push(by + cy * sy); ex1.push(bx + mx * sx); ey1.push(by + my * sy) }
-                cx = mx; cy = my; continue
+                cx = mx; cy = my; lcx = cx; lcy = cy; prev_cmd = cmd; continue
             }
         }
-        var nums: Vec[f64] = Vec.with_capacity(6)
-        let want = if cmd == 72 || cmd == 104 || cmd == 86 || cmd == 118 { 1 } else if cmd == 67 || cmd == 99 { 6 } else if cmd == 81 || cmd == 113 { 4 } else { 2 }
+        var nums: Vec[f64] = Vec.with_capacity(7)
+        let is_arc = if cmd == 65 || cmd == 97 { 1 } else { 0 }
+        let want = if cmd == 72 || cmd == 104 || cmd == 86 || cmd == 118 { 1 }
+                   else if cmd == 67 || cmd == 99 { 6 }
+                   else if cmd == 83 || cmd == 115 || cmd == 81 || cmd == 113 { 4 }
+                   else if is_arc == 1 { 7 }
+                   else { 2 }
         while nums.len() < want && p < n {
             while p < n && (str.byte_at(d, p) <= 32 || str.byte_at(d, p) == 44) { p += 1 }
             if p >= n { break }
+            // SVG arc flags (indices 3 and 4) are single '0' or '1' bits and may have no separator!
+            if is_arc == 1 && (nums.len() == 3 || nums.len() == 4) {
+                let fc = str.byte_at(d, p)
+                if fc == 48 || fc == 49 { nums.push(if fc == 49 { 1.0 } else { 0.0 }); p += 1; continue }
+            }
             let st = p
             if str.byte_at(d, p) == 45 || str.byte_at(d, p) == 43 { p += 1 }
             var dot: i64 = 0
@@ -2971,7 +3337,10 @@ fn svg_parse_path_edges(d: str, bx: f64, by: f64, sx: f64, sy: f64,
                 let c2 = str.byte_at(d, p)
                 if c2 >= 48 && c2 <= 57 { p += 1 }
                 else if c2 == 46 && dot == 0 { dot = 1; p += 1 }
-                else { break }
+                else if (c2 == 101 || c2 == 69) && p > st {
+                    p += 1
+                    if p < n && (str.byte_at(d, p) == 45 || str.byte_at(d, p) == 43) { p += 1 }
+                } else { break }
             }
             if p == st { break }
             nums.push(str.to_f64(str.slice(d, st, p)))
@@ -2980,24 +3349,36 @@ fn svg_parse_path_edges(d: str, bx: f64, by: f64, sx: f64, sy: f64,
         if cmd == 77 || cmd == 109 {
             cx = if cmd == 77 { nums[0] } else { cx + nums[0] }
             cy = if cmd == 77 { nums[1] } else { cy + nums[1] }
-            mx = cx; my = cy
+            mx = cx; my = cy; lcx = cx; lcy = cy; prev_cmd = cmd
             cmd = if cmd == 77 { 76 } else { 108 }
         } else if cmd == 76 || cmd == 108 {
             let nx = if cmd == 76 { nums[0] } else { cx + nums[0] }
             let ny = if cmd == 76 { nums[1] } else { cy + nums[1] }
             if math.abs(ny - cy) > 0.001 { ex0.push(bx + cx * sx); ey0.push(by + cy * sy); ex1.push(bx + nx * sx); ey1.push(by + ny * sy) }
-            cx = nx; cy = ny
+            cx = nx; cy = ny; lcx = cx; lcy = cy; prev_cmd = cmd
         } else if cmd == 72 || cmd == 104 {
             cx = if cmd == 72 { nums[0] } else { cx + nums[0] }
+            lcx = cx; lcy = cy; prev_cmd = cmd
         } else if cmd == 86 || cmd == 118 {
             let ny = if cmd == 86 { nums[0] } else { cy + nums[0] }
             if math.abs(ny - cy) > 0.001 { ex0.push(bx + cx * sx); ey0.push(by + cy * sy); ex1.push(bx + cx * sx); ey1.push(by + ny * sy) }
-            cy = ny
-        } else if cmd == 67 || cmd == 99 {
-            let rel = if cmd == 99 { 1 } else { 0 }
-            let c1x = if rel == 1 { cx + nums[0] } else { nums[0] }; let c1y = if rel == 1 { cy + nums[1] } else { nums[1] }
-            let c2x = if rel == 1 { cx + nums[2] } else { nums[2] }; let c2y = if rel == 1 { cy + nums[3] } else { nums[3] }
-            let p1x = if rel == 1 { cx + nums[4] } else { nums[4] }; let p1y = if rel == 1 { cy + nums[5] } else { nums[5] }
+            cy = ny; lcx = cx; lcy = cy; prev_cmd = cmd
+        } else if cmd == 67 || cmd == 99 || cmd == 83 || cmd == 115 {
+            let rel = if cmd == 99 || cmd == 115 { 1 } else { 0 }
+            var c1x = cx; var c1y = cy
+            var c2x = cx; var c2y = cy
+            var p1x = cx; var p1y = cy
+            if cmd == 67 || cmd == 99 {
+                c1x = if rel == 1 { cx + nums[0] } else { nums[0] }; c1y = if rel == 1 { cy + nums[1] } else { nums[1] }
+                c2x = if rel == 1 { cx + nums[2] } else { nums[2] }; c2y = if rel == 1 { cy + nums[3] } else { nums[3] }
+                p1x = if rel == 1 { cx + nums[4] } else { nums[4] }; p1y = if rel == 1 { cy + nums[5] } else { nums[5] }
+            } else {
+                if prev_cmd == 67 || prev_cmd == 99 || prev_cmd == 83 || prev_cmd == 115 {
+                    c1x = 2.0 * cx - lcx; c1y = 2.0 * cy - lcy
+                }
+                c2x = if rel == 1 { cx + nums[0] } else { nums[0] }; c2y = if rel == 1 { cy + nums[1] } else { nums[1] }
+                p1x = if rel == 1 { cx + nums[2] } else { nums[2] }; p1y = if rel == 1 { cy + nums[3] } else { nums[3] }
+            }
             var px = cx; var py = cy; var s: i64 = 1
             while s <= 8 {
                 let t = (s as f64) / 8.0; let u = 1.0 - t
@@ -3006,11 +3387,20 @@ fn svg_parse_path_edges(d: str, bx: f64, by: f64, sx: f64, sy: f64,
                 if math.abs(ny - py) > 0.001 { ex0.push(bx + px * sx); ey0.push(by + py * sy); ex1.push(bx + nx * sx); ey1.push(by + ny * sy) }
                 px = nx; py = ny; s += 1
             }
-            cx = p1x; cy = p1y
-        } else if cmd == 81 || cmd == 113 {
-            let rel = if cmd == 113 { 1 } else { 0 }
-            let c1x = if rel == 1 { cx + nums[0] } else { nums[0] }; let c1y = if rel == 1 { cy + nums[1] } else { nums[1] }
-            let p1x = if rel == 1 { cx + nums[2] } else { nums[2] }; let p1y = if rel == 1 { cy + nums[3] } else { nums[3] }
+            lcx = c2x; lcy = c2y; cx = p1x; cy = p1y; prev_cmd = cmd
+        } else if cmd == 81 || cmd == 113 || cmd == 84 || cmd == 116 {
+            let rel = if cmd == 113 || cmd == 116 { 1 } else { 0 }
+            var c1x = cx; var c1y = cy
+            var p1x = cx; var p1y = cy
+            if cmd == 81 || cmd == 113 {
+                c1x = if rel == 1 { cx + nums[0] } else { nums[0] }; c1y = if rel == 1 { cy + nums[1] } else { nums[1] }
+                p1x = if rel == 1 { cx + nums[2] } else { nums[2] }; p1y = if rel == 1 { cy + nums[3] } else { nums[3] }
+            } else {
+                if prev_cmd == 81 || prev_cmd == 113 || prev_cmd == 84 || prev_cmd == 116 {
+                    c1x = 2.0 * cx - lcx; c1y = 2.0 * cy - lcy
+                }
+                p1x = if rel == 1 { cx + nums[0] } else { nums[0] }; p1y = if rel == 1 { cy + nums[1] } else { nums[1] }
+            }
             var px = cx; var py = cy; var s: i64 = 1
             while s <= 6 {
                 let t = (s as f64) / 6.0; let u = 1.0 - t
@@ -3018,7 +3408,44 @@ fn svg_parse_path_edges(d: str, bx: f64, by: f64, sx: f64, sy: f64,
                 if math.abs(ny - py) > 0.001 { ex0.push(bx + px * sx); ey0.push(by + py * sy); ex1.push(bx + nx * sx); ey1.push(by + ny * sy) }
                 px = nx; py = ny; s += 1
             }
-            cx = p1x; cy = p1y
+            lcx = c1x; lcy = c1y; cx = p1x; cy = p1y; prev_cmd = cmd
+        } else if is_arc == 1 {
+            let rel = if cmd == 97 { 1 } else { 0 }
+            var rx = math.abs(nums[0]); var ry = math.abs(nums[1])
+            let large_arc = if nums[3] != 0.0 { 1 } else { 0 }
+            let sweep = if nums[4] != 0.0 { 1 } else { 0 }
+            let ex = if rel == 1 { cx + nums[5] } else { nums[5] }
+            let ey = if rel == 1 { cy + nums[6] } else { nums[6] }
+            if rx < 0.001 || ry < 0.001 {
+                if math.abs(ey - cy) > 0.001 { ex0.push(bx + cx * sx); ey0.push(by + cy * sy); ex1.push(bx + ex * sx); ey1.push(by + ey * sy) }
+            } else {
+                // Endpoint-to-center elliptical arc parametrization (W3C SVG F.6.5)
+                let dx2 = (cx - ex) * 0.5; let dy2 = (cy - ey) * 0.5
+                let lam = (dx2 * dx2) / (rx * rx) + (dy2 * dy2) / (ry * ry)
+                if lam > 1.0 { let sl = math.sqrt(lam); rx = rx * sl; ry = ry * sl }
+                let rx2 = rx * rx; let ry2 = ry * ry
+                let num = math.max(0.0, rx2 * ry2 - rx2 * dy2 * dy2 - ry2 * dx2 * dx2)
+                let den = rx2 * dy2 * dy2 + ry2 * dx2 * dx2
+                let coef = (if large_arc == sweep { -1.0 } else { 1.0 }) * math.sqrt(if den > 1e-12 { num / den } else { 0.0 })
+                let cxp = coef * (rx * dy2 / ry)
+                let cyp = coef * (0.0 - ry * dx2 / rx)
+                let acx = cxp + (cx + ex) * 0.5; let acy = cyp + (cy + ey) * 0.5
+                let ux = (dx2 - cxp) / rx; let uy = (dy2 - cyp) / ry
+                let vx = (0.0 - dx2 - cxp) / rx; let vy = (0.0 - dy2 - cyp) / ry
+                let th1 = js_stdlib.m_atan2(uy, ux)
+                var dth: f64 = js_stdlib.m_atan2(ux * vy - uy * vx, ux * vx + uy * vy)
+                let two_pi = 6.283185307179586
+                if sweep == 0 && dth > 0.0 { dth = dth - two_pi }
+                if sweep == 1 && dth < 0.0 { dth = dth + two_pi }
+                var px = cx; var py = cy; var s: i64 = 1
+                while s <= 8 {
+                    let ang = th1 + dth * ((s as f64) / 8.0)
+                    let nx = acx + rx * js_stdlib.m_cos(ang); let ny = acy + ry * js_stdlib.m_sin(ang)
+                    if math.abs(ny - py) > 0.001 { ex0.push(bx + px * sx); ey0.push(by + py * sy); ex1.push(bx + nx * sx); ey1.push(by + ny * sy) }
+                    px = nx; py = ny; s += 1
+                }
+            }
+            cx = ex; cy = ey; lcx = cx; lcy = cy; prev_cmd = cmd
         }
     }
 }
@@ -3029,6 +3456,10 @@ fn paint_svg_children(cv: Canvas2D, parent: i64, bx: f64, by: f64, sx: f64, sy: 
     while ch >= 0 {
         if dom.kind(ch) == NODE_ELEM {
             let tg = dom.tag(ch)
+            if str.eq(tg, "defs") == 1 || str.eq(tg, "clippath") == 1 || str.eq(tg, "mask") == 1 ||
+               str.eq(tg, "symbol") == 1 || str.eq(tg, "title") == 1 || str.eq(tg, "desc") == 1 || str.eq(tg, "style") == 1 {
+                ch = dom.next_sib(ch); continue
+            }
             let fill_s = dom.get_attr(ch, "fill")
             var fc = if str.len(fill_s) > 0 { css.parse_color(fill_s, inh_color) } else { inh_color }
             if str.eq(url.lower_ascii(fill_s), "none") == 1 { fc = -1 }
@@ -3128,38 +3559,130 @@ fn paint_inline_svg(cv: Canvas2D, node: i64, bx: f64, by: f64, bw: f64, bh: f64,
     }
     let sx = bw / math.max(1.0, vb_w)
     let sy = bh / math.max(1.0, vb_h)
-    let drew = paint_svg_children(cv, node, bx - vb_x * sx, by - vb_y * sy, sx, sy, color, opacity)
-    if drew == 0 {
-        // Vector icon badge fallback for complex <path> SVGs
-        paint.fill_rounded_rect(cv, bx + 2.0, by + 2.0, math.max(4.0, bw - 4.0), math.max(4.0, bh - 4.0), 3.0, color, opacity * 0.25)
+    let root_fill_s = dom.get_attr(node, "fill")
+    var root_c = color
+    if str.eq(url.lower_ascii(root_fill_s), "none") == 1 { root_c = -1 }
+    else if str.len(root_fill_s) > 0 {
+        let pc = css.parse_color(root_fill_s, color)
+        if pc >= 0 { root_c = pc }
+    }
+    let sv_cx0 = cv.clip_x0; let sv_cy0 = cv.clip_y0; let sv_cx1 = cv.clip_x1; let sv_cy1 = cv.clip_y1
+    let nx0 = bx as i64; let ny0 = by as i64; let nx1 = (bx + bw + 0.99) as i64; let ny1 = (by + bh + 0.99) as i64
+    if nx0 > cv.clip_x0 { cv.clip_x0 = nx0 }
+    if ny0 > cv.clip_y0 { cv.clip_y0 = ny0 }
+    if nx1 < cv.clip_x1 { cv.clip_x1 = nx1 }
+    if ny1 < cv.clip_y1 { cv.clip_y1 = ny1 }
+    if cv.clip_x0 < cv.clip_x1 && cv.clip_y0 < cv.clip_y1 {
+        let drew = paint_svg_children(cv, node, bx - vb_x * sx, by - vb_y * sy, sx, sy, root_c, opacity)
+        if drew == 0 && dom.first_child(node) >= 0 {
+            paint.fill_rounded_rect(cv, bx + 2.0, by + 2.0, math.max(4.0, bw - 4.0), math.max(4.0, bh - 4.0), 3.0, color, opacity * 0.25)
+        }
+    }
+    cv.clip_x0 = sv_cx0; cv.clip_y0 = sv_cy0; cv.clip_x1 = sv_cx1; cv.clip_y1 = sv_cy1
+}
+
+fn sort_sc_by_z(scs: Vec) {
+    var i: i64 = 1
+    while i < scs.len() {
+        let cur = scs[i]; let cz = LAY_Z[cur]
+        var j = i - 1
+        while j >= 0 && LAY_Z[scs[j]] > cz { scs[j + 1] = scs[j]; j -= 1 }
+        scs[j + 1] = cur
+        i += 1
     }
 }
 
-pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
-    let n = LAY_KIND.len()
-    // Build CSS2.1 Appendix E sorted order: (z_index, paint_layer: 0=block < 1=float < 2=inline, tree_order)!
-    var order = Vec.with_capacity(n)
-    var pos_z = Vec.with_capacity(64)
+fn collect_sc_subtree(b: i64, head: Vec, next: Vec, neg_sc: Vec, norm_pl0: Vec, norm_pl1: Vec, norm_pl2: Vec, pos_z0: Vec, pos_sc: Vec) {
+    var ch = head[b]
+    while ch >= 0 {
+        if LAY_POS[ch] != POS_STATIC && LAY_Z[ch] != 0 {
+            if LAY_Z[ch] < 0 { neg_sc.push(ch) } else { pos_sc.push(ch) }
+        } else if LAY_POS[ch] != POS_STATIC {
+            pos_z0.push(ch)
+        } else {
+            let pl = LAY_PL[ch]
+            if pl == 0 { norm_pl0.push(ch) }
+            else if pl == 1 { norm_pl1.push(ch) }
+            else { norm_pl2.push(ch) }
+            collect_sc_subtree(ch, head, next, neg_sc, norm_pl0, norm_pl1, norm_pl2, pos_z0, pos_sc)
+        }
+        ch = next[ch]
+    }
+}
+
+fn collect_pseudo_sc(b: i64, head: Vec, next: Vec, parent_neg_sc: Vec, parent_pos_sc: Vec, out: Vec) {
+    out.push(b)
+    var norm_pl0 = Vec.with_capacity(8)
+    var norm_pl1 = Vec.with_capacity(4)
+    var norm_pl2 = Vec.with_capacity(8)
+    var pos_z0 = Vec.with_capacity(4)
+    collect_sc_subtree(b, head, next, parent_neg_sc, norm_pl0, norm_pl1, norm_pl2, pos_z0, parent_pos_sc)
     var i: i64 = 0
-    while i < n { if LAY_Z[i] < 0 { order.push(i) }; i += 1 }
-    var pl: i64 = 0
-    while pl <= 2 {
-        i = 0
-        while i < n { if LAY_Z[i] == 0 && LAY_PL[i] == pl { order.push(i) }; i += 1 }
-        pl += 1
-    }
+    while i < norm_pl0.len() { out.push(norm_pl0[i]); i += 1 }
     i = 0
-    while i < n { if LAY_Z[i] > 0 { pos_z.push(i) }; i += 1 }
-    var pi: i64 = 1
-    while pi < pos_z.len() {
-        let cur = pos_z[pi]; let cz = (LAY_Z[cur] << 4) | LAY_PL[cur]
-        var pj = pi - 1
-        while pj >= 0 && ((LAY_Z[pos_z[pj]] << 4) | LAY_PL[pos_z[pj]]) > cz { pos_z[pj + 1] = pos_z[pj]; pj -= 1 }
-        pos_z[pj + 1] = cur
-        pi += 1
+    while i < norm_pl1.len() { out.push(norm_pl1[i]); i += 1 }
+    i = 0
+    while i < norm_pl2.len() { out.push(norm_pl2[i]); i += 1 }
+    i = 0
+    while i < pos_z0.len() { collect_pseudo_sc(pos_z0[i], head, next, parent_neg_sc, parent_pos_sc, out); i += 1 }
+}
+
+fn collect_stacking_ctx(root_b: i64, head: Vec, next: Vec, out: Vec) {
+    out.push(root_b)
+    var neg_sc = Vec.with_capacity(4)
+    var norm_pl0 = Vec.with_capacity(16)
+    var norm_pl1 = Vec.with_capacity(8)
+    var norm_pl2 = Vec.with_capacity(16)
+    var pos_z0 = Vec.with_capacity(8)
+    var pos_sc = Vec.with_capacity(8)
+    collect_sc_subtree(root_b, head, next, neg_sc, norm_pl0, norm_pl1, norm_pl2, pos_z0, pos_sc)
+    sort_sc_by_z(neg_sc)
+    var i: i64 = 0
+    while i < neg_sc.len() { collect_stacking_ctx(neg_sc[i], head, next, out); i += 1 }
+    i = 0
+    while i < norm_pl0.len() { out.push(norm_pl0[i]); i += 1 }
+    i = 0
+    while i < norm_pl1.len() { out.push(norm_pl1[i]); i += 1 }
+    i = 0
+    while i < norm_pl2.len() { out.push(norm_pl2[i]); i += 1 }
+    var ps_neg = Vec.with_capacity(4)
+    var ps_pos = Vec.with_capacity(4)
+    i = 0
+    while i < pos_z0.len() { collect_pseudo_sc(pos_z0[i], head, next, ps_neg, ps_pos, out); i += 1 }
+    i = 0
+    while i < ps_neg.len() { collect_stacking_ctx(ps_neg[i], head, next, out); i += 1 }
+    i = 0
+    while i < ps_pos.len() { pos_sc.push(ps_pos[i]); i += 1 }
+    sort_sc_by_z(pos_sc)
+    i = 0
+    while i < pos_sc.len() { collect_stacking_ctx(pos_sc[i], head, next, out); i += 1 }
+}
+
+pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
+    if LAY_READY == 0 { return }
+    let n = LAY_KIND.len()
+    if n == 0 { return }
+    // Build true CSS2.1 Appendix E stacking-context paint order from LAY_PARENT tree!
+    var head = Vec.with_capacity(n)
+    var tail = Vec.with_capacity(n)
+    var next = Vec.with_capacity(n)
+    var roots = Vec.with_capacity(4)
+    var i: i64 = 0
+    while i < n { head.push(-1); tail.push(-1); next.push(-1); i += 1 }
+    i = 0
+    while i < n {
+        let p = LAY_PARENT[i]
+        if p >= 0 && p < n {
+            if head[p] < 0 { head[p] = i; tail[p] = i }
+            else { next[tail[p]] = i; tail[p] = i }
+        } else {
+            roots.push(i)
+        }
+        i += 1
     }
-    pi = 0
-    while pi < pos_z.len() { order.push(pos_z[pi]); pi += 1 }
+    var order = Vec.with_capacity(n)
+    i = 0
+    while i < roots.len() { collect_stacking_ctx(roots[i], head, next, order); i += 1 }
 
     let base_cx0 = cv.clip_x0; let base_cy0 = cv.clip_y0
     let base_cx1 = cv.clip_x1; let base_cy1 = cv.clip_y1
@@ -3200,11 +3723,30 @@ pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
         if k == BOX_TEXT {
             let fs = LAY_FSIZE[idx]
             let wm = LAY_WMODE[idx]
+            let txt_s = LAY_TEXT.get(idx)
+            // Drag text selection highlight
+            if LAY_SEL_ON == 1 && sel_box_intersects(LAY_X[idx], LAY_Y[idx], w, h) == 1 {
+                paint.fill_rect(cv, x, y, w, h, css.rgba(66, 133, 244, 72), 1.0)
+            }
+            // Find-in-page match highlights
+            if str.len(LAY_FIND_QUERY) > 0 && LAY_FIND_BOXES.len() > 0 {
+                var fi: i64 = 0
+                while fi < LAY_FIND_BOXES.len() {
+                    if LAY_FIND_BOXES[fi] == idx {
+                        let ms = LAY_FIND_STARTS[fi]; let me = LAY_FIND_ENDS[fi]
+                        let mx0 = x + font.measure_text(LAY_FFAM[idx], fs, LAY_LSP[idx], str.slice(txt_s, 0, ms))
+                        let mw = font.measure_text(LAY_FFAM[idx], fs, LAY_LSP[idx], str.slice(txt_s, ms, me))
+                        let hcol = if fi == LAY_FIND_ACTIVE { css.rgba(255, 150, 50, 235) } else { css.rgba(255, 235, 59, 200) }
+                        paint.fill_rounded_rect(cv, mx0 - 1.0, y, mw + 2.0, h, 2.0, hcol, 1.0)
+                    }
+                    fi += 1
+                }
+            }
             if wm == 1 || wm == 2 {
-                paint.draw_text_vertical(cv, x, y, LAY_FFAM[idx], fs, LAY_FWEIGHT[idx], LAY_FITALIC[idx], LAY_TORIENT[idx], LAY_LSP[idx], LAY_COLOR[idx], op, LAY_TEXT.get(idx))
+                paint.draw_text_vertical(cv, x, y, LAY_FFAM[idx], fs, LAY_FWEIGHT[idx], LAY_FITALIC[idx], LAY_TORIENT[idx], LAY_LSP[idx], LAY_COLOR[idx], op, txt_s)
             } else {
                 let baseline = y + fs * 0.85 + (h - fs) * 0.35
-                paint.draw_text_styled(cv, x, baseline, LAY_FFAM[idx], fs, LAY_FWEIGHT[idx], LAY_FITALIC[idx], LAY_LSP[idx], LAY_COLOR[idx], op, LAY_TEXT.get(idx))
+                paint.draw_text_styled(cv, x, baseline, LAY_FFAM[idx], fs, LAY_FWEIGHT[idx], LAY_FITALIC[idx], LAY_LSP[idx], LAY_COLOR[idx], op, txt_s)
                 let dec = LAY_TDEC[idx]
                 if dec == 1 { paint.fill_rect(cv, x, baseline + 2.0, w, 1.0, LAY_COLOR[idx], op * 0.8) }
                 else if dec == 2 { paint.fill_rect(cv, x, baseline - fs * 0.32, w, 1.0, LAY_COLOR[idx], op * 0.8) }
@@ -3226,11 +3768,17 @@ pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
             if bi >= 0 {
                 let pix = enc.base64_decode(LAY_IMGC_B64.get(bi))
                 paint.blit_bg_image(cv, x, y, w, h, pix, LAY_IMGC_W[bi], LAY_IMGC_H[bi],
-                                    LAY_BG_ATTACH[idx], LAY_BG_REPEAT[idx], LAY_BG_PX[idx], LAY_BG_PY[idx], op)
+                                    LAY_BG_ATTACH[idx], LAY_BG_REPEAT[idx], LAY_BG_SIZE[idx], LAY_BG_PX[idx], LAY_BG_PY[idx], op)
             }
         }
-        paint.draw_borders(cv, x, y, w, h, LAY_BT[idx], LAY_BR[idx], LAY_BB[idx], LAY_BL[idx],
-                           LAY_BTC[idx], LAY_BRC[idx], LAY_BBC[idx], LAY_BLC[idx], op)
+        if LAY_RADIUS[idx] > 0.5 && LAY_BT[idx] > 0.0 &&
+           LAY_BT[idx] == LAY_BR[idx] && LAY_BT[idx] == LAY_BB[idx] && LAY_BT[idx] == LAY_BL[idx] &&
+           LAY_BTC[idx] == LAY_BRC[idx] && LAY_BTC[idx] == LAY_BBC[idx] && LAY_BTC[idx] == LAY_BLC[idx] {
+            paint.stroke_rounded_border(cv, x, y, w, h, LAY_RADIUS[idx], LAY_BT[idx], LAY_BTC[idx], op)
+        } else {
+            paint.draw_borders(cv, x, y, w, h, LAY_BT[idx], LAY_BR[idx], LAY_BB[idx], LAY_BL[idx],
+                               LAY_BTC[idx], LAY_BRC[idx], LAY_BBC[idx], LAY_BLC[idx], op)
+        }
 
         if k == BOX_CANVAS {
             let cidx = dom.find_canvas_idx(LAY_NODE[idx])
@@ -3325,39 +3873,250 @@ pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
             paint.fill_rounded_rect(cv, rail_x, mid_y - 2.0, rail_w * 0.25, 4.0, 2.0, css.rgba(218, 174, 94, 255), op)
         } else if k == BOX_SVG {
             paint_inline_svg(cv, LAY_NODE[idx], x, y, w, h, LAY_COLOR[idx], op)
-        } else if k == BOX_INPUT {
-            let lbl = LAY_TEXT.get(idx)
-            if str.len(lbl) > 0 {
-                let fs = LAY_FSIZE[idx]
-                paint.draw_text(cv, x + 8.0, y + h * 0.5 + fs * 0.35, LAY_FFAM[idx], fs, LAY_FWEIGHT[idx], 0.0, LAY_COLOR[idx], op, lbl)
+        } else if k == BOX_BLOCK {
+            // Paint checked state for <input type="checkbox"> and <input type="radio">
+            let nd = LAY_NODE[idx]
+            if nd >= 0 && str.eq(dom.tag(nd), "input") == 1 && dom.has_attr(nd, "checked") == 1 {
+                let tp = url.lower_ascii(dom.get_attr(nd, "type"))
+                if str.eq(tp, "checkbox") == 1 {
+                    paint.fill_rounded_rect(cv, x, y, w, h, 2.5, css.rgba(26, 115, 232, 255), op)
+                    paint.fill_rect(cv, x + 3.0, y + 5.5, 2.0, 3.0, css.rgba(255, 255, 255, 255), op)
+                    paint.fill_rect(cv, x + 5.0, y + 3.5, 4.0, 2.0, css.rgba(255, 255, 255, 255), op)
+                } else if str.eq(tp, "radio") == 1 {
+                    paint.fill_circle(cv, x + w * 0.5, y + h * 0.5, w * 0.5, css.rgba(26, 115, 232, 255), op)
+                    paint.fill_circle(cv, x + w * 0.5, y + h * 0.5, w * 0.22, css.rgba(255, 255, 255, 255), op)
+                }
             }
+        } else if k == BOX_INPUT {
+            let fs = LAY_FSIZE[idx]
+            let nd = LAY_NODE[idx]
+            let tg = dom.tag(nd)
+            let tp = url.lower_ascii(dom.get_attr(nd, "type"))
+            let is_sel = if str.eq(tg, "select") == 1 { 1 } else { 0 }
+            let is_btn = if str.eq(tg, "button") == 1 || str.eq(tp, "submit") == 1 || str.eq(tp, "button") == 1 || str.eq(tp, "reset") == 1 { 1 } else { 0 }
+            let is_foc = if nd >= 0 && nd == LAY_FOCUS_NODE && is_btn == 0 && is_sel == 0 { 1 } else { 0 }
+
+            // Subtle Chrome focus ring ONLY on visibly bordered inputs (not transparent borderless search pills like Google!)
+            if is_foc == 1 && (LAY_BG[idx] & 255) > 0 && LAY_BT[idx] > 0.0 && (LAY_BTC[idx] & 255) > 0 {
+                paint.stroke_rounded_border(cv, x - 1.0, y - 1.0, w + 2.0, h + 2.0, math.max(2.0, LAY_RADIUS[idx]), 2.0, css.rgba(26, 115, 232, 210), 1.0)
+            }
+
+            // Live-read current DOM value (supports interactive typing without rebuilding layout!)
+            var val = ""
+            if is_btn == 1 || is_sel == 1 {
+                val = LAY_TEXT.get(idx)
+            } else {
+                if dom.has_attr(nd, "value") == 1 { val = dom.get_attr(nd, "value") }
+                else if str.eq(tg, "textarea") == 1 { val = url.trim_ws(dom.text_content(nd)) }
+            }
+            var is_ph: i64 = 0
+            var disp = val
+            if str.len(disp) == 0 && is_btn == 0 {
+                disp = dom.get_attr(nd, "placeholder")
+                if str.len(disp) > 0 { is_ph = 1 }
+            } else if str.eq(tp, "password") == 1 && str.len(disp) > 0 {
+                var msb = StringBuilder.with_capacity(str.len(disp))
+                var mi: i64 = 0
+                while mi < str.len(disp) {
+                    let b = str.byte_at(disp, mi)
+                    if (b & 0xc0) != 0x80 { msb.push_str("•") }
+                    mi += 1
+                }
+                disp = msb.finish()
+            }
+
+            let sv_x0 = cv.clip_x0; let sv_y0 = cv.clip_y0; let sv_x1 = cv.clip_x1; let sv_y1 = cv.clip_y1
+            let pad_l = if is_btn == 1 { 4.0 } else { math.max(6.0, LAY_BL[idx] + LAY_PL_PAD[idx]) }
+            let pad_r = if is_btn == 1 { 4.0 } else { math.max(6.0, LAY_BR[idx] + LAY_PR_PAD[idx]) }
+            let ix0 = (x + pad_l) as i64
+            let ix1 = (x + w - pad_r) as i64
+            if ix0 > cv.clip_x0 { cv.clip_x0 = ix0 }
+            if ix1 < cv.clip_x1 { cv.clip_x1 = ix1 }
+            if (y as i64) > cv.clip_y0 { cv.clip_y0 = y as i64 }
+            if ((y + h) as i64) < cv.clip_y1 { cv.clip_y1 = (y + h) as i64 }
+
+            let inner_w = math.max(8.0, w - pad_l - pad_r)
+            let tw = if str.len(disp) > 0 { font.measure_text(LAY_FFAM[idx], fs, LAY_LSP[idx], disp) } else { 0.0 }
+            var caret_px: f64 = 0.0
+            if is_foc == 1 {
+                let clen = str.len(val)
+                var cp = LAY_FOCUS_CARET
+                if cp < 0 { cp = 0 }
+                if cp > clen { cp = clen }
+                let pref = if str.eq(tp, "password") == 1 {
+                    var psb = StringBuilder.with_capacity(cp)
+                    var pi: i64 = 0
+                    while pi < cp {
+                        if (str.byte_at(val, pi) & 0xc0) != 0x80 { psb.push_str("•") }
+                        pi += 1
+                    }
+                    psb.finish()
+                } else { str.slice(val, 0, cp) }
+                caret_px = font.measure_text(LAY_FFAM[idx], fs, LAY_LSP[idx], pref)
+            }
+            var scroll_x: f64 = 0.0
+            if is_foc == 1 && caret_px > inner_w - 4.0 {
+                scroll_x = caret_px - (inner_w - 4.0)
+            }
+            let tx = if is_btn == 1 { x + math.max(6.0, (w - tw) * 0.5) } else { x + pad_l - scroll_x }
+            let ty_base = y + h * 0.5 + fs * 0.35
+
+            if is_foc == 1 && LAY_FOCUS_SEL_ALL == 1 && is_ph == 0 && str.len(disp) > 0 {
+                paint.fill_rect(cv, tx, y + math.max(2.0, (h - fs * 1.25) * 0.5), tw, math.min(h - 4.0, fs * 1.25), css.rgba(26, 115, 232, 72), 1.0)
+            }
+            if str.len(disp) > 0 {
+                let tcol = if is_ph == 1 { css.rgba(128, 134, 144, 255) } else { LAY_COLOR[idx] }
+                paint.draw_text(cv, tx, ty_base, LAY_FFAM[idx], fs, LAY_FWEIGHT[idx], 0.0, tcol, op, disp)
+            }
+            if is_foc == 1 {
+                let cx = tx + caret_px
+                let ch_c = math.min(h - 6.0, fs * 1.2)
+                let cy_c = y + (h - ch_c) * 0.5
+                paint.fill_rect(cv, cx, cy_c, 1.6, math.max(12.0, ch_c), LAY_COLOR[idx], 1.0)
+            }
+            cv.clip_x0 = sv_x0; cv.clip_y0 = sv_y0; cv.clip_x1 = sv_x1; cv.clip_y1 = sv_y1
         }
     }
     cv.clip_x0 = base_cx0; cv.clip_y0 = base_cy0; cv.clip_x1 = base_cx1; cv.clip_y1 = base_cy1
 }
 
+fn box_contains_screen(i: i64, sx: f64, sy: f64, scroll_y: f64) -> i64 {
+    if LAY_VIS[i] != 0 || LAY_OPACITY[i] <= 0.001 { return 0 }
+    let x = LAY_X[i]
+    let y = if LAY_POS[i] == POS_FIXED { LAY_Y[i] } else { LAY_Y[i] - scroll_y }
+    let w = LAY_W[i]; let h = LAY_H[i]
+    if w <= 0.0 || h <= 0.0 { return 0 }
+    if sx >= x && sx <= x + w && sy >= y && sy <= y + h { return 1 }
+    0
+}
+
+fn is_text_input_node(nd: i64) -> i64 {
+    if nd < 0 || dom.kind(nd) != NODE_ELEM { return 0 }
+    let tg = dom.tag(nd)
+    if str.eq(tg, "textarea") == 1 { return 1 }
+    if str.eq(tg, "input") == 1 {
+        let tp = url.lower_ascii(dom.get_attr(nd, "type"))
+        if str.eq(tp, "submit") == 1 || str.eq(tp, "button") == 1 || str.eq(tp, "reset") == 1 ||
+           str.eq(tp, "checkbox") == 1 || str.eq(tp, "radio") == 1 || str.eq(tp, "hidden") == 1 ||
+           str.eq(tp, "image") == 1 || str.eq(tp, "file") == 1 || str.eq(tp, "range") == 1 {
+            return 0
+        }
+        return 1
+    }
+    0
+}
+
+fn is_clickable_control_node(nd: i64) -> i64 {
+    if nd < 0 || dom.kind(nd) != NODE_ELEM { return 0 }
+    let tg = dom.tag(nd)
+    if str.eq(tg, "button") == 1 || str.eq(tg, "select") == 1 { return 1 }
+    if str.eq(tg, "input") == 1 {
+        let tp = url.lower_ascii(dom.get_attr(nd, "type"))
+        if str.eq(tp, "submit") == 1 || str.eq(tp, "button") == 1 || str.eq(tp, "reset") == 1 ||
+           str.eq(tp, "checkbox") == 1 || str.eq(tp, "radio") == 1 { return 1 }
+    }
+    0
+}
+
+fn find_descendant_text_input(node: i64, depth: i64) -> i64 {
+    if node < 0 || depth > 5 { return -1 }
+    if is_text_input_node(node) == 1 { return node }
+    var ch = dom.first_child(node)
+    while ch >= 0 {
+        if dom.kind(ch) == NODE_ELEM {
+            let r = find_descendant_text_input(ch, depth + 1)
+            if r >= 0 { return r }
+        }
+        ch = dom.next_sib(ch)
+    }
+    return -1
+}
+
 // Hit-test topmost box at screen (sx, sy) returning its box index (or -1)
 pub fn hit_test(sx: f64, sy: f64, scroll_y: f64) -> i64 {
-    let py = sy + scroll_y
+    if LAY_READY == 0 { return -1 }
     var i = LAY_KIND.len() - 1
     while i >= 0 {
-        if LAY_VIS[i] == 0 {
-            let x = LAY_X[i]; let y = LAY_Y[i]; let w = LAY_W[i]; let h = LAY_H[i]
-            if sx >= x && sx <= x + w && py >= y && py <= y + h {
-                if str.len(LAY_LINK_HREF.get(i)) > 0 { return i }
-            }
+        if box_contains_screen(i, sx, sy, scroll_y) == 1 {
+            if str.len(LAY_LINK_HREF.get(i)) > 0 { return i }
         }
         i -= 1
     }
     i = LAY_KIND.len() - 1
     while i >= 0 {
-        if LAY_VIS[i] == 0 {
-            let x = LAY_X[i]; let y = LAY_Y[i]; let w = LAY_W[i]; let h = LAY_H[i]
-            if sx >= x && sx <= x + w && py >= y && py <= y + h { return i }
-        }
+        if box_contains_screen(i, sx, sy, scroll_y) == 1 { return i }
         i -= 1
     }
     return -1
+}
+
+// Interactive hit-test prioritizing form controls, buttons, media, links, and wrapped inputs (e.g., Google search pill!)
+pub fn hit_test_interactive(sx: f64, sy: f64, scroll_y: f64) -> i64 {
+    if LAY_READY == 0 { return -1 }
+    // Pass 1: direct <input>/<textarea>/<button>/<audio>/<video>
+    var i = LAY_KIND.len() - 1
+    while i >= 0 {
+        if box_contains_screen(i, sx, sy, scroll_y) == 1 {
+            let k = LAY_KIND[i]
+            let nd = LAY_NODE[i]
+            if k == BOX_INPUT || k == BOX_VIDEO || k == BOX_AUDIO { return i }
+            if is_text_input_node(nd) == 1 || is_clickable_control_node(nd) == 1 { return i }
+        }
+        i -= 1
+    }
+    // Pass 2: hyperlinks <a> or ancestor <button>
+    i = LAY_KIND.len() - 1
+    while i >= 0 {
+        if box_contains_screen(i, sx, sy, scroll_y) == 1 {
+            if str.len(LAY_LINK_HREF.get(i)) > 0 { return i }
+            var anc = LAY_NODE[i]
+            var d: i64 = 0
+            while anc >= 0 && d < 6 {
+                if is_clickable_control_node(anc) == 1 {
+                    let ab = find_box_for_node(anc)
+                    if ab >= 0 { return ab }
+                    return i
+                }
+                anc = dom.parent(anc); d += 1
+            }
+        }
+        i -= 1
+    }
+    // Pass 3: styled search-bar wrapper (like Google .RNNXgb / .a4bIc) containing a single <textarea>/<input>
+    i = LAY_KIND.len() - 1
+    while i >= 0 {
+        if box_contains_screen(i, sx, sy, scroll_y) == 1 {
+            let nd = LAY_NODE[i]
+            if nd >= 0 && LAY_W[i] <= 760.0 && LAY_H[i] <= 90.0 {
+                let di = find_descendant_text_input(nd, 0)
+                if di >= 0 {
+                    let db = find_box_for_node(di)
+                    if db >= 0 { return db }
+                }
+            }
+        }
+        i -= 1
+    }
+    hit_test(sx, sy, scroll_y)
+}
+
+// Return native cursor kind at viewport (sx, sy): 0=arrow, 1=hand, 2=I-beam
+pub fn cursor_at(sx: f64, sy: f64, scroll_y: f64) -> i64 {
+    if LAY_READY == 0 { return 0 }
+    let hit = hit_test_interactive(sx, sy, scroll_y)
+    if hit < 0 { return 0 }
+    let nd = LAY_NODE[hit]
+    if is_text_input_node(nd) == 1 { return 2 }
+    if str.len(LAY_LINK_HREF.get(hit)) > 0 { return 1 }
+    if is_clickable_control_node(nd) == 1 { return 1 }
+    var anc = nd; var d: i64 = 0
+    while anc >= 0 && d < 6 {
+        if is_clickable_control_node(anc) == 1 { return 1 }
+        anc = dom.parent(anc); d += 1
+    }
+    if LAY_KIND[hit] == BOX_VIDEO || LAY_KIND[hit] == BOX_AUDIO { return 1 }
+    if LAY_KIND[hit] == BOX_TEXT { return 2 }
+    0
 }
 
 pub fn box_href(idx: i64) -> str {

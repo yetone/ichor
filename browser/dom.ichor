@@ -43,8 +43,21 @@ static mut DOM_CANVAS_DATA: StrVec = 0
 static mut DOM_EV_NODE: Vec = 0
 static mut DOM_EV_TYPE: StrVec = 0
 static mut DOM_EV_HANDLER: Vec = 0
+static mut DOM_COALESCE_NODE: i64 = -1
+static mut DOM_COALESCE_SB: StringBuilder = 0
+
+pub fn flush_text_buf() {
+    if DOM_COALESCE_NODE >= 0 {
+        let nid = DOM_COALESCE_NODE
+        DOM_COALESCE_NODE = -1
+        if nid < DOM_TEXT.len() {
+            DOM_TEXT.set(nid, DOM_COALESCE_SB.finish())
+        }
+    }
+}
 
 pub fn reset() {
+    DOM_COALESCE_NODE = -1
     if DOM_READY == 0 {
         DOM_KIND = Vec.with_capacity(4096)
         DOM_TAG = StrVec.with_capacity(4096)
@@ -158,9 +171,19 @@ pub fn append_text_coalesce(p: i64, txt: str) {
     if p < 0 || str.len(txt) == 0 { return }
     let last = DOM_LAST[p]
     if last >= 0 && DOM_KIND[last] == NODE_TEXT {
-        DOM_TEXT.set(last, str.concat(DOM_TEXT.get(last), txt))
+        if DOM_COALESCE_NODE == last {
+            DOM_COALESCE_SB.push_str(txt)
+            return
+        }
+        flush_text_buf()
+        let prev = DOM_TEXT.get(last)
+        DOM_COALESCE_SB = StringBuilder.with_capacity(str.len(prev) + str.len(txt) + 64)
+        DOM_COALESCE_SB.push_str(prev)
+        DOM_COALESCE_SB.push_str(txt)
+        DOM_COALESCE_NODE = last
         return
     }
+    flush_text_buf()
     append(p, new_text(txt))
 }
 pub fn new_frag() -> i64 { new_node(NODE_FRAG, "#document-fragment", "") }
@@ -227,7 +250,7 @@ pub fn get_doctype(doc: i64) -> i64 {
 
 pub fn kind(n: i64) -> i64 { if n < 0 || n >= DOM_KIND.len() { return -1 }; DOM_KIND[n] }
 pub fn tag(n: i64) -> str { if n < 0 || n >= DOM_TAG.len() { return "" }; DOM_TAG.get(n) }
-pub fn text(n: i64) -> str { if n < 0 || n >= DOM_TEXT.len() { return "" }; DOM_TEXT.get(n) }
+pub fn text(n: i64) -> str { if n < 0 || n >= DOM_TEXT.len() { return "" }; if n == DOM_COALESCE_NODE { flush_text_buf() }; DOM_TEXT.get(n) }
 pub fn parent(n: i64) -> i64 { if n < 0 || n >= DOM_PARENT.len() { return -1 }; DOM_PARENT[n] }
 pub fn first_child(n: i64) -> i64 { if n < 0 || n >= DOM_FIRST.len() { return -1 }; DOM_FIRST[n] }
 pub fn last_child(n: i64) -> i64 { if n < 0 || n >= DOM_LAST.len() { return -1 }; DOM_LAST[n] }
@@ -240,6 +263,7 @@ pub fn href_attr(n: i64) -> str { if n < 0 || n >= DOM_HREF.len() { return "" };
 pub fn src_attr(n: i64) -> str { if n < 0 || n >= DOM_SRC.len() { return "" }; DOM_SRC.get(n) }
 
 pub fn remove_child(p: i64, c: i64) {
+    if c == DOM_COALESCE_NODE { flush_text_buf() }
     if p < 0 || c < 0 || DOM_PARENT[c] != p { return }
     let pr = DOM_PREV[c]
     let nx = DOM_NEXT[c]
@@ -252,6 +276,7 @@ pub fn remove_child(p: i64, c: i64) {
 
 pub fn append(p: i64, c: i64) {
     if p < 0 || c < 0 || p == c { return }
+    if DOM_COALESCE_NODE >= 0 { flush_text_buf() }
     if DOM_PARENT[c] >= 0 { remove_child(DOM_PARENT[c], c) }
     DOM_PARENT[c] = p
     let last = DOM_LAST[p]
@@ -296,6 +321,7 @@ pub fn clear_children(n: i64) {
 
 pub fn set_text(n: i64, txt: str) {
     if n < 0 { return }
+    if n == DOM_COALESCE_NODE { flush_text_buf() }
     if DOM_KIND[n] == NODE_TEXT {
         DOM_TEXT.set(n, txt)
         return
@@ -369,7 +395,8 @@ pub fn get_attr(n: i64, raw_k: str) -> str {
     if str.eq(k, "src") == 1 { return DOM_SRC.get(n) }
     var cur = DOM_ATTR_HEAD[n]
     while cur >= 0 {
-        if str.eq(DOM_ATTR_KEY.get(cur), k) == 1 { return DOM_ATTR_VAL.get(cur) }
+        let ak = DOM_ATTR_KEY.get(cur)
+        if str.eq(ak, k) == 1 || str.eq(url.lower_ascii(ak), k) == 1 { return DOM_ATTR_VAL.get(cur) }
         cur = DOM_ATTR_NEXT[cur]
     }
     ""
@@ -380,7 +407,8 @@ pub fn has_attr(n: i64, raw_k: str) -> i64 {
     let k = url.lower_ascii(raw_k)
     var cur = DOM_ATTR_HEAD[n]
     while cur >= 0 {
-        if str.eq(DOM_ATTR_KEY.get(cur), k) == 1 { return 1 }
+        let ak = DOM_ATTR_KEY.get(cur)
+        if str.eq(ak, k) == 1 || str.eq(url.lower_ascii(ak), k) == 1 { return 1 }
         cur = DOM_ATTR_NEXT[cur]
     }
     0
@@ -487,6 +515,7 @@ fn collect_text_rec(n: i64, sb: StringBuilder) {
 }
 
 pub fn text_content(n: i64) -> str {
+    flush_text_buf()
     var sb = StringBuilder.with_capacity(256)
     if n < 0 { return "" }
     if DOM_KIND[n] == NODE_TEXT { return DOM_TEXT.get(n) }
@@ -521,6 +550,7 @@ fn text_bounded_rec(n: i64, sb: StringBuilder, rem: Vec) {
 }
 
 pub fn text_content_bounded(n: i64, max_bytes: i64) -> str {
+    flush_text_buf()
     var sb = StringBuilder.with_capacity(max_bytes + 8)
     var rem = Vec.with_capacity(1); rem.push(max_bytes)
     text_bounded_rec(n, sb, rem)
@@ -528,6 +558,7 @@ pub fn text_content_bounded(n: i64, max_bytes: i64) -> str {
 }
 
 pub fn visible_text(root: i64) -> str {
+    flush_text_buf()
     var sb = StringBuilder.with_capacity(1024)
     collect_text_rec(root, sb)
     sb.finish()

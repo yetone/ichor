@@ -231,8 +231,12 @@ fn run_verify_all(out_dir: str) -> i64 {
 
 pub fn main() -> i64 {
     let argc = sys.argc()
-    if argc < 2 {
-        println("Ichor Browser 0.1.0 — 100% Pure-Ichor Web Browser Engine (0% C, 0% Go, 0% JS, 0% Rust)")
+    if argc < 2 || str.starts_with(sys.arg(1), "-psn_") == 1 {
+        return engine.run_gui("about:ichor", 1344, 888)
+    }
+    let cmd = sys.arg(1)
+    if str.eq(cmd, "--help") == 1 || str.eq(cmd, "-h") == 1 || str.eq(cmd, "help") == 1 {
+        println("Ichor Browser 0.8.6 — 100% Pure-Ichor Web Browser Engine (0% C, 0% Go, 0% JS, 0% Rust)")
         println("  ichor-browser open [url]                       Interactive macOS GUI (default: about:ichor)")
         println("  ichor-browser render <url> <out.png> [w] [h]   Render live webpage to PNG")
         println("  ichor-browser preview-ui <url> <out.png> [dark|light] [inspector]  Full UI Chrome PNG")
@@ -242,7 +246,6 @@ pub fn main() -> i64 {
         println("  ichor-browser verify-all [out_dir]             Verify Standards + 16 Live Websites")
         return 0
     }
-    let cmd = sys.arg(1)
     if str.eq(cmd, "test-standards") == 1 {
         return run_standards_suite()
     }
@@ -326,6 +329,7 @@ pub fn main() -> i64 {
         println(str.concat("Height:   ", str.from_i64(rep.doc_height as i64)))
         println(str.concat("Wasm32:   ", str.from_i64(rep.wasm_used)))
         println(str.concat("BadBoxes: ", str.from_i64(rep.bad_boxes)))
+        if argc >= 4 && str.eq(sys.arg(3), "--boxes") == 1 { layout.dump_boxes() }
         return if rep.ok == 1 { 0 } else { 1 }
     }
     println(str.concat("unknown command: ", cmd))

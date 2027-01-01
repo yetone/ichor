@@ -36,51 +36,51 @@ pub fn get_theme(dark: i64) -> ChromeTheme {
     if dark == 1 {
         return ChromeTheme {
             dark: 1,
-            bar_top: css.rgba(16, 18, 25, 255),
-            bar_nav: css.rgba(23, 26, 36, 255),
-            hairline: css.rgba(255, 255, 255, 20),
-            tab_act: css.rgba(34, 38, 52, 255),
-            tab_hov: css.rgba(26, 29, 40, 255),
-            tab_txt: css.rgba(236, 233, 226, 255),
-            tab_muted: css.rgba(146, 154, 174, 255),
-            omni_bg: css.rgba(15, 17, 24, 255),
-            omni_focus: css.rgba(28, 32, 46, 255),
-            omni_ring: css.rgba(104, 152, 246, 180),
-            btn_hov: css.rgba(255, 255, 255, 18),
-            icon: css.rgba(218, 221, 230, 255),
-            icon_dim: css.rgba(120, 128, 148, 110),
-            txt: css.rgba(236, 233, 226, 255),
-            txt_muted: css.rgba(142, 150, 170, 255),
-            accent: css.rgba(104, 152, 246, 255),
-            tls_ok: css.rgba(56, 201, 128, 255),
-            tls_warn: css.rgba(222, 168, 72, 255),
-            wasm_badge: css.rgba(214, 168, 86, 255),
-            panel_bg: css.rgba(19, 22, 31, 255),
-            card_bg: css.rgba(28, 32, 44, 255),
+            bar_top: css.rgba(32, 33, 36, 255),
+            bar_nav: css.rgba(53, 54, 58, 255),
+            hairline: css.rgba(255, 255, 255, 22),
+            tab_act: css.rgba(53, 54, 58, 255),
+            tab_hov: css.rgba(44, 46, 50, 255),
+            tab_txt: css.rgba(232, 234, 237, 255),
+            tab_muted: css.rgba(154, 160, 166, 255),
+            omni_bg: css.rgba(32, 33, 36, 255),
+            omni_focus: css.rgba(32, 33, 36, 255),
+            omni_ring: css.rgba(138, 180, 248, 220),
+            btn_hov: css.rgba(255, 255, 255, 22),
+            icon: css.rgba(232, 234, 237, 255),
+            icon_dim: css.rgba(154, 160, 166, 95),
+            txt: css.rgba(232, 234, 237, 255),
+            txt_muted: css.rgba(154, 160, 166, 255),
+            accent: css.rgba(138, 180, 248, 255),
+            tls_ok: css.rgba(129, 201, 149, 255),
+            tls_warn: css.rgba(253, 214, 99, 255),
+            wasm_badge: css.rgba(242, 184, 96, 255),
+            panel_bg: css.rgba(36, 38, 42, 255),
+            card_bg: css.rgba(48, 50, 56, 255),
         }
     }
     ChromeTheme {
         dark: 0,
-        bar_top: css.rgba(232, 231, 227, 255),
-        bar_nav: css.rgba(246, 245, 242, 255),
-        hairline: css.rgba(20, 22, 30, 22),
+        bar_top: css.rgba(222, 225, 230, 255),
+        bar_nav: css.rgba(255, 255, 255, 255),
+        hairline: css.rgba(60, 64, 67, 28),
         tab_act: css.rgba(255, 255, 255, 255),
-        tab_hov: css.rgba(240, 239, 235, 255),
-        tab_txt: css.rgba(28, 30, 36, 255),
-        tab_muted: css.rgba(108, 114, 128, 255),
-        omni_bg: css.rgba(255, 255, 255, 255),
+        tab_hov: css.rgba(236, 239, 243, 255),
+        tab_txt: css.rgba(32, 33, 36, 255),
+        tab_muted: css.rgba(95, 99, 104, 255),
+        omni_bg: css.rgba(241, 243, 244, 255),
         omni_focus: css.rgba(255, 255, 255, 255),
-        omni_ring: css.rgba(46, 114, 226, 170),
-        btn_hov: css.rgba(20, 22, 30, 16),
-        icon: css.rgba(48, 52, 64, 255),
-        icon_dim: css.rgba(120, 126, 140, 100),
-        txt: css.rgba(28, 30, 36, 255),
-        txt_muted: css.rgba(108, 114, 128, 255),
-        accent: css.rgba(46, 114, 226, 255),
-        tls_ok: css.rgba(24, 148, 86, 255),
+        omni_ring: css.rgba(26, 115, 232, 220),
+        btn_hov: css.rgba(60, 64, 67, 20),
+        icon: css.rgba(60, 64, 67, 255),
+        icon_dim: css.rgba(95, 99, 104, 90),
+        txt: css.rgba(32, 33, 36, 255),
+        txt_muted: css.rgba(95, 99, 104, 255),
+        accent: css.rgba(26, 115, 232, 255),
+        tls_ok: css.rgba(24, 128, 56, 255),
         tls_warn: css.rgba(190, 128, 26, 255),
         wasm_badge: css.rgba(168, 112, 24, 255),
-        panel_bg: css.rgba(248, 247, 244, 255),
+        panel_bg: css.rgba(248, 249, 250, 255),
         card_bg: css.rgba(255, 255, 255, 255),
     }
 }
@@ -330,46 +330,64 @@ pub fn draw_chrome(cv: Canvas2D, dark: i64, tab_titles: StrVec, tab_tls: Vec, ac
                    can_back: i64, can_fwd: i64, tls_ver: i64, wasm_used: i64, render_ms: i64,
                    show_inspector: i64, hover_x: i64, hover_y: i64, hover_href: str,
                    scroll_y: f64, doc_h: f64) {
+    draw_chrome_full(cv, dark, tab_titles, tab_tls, active_tab, cur_url,
+                     edit_mode, edit_buf, str.len(edit_buf), 0, 0,
+                     can_back, can_fwd, tls_ver, wasm_used, render_ms,
+                     show_inspector, hover_x, hover_y, hover_href, scroll_y, doc_h)
+}
+
+pub fn draw_chrome_full(cv: Canvas2D, dark: i64, tab_titles: StrVec, tab_tls: Vec, active_tab: i64,
+                        cur_url: str, edit_mode: i64, edit_buf: str, omni_caret: i64, omni_sel_all: i64,
+                        loading_pct: i64, can_back: i64, can_fwd: i64, tls_ver: i64, wasm_used: i64, render_ms: i64,
+                        show_inspector: i64, hover_x: i64, hover_y: i64, hover_href: str,
+                        scroll_y: f64, doc_h: f64) {
     let th = get_theme(dark)
     let vw = cv.w as f64
     let vh = cv.h as f64
 
-    // === Row 1: Calm Multi-Tab Strip (y = 0..40) ===
+    // === Row 1: Chrome-Style Connected Multi-Tab Strip (y = 0..40) ===
     paint.fill_rect(cv, 0.0, 0.0, vw, 40.0, th.bar_top, 1.0)
-    icon_ichor_mark(cv, 22.0, 20.0, th.wasm_badge)
+    icon_ichor_mark(cv, 22.0, 20.0, th.accent)
     let ntabs = tab_titles.len()
     let max_tab_w = tab_width(vw - 32.0, ntabs)
     var ti: i64 = 0
     while ti < ntabs {
-        let tx = 40.0 + (ti as f64) * (max_tab_w + 6.0)
+        let tx = 40.0 + (ti as f64) * (max_tab_w + 4.0)
         let ty: f64 = 6.0
-        let th_h: f64 = 29.0
+        let th_h: f64 = 34.0
         let is_act = if ti == active_tab { 1 } else { 0 }
-        let is_hov = if hover_y >= 6 && hover_y <= 35 && (hover_x as f64) >= tx && (hover_x as f64) <= tx + max_tab_w { 1 } else { 0 }
+        let is_hov = if hover_y >= 6 && hover_y <= 40 && (hover_x as f64) >= tx && (hover_x as f64) <= tx + max_tab_w { 1 } else { 0 }
         if is_act == 1 {
+            // Active tab connects seamlessly into Row 2 toolbar (just like Chrome!)
             paint.fill_rounded_rect(cv, tx, ty, max_tab_w, th_h, 9.0, th.tab_act, 1.0)
-            draw_rounded_outline(cv, tx, ty, max_tab_w, th_h, 9.0, th.hairline, 1.0)
+            paint.fill_rect(cv, tx, 28.0, max_tab_w, 12.0, th.tab_act, 1.0)
         } else if is_hov == 1 {
-            paint.fill_rounded_rect(cv, tx, ty, max_tab_w, th_h, 9.0, th.tab_hov, 1.0)
+            paint.fill_rounded_rect(cv, tx, ty, max_tab_w, 28.0, 8.0, th.tab_hov, 1.0)
+        } else if ti + 1 != active_tab {
+            paint.fill_rect(cv, tx + max_tab_w + 1.5, 12.0, 1.0, 16.0, th.hairline, 1.0)
         }
         // Subtle status dot
         let tv = if ti < tab_tls.len() { tab_tls[ti] } else { 0 }
         let dot_col = if tv == 0x0304 { th.tls_ok } else if tv == 0x0303 { th.tls_warn } else { th.accent }
-        paint.fill_circle(cv, tx + 14.0, ty + 14.5, 3.0, dot_col, if is_act == 1 { 1.0 } else { 0.55 })
+        paint.fill_circle(cv, tx + 14.0, 21.0, 3.0, dot_col, if is_act == 1 { 1.0 } else { 0.55 })
         let lbl = trunc_to_px(0, 12.5, tab_titles.get(ti), max_tab_w - 46.0)
-        paint.draw_text(cv, tx + 24.0, ty + 19.0, 0, 12.5, if is_act == 1 { 600 } else { 400 }, 0.0,
+        paint.draw_text(cv, tx + 24.0, 25.0, 0, 12.5, if is_act == 1 { 600 } else { 400 }, 0.0,
                         if is_act == 1 { th.tab_txt } else { th.tab_muted }, 1.0, lbl)
         if ntabs > 1 && (is_act == 1 || is_hov == 1) {
-            icon_close(cv, tx + max_tab_w - 14.0, ty + 14.5, th.tab_muted)
+            let cx_btn = tx + max_tab_w - 14.0
+            if (hover_x as f64) >= cx_btn - 8.0 && (hover_x as f64) <= cx_btn + 8.0 && hover_y >= 13 && hover_y <= 29 {
+                paint.fill_circle(cv, cx_btn, 21.0, 8.5, th.btn_hov, 1.0)
+            }
+            icon_close(cv, cx_btn, 21.0, th.tab_muted)
         }
         ti += 1
     }
     // New Tab (+) button
-    let plus_x = 40.0 + (ntabs as f64) * (max_tab_w + 6.0) + 4.0
+    let plus_x = 40.0 + (ntabs as f64) * (max_tab_w + 4.0) + 6.0
     if hover_y >= 6 && hover_y <= 34 && (hover_x as f64) >= plus_x && (hover_x as f64) <= plus_x + 28.0 {
-        paint.fill_rounded_rect(cv, plus_x, 6.0, 28.0, 28.0, 8.0, th.btn_hov, 1.0)
+        paint.fill_circle(cv, plus_x + 14.0, 21.0, 13.0, th.btn_hov, 1.0)
     }
-    icon_plus(cv, plus_x + 14.0, 20.0, th.tab_muted)
+    icon_plus(cv, plus_x + 14.0, 21.0, th.tab_muted)
 
     // === Row 2: Ergonomic Navigation & Floating Pill Omnibox (y = 40..88) ===
     paint.fill_rect(cv, 0.0, 40.0, vw, 48.0, th.bar_nav, 1.0)
@@ -380,67 +398,98 @@ pub fn draw_chrome(cv: Canvas2D, dark: i64, tab_titles: StrVec, tab_tls: Vec, ac
     let btn_w: f64 = 32.0
     let btn_h: f64 = 30.0
     var bx: f64 = 14.0
-    // Back
     if can_back == 1 && hover_y >= 49 && hover_y <= 79 && hover_x >= 14 && hover_x <= 46 {
-        paint.fill_rounded_rect(cv, bx, btn_y, btn_w, btn_h, 8.0, th.btn_hov, 1.0)
+        paint.fill_circle(cv, bx + 16.0, btn_y + 15.0, 14.0, th.btn_hov, 1.0)
     }
     icon_back(cv, bx + 16.0, btn_y + 15.0, if can_back == 1 { th.icon } else { th.icon_dim })
     bx += 36.0
-    // Forward
     if can_fwd == 1 && hover_y >= 49 && hover_y <= 79 && hover_x >= 50 && hover_x <= 82 {
-        paint.fill_rounded_rect(cv, bx, btn_y, btn_w, btn_h, 8.0, th.btn_hov, 1.0)
+        paint.fill_circle(cv, bx + 16.0, btn_y + 15.0, 14.0, th.btn_hov, 1.0)
     }
     icon_forward(cv, bx + 16.0, btn_y + 15.0, if can_fwd == 1 { th.icon } else { th.icon_dim })
     bx += 36.0
-    // Reload
     if hover_y >= 49 && hover_y <= 79 && hover_x >= 86 && hover_x <= 118 {
-        paint.fill_rounded_rect(cv, bx, btn_y, btn_w, btn_h, 8.0, th.btn_hov, 1.0)
+        paint.fill_circle(cv, bx + 16.0, btn_y + 15.0, 14.0, th.btn_hov, 1.0)
     }
-    icon_reload(cv, bx + 16.0, btn_y + 15.0, th.icon)
+    if loading_pct > 0 { icon_close(cv, bx + 16.0, btn_y + 15.0, th.icon) }
+    else { icon_reload(cv, bx + 16.0, btn_y + 15.0, th.icon) }
     bx += 36.0
-    // Home
     if hover_y >= 49 && hover_y <= 79 && hover_x >= 122 && hover_x <= 154 {
-        paint.fill_rounded_rect(cv, bx, btn_y, btn_w, btn_h, 8.0, th.btn_hov, 1.0)
+        paint.fill_circle(cv, bx + 16.0, btn_y + 15.0, 14.0, th.btn_hov, 1.0)
     }
     icon_home(cv, bx + 16.0, btn_y + 15.0, th.icon)
 
-    // Centered Floating Pill Omnibox
+    // Centered Chrome Pill Omnibox
     let omni_x: f64 = 170.0
     let omni_w = math.max(240.0, vw - 278.0)
     let omni_y: f64 = 47.0
     let omni_h: f64 = 34.0
-    if dark == 0 {
-        paint.draw_box_shadow(cv, omni_x, omni_y, omni_w, omni_h, 17.0, 0.0, 1.0, 3.0, css.rgba(0, 0, 0, 18), 1.0)
-    }
     paint.fill_rounded_rect(cv, omni_x, omni_y, omni_w, omni_h, 17.0, if edit_mode == 1 { th.omni_focus } else { th.omni_bg }, 1.0)
-    draw_rounded_outline(cv, omni_x, omni_y, omni_w, omni_h, 17.0, if edit_mode == 1 { th.omni_ring } else { th.hairline }, 1.0)
+    if edit_mode == 1 {
+        paint.stroke_rounded_border(cv, omni_x, omni_y, omni_w, omni_h, 17.0, 2.0, th.omni_ring, 1.0)
+    } else if dark == 1 {
+        draw_rounded_outline(cv, omni_x, omni_y, omni_w, omni_h, 17.0, th.hairline, 1.0)
+    }
 
     // Security Padlock + Protocol Pill inside Omnibox
     let lock_col = if tls_ver == 0x0304 { th.tls_ok } else if tls_ver == 0x0303 { th.tls_warn } else { th.txt_muted }
     icon_lock(cv, omni_x + 20.0, omni_y + 17.0, lock_col)
     var text_x = omni_x + 36.0
     if edit_mode == 0 && tls_ver == 0x0304 {
-        paint.fill_rounded_rect(cv, text_x, omni_y + 8.0, 50.0, 18.0, 9.0, th.tls_ok, 0.14)
+        paint.fill_rounded_rect(cv, text_x, omni_y + 8.0, 60.0, 18.0, 9.0, th.tls_ok, 0.14)
         paint.draw_text(cv, text_x + 8.0, omni_y + 21.0, 2, 10.5, 700, 0.0, th.tls_ok, 1.0, "TLS 1.3")
-        text_x += 58.0
+        text_x += 66.0
     }
     if edit_mode == 0 && wasm_used == 1 {
-        paint.fill_rounded_rect(cv, text_x, omni_y + 8.0, 54.0, 18.0, 9.0, th.wasm_badge, 0.16)
+        paint.fill_rounded_rect(cv, text_x, omni_y + 8.0, 62.0, 18.0, 9.0, th.wasm_badge, 0.16)
         paint.draw_text(cv, text_x + 8.0, omni_y + 21.0, 2, 10.5, 700, 0.0, th.wasm_badge, 1.0, "WASM32")
-        text_x += 62.0
+        text_x += 68.0
     }
 
-    // URL text (or live editable input + crisp caret!)
-    let url_avail = math.max(80.0, omni_w - (text_x - omni_x) - 66.0)
-    let disp_url = if edit_mode == 1 { edit_buf } else { trunc_to_px(0, 13.5, cur_url, url_avail) }
-    paint.draw_text(cv, text_x, omni_y + 21.5, 0, 13.5, 400, 0.0, th.txt, 1.0, disp_url)
+    // URL text (with select-all blue highlight, caret positioning & horizontal scroll!)
+    let url_avail = math.max(80.0, omni_w - (text_x - omni_x) - (if edit_mode == 1 { 18.0 } else { 66.0 }))
     if edit_mode == 1 {
-        let tw = font.measure_text(0, 13.5, 0.0, disp_url)
-        paint.fill_rect(cv, math.min(omni_x + omni_w - 14.0, text_x + tw + 1.0), omni_y + 9.0, 1.6, 16.0, th.accent, 1.0)
-    } else if render_ms > 0 {
-        let ms_s = str.concat(str.from_i64(render_ms), " ms")
-        let mw = font.measure_text(2, 11.0, 0.0, ms_s)
-        paint.draw_text(cv, omni_x + omni_w - mw - 14.0, omni_y + 21.0, 2, 11.0, 400, 0.0, th.txt_muted, 0.85, ms_s)
+        let sv_x0 = cv.clip_x0; let sv_x1 = cv.clip_x1
+        cv.clip_x0 = text_x as i64
+        cv.clip_x1 = (omni_x + omni_w - 14.0) as i64
+        if str.len(edit_buf) == 0 {
+            paint.draw_text(cv, text_x, omni_y + 21.5, 0, 13.5, 400, 0.0, th.txt_muted, 0.85, "Search or enter website name")
+            paint.fill_rect(cv, text_x, omni_y + 9.0, 1.6, 16.0, th.accent, 1.0)
+        } else {
+            var cp = omni_caret
+            if cp < 0 { cp = 0 }
+            if cp > str.len(edit_buf) { cp = str.len(edit_buf) }
+            let caret_px = font.measure_text(0, 13.5, 0.0, str.slice(edit_buf, 0, cp))
+            let full_w = font.measure_text(0, 13.5, 0.0, edit_buf)
+            var sx: f64 = 0.0
+            if caret_px > url_avail - 4.0 { sx = caret_px - (url_avail - 4.0) }
+            if omni_sel_all == 1 {
+                paint.fill_rounded_rect(cv, text_x - sx - 1.0, omni_y + 7.5, math.min(url_avail + 2.0, full_w + 2.0), 19.0, 3.0, th.accent, 0.25)
+            }
+            paint.draw_text(cv, text_x - sx, omni_y + 21.5, 0, 13.5, 400, 0.0, th.txt, 1.0, edit_buf)
+            if omni_sel_all == 0 {
+                paint.fill_rect(cv, text_x - sx + caret_px + 0.5, omni_y + 9.0, 1.6, 16.0, th.accent, 1.0)
+            }
+        }
+        cv.clip_x0 = sv_x0; cv.clip_x1 = sv_x1
+    } else {
+        let disp_url = trunc_to_px(0, 13.5, cur_url, url_avail)
+        paint.draw_text(cv, text_x, omni_y + 21.5, 0, 13.5, 400, 0.0, th.txt, 1.0, disp_url)
+        if loading_pct > 0 {
+            let lmsg = "Loading..."
+            let lw = font.measure_text(2, 11.0, 0.0, lmsg)
+            paint.draw_text(cv, omni_x + omni_w - lw - 14.0, omni_y + 21.0, 2, 11.0, 400, 0.0, th.accent, 0.95, lmsg)
+        } else if render_ms > 0 {
+            let ms_s = str.concat(str.from_i64(render_ms), " ms")
+            let mw = font.measure_text(2, 11.0, 0.0, ms_s)
+            paint.draw_text(cv, omni_x + omni_w - mw - 14.0, omni_y + 21.0, 2, 11.0, 400, 0.0, th.txt_muted, 0.85, ms_s)
+        }
+    }
+
+    // Top Chrome Blue Loading Progress Bar along toolbar bottom edge
+    if loading_pct > 0 {
+        let bar_w = vw * math.min(1.0, (loading_pct as f64) / 100.0)
+        paint.fill_rect(cv, 0.0, 85.5, bar_w, 2.5, th.accent, 1.0)
     }
 
     // Right Action Cluster (DevTools Inspector Toggle + Theme Switcher)
@@ -448,33 +497,117 @@ pub fn draw_chrome(cv: Canvas2D, dark: i64, tab_titles: StrVec, tab_tls: Vec, ac
     if show_inspector == 1 {
         paint.fill_rounded_rect(cv, insp_x, btn_y, btn_w, btn_h, 8.0, th.accent, 0.22)
     } else if hover_y >= 49 && hover_y <= 79 && (hover_x as f64) >= insp_x && (hover_x as f64) <= insp_x + btn_w {
-        paint.fill_rounded_rect(cv, insp_x, btn_y, btn_w, btn_h, 8.0, th.btn_hov, 1.0)
+        paint.fill_circle(cv, insp_x + 16.0, btn_y + 15.0, 14.0, th.btn_hov, 1.0)
     }
     icon_sidebar(cv, insp_x + 16.0, btn_y + 15.0, if show_inspector == 1 { th.accent } else { th.icon })
 
     let th_x = vw - 46.0
     if hover_y >= 49 && hover_y <= 79 && (hover_x as f64) >= th_x && (hover_x as f64) <= th_x + btn_w {
-        paint.fill_rounded_rect(cv, th_x, btn_y, btn_w, btn_h, 8.0, th.btn_hov, 1.0)
+        paint.fill_circle(cv, th_x + 16.0, btn_y + 15.0, 14.0, th.btn_hov, 1.0)
     }
     icon_theme(cv, th_x + 16.0, btn_y + 15.0, dark, th.icon)
 
-    // Thin Floating Scrollbar on Page Viewport
+    // Thin Interactive Scrollbar on Page Viewport
     let page_w = if show_inspector == 1 { vw - 304.0 } else { vw }
     let track_h = vh - 88.0
     if doc_h > track_h + 10.0 {
         let thumb_h = math.max(36.0, track_h * track_h / doc_h)
         let frac = scroll_y / math.max(1.0, doc_h - track_h)
         let ty = 92.0 + frac * math.max(0.0, track_h - thumb_h - 8.0)
-        paint.fill_rounded_rect(cv, page_w - 9.0, ty, 5.5, thumb_h, 3.0, th.txt_muted, 0.35)
+        let hov_sb = if (hover_x as f64) >= page_w - 14.0 && (hover_x as f64) <= page_w && hover_y >= 88 { 1 } else { 0 }
+        let sb_w = if hov_sb == 1 { 8.0 } else { 6.0 }
+        let sb_x = page_w - sb_w - 3.0
+        paint.fill_rounded_rect(cv, sb_x, ty, sb_w, thumb_h, sb_w * 0.5, th.txt_muted, if hov_sb == 1 { 0.60 } else { 0.36 })
     }
 
     // Floating Bottom-Left Link Preview Pill (when hovering an <a> tag)
     if str.len(hover_href) > 0 {
         let hp = trunc_to_px(2, 11.5, hover_href, page_w - 54.0)
         let pw = math.min(page_w - 24.0, font.measure_text(2, 11.5, 0.0, hp) + 22.0)
-        paint.fill_rounded_rect(cv, 12.0, vh - 32.0, pw, 22.0, 7.0, th.bar_nav, 0.94)
-        draw_rounded_outline(cv, 12.0, vh - 32.0, pw, 22.0, 7.0, th.hairline, 1.0)
-        paint.draw_text(cv, 22.0, vh - 17.0, 2, 11.5, 400, 0.0, th.txt_muted, 1.0, hp)
+        paint.fill_rounded_rect(cv, 10.0, vh - 26.0, pw, 22.0, 5.0, th.bar_nav, 0.96)
+        draw_rounded_outline(cv, 10.0, vh - 26.0, pw, 22.0, 5.0, th.hairline, 1.0)
+        paint.draw_text(cv, 20.0, vh - 11.0, 2, 11.5, 400, 0.0, th.txt_muted, 1.0, hp)
+    }
+}
+
+// Chrome-Style Floating Find-in-Page Bar (Cmd+F)
+pub fn draw_find_bar(cv: Canvas2D, dark: i64, query: str, cur_idx: i64, total: i64, hover_x: i64, hover_y: i64) {
+    let th = get_theme(dark)
+    let bw: f64 = 336.0
+    let bh: f64 = 42.0
+    let bx = (cv.w as f64) - bw - 22.0
+    let by: f64 = 94.0
+    paint.draw_box_shadow(cv, bx, by, bw, bh, 8.0, 0.0, 4.0, 12.0, css.rgba(0, 0, 0, 42), 1.0)
+    paint.fill_rounded_rect(cv, bx, by, bw, bh, 8.0, th.bar_nav, 1.0)
+    draw_rounded_outline(cv, bx, by, bw, bh, 8.0, th.hairline, 1.0)
+
+    let tx = bx + 14.0
+    let sv_x0 = cv.clip_x0; let sv_x1 = cv.clip_x1
+    cv.clip_x0 = tx as i64; cv.clip_x1 = (bx + 190.0) as i64
+    if str.len(query) == 0 {
+        paint.draw_text(cv, tx, by + 25.5, 0, 13.5, 400, 0.0, th.txt_muted, 0.8, "Find in page")
+        paint.fill_rect(cv, tx, by + 13.0, 1.5, 16.0, th.accent, 1.0)
+    } else {
+        let tw = font.measure_text(0, 13.5, 0.0, query)
+        let sx = if tw > 170.0 { tw - 170.0 } else { 0.0 }
+        paint.draw_text(cv, tx - sx, by + 25.5, 0, 13.5, 400, 0.0, th.txt, 1.0, query)
+        paint.fill_rect(cv, tx - sx + tw + 0.5, by + 13.0, 1.5, 16.0, th.accent, 1.0)
+    }
+    cv.clip_x0 = sv_x0; cv.clip_x1 = sv_x1
+
+    // Match counter "1/12" or "0/0"
+    if str.len(query) > 0 {
+        let cnt = if total > 0 { str.concat(str.from_i64(cur_idx + 1), str.concat("/", str.from_i64(total))) } else { "0/0" }
+        let cw = font.measure_text(2, 11.5, 0.0, cnt)
+        paint.draw_text(cv, bx + 236.0 - cw, by + 25.0, 2, 11.5, 400, 0.0, if total == 0 { css.rgba(217, 48, 37, 255) } else { th.txt_muted }, 1.0, cnt)
+    }
+    paint.fill_rect(cv, bx + 244.0, by + 10.0, 1.0, 22.0, th.hairline, 1.0)
+
+    // Prev (^), Next (v), Close (x)
+    let px = bx + 260.0; let nx = bx + 288.0; let cx = bx + 316.0; let my = by + 21.0
+    if (hover_x as f64) >= px - 12.0 && (hover_x as f64) <= px + 12.0 && (hover_y as f64) >= by + 7.0 && (hover_y as f64) <= by + 35.0 {
+        paint.fill_circle(cv, px, my, 12.0, th.btn_hov, 1.0)
+    }
+    draw_line_aa(cv, px - 4.0, my + 2.0, px, my - 2.5, 1.5, th.icon, 1.0)
+    draw_line_aa(cv, px, my - 2.5, px + 4.0, my + 2.0, 1.5, th.icon, 1.0)
+
+    if (hover_x as f64) >= nx - 12.0 && (hover_x as f64) <= nx + 12.0 && (hover_y as f64) >= by + 7.0 && (hover_y as f64) <= by + 35.0 {
+        paint.fill_circle(cv, nx, my, 12.0, th.btn_hov, 1.0)
+    }
+    draw_line_aa(cv, nx - 4.0, my - 2.0, nx, my + 2.5, 1.5, th.icon, 1.0)
+    draw_line_aa(cv, nx, my + 2.5, nx + 4.0, my - 2.0, 1.5, th.icon, 1.0)
+
+    if (hover_x as f64) >= cx - 12.0 && (hover_x as f64) <= cx + 12.0 && (hover_y as f64) >= by + 7.0 && (hover_y as f64) <= by + 35.0 {
+        paint.fill_circle(cv, cx, my, 12.0, th.btn_hov, 1.0)
+    }
+    icon_close(cv, cx, my, th.icon)
+}
+
+// Chrome-Style Right-Click Context Menu
+pub fn draw_context_menu(cv: Canvas2D, dark: i64, mx: i64, my: i64, labels: StrVec, enabled: Vec, hover_x: i64, hover_y: i64) {
+    let n = labels.len()
+    if n == 0 { return }
+    let th = get_theme(dark)
+    let mw: f64 = 216.0
+    let row_h: f64 = 28.0
+    let mh = (n as f64) * row_h + 10.0
+    var x = mx as f64
+    var y = my as f64
+    if x + mw > (cv.w as f64) - 8.0 { x = math.max(8.0, (cv.w as f64) - mw - 8.0) }
+    if y + mh > (cv.h as f64) - 8.0 { y = math.max(90.0, (cv.h as f64) - mh - 8.0) }
+
+    paint.draw_box_shadow(cv, x, y, mw, mh, 8.0, 0.0, 4.0, 14.0, css.rgba(0, 0, 0, 46), 1.0)
+    paint.fill_rounded_rect(cv, x, y, mw, mh, 8.0, th.bar_nav, 1.0)
+    draw_rounded_outline(cv, x, y, mw, mh, 8.0, th.hairline, 1.0)
+    var i: i64 = 0
+    while i < n {
+        let ry = y + 5.0 + (i as f64) * row_h
+        let en = if i < enabled.len() { enabled[i] } else { 1 }
+        if en == 1 && (hover_x as f64) >= x + 4.0 && (hover_x as f64) <= x + mw - 4.0 && (hover_y as f64) >= ry && (hover_y as f64) < ry + row_h {
+            paint.fill_rounded_rect(cv, x + 5.0, ry + 1.0, mw - 10.0, row_h - 2.0, 5.0, th.accent, 0.16)
+        }
+        paint.draw_text(cv, x + 14.0, ry + 18.5, 0, 12.5, 400, 0.0, if en == 1 { th.txt } else { th.icon_dim }, 1.0, labels.get(i))
+        i += 1
     }
 }
 

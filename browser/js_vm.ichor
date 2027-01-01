@@ -6,6 +6,7 @@
 use browser.ieee754
 use browser.js_stdlib
 use browser.js_ast
+use browser.media
 use browser.web_media
 
 // AST Node Kind Constants (matching browser/js_ast.ichor)
@@ -8382,6 +8383,39 @@ fn dispatch_dsp_native(at: Vec, an: Vec[f64], asv: StrVec, ai: Vec) -> VmVal {
     if at.len() < 1 { return v_undef() }
     let op = to_string_val(arg_at(at, an, asv, ai, 0))
     let pi = 3.141592653589793
+    // decode_file_pcm(path) -> directly decodes WAV/FLAC/MP3/etc. into native Float32Array channels!
+    if str.eq(op, "decode_file_pcm") == 1 {
+        let p = to_string_val(arg_at(at, an, asv, ai, 1))
+        let lp = web_media.resolve_local_path(p)
+        if str.len(lp) == 0 { return v_null() }
+        let b = fs.read_bytes(lp)
+        if b.len() < 12 { return v_null() }
+        let ab = media.decode_audio_auto(b)
+        if ab.ok == 0 || ab.num_frames <= 0 || ab.channels <= 0 { return v_null() }
+        let nch = ab.channels
+        let nf = ab.num_frames
+        let ch_arr = new_array(nch)
+        var c: i64 = 0
+        while c < nch {
+            let ta = alloc_ta(7, nf, -1, -1, 0)
+            let toff = HO_ENV[ta]
+            var f: i64 = 0
+            while f < nf {
+                let idx = f * nch + c
+                let smp = if idx < ab.pcm.len() { ab.pcm[idx] } else { 0.0 }
+                TA_DATA[toff + f] = js_stdlib.m_fround(smp)
+                f += 1
+            }
+            obj_def_data(ch_arr, str.from_i64(c), v_obj(ta), PA_ALL)
+            c += 1
+        }
+        let out = alloc_obj(OK_OBJ, OID_OBJ_PROTO)
+        obj_def_data(out, "sampleRate", v_num(ab.sample_rate as f64), PA_ALL)
+        obj_def_data(out, "channels", v_num(nch as f64), PA_ALL)
+        obj_def_data(out, "length", v_num(nf as f64), PA_ALL)
+        obj_def_data(out, "ch", v_obj(ch_arr), PA_ALL)
+        return v_obj(out)
+    }
     // detach_ab(ab) -> marks ArrayBuffer detached
     if str.eq(op, "detach_ab") == 1 {
         let abv = arg_at(at, an, asv, ai, 1)

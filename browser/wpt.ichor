@@ -1987,6 +1987,53 @@ fn wpt_collect_scripts(node: i64, srcs: StrVec, bodies: StrVec) {
     }
 }
 
+fn wpt_replace_all(s: str, pat: str, rep: str) -> str {
+    if str.contains(s, pat) == 0 { return s }
+    let n = str.len(s); let m = str.len(pat)
+    var sb = StringBuilder.with_capacity(n + 32)
+    var i: i64 = 0
+    while i < n {
+        if i + m <= n && str.eq(str.slice(s, i, i + m), pat) == 1 {
+            sb.push_str(rep)
+            i += m
+        } else {
+            sb.push_byte(str.byte_at(s, i))
+            i += 1
+        }
+    }
+    sb.finish()
+}
+
+fn wpt_sub_placeholders(src: str) -> str {
+    if str.contains(src, "{{") == 0 { return src }
+    var s = src
+    s = wpt_replace_all(s, "{{host}}", "web-platform.test")
+    s = wpt_replace_all(s, "{{hosts[alt][]}}", "not-web-platform.test")
+    s = wpt_replace_all(s, "{{domains[www2]}}", "www2.web-platform.test")
+    s = wpt_replace_all(s, "{{hosts[alt][www2]}}", "www2.not-web-platform.test")
+    s = wpt_replace_all(s, "{{ports[http][0]}}", "8000")
+    s = wpt_replace_all(s, "{{ports[http][1]}}", "8001")
+    s = wpt_replace_all(s, "{{ports[https][0]}}", "8443")
+    s = wpt_replace_all(s, "{{ports[https][1]}}", "8444")
+    s = wpt_replace_all(s, "{{ports[https-public][0]}}", "8443")
+    s
+}
+
+fn wpt_collect_variants(node: i64, out: StrVec) {
+    var ch = dom.first_child(node)
+    while ch >= 0 {
+        if dom.kind(ch) == NODE_ELEM {
+            let tg = dom.tag(ch)
+            if str.eq(tg, "meta") == 1 && str.eq(url.lower_ascii(dom.get_attr(ch, "name")), "variant") == 1 {
+                out.push(dom.get_attr(ch, "content"))
+            } else if str.eq(tg, "html") == 1 || str.eq(tg, "head") == 1 {
+                wpt_collect_variants(ch, out)
+            }
+        }
+        ch = dom.next_sib(ch)
+    }
+}
+
 pub fn run_wpt_chrome_manifest(wpt_dir: str, manifest_path: str, label: str, verbose: i64) -> i64 {
     // Mandatory canary check: verify failing assertions actually FAIL and passing assertions PASS!
     let pre_rc = js_vm.reset_web_realm(wpt_dir, wpt_dir, "http://web-platform.test:8000/")
@@ -2024,13 +2071,13 @@ pub fn run_wpt_chrome_manifest(wpt_dir: str, manifest_path: str, label: str, ver
         if str.len(rel) == 0 { continue }
 
         let full_p = str.concat(wpt_dir, str.concat("/", rel))
-        let raw_html = fs.read_bytes(full_p).to_str()
-        if str.len(raw_html) == 0 { continue }
+        let raw_html0 = fs.read_bytes(full_p).to_str()
+        if str.len(raw_html0) == 0 { continue }
+        let raw_html = wpt_sub_placeholders(raw_html0)
         tot_files += 1
 
         let fdir = wpt_dir_of(full_p)
-        let cur_u = str.concat("http://web-platform.test:8000/", rel)
-        let _ = js_vm.reset_web_realm(wpt_dir, fdir, cur_u)
+        let base_origin = if str.contains(rel, ".https.") == 1 { "https://web-platform.test:8443/" } else { "http://web-platform.test:8000/" }
 
         dom.reset()
         let doc = html.parse_document(raw_html)
@@ -2041,70 +2088,82 @@ pub fn run_wpt_chrome_manifest(wpt_dir: str, manifest_path: str, label: str, ver
         if head >= 0 { wpt_emit_dom_tree_js(dom_js, head, "document.head", id_ref) }
         if body >= 0 { wpt_emit_dom_tree_js(dom_js, body, "document.body", id_ref) }
         let djs = dom_js.finish()
-        if str.len(djs) > 0 { let _ = js_vm.exec_script(djs, 0) }
 
         var srcs = StrVec.with_capacity(16)
         var bodies = StrVec.with_capacity(16)
         wpt_collect_scripts(doc, srcs, bodies)
-        var si: i64 = 0
-        var last_err = ""
-        while si < srcs.len() {
-            let src_attr = srcs.get(si)
-            if str.len(src_attr) > 0 {
-                if str.contains(src_attr, "testharness.js") == 0 && str.contains(src_attr, "testharnessreport.js") == 0 &&
-                   str.contains(src_attr, "testdriver.js") == 0 && str.contains(src_attr, "testdriver-vendor.js") == 0 {
-                    var jpath = ""
-                    if str.starts_with(src_attr, "/") == 1 {
-                        jpath = str.concat(wpt_dir, src_attr)
-                    } else {
-                        jpath = str.concat(fdir, str.concat("/", src_attr))
-                    }
-                    var jsrc = ""
-                    if jcache_map.contains(jpath) == 1 {
-                        jsrc = jcache_src.get(jcache_map.get_or(jpath, 0))
-                    } else {
-                        jsrc = fs.read_bytes(jpath).to_str()
-                        jcache_map.insert(jpath, jcache_src.len())
-                        jcache_src.push(jsrc)
-                    }
-                    if str.len(jsrc) > 0 {
-                        let rc = js_vm.exec_script(jsrc, 0)
-                        if rc != 0 && str.len(last_err) == 0 { last_err = str.concat(src_attr, str.concat(": ", js_vm.last_error_detail())) }
-                    }
-                }
-            } else {
-                let bcode = bodies.get(si)
-                if str.len(bcode) > 0 {
-                    let rc = js_vm.exec_script(bcode, 0)
-                    if rc != 0 && str.len(last_err) == 0 { last_err = js_vm.last_error_detail() }
-                }
-            }
-            si += 1
-        }
-        let _ = js_vm.exec_script("window.dispatchEvent(new Event('load'));", 0)
-        var tk: i64 = 0
-        while tk < 512 {
-            let _ = js_vm.exec_script("__ichor_drain_tick();", 0)
-            if js_vm.has_pending_web_work() == 0 { break }
-            tk += 1
-        }
-        let _ = js_vm.exec_script("__ichor_wpt_report();", 0)
 
-        var f_pass: i64 = 0; var f_fail: i64 = 0; var fail_msg = ""
-        var pi: i64 = 0
-        while pi < js_vm.print_count() {
-            let ln = js_vm.print_get(pi)
-            if str.starts_with(ln, "__WPT_RES__ ") == 1 {
-                let rest = str.slice(ln, 12, str.len(ln))
-                var sp1: i64 = 0
-                while sp1 < str.len(rest) && str.byte_at(rest, sp1) != 32 { sp1 += 1 }
-                f_pass = str.to_i64(str.slice(rest, 0, sp1))
-                var sp2 = sp1 + 1
-                while sp2 < str.len(rest) && str.byte_at(rest, sp2) != 32 { sp2 += 1 }
-                if sp1 + 1 < str.len(rest) { f_fail = str.to_i64(str.slice(rest, sp1 + 1, sp2)) }
-                if sp2 + 1 < str.len(rest) { fail_msg = str.slice(rest, sp2 + 1, str.len(rest)) }
+        var variants = StrVec.with_capacity(16)
+        wpt_collect_variants(doc, variants)
+        if variants.len() == 0 { variants.push("") }
+
+        var f_pass: i64 = 0; var f_fail: i64 = 0; var fail_msg = ""; var last_err = ""
+        var vi: i64 = 0
+        while vi < variants.len() {
+            let vq = variants.get(vi)
+            let cur_u = str.concat(base_origin, str.concat(rel, vq))
+            let _ = js_vm.reset_web_realm(wpt_dir, fdir, cur_u)
+            if str.len(djs) > 0 { let _ = js_vm.exec_script(djs, 0) }
+
+            var si: i64 = 0
+            while si < srcs.len() {
+                let src_attr = srcs.get(si)
+                if str.len(src_attr) > 0 {
+                    if str.contains(src_attr, "testharness.js") == 0 && str.contains(src_attr, "testharnessreport.js") == 0 &&
+                       str.contains(src_attr, "testdriver.js") == 0 && str.contains(src_attr, "testdriver-vendor.js") == 0 {
+                        var jpath = ""
+                        if str.starts_with(src_attr, "/") == 1 {
+                            jpath = str.concat(wpt_dir, src_attr)
+                        } else {
+                            jpath = str.concat(fdir, str.concat("/", src_attr))
+                        }
+                        var jsrc = ""
+                        if jcache_map.contains(jpath) == 1 {
+                            jsrc = jcache_src.get(jcache_map.get_or(jpath, 0))
+                        } else {
+                            jsrc = wpt_sub_placeholders(fs.read_bytes(jpath).to_str())
+                            jcache_map.insert(jpath, jcache_src.len())
+                            jcache_src.push(jsrc)
+                        }
+                        if str.len(jsrc) > 0 {
+                            let rc = js_vm.exec_script(jsrc, 0)
+                            if rc != 0 && str.len(last_err) == 0 { last_err = str.concat(src_attr, str.concat(": ", js_vm.last_error_detail())) }
+                        }
+                    }
+                } else {
+                    let bcode = bodies.get(si)
+                    if str.len(bcode) > 0 {
+                        let rc = js_vm.exec_script(bcode, 0)
+                        if rc != 0 && str.len(last_err) == 0 { last_err = js_vm.last_error_detail() }
+                    }
+                }
+                si += 1
             }
-            pi += 1
+            let _ = js_vm.exec_script("window.dispatchEvent(new Event('load'));", 0)
+            var tk: i64 = 0
+            while tk < 8192 {
+                let _ = js_vm.exec_script("__ichor_drain_tick();", 0)
+                if js_vm.has_pending_web_work() == 0 { break }
+                tk += 1
+            }
+            let _ = js_vm.exec_script("__ichor_wpt_report();", 0)
+
+            var pi: i64 = 0
+            while pi < js_vm.print_count() {
+                let ln = js_vm.print_get(pi)
+                if str.starts_with(ln, "__WPT_RES__ ") == 1 {
+                    let rest = str.slice(ln, 12, str.len(ln))
+                    var sp1: i64 = 0
+                    while sp1 < str.len(rest) && str.byte_at(rest, sp1) != 32 { sp1 += 1 }
+                    f_pass += str.to_i64(str.slice(rest, 0, sp1))
+                    var sp2 = sp1 + 1
+                    while sp2 < str.len(rest) && str.byte_at(rest, sp2) != 32 { sp2 += 1 }
+                    if sp1 + 1 < str.len(rest) { f_fail += str.to_i64(str.slice(rest, sp1 + 1, sp2)) }
+                    if sp2 + 1 < str.len(rest) && str.len(fail_msg) == 0 { fail_msg = str.slice(rest, sp2 + 1, str.len(rest)) }
+                }
+                pi += 1
+            }
+            vi += 1
         }
         tot_sub += f_pass + f_fail
         pass_sub += f_pass
