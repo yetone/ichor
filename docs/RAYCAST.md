@@ -52,7 +52,7 @@ PATH=/nonexistent ./build/ichor build ui/web_pack.ichor -o build/nui_pack
 | **macOS ARM64 (AppKit)** | **1,097 KiB** (`1,123,671 B`, ad-hoc signed Mach-O + `.dmg` with `Contents/Resources/ext_worker/`) | **PASS** (`mica` real AppKit: `nui_test`, `raycast_test`, `clipboard_pro_test` with real `NSPasteboard` PNG/TIFF/FileURL + concealed/1Password skip + `poll_live_delta=0` + `owned_delta=0`, `raycast_ext_runtime_test`, `codesign --verify --strict`) |
 | **Linux x86-64 (GTK3)** | **1,085 KiB** (`1,110,624 B`, ELF64) | **PASS** (Xiaomi GPU WSL2 GTK3 under Xvfb: `nui_test`, `raycast_test`, `clipboard_pro_test`, `raycast_ext_runtime_test`, `18/18` Node & Bun Worker tests + 5 unmodified `raycast/extensions@b3aa1be` E2E) |
 | **Linux ARM64 (GTK3)** | **1,029 KiB** (`1,053,256 B`, ELF64) | **PASS** (deterministic `PATH=/nonexistent` ELF64 cross-compile + GitHub Actions CI real GTK3 under Xvfb) |
-| **Windows 11 x86-64 (Win32)** | **1,259 KiB** (`1,289,728 B`, PE32+ `.exe`) | **PASS** (deterministic `PATH=/nonexistent` PE32+ cross-compile + GitHub Actions CI Win32) |
+| **Windows 11 x86-64 (Win32)** | **1,250 KiB** (`1,280,512 B`, PE32+ `.exe`) | **PASS** (real Windows 11 `xiaomi-gpu`: `nui_test`, `nui_studio`, `raycast_test`, `clipboard_pro_test`, `raycast` all exit `0`, zero POSIX `msvcrt.dll` imports) |
 | **Web Wasm32 (Chromium Native DOM)** | **178 KiB** (`182,475 B`, `.wasm`) | **PASS** (Node WebAssembly `nui_test`, `raycast_test`, `clipboard_pro_test` all exit `0n` + Chromium Playwright combined E2E: `World Clock → Tokyo` + 1,000-entry Clipboard Image preview, `0` page errors) |
 
 ## Honest Scope Notes

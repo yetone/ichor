@@ -2355,6 +2355,7 @@ fn proc_find(pid: i64) -> Ptr with sys.Ffi {
 }
 
 pub fn proc_kill(pid: i64) with sys.Ffi, sys.Exec {
+    if __raw.target_os() == 3 { return }
     let p = proc_find(pid)
     if __raw.is_null(p) == 1 { return }
     let state = __raw.load64(p, 16)
@@ -2372,12 +2373,14 @@ pub fn proc_kill(pid: i64) with sys.Ffi, sys.Exec {
 }
 
 fn proc_cleanup() with sys.Ffi, sys.Exec {
+    if __raw.target_os() == 3 { return }
     while __raw.is_null(g_workers) == 0 { proc_kill(__raw.load64(g_workers, 8)) }
 }
 
 // Pass a trusted command with individually shell-quoted arguments.
 pub fn proc_spawn(cmd: str) -> i64 with sys.Ffi, sys.Exec {
-    if __raw.target_os() == 3 || str.len(cmd) == 0 { return 0 }
+    if __raw.target_os() == 3 { return 0 }
+    if str.len(cmd) == 0 { return 0 }
     if g_pgid == 0 {
         let h = __libc.dlopen(__raw.i64_to_ptr(0), 1)
         g_detach = __raw.ptr_to_i64(__libc.dlsym(h, "pthread_detach"))
@@ -2450,6 +2453,7 @@ fn proc_flush(q: Ptr) with sys.Ffi {
 }
 
 pub fn proc_is_alive(pid: i64) -> i64 with sys.Ffi, sys.Exec {
+    if __raw.target_os() == 3 { return 0 }
     let p = proc_find(pid)
     if __raw.is_null(p) == 1 || sync.atomic_load(__raw.load64(p, 16)) == 0 { return 0 }
     proc_flush(__raw.add(p, PR_IN))
@@ -2457,6 +2461,7 @@ pub fn proc_is_alive(pid: i64) -> i64 with sys.Ffi, sys.Exec {
 }
 
 pub fn proc_write_line(pid: i64, line: str) -> i64 with sys.Ffi, sys.Exec {
+    if __raw.target_os() == 3 { return 0 }
     if proc_is_alive(pid) == 0 { return 0 }
     let q = __raw.add(proc_find(pid), PR_IN); let n = str.len(line)
     if proc_reserve(q, n + 1) == 0 { return 0 }
@@ -2467,6 +2472,7 @@ pub fn proc_write_line(pid: i64, line: str) -> i64 with sys.Ffi, sys.Exec {
 }
 
 pub fn proc_read_line(pid: i64) -> str with sys.Ffi, sys.Exec {
+    if __raw.target_os() == 3 { return "" }
     let p = proc_find(pid)
     if __raw.is_null(p) == 1 { return "" }
     proc_flush(__raw.add(p, PR_IN))
@@ -2502,8 +2508,9 @@ pub fn proc_release_line(line: str) with sys.Ffi {
 }
 
 static mut g_worker_dir: str = ""
-pub fn ext_worker_dir() -> str {
-    if nui_target_os() == 3 || str.len(g_worker_dir) > 0 { return g_worker_dir }
+pub fn ext_worker_dir() -> str with sys.Ffi, fs.Read, sys.Args, sys.Env {
+    if __raw.target_os() == 3 { return "" }
+    if str.len(g_worker_dir) > 0 { return g_worker_dir }
     let exe = os.realpath(sys.arg(0))
     var k = str.len(exe) - 1
     while k > 0 && str.byte_at(exe, k) != 47 { k -= 1 }
