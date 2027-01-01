@@ -1,0 +1,681 @@
+//! Raycast migration is opt-in. Startup only probes file metadata. Neither
+//! preferences nor extension manifests pass through the Ichor process until
+//! the migration view is opened.
+use std.nui as ui
+use std.nui_updater as updater
+use raycast.store as store
+use raycast.clipboard as clip
+use raycast.calc as calc
+use raycast.themes as themes
+use raycast.plugins as plugins
+use raycast.app as host
+
+// Native Ichor supplies os.getenv and os.lstat_kind as intrinsics. Wasm
+// type-checks even guarded branches but has no os namespace. Its module
+// fallback models a sandbox with no host files or environment variables.
+use raycast.migrate as os
+fn getenv(name: str) -> str with fs.Read { "" }
+fn lstat_kind(path: str) -> i64 with fs.Read { 0 }
+
+const MIG_RESULT: i64 = 7
+const MIG_OVERVIEW: i64 = 8
+pub fn report() -> str { ui.str_state_get(MIG_RESULT) }
+pub fn overview() -> str { ui.str_state_get(MIG_OVERVIEW) }
+fn result(message: str, success: i64) -> i64 {
+    ui.str_state_set(MIG_RESULT, message)
+    success
+}
+
+pub fn environment(name: str) -> str {
+    if ui.platform() == NUI_PLAT_WEB { return "" }
+    os.getenv(name)
+}
+
+fn exists(home: str, suffix: str) -> i64 {
+    if ui.file_size_bytes(ui.str_concat(home, suffix)) >= 0 { 1 } else { 0 }
+}
+
+pub fn detect_raycast() -> i64 {
+    if ui.platform() == NUI_PLAT_WEB { return 0 }
+    let root = environment("ICHORCAST_RAYCAST_HOME")
+    let app = environment("ICHORCAST_RAYCAST_APP")
+    let home = if str.len(root) > 0 { root } else { ui.home_dir() }
+    if str.len(app) > 0 {
+        if ui.file_size_bytes(app) >= 0 { return 1 }
+    } else {
+        if str.len(root) == 0 && ui.platform() == NUI_PLAT_MACOS && ui.file_size_bytes("/Applications/Raycast.app") >= 0 { return 1 }
+        if exists(home, "/Applications/Raycast.app") == 1 { return 1 }
+    }
+    if exists(home, "/.config/raycast") == 1 || exists(home, "/Library/Application Support/com.raycast.macos") == 1 { return 1 }
+    if exists(home, "/Library/Preferences/com.raycast.macos.plist") == 1 || exists(home, "/Documents/Raycast Scripts") == 1 { return 1 }
+    exists(home, "/Library/Preferences/com.raycast.macos.v1.plist")
+}
+
+// JSON is UTF-8. Reject binary control bytes, stray continuation bytes,
+// overlong encodings, surrogate code points and out-of-range code points.
+fn json_text(s: str) -> i64 {
+    var i: i64 = 0
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        i += 1
+        if c < 32 && c != 9 && c != 10 && c != 13 { return 0 }
+        if c < 128 { continue }
+        if c < 194 || c > 244 { return 0 }
+        let lead = updater.at(s, i)
+        if (c == 224 && lead < 160) || (c == 237 && lead > 159) ||
+           (c == 240 && lead < 144) || (c == 244 && lead > 143) { return 0 }
+        let end = if c < 224 { i + 1 } else if c < 240 { i + 2 } else { i + 3 }
+        while i < end {
+            let byte = updater.at(s, i)
+            if byte < 128 || byte > 191 { return 0 }
+            i += 1
+        }
+    }
+    1
+}
+
+// Reuse the portable, depth-bounded JSON walker already linked by the
+// updater. Validate all bytes before mutating the first preference or row.
+fn document(s: str) -> i64 {
+    let start = updater.ws(s, if updater.at(s, 0) == 239 && updater.at(s, 1) == 187 && updater.at(s, 2) == 191 { 3 } else { 0 })
+    if updater.at(s, start) == 91 && json_text(s) == 1 { return -2 }
+    if updater.at(s, start) != 123 || json_text(s) == 0 { return -1 }
+    let end = updater.value_end(s, start, 0)
+    if end < 0 || updater.ws(s, end) != str.len(s) { return -2 }
+    start
+}
+
+// Return the first array element or the next sibling of an already
+// validated value. A negative offset is the end sentinel.
+fn first(s: str, pos: i64) -> i64 {
+    if updater.at(s, pos) != 91 { return -1 }
+    let i = updater.ws(s, pos + 1)
+    if updater.at(s, i) == 93 { return -1 }
+    i
+}
+
+fn sibling(s: str, pos: i64) -> i64 {
+    let i = updater.ws(s, updater.value_end(s, pos, 0))
+    if updater.at(s, i) == 44 { return updater.ws(s, i + 1) }
+    return -1
+}
+
+fn count(s: str, pos: i64) -> i64 {
+    var i = first(s, pos)
+    var n: i64 = 0
+    while i >= 0 { n += 1; i = sibling(s, i) }
+    n
+}
+
+fn string_value(s: str, pos: i64) -> str {
+    if updater.at(s, pos) != 34 { return "" }
+    let end = updater.string_end(s, pos)
+    var i = pos + 1
+    while i < end - 1 {
+        if str.byte_at(s, i) == 92 {
+            // Array strings and object keys can contain escaped Unicode too.
+            let raw = ui.str_slice(s, pos, end)
+            let obj = ui.str_concat("{\"v\":", ui.str_concat(raw, "}"))
+            return updater.field(obj, 0, "v")
+        }
+        i += 1
+    }
+    ui.str_slice(s, pos + 1, end - 1)
+}
+
+fn either(s: str, obj: i64, a: str, b: str) -> str {
+    let v = updater.field(s, obj, a)
+    if str.len(v) > 0 { return v }
+    updater.field(s, obj, b)
+}
+
+fn flag(s: str, obj: i64, key: str) -> i64 {
+    let pos = updater.member(s, obj, key)
+    let ch = updater.at(s, pos)
+    if ch == 116 { return 1 }
+    if ch == 102 { return 0 }
+    if (ch == 48 || ch == 49) && updater.value_end(s, pos, 0) == pos + 1 { return ch - 48 }
+    let v = string_value(s, pos)
+    if ui.str_eq(v, "true") == 1 || ui.str_eq(v, "1") == 1 { return 1 }
+    if ui.str_eq(v, "false") == 1 || ui.str_eq(v, "0") == 1 { return 0 }
+    return -1
+}
+
+fn number(s: str, obj: i64, key: str) -> i64 {
+    let start = updater.member(s, obj, key)
+    if updater.digit(updater.at(s, start)) == 0 { return -1 }
+    ui.str_to_i64(ui.str_slice(s, start, updater.value_end(s, start, 0)))
+}
+
+// NUL and ASCII US cannot be represented by the existing native KV /
+// packed-record store. In keys, control characters would break the TSV
+// fallback on Windows.
+fn valid_field(s: str, key: i64) -> i64 {
+    var i: i64 = 0
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c == 0 || c == 31 || (key == 1 && c < 32) { return 0 }
+        i += 1
+    }
+    1
+}
+
+const ST_MIG_COUNTERS: i64 = 129
+const MIG_SNIPPET: i64 = 0
+const MIG_LINK: i64 = 1
+const MIG_NOTE: i64 = 2
+const MIG_ALIAS: i64 = 3
+const MIG_PREF: i64 = 4
+const MIG_SLUG: i64 = 5
+const MIG_SCRIPT: i64 = 6
+const MIG_SKIP: i64 = 7
+const MIG_STORE: i64 = 8
+const MIG_FIELDS: i64 = 9
+
+fn reset_counts() {
+    if ui.state_get(ST_MIG_COUNTERS) == 0 { ui.state_set(ST_MIG_COUNTERS, ui.arr_new(MIG_FIELDS)) }
+    var i: i64 = 0
+    while i < MIG_FIELDS { ui.arr_set(ui.state_get(ST_MIG_COUNTERS), i, 0); i += 1 }
+}
+fn total(kind: i64) -> i64 { ui.arr_get(ui.state_get(ST_MIG_COUNTERS), kind) }
+fn bump(kind: i64) { ui.arr_set(ui.state_get(ST_MIG_COUNTERS), kind, total(kind) + 1) }
+
+fn has(slot: i64, n: i64, text: str) -> i64 {
+    var i: i64 = 0
+    let values = ui.state_get(slot)
+    while i < n {
+        if ui.str_eq(ui.sarr_get(values, i), text) == 1 { return 1 }
+        i += 1
+    }
+    0
+}
+
+fn merge_alias(command: str, alias: str) {
+    let target = calc.trim_str(command)
+    let raw = ui.str_lower(calc.trim_str(alias))
+    let value = if updater.at(raw, 0) == 126 { ui.str_slice(raw, 1, str.len(raw)) } else { raw }
+    if str.len(value) == 0 || str.len(target) == 0 || valid_field(target, 1) == 0 || valid_field(value, 1) == 0 { return }
+    if ui.str_eq(value, "mg") == 1 || ui.str_eq(target, "Migrate from Raycast") == 1 { return }
+    if str.len(store.alias_get(target, "")) > 0 { return }
+    store.alias_set(target, value)
+    var i: i64 = 0
+    while i < ui.state_get(ST_CMD_CNT) {
+        if ui.str_eq(target, ui.sarr_get(ui.state_get(ST_CMD_NAMES), i)) == 1 {
+            ui.sarr_set(ui.state_get(ST_CMD_ALIAS), i, value)
+            ui.sarr_set(ui.state_get(ST_CMD_ACC), i, ui.str_concat("~", value))
+            break
+        }
+        i += 1
+    }
+    bump(MIG_ALIAS)
+}
+
+fn alias_record(s: str, i: i64, key: str) {
+    let alias = updater.field(s, i, "alias")
+    if str.len(alias) == 0 { return }
+    var target = key
+    if str.len(target) == 0 { target = either(s, i, "command", "target") }
+    if str.len(target) == 0 { target = either(s, i, "name", "commandName") }
+    if str.len(target) == 0 { target = either(s, i, "title", "id") }
+    merge_alias(target, alias)
+}
+
+fn aliases(s: str, pos: i64) {
+    if updater.at(s, pos) == 123 {
+        var p = updater.ws(s, pos + 1)
+        while updater.at(s, p) == 34 {
+            let key = string_value(s, p)
+            let v = updater.ws(s, updater.ws(s, updater.string_end(s, p)) + 1)
+            if updater.at(s, v) == 34 { merge_alias(string_value(s, v), key) }
+            else if updater.at(s, v) == 123 { alias_record(s, v, key) }
+            p = sibling(s, v)
+        }
+        return
+    }
+    var i = first(s, pos)
+    while i >= 0 {
+        alias_record(s, i, "")
+        i = sibling(s, i)
+    }
+}
+
+fn snippet(s: str, i: i64) -> i64 {
+    let n = ui.state_get(ST_SNIP_CNT)
+    if n >= 48 { return 0 }
+    let name = either(s, i, "name", "title")
+    let keyword = updater.field(s, i, "keyword")
+    let kw = if str.len(keyword) > 0 { keyword } else { name }
+    if str.len(kw) == 0 || has(ST_SNIP_KW, n, kw) == 1 { return 0 }
+    let text = either(s, i, "text", "content")
+    if str.len(text) == 0 || valid_field(text, 0) == 0 || valid_field(name, 0) == 0 || valid_field(kw, 0) == 0 { return 0 }
+    ui.sarr_set(ui.state_get(ST_SNIP_KW), n, kw)
+    ui.sarr_set(ui.state_get(ST_SNIP_TTL), n, if str.len(name) > 0 { name } else { kw })
+    ui.sarr_set(ui.state_get(ST_SNIP_TPL), n, text)
+    ui.state_set(ST_SNIP_CNT, n + 1)
+    1
+}
+
+fn quicklink(s: str, i: i64) -> i64 {
+    let n = ui.state_get(ST_QL_CNT)
+    let name = either(s, i, "name", "title")
+    let link = either(s, i, "link", "url")
+    if str.len(link) == 0 || str.len(name) == 0 || valid_field(link, 1) == 0 || valid_field(name, 1) == 0 { return 0 }
+    var j: i64 = 0
+    while j < n {
+        if ui.str_eq(ui.sarr_get(ui.state_get(ST_QL_URL), j), link) == 1 {
+            merge_alias(ui.sarr_get(ui.state_get(ST_QL_NAME), j), either(s, i, "alias", "keyword"))
+            return 0
+        }
+        j += 1
+    }
+    if n >= 48 || has(ST_QL_NAME, n, name) == 1 { return 0 }
+    ui.sarr_set(ui.state_get(ST_QL_NAME), n, name)
+    ui.sarr_set(ui.state_get(ST_QL_URL), n, link)
+    ui.state_set(ST_QL_CNT, n + 1)
+    merge_alias(name, either(s, i, "alias", "keyword"))
+    1
+}
+
+fn note(s: str, i: i64) -> i64 {
+    let n = ui.state_get(ST_NOTE_CNT)
+    if n >= 24 { return 0 }
+    let title = either(s, i, "title", "name")
+    let body = either(s, i, "content", "text")
+    if str.len(title) + str.len(body) == 0 || valid_field(title, 0) == 0 || valid_field(body, 0) == 0 { return 0 }
+    let label = if str.len(title) > 0 { title } else { "Raycast Note" }
+    var j: i64 = 0
+    while j < n {
+        if ui.str_eq(ui.sarr_get(ui.state_get(ST_NOTE_TTL), j), label) == 1 &&
+            ui.str_eq(ui.sarr_get(ui.state_get(ST_NOTE_BODY), j), body) == 1 { return 0 }
+        j += 1
+    }
+    ui.sarr_set(ui.state_get(ST_NOTE_TTL), n, label)
+    ui.sarr_set(ui.state_get(ST_NOTE_BODY), n, body)
+    ui.state_set(ST_NOTE_CNT, n + 1)
+    1
+}
+
+fn theme_id(value: str) -> i64 {
+    if str.len(value) == 0 { return -1 }
+    let name = ui.str_lower(value)
+    if ui.str_eq(name, "dark") == 1 { return 1 }
+    if ui.str_eq(name, "light") == 1 { return 0 }
+    var i: i64 = 0
+    while i < THEME_COUNT {
+        if ui.str_eq(name, ui.str_lower(themes.name(i))) == 1 { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn exclusions(s: str, pos: i64) {
+    var i = first(s, pos)
+    while i >= 0 {
+        var name = string_value(s, i)
+        if str.len(name) == 0 { name = either(s, i, "bundleIdentifier", "bundleId") }
+        if str.len(name) == 0 { name = updater.field(s, i, "name") }
+        name = calc.trim_str(name)
+        if str.len(name) > 0 && valid_field(name, 1) == 1 {
+            let before = str.len(clip.exclusions())
+            clip.add_exclusion(name)
+            if str.len(clip.exclusions()) != before { bump(MIG_PREF) }
+            if clip.exclusions_enabled() == 0 {
+                clip.set_exclusions_enabled(1)
+                ui.set_checked(ui.state_get(ST_CLIP_EXCLUDE), 1)
+                bump(MIG_PREF)
+            }
+        }
+        i = sibling(s, i)
+    }
+}
+
+fn preferences(s: str, obj: i64) {
+    var compact = flag(s, obj, "compact")
+    if compact < 0 {
+        let mode = ui.str_lower(either(s, obj, "windowMode", "raycastPreferredWindowMode"))
+        if ui.str_eq(mode, "compact") == 1 { compact = 1 }
+        if ui.str_eq(mode, "default") == 1 { compact = 0 }
+    }
+    if compact >= 0 && store.pref_get_i64("compact", -1) != compact {
+        store.pref_set_i64("compact", compact)
+        ui.state_set(ST_COMPACT, compact)
+        ui.set_checked(ui.state_get(ST_PREF_COMP_T), compact)
+        ui.set_window_height(ui.state_get(ST_WIN), if compact == 1 { 390 } else { 475 })
+        bump(MIG_PREF)
+    }
+    var follow = flag(s, obj, "followSystemAppearance")
+    if follow < 0 { follow = flag(s, obj, "raycastShouldFollowSystemAppearance") }
+    if follow >= 0 && store.pref_get_i64("follow_system_appearance", -1) != follow {
+        store.pref_set_i64("follow_system_appearance", follow)
+        bump(MIG_PREF)
+    }
+    var theme = theme_id(either(s, obj, "theme", "raycastUITheme"))
+    if theme < 0 { theme = theme_id(either(s, obj, "appearance", "raycastAppearance")) }
+    if theme >= 0 && store.pref_get_i64("theme", -1) != theme {
+        host.apply_theme(theme, 1, 0)
+        bump(MIG_PREF)
+    }
+    let fx = ui.str_upper(either(s, obj, "baseCurrency", "fxBase"))
+    let fx_index = if str.len(fx) == 3 { calc.fx_code_to_idx(fx) } else { -1 }
+    if fx_index >= 0 && fx_index < calc.fx_count() && ui.str_eq(store.pref_get_str("fx_base", ""), fx) == 0 {
+        store.pref_set_str("fx_base", fx)
+        calc.fx_set_base_code(ui.state_get(ST_CCTX), fx)
+        bump(MIG_PREF)
+    }
+    exclusions(s, updater.member(s, obj, "clipboardExcludedApps"))
+    exclusions(s, updater.member(s, obj, "excludedApplications"))
+}
+
+// Store names are identifiers, never paths, switches or shell fragments.
+// Recheck the persisted list too before building a command from it.
+fn valid_slug(slug: str) -> i64 {
+    let n = str.len(slug)
+    if n == 0 || n > 200 || updater.at(slug, n - 1) == 46 { return 0 }
+    var i: i64 = 0
+    while i < n {
+        let c = str.byte_at(slug, i)
+        if (c < 97 || c > 122) && updater.digit(c) == 0 && c != 95 && (i == 0 || (c != 45 && c != 46)) { return 0 }
+        i += 1
+    }
+    1
+}
+
+fn queue_slug(s: str, pos: i64) {
+    var name = string_value(s, pos)
+    if str.len(name) == 0 { name = updater.field(s, pos, "slug") }
+    if str.len(name) == 0 { name = either(s, pos, "name", "title") }
+    let raw = ui.str_lower(calc.trim_str(name))
+    if str.len(raw) > 200 { return }
+    var i: i64 = 0
+    ui.fmt_begin()
+    while i < str.len(raw) {
+        let c = str.byte_at(raw, i)
+        if c != 32 { ui.fmt_byte(c) }
+        else if updater.at(raw, i - 1) != 32 { ui.fmt_byte(45) }
+        i += 1
+    }
+    let slug = ui.fmt_end()
+    if valid_slug(slug) == 0 { return }
+    bump(MIG_STORE)
+    let queue = store.pref_get_str("raycast_store_slugs", "")
+    i = 0
+    while i < str.len(queue) {
+        let start = i
+        while i < str.len(queue) && str.byte_at(queue, i) != 32 { i += 1 }
+        if i - start == str.len(slug) && updater.matches(queue, start, slug) == 1 { return }
+        i += 1
+    }
+    store.pref_set_str("raycast_store_slugs", ui.str_concat(queue, ui.str_concat(slug, " ")))
+    bump(MIG_SLUG)
+}
+
+fn rows(s: str, pos: i64, kind: i64) {
+    var i = first(s, pos)
+    while i >= 0 {
+        if kind == MIG_SLUG { queue_slug(s, i) }
+        else {
+            var added: i64 = 0
+            if kind == MIG_SNIPPET { added = snippet(s, i) }
+            if kind == MIG_LINK { added = quicklink(s, i) }
+            if kind == MIG_NOTE { added = note(s, i) }
+            bump(if added == 1 { kind } else { MIG_SKIP })
+        }
+        i = sibling(s, i)
+    }
+}
+
+// Only walk known sections; in particular never merge an extension's own
+// commands, credentials or settings into the host's preferences.
+fn collect(s: str, obj: i64) {
+    if updater.at(s, obj) != 123 { return }
+    var key = updater.ws(s, obj + 1)
+    var has_prefs: i64 = 0
+    while updater.at(s, key) == 34 {
+        let name = string_value(s, key)
+        let pos = updater.ws(s, updater.ws(s, updater.string_end(s, key)) + 1)
+        if ui.str_eq(name, "snippets") == 1 || ui.str_eq(name, "textSnippets") == 1 { rows(s, pos, MIG_SNIPPET) }
+        else if ui.str_eq(name, "quicklinks") == 1 { rows(s, pos, MIG_LINK) }
+        else if ui.str_eq(name, "floatingNotes") == 1 || ui.str_eq(name, "notes") == 1 { rows(s, pos, MIG_NOTE) }
+        else if ui.str_eq(name, "aliases") == 1 || ui.str_eq(name, "commandAliases") == 1 || ui.str_eq(name, "commands") == 1 {
+            aliases(s, pos)
+        }
+        else if ui.str_eq(name, "storeExtensions") == 1 || ui.str_eq(name, "extensions") == 1 { rows(s, pos, MIG_SLUG) }
+        else if ui.str_eq(name, "scriptCommands") == 1 || ui.str_eq(name, "scriptDirectories") == 1 {
+            if first(s, pos) >= 0 { bump(MIG_SCRIPT) }
+        }
+        else if ui.str_eq(name, "preferences") == 1 || ui.str_eq(name, "settings") == 1 ||
+                ui.str_eq(name, "data") == 1 || ui.str_eq(name, "configuration") == 1 { collect(s, pos) }
+        else if ui.str_eq(name, "windowMode") == 1 || ui.str_eq(name, "compact") == 1 ||
+                ui.str_eq(name, "theme") == 1 || ui.str_eq(name, "appearance") == 1 ||
+                ui.str_eq(name, "fxBase") == 1 || ui.str_eq(name, "baseCurrency") == 1 ||
+                ui.str_eq(name, "clipboardExcludedApps") == 1 || ui.str_eq(name, "excludedApplications") == 1 ||
+                ui.str_eq(name, "followSystemAppearance") == 1 || updater.matches(name, 0, "raycast") == 1 { has_prefs = 1 }
+        key = sibling(s, pos)
+    }
+    if has_prefs == 1 { preferences(s, obj) }
+}
+
+pub fn import_rayconfig_json(source: str) -> i64 {
+    let root = document(source)
+    if root == -1 {
+        return result("This .rayconfig file is password-encrypted. Please export an unencrypted .rayconfig in Raycast → Export Settings & Data.", 0)
+    }
+    if root < 0 { return result("Invalid .rayconfig JSON. Please export again in Raycast → Export Settings & Data.", 0) }
+    reset_counts()
+    collect(source, root)
+    if total(MIG_SNIPPET) > 0 {
+        store.save_snippets(ui.state_get(ST_SNIP_KW), ui.state_get(ST_SNIP_TTL), ui.state_get(ST_SNIP_TPL), ui.state_get(ST_SNIP_CNT))
+    }
+    if total(MIG_LINK) > 0 {
+        store.save_quicklinks(ui.state_get(ST_QL_NAME), ui.state_get(ST_QL_URL), ui.state_get(ST_QL_CNT))
+    }
+    if total(MIG_NOTE) > 0 {
+        store.save_notes(ui.state_get(ST_NOTE_TTL), ui.state_get(ST_NOTE_BODY), ui.state_get(ST_NOTE_CNT))
+    }
+    if total(MIG_ALIAS) > 0 || total(MIG_LINK) > 0 { host.refresh_quicklink_aliases() }
+    if total(MIG_PREF) > 0 { ui.set_text(ui.state_get(ST_CLIP_APPS), clip.exclusions()) }
+    ui.fmt_begin()
+    ui.fmt_str("Added "); describe(total(MIG_SNIPPET), " snippet")
+    ui.fmt_str(" · "); describe(total(MIG_LINK), " quicklink")
+    ui.fmt_str(" · "); describe(total(MIG_NOTE), " note")
+    ui.fmt_str(" · "); ui.fmt_i64(total(MIG_ALIAS)); ui.fmt_str(if total(MIG_ALIAS) == 1 { " alias\n" } else { " aliases\n" })
+    describe(total(MIG_PREF), " preference"); ui.fmt_str(" updated · ")
+    describe(total(MIG_SLUG), " Store extension"); ui.fmt_str(" queued")
+    if total(MIG_SKIP) > 0 {
+        ui.fmt_str("\nSkipped "); ui.fmt_i64(total(MIG_SKIP)); ui.fmt_str(" duplicate, invalid or over-capacity items.")
+    }
+    if desktop() == 0 && (total(MIG_SCRIPT) > 0 || total(MIG_STORE) > 0) {
+        ui.fmt_str("\nSettings imported. Copying scripts and installing extensions require macOS or Linux.")
+    }
+    result(ui.fmt_end(), 1)
+}
+
+// Desktop helper. Build the command only from fixed operations, validated
+// Store identifiers and single-quoted paths. Never display raw worker output.
+fn desktop() -> i64 {
+    if ui.platform() == NUI_PLAT_MACOS || ui.platform() == NUI_PLAT_LINUX { 1 } else { 0 }
+}
+
+fn quoted(path: str) {
+    ui.fmt_byte(39)
+    var i: i64 = 0
+    while i < str.len(path) {
+        let c = str.byte_at(path, i)
+        if c == 39 { ui.fmt_str("'\\''") } else { ui.fmt_byte(c) }
+        i += 1
+    }
+    ui.fmt_byte(39)
+}
+
+fn worker(op: str, path: str, queue: str) -> str {
+    if desktop() == 0 { return "" }
+    let dir = ui.ext_worker_dir()
+    if str.len(dir) == 0 { return "" }
+    ui.fmt_begin()
+    ui.fmt_str("export PATH=\"$PATH:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin\"; ")
+    ui.fmt_str("if [ \"$ICHORCAST_RUNTIME\" = bun ] || ! command -v node >/dev/null; then r=bun; else r=node; fi; exec \"$r\" ")
+    quoted(dir); ui.fmt_str("/migrate.mjs "); ui.fmt_str(op)
+    if str.len(path) > 0 { ui.fmt_str(" --rayconfig "); quoted(path) }
+    var i: i64 = 0
+    while i < str.len(queue) {
+        let start = i
+        while i < str.len(queue) && str.byte_at(queue, i) != 32 { i += 1 }
+        let slug = ui.str_slice(queue, start, i)
+        if valid_slug(slug) == 1 { ui.fmt_str(" --store-slug "); ui.fmt_str(slug) }
+        i += 1
+    }
+    ui.exec_cmd(ui.fmt_end())
+}
+
+fn worker_error(s: str, root: i64) -> i64 {
+    if desktop() == 0 { return result("Use macOS or Linux to scan Raycast, copy scripts and install extensions. You can import .rayconfig JSON here.", 0) }
+    if root >= 0 {
+        let error = updater.field(s, root, "error")
+        if str.len(error) > 0 { return result(error, 0) }
+    }
+    result("Could not run the migration helper. Check Node.js or Bun and the IchorCast worker directory.", 0)
+}
+
+fn describe(amount: i64, label: str) {
+    ui.fmt_i64(amount); ui.fmt_str(label)
+    if amount != 1 { ui.fmt_byte(115) }
+}
+
+pub fn scan() -> i64 {
+    ui.str_state_set(MIG_OVERVIEW, "")
+    ui.state_set(ST_MIG_DETECTED, detect_raycast())
+    let s = worker("scan", "", "")
+    let root = document(s)
+    if root < 0 || flag(s, root, "detected") < 0 { return worker_error(s, root) }
+    let detected = flag(s, root, "detected")
+    ui.state_set(ST_MIG_DETECTED, detected)
+    let app = updater.field(s, root, "appPath")
+    let version = updater.field(s, root, "appVersion")
+    let prefs = updater.member(s, root, "preferences")
+    let compact = flag(s, prefs, "compact")
+    let follow = flag(s, prefs, "followSystemAppearance")
+    let appearance = either(s, prefs, "appearance", "theme")
+    let filter = updater.field(s, prefs, "clipboardFilter")
+    let slugs = updater.member(s, root, "discoveredStoreSlugs")
+    let installed = number(s, root, "everInstalledCount")
+    let encrypted = number(s, root, "encryptedDbCount")
+    ui.fmt_begin()
+    ui.fmt_str(if detected == 1 { "Raycast detected" } else { "Raycast not detected" })
+    if str.len(version) > 0 { ui.fmt_str(" · v"); ui.fmt_str(version) }
+    if str.len(app) > 0 { ui.fmt_str("\n"); ui.fmt_str(app) }
+    ui.fmt_str("\n"); describe(count(s, updater.member(s, root, "plistPaths")), " readable plist")
+    if compact >= 0 { ui.fmt_str(if compact == 1 { " · Compact" } else { " · Default" }) }
+    if follow == 1 { ui.fmt_str(" · System appearance") }
+    if str.len(appearance) > 0 { ui.fmt_str(" · "); ui.fmt_str(appearance) }
+    if str.len(filter) > 0 { ui.fmt_str("\nClipboard filter · "); ui.fmt_str(filter) }
+    ui.fmt_str("\n"); describe(count(s, updater.member(s, root, "localExtensions")), " local extension")
+    ui.fmt_str(" · "); describe(count(s, updater.member(s, root, "scripts")), " script")
+    ui.fmt_str(" · "); describe(encrypted, " encrypted database")
+    ui.fmt_str("\n"); describe(count(s, slugs), " Store extension"); ui.fmt_str(" discovered")
+    if installed > 0 { ui.fmt_str(" · "); ui.fmt_i64(installed); ui.fmt_str(" previously installed") }
+    var i = first(s, slugs)
+    while i >= 0 {
+        if updater.at(s, i) == 34 {
+            ui.fmt_str(if i == first(s, slugs) { "\n" } else { ", " })
+            ui.fmt_str(ui.str_slice(s, i + 1, updater.string_end(s, i) - 1))
+        }
+        i = sibling(s, i)
+    }
+    ui.str_state_set(MIG_OVERVIEW, ui.fmt_end())
+    result("", 1)
+}
+
+fn config(path: str) -> i64 {
+    let s = worker(if str.len(path) > 0 { "migrate-config --scripts-only" } else { "migrate-config" }, path, "")
+    let root = document(s)
+    let stats = updater.member(s, root, "scripts")
+    let copied = number(s, stats, "copied")
+    let skipped = number(s, stats, "skipped")
+    let failed = number(s, stats, "failed")
+    if copied < 0 || skipped < 0 || failed < 0 { return worker_error(s, root) }
+    if copied > 0 {
+        let registry = ui.state_get(ST_PLUG_H)
+        ui.arr_set(registry, 17, 0)
+        plugins.seed_builtin_scripts(registry)
+        plugins.load_disk_scripts(registry)
+    }
+    reset_counts()
+    if str.len(path) == 0 { preferences(s, updater.member(s, root, "preferences")) }
+    ui.fmt_begin()
+    if str.len(path) == 0 { describe(total(MIG_PREF), " preference"); ui.fmt_str(" updated\n") }
+    ui.fmt_str("Scripts · "); ui.fmt_i64(copied); ui.fmt_str(" copied · ")
+    ui.fmt_i64(skipped); ui.fmt_str(" skipped · "); ui.fmt_i64(failed); ui.fmt_str(" failed")
+    result(ui.fmt_end(), if failed == 0 { 1 } else { 0 })
+}
+
+pub fn migrate_config() -> i64 { config("") }
+
+fn install(only: str, path: str) -> i64 {
+    var op = "migrate-extensions --only local"
+    var queue = ""
+    if str.len(path) > 0 { op = "migrate-extensions --only file" }
+    else if ui.str_eq(only, "local") == 0 {
+        queue = store.pref_get_str("raycast_store_slugs", "")
+        op = if ui.str_eq(only, "store") == 1 { "migrate-extensions --only store" } else { "migrate-extensions --only all" }
+    }
+    let s = worker(op, path, queue)
+    let root = document(s)
+    let installed = number(s, root, "installed")
+    let skipped = number(s, root, "skipped")
+    let failed = number(s, root, "failed")
+    if installed < 0 || skipped < 0 || failed < 0 { return worker_error(s, root) }
+    ui.fmt_begin()
+    ui.fmt_str("Extensions · "); ui.fmt_i64(installed); ui.fmt_str(" installed · ")
+    ui.fmt_i64(skipped); ui.fmt_str(" skipped · "); ui.fmt_i64(failed); ui.fmt_str(" failed")
+    result(ui.fmt_end(), if failed == 0 { 1 } else { 0 })
+}
+
+pub fn migrate_extensions(only: str) -> i64 {
+    if ui.str_eq(only, "local") == 0 && ui.str_eq(only, "store") == 0 && ui.str_eq(only, "all") == 0 {
+        return result("Choose local or Store extensions.", 0)
+    }
+    install(only, "")
+}
+
+fn append_result(previous: str, success: i64) -> i64 {
+    result(ui.str_concat(previous, ui.str_concat("\n", report())), success)
+}
+
+pub fn migrate_all() -> i64 {
+    if desktop() == 0 { return worker_error("", -1) }
+    let config_ok = migrate_config()
+    let summary = report()
+    let local_ok = migrate_extensions("local")
+    let success = config_ok * local_ok
+    if success == 1 {
+        store.pref_set_i64("raycast_migrated", 1)
+        ui.state_set(ST_MIG_DONE, 1)
+    }
+    append_result(summary, success)
+}
+
+pub fn import_rayconfig_file(path: str) -> i64 {
+    let name = ui.str_lower(path)
+    if updater.matches(name, str.len(name) - 10, ".rayconfig") == 0 && updater.matches(name, str.len(name) - 5, ".json") == 0 {
+        return result("Choose a .rayconfig or JSON export.", 0)
+    }
+    if desktop() == 1 && os.lstat_kind(path) != 1 {
+        return result("Choose a regular export file. Symbolic links are unsupported.", 0)
+    }
+    let source = ui.read_file_text(path)
+    if str.len(source) == 0 { return result("The export is empty or could not be read.", 0) }
+    if import_rayconfig_json(source) == 0 { return 0 }
+    let scripts = total(MIG_SCRIPT)
+    let extensions = total(MIG_STORE)
+    if scripts + extensions == 0 || desktop() == 0 { return 1 }
+    var success: i64 = 1
+    if scripts > 0 {
+        let previous = report()
+        success = append_result(previous, config(path))
+    }
+    if extensions > 0 {
+        let previous = report()
+        success = append_result(previous, install("file", path) * success)
+    }
+    success
+}

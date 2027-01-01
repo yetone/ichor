@@ -24,6 +24,7 @@ use raycast.clipboard as clip
 use raycast.plugins as plugins
 use raycast.ext_bridge as ext
 use raycast.themes as themes
+use raycast.migrate as migrate
 
 // ===========================================================================
 // Event IDs (RC_-prefixed)
@@ -66,6 +67,13 @@ pub const RC_EV_UPD_RESP: i64       = 141
 pub const RC_EV_UPD_INSTALL: i64    = 142
 pub const RC_EV_UPD_SKIP: i64       = 143
 pub const RC_EV_MNU_UPDATE: i64     = 144
+pub const RC_EV_MIG_SCAN: i64       = 145
+pub const RC_EV_MIG_ALL: i64        = 146
+pub const RC_EV_MIG_CFG: i64        = 147
+pub const RC_EV_MIG_EXTS: i64       = 148
+pub const RC_EV_MIG_FILE: i64       = 149
+pub const RC_EV_MIG_DISMISS: i64    = 150
+pub const RC_EV_MNU_MIGRATE: i64    = 151
 
 // Navigation Stack View IDs
 pub const VIEW_ROOT: i64          = 0
@@ -97,6 +105,7 @@ pub const VIEW_FORM_AI_CFG: i64   = 25
 pub const VIEW_FX_RATES: i64      = 26
 pub const VIEW_THEMES: i64        = 27
 pub const VIEW_UPDATE: i64        = 28
+pub const VIEW_MIGRATE: i64       = 29
 
 // External workers have their own render tree. React owns the inner stack.
 pub const VIEW_EXT_FORM: i64 = 35
@@ -110,6 +119,9 @@ pub const ST_THEME_ID: i64 = 161
 pub const ST_THEME_PREV: i64 = 162
 pub const ST_PREF_THEME_SEL: i64 = 163
 pub const ST_UPD_STATUS: i64 = 164
+pub const ST_MIG_DETECTED: i64 = 165
+pub const ST_MIG_DISMISSED: i64 = 166
+pub const ST_MIG_DONE: i64 = 167
 
 // Root Item Kinds
 const IK_SECTION: i64  = 0
@@ -156,6 +168,7 @@ const CMD_CREATE_EXT: i64  = 30
 const CMD_FX_RATES: i64    = 31
 const CMD_THEMES: i64      = 32
 const CMD_CHECK_UPDATE: i64 = 33
+const CMD_MIGRATE: i64      = 34
 
 // ===========================================================================
 // State Slot Indices (allocated via ui.state_new in build_app — 100% Wasm32-safe!)
@@ -291,6 +304,7 @@ pub const ST_APP_BADGES: i64    = 117
 pub const ST_QAI_BTN: i64       = 118
 pub const ST_QAI_KC: i64        = 119
 pub const ST_POP_HDR: i64       = 120
+const ST_QL_ALIAS: i64          = 121
 
 // Clipboard model owns 130..154. Only widget IDs follow.
 pub const ST_CLIP_IMAGE: i64   = 155
@@ -323,6 +337,7 @@ const ACT_AI_CLEAR: i64      = 14
 const ACT_FX_REFRESH: i64    = 15
 const ACT_OPEN_THEMES: i64   = 16
 const ACT_CHECK_UPDATE: i64  = 17
+const ACT_MIGRATE: i64       = 18
 const ACT_CLIP_COPY: i64     = 20
 const ACT_CLIP_PATH: i64     = 21
 const ACT_CLIP_REVEAL: i64   = 22
@@ -427,13 +442,21 @@ fn calc_hist_push(expr: str, ans: str) {
 fn reg_cmd(name: str, sub: str, keys: str, icon: str, col: i64, act: i64, alias_def: str) {
     let cnt = ui.state_get(ST_CMD_CNT)
     if cnt >= 48 { return }
+    // register_store also refreshes the worker's command index after installation.
+    if act == CMD_RAYCAST_STORE {
+        var i: i64 = 0
+        while i < cnt {
+            if ui.arr_get(ui.state_get(ST_CMD_ACTS), i) == act { return }
+            i += 1
+        }
+    }
     ui.sarr_set(ui.state_get(ST_CMD_NAMES), cnt, name)
     ui.sarr_set(ui.state_get(ST_CMD_SUBS), cnt, sub)
     ui.sarr_set(ui.state_get(ST_CMD_KEYS), cnt, keys)
     ui.sarr_set(ui.state_get(ST_CMD_ICONS), cnt, icon)
     ui.arr_set(ui.state_get(ST_CMD_COLS), cnt, col)
     ui.arr_set(ui.state_get(ST_CMD_ACTS), cnt, act)
-    let al = store.alias_get(name, alias_def)
+    let al = if act == CMD_MIGRATE { alias_def } else { store.alias_get(name, alias_def) }
     ui.sarr_set(ui.state_get(ST_CMD_ALIAS), cnt, al)
     ui.sarr_set(ui.state_get(ST_CMD_ACC), cnt, if str.len(al) > 0 { ui.str_concat("~", al) } else { "Command" })
     ui.state_set(ST_CMD_CNT, cnt + 1)
@@ -449,6 +472,7 @@ fn external(v: i64) -> i64 {
 
 fn view_uses_layout(v: i64) -> i64 {
     if external(v) == 1 { return 4 }
+    if v == VIEW_MIGRATE { return 1 }
     // 0 = single list, 1 = split list+detail, 2 = 8-col grid, 3 = form/prefs
     if v == VIEW_CLIPBOARD || v == VIEW_SNIPPETS || v == VIEW_FILE_SEARCH || v == VIEW_STORE || v == VIEW_DEV_TOOLS || v == VIEW_NOTES || v == VIEW_FOCUS || v == VIEW_OUTPUT || v == VIEW_AI_CHAT || v == VIEW_FX_RATES || v == VIEW_THEMES || v == VIEW_UPDATE {
         return 1
@@ -565,6 +589,8 @@ fn search_hint(v: i64) -> str {
         return "Search 8 studio themes..."
     } else if v == VIEW_UPDATE {
         return "IchorCast Software Update"
+    } else if v == VIEW_MIGRATE {
+        return "Filter migration options..."
     } else {
         return "Fill form below and press Submit..."
     }
@@ -609,9 +635,9 @@ fn apply_pane_visibility(v: i64) {
     ui.set_mono(ui.state_get(ST_DET_BODY), use_mono)
 
     // The split views share a single toolbar. Restore controls disabled by the updater.
-    let show_tb = if v == VIEW_DEV_TOOLS || v == VIEW_FOCUS || v == VIEW_NOTES || v == VIEW_AI_CHAT || v == VIEW_FX_RATES || v == VIEW_UPDATE { 1 } else { 0 }
+    let show_tb = if v == VIEW_DEV_TOOLS || v == VIEW_FOCUS || v == VIEW_NOTES || v == VIEW_AI_CHAT || v == VIEW_FX_RATES || v == VIEW_UPDATE || v == VIEW_MIGRATE { 1 } else { 0 }
     ui.set_visible(ui.state_get(ST_DET_TOOLS), show_tb)
-    if show_tb == 1 { ui.set_width(ui.state_get(ST_TOOL_B2), if v == VIEW_UPDATE { 166 } else { 108 }) }
+    if show_tb == 1 { ui.set_width(ui.state_get(ST_TOOL_B2), if v == VIEW_UPDATE || v == VIEW_MIGRATE { 166 } else { 108 }) }
     if show_tb == 1 && v != VIEW_UPDATE {
         ui.set_enabled(ui.state_get(ST_TOOL_B1), 1)
         ui.set_enabled(ui.state_get(ST_TOOL_B2), 1)
@@ -619,6 +645,8 @@ fn apply_pane_visibility(v: i64) {
     }
     if v == VIEW_DEV_TOOLS {
         set_tool_labels("Run Transform", "Load Sample", "Copy Output")
+    } else if v == VIEW_MIGRATE {
+        set_tool_labels("Migrate All", "Import .rayconfig", "Rescan")
     } else if v == VIEW_FOCUS {
         set_tool_labels(if ui.state_get(ST_TMR_RUN) == 1 { "Pause" } else { "Start" }, "Reset", "+5 Min")
     } else if v == VIEW_NOTES {
@@ -718,6 +746,7 @@ pub fn push_view(new_v: i64) {
         ui.state_set(ST_THEME_PREV, ui.state_get(ST_THEME_ID))
     }
     if new_v == VIEW_KILL_PROC { refresh_processes() }
+    if new_v == VIEW_MIGRATE { let _ = migrate.scan() }
     if new_v == VIEW_EXT_RUN {
         let ph = ui.state_get(ST_PLUG_H)
         plugins.run_extension(ph, ui.state_get(ST_CCTX), ui.state_get(ST_ACTIVE_EXT), "", ui.now_unix())
@@ -838,6 +867,36 @@ fn move_selection(delta: i64) {
 // View Builders (Root + All 15 Specialized Raycast Views!)
 // ===========================================================================
 
+fn offer_migration() -> i64 {
+    if ui.state_get(ST_MIG_DISMISSED) == 1 || ui.state_get(ST_MIG_DONE) == 1 { return 0 }
+    ui.state_get(ST_MIG_DETECTED)
+}
+
+fn migration_subtitle() -> str {
+    if offer_migration() == 1 { return "Raycast detected · Migrate settings, scripts & extensions" }
+    "Import settings, scripts & extensions"
+}
+
+fn refresh_quicklink_aliases() {
+    var i: i64 = 0
+    while i < ui.state_get(ST_QL_CNT) {
+        let name = ui.sarr_get(ui.state_get(ST_QL_NAME), i)
+        ui.sarr_set(ui.state_get(ST_QL_ALIAS), i, ui.str_lower(store.alias_get(name, "")))
+        i += 1
+    }
+}
+
+// A Quicklink alias consumes only the first word. Pass the rest to {query}.
+fn quicklink_prefix(i: i64, q: str) -> i64 {
+    let al = ui.sarr_get(ui.state_get(ST_QL_ALIAS), i)
+    if str.len(al) == 0 { return 0 }
+    let start = if str.len(q) > 0 && str.byte_at(q, 0) == 126 { 1 } else { 0 }
+    let end = start + str.len(al)
+    if end > str.len(q) || (end < str.len(q) && str.byte_at(q, end) != 32) { return 0 }
+    if ui.str_eq(ui.str_slice(q, start, end), al) == 0 { return 0 }
+    if end < str.len(q) { end + 1 } else { end }
+}
+
 fn rebuild_root(q: str) {
     let lw = ui.state_get(ST_MAIN_LIST)
     let flt = ui.state_get(ST_FILTER_IDX) // 0=All, 1=Apps, 2=Cmds, 3=Ext, 4=Links, 5=Snips, 6=Scripts
@@ -875,6 +934,20 @@ fn rebuild_root(q: str) {
         }
     }
 
+    var matched_link: i64 = -1
+    if has_q == 1 && (flt == 0 || flt == 4) {
+        var i: i64 = 0
+        while i < ui.state_get(ST_QL_CNT) {
+            if quicklink_prefix(i, ql) > 0 {
+                matched_link = i
+                row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Quicklink", "", "", "", -1)
+                row_push(lw, NUI_RITEM_ROW, IK_QLINK, i, "@link", ui.sarr_get(ui.state_get(ST_QL_NAME), i), ui.sarr_get(ui.state_get(ST_QL_URL), i), "Open", "", 0x38BDF8)
+                break
+            }
+            i += 1
+        }
+    }
+
     // 2. Suggestions & Built-in Raycast Commands
     if flt == 0 || flt == 2 {
         let cmd_cnt = ui.state_get(ST_CMD_CNT)
@@ -891,10 +964,12 @@ fn rebuild_root(q: str) {
         var i: i64 = 0
         while i < cmd_cnt && shown < cap {
             let nm = ui.sarr_get(c_nm, i)
-            let sub = ui.sarr_get(c_sub, i)
+            let migration = ui.arr_get(ui.state_get(ST_CMD_ACTS), i) == CMD_MIGRATE
+            let sub = if migration { migration_subtitle() } else { ui.sarr_get(c_sub, i) }
             let kw = ui.sarr_get(c_key, i)
             let al = ui.sarr_get(c_al, i)
             var ok: i64 = 1
+            if migration && has_q == 0 { ok = offer_migration() }
             if has_q == 1 {
                 if str.len(al) > 0 && ui.str_eq(alias_q, al) == 1 { ok = 0 } // already hoisted in Alias Match!
                 else {
@@ -994,7 +1069,7 @@ fn rebuild_root(q: str) {
         var i: i64 = 0
         while i < qc {
             let nm = ui.sarr_get(qn, i)
-            if (flt == 4 && has_q == 0) || (has_q == 1 && tools.fuzzy_match(ql, nm) > 0) {
+            if i != matched_link && ((flt == 4 && has_q == 0) || (has_q == 1 && tools.fuzzy_match(ql, nm) > 0)) {
                 if added_hdr == 0 {
                     row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Quicklinks", "", "", "", -1)
                     added_hdr = 1
@@ -1736,6 +1811,116 @@ fn update_release_detail(idx: i64) {
     set_footer("Software Update", if idx == 2 { "Toggle Auto-Check" } else if idx == 1 { "Copy Version" } else { "Check Now" })
 }
 
+// Migration row indices are independent of the filtered list position.
+fn migration_title(i: i64) -> str {
+    if i == 0 { return "Overview & Detection" }
+    if i == 1 { return "Migrate Preferences & Scripts" }
+    if i == 2 { return "Migrate Local Extensions" }
+    if i == 3 { return "Migrate Store Extensions" }
+    if i == 4 { return "Import .rayconfig File..." }
+    if ui.state_get(ST_MIG_DISMISSED) == 1 { return "Restore Detection Banner" }
+    "Dismiss Detection Banner"
+}
+
+fn migration_icon(i: i64) -> str {
+    if i == 0 { return "@search" }
+    if i == 1 { return "@settings" }
+    if i == 2 { return "@folder" }
+    if i == 3 { return "@store" }
+    if i == 4 { return "@download" }
+    "@eye-off"
+}
+
+fn rebuild_migration(q: str) {
+    let lw = ui.state_get(ST_SPLIT_LIST)
+    let accent = themes.accent(ui.state_get(ST_THEME_ID))
+    var i: i64 = 0
+    while i < 6 {
+        let title = migration_title(i)
+        if tools.fuzzy_match(q, title) > 0 {
+            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, migration_icon(i), title, "", "", "", accent)
+        }
+        i += 1
+    }
+    if ui.state_get(ST_ROW_CNT) == 0 { migration_detail(0) }
+}
+
+fn migration_detail(i: i64) {
+    let paste = i == 4 && ui.platform() == NUI_PLAT_WEB
+    ui.set_text(ui.state_get(ST_DET_TITLE), if paste { "Paste .rayconfig JSON below" } else { migration_title(i) })
+    ui.set_text(ui.state_get(ST_DET_BADGE), if i == 3 { "Online" } else if i == 0 { "Read only" } else { "Optional" })
+    let help = if i == 0 { "Raycast encrypts local SQLite databases. Export an unencrypted .rayconfig file in Raycast (Export Settings & Data) and click Import .rayconfig to migrate Snippets, Quicklinks, Notes & Aliases." }
+        else if i == 1 { "Apply readable window and appearance settings. Copy script commands to ~/.ichorcast/scripts/ without replacing existing files." }
+        else if i == 2 { "Import unpacked extensions from both Raycast extension folders. Existing installations are skipped. Only import extensions you trust." }
+        else if i == 3 { "Download missing extensions discovered in preferences or an export. A past installation may no longer be available." }
+        else if i == 4 { "Choose an unencrypted export from Raycast → Export Settings & Data. Imports snippets, quicklinks, notes, aliases and preferences. Referenced scripts and Store extensions are also imported on supported desktops. Only choose a file you trust." }
+        else { "Hide or restore the suggestion on the home screen. You can always reopen this page with ~mg, Preferences or the app menu." }
+    ui.fmt_begin()
+    if str.len(migrate.report()) > 0 { ui.fmt_str(migrate.report()); ui.fmt_str("\n\n") }
+    if i == 0 && str.len(migrate.overview()) > 0 { ui.fmt_str(migrate.overview()); ui.fmt_str("\n\n") }
+    ui.fmt_str(help)
+    let body = ui.fmt_end()
+    ui.set_text(ui.state_get(ST_DET_BODY), if paste { "" } else { body })
+    ui.set_text(ui.state_get(ST_DET_META), if paste { "Paste the unencrypted export, then click Import .rayconfig." }
+        else if i == 0 { "Migrate All includes preferences, scripts and local extensions." }
+        else { "Raycast files stay unchanged." })
+    ui.str_state_set(SSTR_CUR_VAL, "")
+    set_footer("Raycast Migration", if i == 0 { "Rescan" } else if i == 4 { "Import .rayconfig" }
+        else if i == 5 { if ui.state_get(ST_MIG_DISMISSED) == 1 { "Restore" } else { "Dismiss" } }
+        else if i == 3 { "Install from Store" } else { "Migrate" })
+}
+
+fn migration_selected() -> i64 {
+    let sel = ui.state_get(ST_ROW_SEL)
+    if sel < 0 { return -1 }
+    ui.arr_get(ui.state_get(ST_ROW_IDX), sel)
+}
+
+fn run_migration(i: i64) {
+    if i == 5 {
+        let hide = 1 - ui.state_get(ST_MIG_DISMISSED)
+        store.pref_set_i64("raycast_migrate_dismissed", hide)
+        ui.state_set(ST_MIG_DISMISSED, hide)
+        rebuild_active_view()
+        show_toast(1, if hide == 1 { "Suggestion hidden" } else { "Dismissal cleared" })
+        return
+    }
+    let win = ui.state_get(ST_WIN)
+    var file = ""
+    if i == 4 {
+        if ui.platform() == NUI_PLAT_WEB {
+            if migration_selected() != 4 {
+                ui.set_text(ui.state_get(ST_SEARCH), "")
+                rebuild_active_view()
+                select_row_at(4)
+                ui.focus(ui.state_get(ST_DET_BODY))
+                return
+            }
+            file = ui.get_text(ui.state_get(ST_DET_BODY))
+        } else {
+            let blur = ui.state_get(ST_HIDE_BLUR)
+            ui.state_set(ST_HIDE_BLUR, 0)
+            file = ui.open_file_dialog(win, "Import Raycast .rayconfig")
+            ui.state_set(ST_HIDE_BLUR, blur)
+        }
+        if str.len(file) == 0 { return }
+    }
+    ui.set_loading(win, 1)
+    let ok = if i == 0 { migrate.scan() }
+        else if i == 1 { migrate.migrate_config() }
+        else if i == 2 { migrate.migrate_extensions("local") }
+        else if i == 3 { migrate.migrate_extensions("store") }
+        else if i == 4 && ui.platform() == NUI_PLAT_WEB { migrate.import_rayconfig_json(file) }
+        else if i == 4 { migrate.import_rayconfig_file(file) }
+        else { migrate.migrate_all() }
+    ui.set_loading(win, 0)
+    if i >= 2 && ui.platform() != NUI_PLAT_WEB { ext.register_store() }
+    ui.state_set(ST_MIG_DONE, store.pref_get_i64("raycast_migrated", 0))
+    ui.set_text(ui.state_get(ST_SEARCH), "")
+    rebuild_active_view()
+    show_toast(if ok == 1 { 0 } else { 2 }, if ok == 0 { "See migration report" } else if i == 0 { "Scan complete" } else { "Migration complete" })
+}
+
 fn rebuild_active_view() {
     let v = ui.state_get(ST_CUR_VIEW)
     if view_uses_layout(v) >= 3 { return }
@@ -1764,6 +1949,7 @@ fn rebuild_active_view() {
     else if v == VIEW_FX_RATES { rebuild_fx_rates(q) }
     else if v == VIEW_THEMES { rebuild_themes(q) }
     else if v == VIEW_UPDATE { rebuild_update() }
+    else if v == VIEW_MIGRATE { rebuild_migration(q) }
 
     let sel = ui.state_get(ST_ROW_SEL)
     if sel >= 0 {
@@ -1874,6 +2060,8 @@ fn update_selection_detail() {
         clipboard_detail(idx)
     } else if v == VIEW_UPDATE {
         update_release_detail(idx)
+    } else if v == VIEW_MIGRATE {
+        migration_detail(idx)
     } else if v == VIEW_SNIPPETS {
         let kw = ui.sarr_get(ui.state_get(ST_SNIP_KW), idx)
         let nm = ui.sarr_get(ui.state_get(ST_SNIP_TTL), idx)
@@ -2072,6 +2260,7 @@ fn execute_builtin_cmd(act: i64) {
     if act == CMD_FX_RATES { push_view(VIEW_FX_RATES); return }
     if act == CMD_THEMES { push_view(VIEW_THEMES); return }
     if act == CMD_CHECK_UPDATE { open_updates(); return }
+    if act == CMD_MIGRATE { push_view(VIEW_MIGRATE); return }
     if act == CMD_CONFETTI {
         ui.trigger_confetti(ui.state_get(ST_WIN))
         show_toast(1, "Confetti!")
@@ -2127,6 +2316,7 @@ fn execute_selected(secondary: i64) {
     let idx = ui.arr_get(ui.state_get(ST_ROW_IDX), sel)
     let q = ui.get_text(ui.state_get(ST_SEARCH))
 
+    if v == VIEW_MIGRATE { run_migration(idx); return }
     if v == VIEW_ROOT {
         if ik == IK_CALC {
             let val = calc.eval_value(ui.state_get(ST_CCTX), q, ui.now_unix())
@@ -2155,7 +2345,8 @@ fn execute_selected(secondary: i64) {
         } else if ik == IK_SCRIPT {
             execute_script_idx(idx)
         } else if ik == IK_QLINK {
-            let u = tools.quicklink_url(ui.sarr_get(ui.state_get(ST_QL_URL), idx), q)
+            let prefix = quicklink_prefix(idx, ui.str_lower(q))
+            let u = tools.quicklink_url(ui.sarr_get(ui.state_get(ST_QL_URL), idx), ui.str_slice(q, prefix, str.len(q)))
             let _ = ui.open_url(u)
             show_toast(0, ui.str_concat("Opened ", ui.sarr_get(ui.state_get(ST_QL_NAME), idx)))
         } else if ik == IK_SNIP {
@@ -2345,6 +2536,7 @@ fn delete_selected_item() {
             }
             ui.state_set(ST_QL_CNT, cnt - 1)
             store.save_quicklinks(qn, qu, cnt - 1)
+            refresh_quicklink_aliases()
             show_toast(2, "Deleted quicklink")
             rebuild_active_view()
         }
@@ -2400,6 +2592,7 @@ fn submit_active_form() {
             ui.sarr_set(ui.state_get(ST_QL_URL), cnt, f2)
             ui.state_set(ST_QL_CNT, cnt + 1)
             store.save_quicklinks(ui.state_get(ST_QL_NAME), ui.state_get(ST_QL_URL), cnt + 1)
+            refresh_quicklink_aliases()
             show_toast(0, ui.str_concat("Created Quicklink: ", f1))
             pop_view()
         }
@@ -2558,8 +2751,8 @@ fn rebuild_action_panel() {
         pop_push(al, ACT_RUN_SECONDARY, "@hash", "Copy Unicode Codepoint", "⌘ ↵", 0x6366F1, fq)
     } else if v == VIEW_FX_RATES {
         pop_push(al, ACT_FX_REFRESH, "@globe", "Refresh Live Exchange Rates", "", 0x3B82F6, fq)
-    } else if v == VIEW_UPDATE {
-        if str.len(ui.str_state_get(SSTR_CUR_VAL)) > 0 {
+    } else if v == VIEW_UPDATE || v == VIEW_MIGRATE {
+        if v == VIEW_UPDATE && str.len(ui.str_state_get(SSTR_CUR_VAL)) > 0 {
             pop_push(al, ACT_COPY_VAL, "@copy", "Copy Version Number", "", 0x38BDF8, fq)
         }
     } else {
@@ -2578,6 +2771,9 @@ fn rebuild_action_panel() {
     pop_push(al, ACT_CONFETTI, "@party", "Trigger Confetti", "", 0xFB7185, fq)
     if v != VIEW_UPDATE {
         pop_push(al, ACT_CHECK_UPDATE, "@download", "Check for Updates", "", 0x1D9A7C, fq)
+    }
+    if v != VIEW_MIGRATE {
+        pop_push(al, ACT_MIGRATE, "@download", "Migrate from Raycast...", "", themes.accent(ui.state_get(ST_THEME_ID)), fq)
     }
     pop_push(al, ACT_OPEN_PREFS, "@settings", "IchorCast Preferences", "⌘ ,", 0x9CA3AF, fq)
     pop_push(al, ACT_HIDE_HUD, "@eye-off", "Hide IchorCast", "Esc", 0x9CA3AF, fq)
@@ -2668,6 +2864,7 @@ fn run_popover_action(idx: i64) {
     else if aid == ACT_CHECK_UPDATE { open_updates() }
     else if aid == ACT_TOGGLE_THEME { toggle_theme() }
     else if aid == ACT_CONFETTI { ui.trigger_confetti(ui.state_get(ST_WIN)); show_toast(1, "Confetti!") }
+    else if aid == ACT_MIGRATE { push_view(VIEW_MIGRATE) }
     else if aid == ACT_OPEN_PREFS { push_view(VIEW_PREFS) }
     else if aid == ACT_HIDE_HUD { ui.hide_window(ui.state_get(ST_WIN)) }
 }
@@ -2722,6 +2919,23 @@ fn sync_update(received: i64) {
 
 pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     let evk = ui.last_event_kind()
+    // The desktop bridge already uses 150 for a timer and 151 for row
+    // selection. Keep those events on the bridge, including late timer ticks.
+    let view = ui.state_get(ST_CUR_VIEW)
+    if ev_id == RC_EV_MNU_MIGRATE && (evk == NUI_EV_MENU || external(view) == 0) {
+        let win = ui.state_get(ST_WIN)
+        if ui.is_window_visible(win) == 0 { ui.show_window(win) }
+        push_view(VIEW_MIGRATE)
+        return
+    }
+    if view == VIEW_MIGRATE && evk != NUI_EV_TIMER {
+        if ev_id == RC_EV_TOOL_BTN1 || ev_id == RC_EV_MIG_ALL { run_migration(6); return }
+        if ev_id == RC_EV_TOOL_BTN2 || ev_id == RC_EV_MIG_FILE { run_migration(4); return }
+        if ev_id == RC_EV_TOOL_BTN3 || ev_id == RC_EV_MIG_SCAN { run_migration(0); return }
+        if ev_id == RC_EV_MIG_CFG { run_migration(1); return }
+        if ev_id == RC_EV_MIG_EXTS { run_migration(if val == 1 { 3 } else { 2 }); return }
+        if ev_id == RC_EV_MIG_DISMISS { run_migration(5); return }
+    }
     if ext.handle(ev_id,wid,val,evk) == 1 { return }
 
     // Global Hotkey or Menu Bar Tray Click: toggle HUD smoothly!
@@ -3128,9 +3342,13 @@ pub fn build_app() -> i64 {
     ui.set_theme(win, init_theme)
 
     var si: i64 = 0
-    while si <= ST_UPD_STATUS { let _ = ui.state_new(0); si += 1 }
+    while si <= ST_MIG_DONE { let _ = ui.state_new(0); si += 1 }
     var ss: i64 = 0
-    while ss <= 6 { let _ = ui.str_state_new(""); ss += 1 }
+    while ss <= 8 { let _ = ui.str_state_new(""); ss += 1 }
+
+    ui.state_set(ST_MIG_DETECTED, migrate.detect_raycast())
+    ui.state_set(ST_MIG_DISMISSED, store.pref_get_i64("raycast_migrate_dismissed", 0))
+    ui.state_set(ST_MIG_DONE, store.pref_get_i64("raycast_migrated", 0))
 
     ui.state_set(ST_WIN, win)
     ui.state_set(ST_THEME_ID, init_theme)
@@ -3217,6 +3435,7 @@ pub fn build_app() -> i64 {
     let q_ur = ui.sarr_new(48)
     ui.state_set(ST_QL_NAME, q_nm)
     ui.state_set(ST_QL_URL, q_ur)
+    ui.state_set(ST_QL_ALIAS, ui.sarr_new(48))
 
     let ch_ex = ui.sarr_new(32)
     let ch_an = ui.sarr_new(32)
@@ -3237,6 +3456,7 @@ pub fn build_app() -> i64 {
 
     // Register Full Built-in IchorCast Command Palette (Disciplined 6-Tone Apple × Linear Satin Palette)
     reg_cmd("Clipboard History", "Search, preview, pin & paste clipboard", "clipboard copy paste history", "@clipboard", 0xD9822B, CMD_CLIPBOARD, "cb")
+    reg_cmd("Migrate from Raycast", "Import settings, scripts & extensions", "migrate raycast rayconfig import", "@download", themes.accent(init_theme), CMD_MIGRATE, "mg")
     reg_cmd("Search Emoji & Symbols", "8-column Unicode emoji & symbol picker", "emoji icon unicode symbol smiley", "@smile", 0xE05D6F, CMD_EMOJI, "em")
     reg_cmd("Window Management", "16 native OS window tiling layouts", "window tile split half maximize center", "@layout", 0x3B82F6, CMD_WIN_MGMT, "wm")
     reg_cmd("Ask AI (Quick AI Chat)", "Live Ollama / OpenAI chat (or press Tab)", "ai chat ask llm ollama gpt", "@sparkles", 0x7C5CE8, CMD_AI_CHAT, "ai")
@@ -3300,6 +3520,7 @@ pub fn build_app() -> i64 {
         ui.state_set(ST_QL_CNT, 8)
     }
 
+    refresh_quicklink_aliases()
     let ch_loaded = store.load_calc_hist(ch_ex, ch_an, 32)
     if ch_loaded > 0 {
         ui.state_set(ST_CH_CNT, ch_loaded)
@@ -3549,6 +3770,8 @@ pub fn build_app() -> i64 {
     let p_clr = ui.danger_button(p_row, "Clear History", RC_EV_PREF_CLR)
     ui.set_size(p_clr, 124, 30)
     let _ = ui.spacer(p_row)
+    let p_migrate = ui.button(p_row, "Migrate from Raycast...", RC_EV_MNU_MIGRATE)
+    ui.set_size(p_migrate, 186, 30)
     let p_update = ui.button(p_row, "Check for Updates", RC_EV_MNU_UPDATE)
     ui.set_size(p_update, 156, 30)
     let p_bk = ui.primary_button(p_row, "Done", RC_EV_BACK)
@@ -3668,6 +3891,7 @@ pub fn build_app() -> i64 {
     let m_app = ui.menu(win, "IchorCast")
     ui.menu_item(m_app, "Check for Updates...", "", RC_EV_MNU_UPDATE)
     ui.menu_item(m_app, "Preferences...", ",", RC_EV_MNU_PREFS)
+    ui.menu_item(m_app, "Migrate from Raycast...", "", RC_EV_MNU_MIGRATE)
     ui.menu_item(m_app, "Switch Theme...", "", RC_EV_MNU_THEMES)
     ui.menu_item(m_app, "Toggle Dark/Light Theme", "t", RC_EV_PREF_THEME)
     ui.menu_item(m_app, "Quit IchorCast", "q", RC_EV_MNU_QUIT)
