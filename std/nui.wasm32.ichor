@@ -641,26 +641,30 @@ pub fn str_slice(s: str, lo: i64, hi: i64) -> str {
 
 pub fn str_dup(s: str) -> str { s }
 
-pub fn str_lower(s: str) -> str {
+// ASCII case conversion shares one loop. UTF-8 continuation bytes and
+// all other characters are copied verbatim.
+fn ascii_case(s: str, first: i64, delta: i64) -> str {
     ensure_init()
     let n = str.len(s)
-    var has_up: i64 = 0
     var i: i64 = 0
     while i < n {
         let ch = str.byte_at(s, i)
-        if ch >= 65 && ch <= 90 { has_up = 1; break }
+        if ch >= first && ch < first + 26 { break }
         i += 1
     }
-    if has_up == 0 { return s }
+    if i == n { return s }
     let start = mem.load(REG_STR_POS)
     i = 0
     while i < n {
         let ch = str.byte_at(s, i)
-        if ch >= 65 && ch <= 90 { arena_byte(ch + 32) } else { arena_byte(ch) }
+        arena_byte(if ch >= first && ch < first + 26 { ch + delta } else { ch })
         i += 1
     }
     str.from_parts(start, mem.load(REG_STR_POS) - start)
 }
+
+pub fn str_lower(s: str) -> str { ascii_case(s, 65, 32) }
+pub fn str_upper(s: str) -> str { ascii_case(s, 97, -32) }
 
 pub fn str_lower_slot(slot: i64, s: str) -> str {
     let _ = slot
@@ -674,27 +678,6 @@ pub fn slot_concat3(slot: i64, a: str, b: str, c: str) -> str {
     fmt_str(b)
     fmt_str(c)
     fmt_end()
-}
-
-pub fn str_upper(s: str) -> str {
-    ensure_init()
-    let n = str.len(s)
-    var has_lo: i64 = 0
-    var i: i64 = 0
-    while i < n {
-        let ch = str.byte_at(s, i)
-        if ch >= 97 && ch <= 122 { has_lo = 1; break }
-        i += 1
-    }
-    if has_lo == 0 { return s }
-    let start = mem.load(REG_STR_POS)
-    i = 0
-    while i < n {
-        let ch = str.byte_at(s, i)
-        if ch >= 97 && ch <= 122 { arena_byte(ch - 32) } else { arena_byte(ch) }
-        i += 1
-    }
-    str.from_parts(start, mem.load(REG_STR_POS) - start)
 }
 
 fn persist_str(s: str) -> i64 {
@@ -965,18 +948,7 @@ pub fn state_get(slot: i64) -> i64 {
 pub fn state_set(slot: i64, val: i64) {
     ensure_init()
     mem.store(BASE_ST_I64 + (slot & 1023) * 8, val)
-    let cnt = mem.load(REG_BIND_CNT)
-    var i: i64 = 0
-    while i < cnt {
-        let b = BASE_BINDS + i * 64
-        if mem.load(b + 16) == 0 && mem.load(b) == slot {
-            let wid = mem.load(b + 8)
-            let pref = str.from_parts(mem.load(b + 24), mem.load(b + 32))
-            let suff = str.from_parts(mem.load(b + 40), mem.load(b + 48))
-            set_text(wid, str_concat(pref, str_concat(str_from_i64(val), suff)))
-        }
-        i += 1
-    }
+    update_bindings(slot, 0, val, "")
 }
 
 pub fn str_state_new(init_val: str) -> i64 {
@@ -996,21 +968,27 @@ pub fn str_state_get(slot: i64) -> str {
 pub fn str_state_set(slot: i64, val: str) {
     ensure_init()
     mem.store(BASE_ST_STR + (slot & 1023) * 8, persist_str(val))
+    update_bindings(slot, 1, 0, val)
+}
+
+// Keep the same slot layout for integer and string bindings. Convert
+// numbers only when the slot actually has a bound widget.
+fn update_bindings(slot: i64, kind: i64, number: i64, text: str) {
     let cnt = mem.load(REG_BIND_CNT)
     var i: i64 = 0
     while i < cnt {
         let b = BASE_BINDS + i * 64
-        if mem.load(b + 16) == 1 && mem.load(b) == slot {
-            let wid = mem.load(b + 8)
+        if mem.load(b + 16) == kind && mem.load(b) == slot {
             let pref = str.from_parts(mem.load(b + 24), mem.load(b + 32))
             let suff = str.from_parts(mem.load(b + 40), mem.load(b + 48))
-            set_text(wid, str_concat(pref, str_concat(val, suff)))
+            let value = if kind == 0 { str_from_i64(number) } else { text }
+            set_text(mem.load(b + 8), str_concat(pref, str_concat(value, suff)))
         }
         i += 1
     }
 }
 
-pub fn bind_i64(wid: i64, slot: i64, prefix: str, suffix: str) {
+fn bind_slot(kind: i64, wid: i64, slot: i64, prefix: str, suffix: str) {
     ensure_init()
     let idx = mem.load(REG_BIND_CNT)
     if idx < 256 {
@@ -1018,29 +996,21 @@ pub fn bind_i64(wid: i64, slot: i64, prefix: str, suffix: str) {
         let b = BASE_BINDS + idx * 64
         mem.store(b, slot)
         mem.store(b + 8, wid)
-        mem.store(b + 16, 0)
+        mem.store(b + 16, kind)
         mem.store(b + 24, str.ptr(prefix))
         mem.store(b + 32, str.len(prefix))
         mem.store(b + 40, str.ptr(suffix))
         mem.store(b + 48, str.len(suffix))
     }
+}
+
+pub fn bind_i64(wid: i64, slot: i64, prefix: str, suffix: str) {
+    bind_slot(0, wid, slot, prefix, suffix)
     set_text(wid, str_concat(prefix, str_concat(str_from_i64(state_get(slot)), suffix)))
 }
 
 pub fn bind_str(wid: i64, slot: i64, prefix: str, suffix: str) {
-    ensure_init()
-    let idx = mem.load(REG_BIND_CNT)
-    if idx < 256 {
-        mem.store(REG_BIND_CNT, idx + 1)
-        let b = BASE_BINDS + idx * 64
-        mem.store(b, slot)
-        mem.store(b + 8, wid)
-        mem.store(b + 16, 1)
-        mem.store(b + 24, str.ptr(prefix))
-        mem.store(b + 32, str.len(prefix))
-        mem.store(b + 40, str.ptr(suffix))
-        mem.store(b + 48, str.len(suffix))
-    }
+    bind_slot(1, wid, slot, prefix, suffix)
     set_text(wid, str_concat(prefix, str_concat(str_state_get(slot), suffix)))
 }
 
@@ -1483,3 +1453,13 @@ pub fn clipboard_set_tiff_path(path: str) -> i64 { 0 }
 pub fn clipboard_heap_bytes() -> i64 { clipboard_owned_bytes() }
 pub fn clipboard_settle() {}
 pub fn clipboard_source_bundle() -> str { "" }
+
+// The browser demo supports the built-in Ichor commands. Never forward
+// native extension requests to an external shell or emulate success.
+pub fn proc_spawn(cmd: str) -> i64 { 0 }
+pub fn proc_write_line(pid: i64, line: str) -> i64 { 0 }
+pub fn proc_read_line(pid: i64) -> str { "" }
+pub fn proc_release_line(line: str) { let _ = line }
+pub fn proc_is_alive(pid: i64) -> i64 { 0 }
+pub fn proc_kill(pid: i64) { let _ = pid }
+pub fn ext_worker_dir() -> str { "" }

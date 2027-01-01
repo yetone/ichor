@@ -143,15 +143,17 @@ fn nui_dispatch(wid: i64, ev_kind: i64, ev_id: i64, val: i64) {
     }
 }
 
-fn backend_select(wid: i64, idx: i64) {
-    let os_id = nui_target_os()
+// The target intrinsic must occur at the branch. Going through a wrapper
+// keeps all three native backends reachable in stage0, even on Windows.
+fn backend_select(wid: i64, idx: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.set_selected(wid, idx) }
     else if os_id == 2 { lin.set_selected(wid, idx) }
     else if os_id == 3 { win32.set_selected(wid, idx) }
 }
 
-fn backend_focus(wid: i64) {
-    let os_id = nui_target_os()
+fn backend_focus(wid: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.focus(wid) }
     else if os_id == 2 { lin.focus(wid) }
     else if os_id == 3 { win32.focus(wid) }
@@ -167,9 +169,9 @@ fn select_after_layout(wid: i64) {
     g_late_sel.push(wid)
 }
 
-fn nui_apply_layout(win: i64) {
+fn nui_apply_layout(win: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.apply_layout(win) }
     else if os_id == 2 { lin.apply_layout(win) }
     else if os_id == 3 { win32.apply_layout(win) }
@@ -194,9 +196,9 @@ fn nui_apply_layout(win: i64) {
     }
 }
 
-fn nui_apply_items(wid: i64) {
+fn nui_apply_items(wid: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.sync_items(wid) }
     else if os_id == 2 { lin.sync_items(wid) }
     else if os_id == 3 { win32.sync_items(wid) }
@@ -219,7 +221,7 @@ fn nui_apply_items(wid: i64) {
 pub fn begin_update() { ensure_runtime(); L.begin_update() }
 pub fn end_update() { ensure_runtime(); L.end_update() }
 
-fn ensure_runtime() {
+fn ensure_runtime() with sys.Ffi, fs.Read {
     if g_nui_init == 1 { return }
     g_nui_init = 1
     L.ensure_init()
@@ -243,7 +245,7 @@ fn ensure_runtime() {
     g_sarr_pool = StrVec.with_capacity(4096)
     g_rng_st = os.epoch_ms() ^ 0x9E3779B97F4A7C15
 
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 {
         g_backend_ok = mac.init(nui_dispatch)
     } else if os_id == 2 {
@@ -253,9 +255,9 @@ fn ensure_runtime() {
     }
 }
 
-fn backend_create(wid: i64) {
+fn backend_create(wid: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.create_widget(wid) }
     else if os_id == 2 { lin.create_widget(wid) }
     else if os_id == 3 { win32.create_widget(wid) }
@@ -1561,14 +1563,28 @@ pub fn select(parent: i64, ev_id: i64) -> i64 {
 
 pub fn select_add(sel_id: i64, item: str) {
     let _ = L.add_item(sel_id, item)
+    sync_item(sel_id, item, 0)
+}
+
+// All list mutations share one platform dispatch, including extension rows.
+fn sync_item(wid: i64, item: str, clear: i64) {
     if g_backend_ok == 0 { return }
     let os_id = nui_target_os()
-    let k = L.kind(sel_id)
-    if os_id == 1 && (k == WK_LIST || k == WK_GRID) { L.request_items_sync(sel_id); return }
-    if os_id == 2 && k == WK_GRID { L.request_items_sync(sel_id); return }
-    if os_id == 1 { mac.add_select_item(sel_id, item) }
-    else if os_id == 2 { lin.add_select_item(sel_id, item) }
-    else if os_id == 3 { win32.add_select_item(sel_id, item) }
+    let k = L.kind(wid)
+    if (os_id == 1 && k == WK_LIST) || (os_id != 3 && k == WK_GRID) {
+        L.request_items_sync(wid)
+    } else { backend_item(wid, item, clear) }
+}
+
+fn backend_item(wid: i64, item: str, clear: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 {
+        if clear == 1 { mac.clear_items(wid) } else { mac.add_select_item(wid, item) }
+    } else if os_id == 2 {
+        if clear == 1 { lin.clear_items(wid) } else { lin.add_select_item(wid, item) }
+    } else if os_id == 3 {
+        if clear == 1 { win32.clear_items(wid) } else { win32.add_select_item(wid, item) }
+    }
 }
 
 pub fn list(parent: i64, ev_id: i64) -> i64 {
@@ -1584,34 +1600,19 @@ pub fn list_add(lst_id: i64, item: str) {
 
 pub fn list_clear(lst_id: i64) {
     L.clear_items(lst_id)
-    if g_backend_ok == 0 { return }
-    let os_id = nui_target_os()
-    let k = L.kind(lst_id)
-    if os_id == 1 && (k == WK_LIST || k == WK_GRID) { L.request_items_sync(lst_id); return }
-    if os_id == 2 && k == WK_GRID { L.request_items_sync(lst_id); return }
-    if os_id == 1 { mac.clear_items(lst_id) }
-    else if os_id == 2 { lin.clear_items(lst_id) }
-    else if os_id == 3 { win32.clear_items(lst_id) }
+    sync_item(lst_id, "", 1)
 }
 
 pub fn add_rich_item(lst_id: i64, kind: i64, icon: str, title: str, subtitle: str, accessory: str, icon_path: str, color_rgb: i64) -> i64 {
     let idx = L.add_rich_item(lst_id, kind, icon, title, subtitle, accessory, icon_path, color_rgb)
-    if g_backend_ok == 1 {
-        let os_id = nui_target_os()
-        let k = L.kind(lst_id)
-        if os_id == 1 && (k == WK_LIST || k == WK_GRID) { L.request_items_sync(lst_id) }
-        else if os_id == 2 && k == WK_GRID { L.request_items_sync(lst_id) }
-        else if os_id == 1 { mac.add_select_item(lst_id, title) }
-        else if os_id == 2 { lin.add_select_item(lst_id, title) }
-        else if os_id == 3 { win32.add_select_item(lst_id, title) }
-    }
+    sync_item(lst_id, title, 0)
     idx
 }
 
-pub fn scroll_to_selected(wid: i64) {
+pub fn scroll_to_selected(wid: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
     if L.layout_queued(L.window_of(wid)) == 1 || L.items_queued(wid) == 1 { select_after_layout(wid); return }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.scroll_to_selected(wid) }
     else if os_id == 2 { lin.scroll_to_selected(wid) }
     else if os_id == 3 { win32.scroll_to_selected(wid) }
@@ -1644,9 +1645,9 @@ pub fn set_min_size(wid: i64, mw: i64, mh: i64) { L.set_min_size(wid, mw, mh) }
 pub fn set_align(wid: i64, a: i64) { L.set_align(wid, a) }
 pub fn set_justify(wid: i64, j: i64) { L.set_justify(wid, j) }
 
-fn sync_style(wid: i64) {
+fn sync_style(wid: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.set_style(wid) }
     else if os_id == 2 { lin.set_style(wid) }
     else if os_id == 3 { win32.set_style(wid) }
@@ -1764,10 +1765,10 @@ pub fn get_selected(wid: i64) -> i64 {
 
 pub fn set_title(win: i64, title: str) { set_text(win, title) }
 
-pub fn set_theme(win: i64, dark: i64) {
+pub fn set_theme(win: i64, dark: i64) with sys.Ffi {
     L.set_dark(win, dark)
     if g_backend_ok == 0 { return }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.set_theme(win, dark) }
     else if os_id == 2 { lin.set_theme(win, dark) }
     else if os_id == 3 { win32.set_theme(win, dark) }
@@ -1968,125 +1969,125 @@ pub fn clipboard_visibility(wid: i64, visible: i64) {
     if L.get_visible(wid) != visible { set_visible(wid, visible) }
 }
 
-pub fn clipboard_list(wid: i64, body: i64, search: i64) {
+pub fn clipboard_list(wid: i64, body: i64, search: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
     let input = if wid == 0 { 0 } else { search }
-    let plat = nui_target_os()
+    let plat = __raw.target_os()
     if plat == 1 { mac.clipboard_list(wid, body) }
     if plat == 2 { lin.clipboard_list(input, body) }
     if plat == 3 { win32.clipboard_list(input, body) }
 }
 
-pub fn clipboard_time_offset(epoch: i64) -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_time_offset(epoch) }
+pub fn clipboard_time_offset(epoch: i64) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_time_offset(epoch) }
     0
 }
 
-pub fn clipboard_change_count() -> i64 {
+pub fn clipboard_change_count() -> i64 with sys.Ffi {
     if g_backend_ok == 0 { return 0 }
-    let plat = nui_target_os()
+    let plat = __raw.target_os()
     if plat == 1 { return mac.clipboard_change_count() }
     if plat == 2 { return lin.clipboard_change_count() }
     if plat == 3 { return win32.clipboard_change_count() }
     0
 }
 
-pub fn clipboard_is_sensitive() -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_is_sensitive() }
+pub fn clipboard_is_sensitive() -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_is_sensitive() }
     0
 }
 
-pub fn clipboard_set_marked(text: str, marker: str) -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_set_marked(text, marker) }
+pub fn clipboard_set_marked(text: str, marker: str) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_set_marked(text, marker) }
     clipboard_set(text)
     g_backend_ok
 }
 
-pub fn frontmost_app_name() -> str {
-    if nui_target_os() == 1 { return mac.frontmost_app_name() }
+pub fn frontmost_app_name() -> str with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.frontmost_app_name() }
     ""
 }
-pub fn frontmost_app_bundle_id() -> str {
-    if nui_target_os() == 1 { return mac.frontmost_app_bundle_id() }
+pub fn frontmost_app_bundle_id() -> str with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.frontmost_app_bundle_id() }
     ""
 }
 // Same snapshot as the preceding frontmost_app_name call.
-pub fn clipboard_source_bundle() -> str {
-    if nui_target_os() == 1 { return mac.clipboard_source_bundle() }
+pub fn clipboard_source_bundle() -> str with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_source_bundle() }
     ""
 }
 
-pub fn clipboard_get_file_paths() -> str {
-    if nui_target_os() == 1 { return mac.clipboard_get_file_paths() }
+pub fn clipboard_get_file_paths() -> str with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_get_file_paths() }
     ""
 }
-pub fn clipboard_capture_image() -> str {
-    if nui_target_os() == 1 { return mac.clipboard_capture_image(clipboard_media_dir()) }
+pub fn clipboard_capture_image() -> str with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_capture_image(clipboard_media_dir()) }
     ""
 }
-pub fn clipboard_image_width() -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_image_width() }
+pub fn clipboard_image_width() -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_image_width() }
     0
 }
-pub fn clipboard_image_height() -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_image_height() }
+pub fn clipboard_image_height() -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_image_height() }
     0
 }
-pub fn clipboard_set_image_path(path: str) -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_set_image_path(path) }
+pub fn clipboard_set_image_path(path: str) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_set_image_path(path) }
     0
 }
-pub fn clipboard_set_file_path(paths: str) -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_set_file_path(paths) }
+pub fn clipboard_set_file_path(paths: str) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_set_file_path(paths) }
     clipboard_set(paths)
     g_backend_ok
 }
-pub fn file_size_bytes(path: str) -> i64 {
-    if nui_target_os() == 1 { return mac.file_size_bytes(path) }
+pub fn file_size_bytes(path: str) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.file_size_bytes(path) }
     if os.stat_kind(path) == 0 { return -1 }
     os.stat_size(path)
 }
-pub fn clipboard_file_preview(path: str) -> str {
-    if nui_target_os() == 1 { return mac.clipboard_file_preview(path) }
+pub fn clipboard_file_preview(path: str) -> str with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_file_preview(path) }
     ""
 }
-pub fn reveal_in_finder(paths: str) -> i64 {
-    if nui_target_os() == 1 { return mac.reveal_in_finder(paths) }
+pub fn reveal_in_finder(paths: str) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.reveal_in_finder(paths) }
     0
 }
-pub fn clipboard_open_paths(paths: str) -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_open_paths(paths) }
+pub fn clipboard_open_paths(paths: str) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_open_paths(paths) }
     0
 }
 
 // -1: write failed, 0: copied (manual paste required), 1: paste scheduled.
-pub fn clipboard_paste_active() -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_paste_active() }
+pub fn clipboard_paste_active() -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_paste_active() }
     0
 }
 pub fn paste_image_path(path: str) -> i64 {
     if clipboard_set_image_path(path) == 0 { return -1 }
     clipboard_paste_active()
 }
-pub fn clipboard_private_board(enable: i64) -> i64 {
+pub fn clipboard_private_board(enable: i64) -> i64 with sys.Ffi {
     ensure_runtime()
-    if nui_target_os() == 1 { return mac.clipboard_private_board(enable) }
+    if __raw.target_os() == 1 { return mac.clipboard_private_board(enable) }
     0
 }
-pub fn clipboard_set_tiff_path(path: str) -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_set_tiff_path(path) }
+pub fn clipboard_set_tiff_path(path: str) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_set_tiff_path(path) }
     0
 }
 
 // malloc_statistics_t.size_in_use reports live bytes, unlike peak RSS.
 // Used to verify the warmed polling and search paths in integration tests.
 static mut g_clip_stats: i64 = 0
-pub fn clipboard_settle() {
-    if nui_target_os() == 1 { mac.clipboard_settle() }
+pub fn clipboard_settle() with sys.Ffi {
+    if __raw.target_os() == 1 { mac.clipboard_settle() }
 }
 
 pub fn clipboard_heap_bytes() -> i64 with sys.Ffi {
-    if nui_target_os() != 1 { return clipboard_owned_bytes() }
+    if __raw.target_os() != 1 { return clipboard_owned_bytes() }
     if g_clip_stats == 0 {
         let lib = __libc.dlopen("/usr/lib/libSystem.B.dylib", 1)
         if __raw.is_null(lib) == 1 { return -1 }
@@ -2098,8 +2099,8 @@ pub fn clipboard_heap_bytes() -> i64 with sys.Ffi {
     __raw.load64(stats, 8)
 }
 
-pub fn clipboard_image_bytes_match(path: str) -> i64 {
-    if nui_target_os() == 1 { return mac.clipboard_image_bytes_match(path) }
+pub fn clipboard_image_bytes_match(path: str) -> i64 with sys.Ffi {
+    if __raw.target_os() == 1 { return mac.clipboard_image_bytes_match(path) }
     0
 }
 
@@ -2148,15 +2149,18 @@ pub fn run(win: i64, handler: fn(i64, i64, i64)) -> i64 {
     g_user_handler = handler
     g_has_handler = 1
     relayout(win)
-    if g_backend_ok == 0 { return 0 }
+    if g_backend_ok == 0 { proc_cleanup(); return 0 }
     let os_id = nui_target_os()
-    if os_id == 1 { return mac.run(win) }
-    if os_id == 2 { return lin.run(win) }
-    if os_id == 3 { return win32.run(win) }
-    0
+    var code: i64 = 0
+    if os_id == 1 { code = mac.run(win) }
+    else if os_id == 2 { code = lin.run(win) }
+    else if os_id == 3 { code = win32.run(win) }
+    proc_cleanup()
+    code
 }
 
 pub fn quit(win: i64) {
+    proc_cleanup()
     if g_backend_ok == 0 { return }
     let os_id = nui_target_os()
     L.drop_layout(win)
@@ -2295,27 +2299,224 @@ pub fn register_hotkey(win: i64, mods: i64, keycode: i64, ev_id: i64) -> i64 {
     0
 }
 
-pub fn set_tray(win: i64, title: str, ev_id: i64) {
+pub fn set_tray(win: i64, title: str, ev_id: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.set_tray(win, title, ev_id) }
     else if os_id == 2 { lin.set_tray(win, title, ev_id) }
     else if os_id == 3 { win32.set_tray(win, title, ev_id) }
 }
 
-pub fn trigger_confetti(win: i64) {
+pub fn trigger_confetti(win: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { mac.trigger_confetti(win) }
     else if os_id == 2 { lin.trigger_confetti(win) }
     else if os_id == 3 { win32.trigger_confetti(win) }
 }
 
-pub fn tile_window(layout_id: i64) -> str {
+pub fn tile_window(layout_id: i64) -> str with sys.Ffi, sys.Exec {
     if g_backend_ok == 0 { return "Window tiled" }
-    let os_id = nui_target_os()
+    let os_id = __raw.target_os()
     if os_id == 1 { return mac.tile_window(layout_id) }
     if os_id == 2 { return lin.tile_window(layout_id) }
     if os_id == 3 { return win32.tile_window(layout_id) }
     "Window tiled"
+}
+
+// UI-owned linked records: next, pid, waiter, stdin and stdout queues, scan offset.
+// The waiter only shares one atomic. Positive = running, negative = UI closed,
+// zero = reaped. The second participant to finish releases the atomic.
+static mut g_workers: Ptr = 0
+static mut g_pgid: i64 = 0
+static mut g_detach: i64 = 0
+static mut g_errno: i64 = 0
+const PR_IN: i64 = 24
+const PR_OUT: i64 = 64
+const PR_SCAN: i64 = 104
+const PR_MAX: i64 = 33554432
+
+fn proc_waiter(state: i64) -> i64 with sys.Ffi {
+    let _ = __raw.call_c1_i32(g_detach, __libc.pthread_self())
+    let v = sync.atomic_load(state)
+    let pid = if v < 0 { 0 - v } else { v }
+    let st = __raw.stack_alloc(8)
+    var r = __libc.waitpid(pid, st, 0)
+    while r < 0 && __raw.load32(__raw.i64_to_ptr(__raw.call_c0_i64(g_errno)), 0) == 4 { r = __libc.waitpid(pid, st, 0) }
+    if r == pid { let _ = __libc.kill(0 - pid, 9) } // remaining descendants
+    if sync.atomic_xchg(state, 0) < 0 { sync.atomic_free(state) }
+    0
+}
+
+fn proc_find(pid: i64) -> Ptr with sys.Ffi {
+    var p = g_workers
+    while __raw.is_null(p) == 0 && __raw.load64(p, 8) != pid { p = __raw.load_ptr(p, 0) }
+    p
+}
+
+pub fn proc_kill(pid: i64) with sys.Ffi, sys.Exec {
+    let p = proc_find(pid)
+    if __raw.is_null(p) == 1 { return }
+    let state = __raw.load64(p, 16)
+    if sync.atomic_xchg(state, 0 - pid) == 0 { sync.atomic_free(state) }
+    else { let _ = __libc.kill(0 - pid, 9) }
+    let _ = __libc.close_fd(__raw.load64(p, PR_IN)); let _ = __libc.close_fd(__raw.load64(p, PR_OUT))
+    __raw.free(__raw.load_ptr(p, PR_IN + 8)); __raw.free(__raw.load_ptr(p, PR_OUT + 8))
+    var prev = g_workers
+    if __raw.ptr_to_i64(prev) == __raw.ptr_to_i64(p) { g_workers = __raw.load_ptr(p, 0) }
+    else {
+        while __raw.load64(prev, 0) != __raw.ptr_to_i64(p) { prev = __raw.load_ptr(prev, 0) }
+        __raw.store_ptr(prev, 0, __raw.load_ptr(p, 0))
+    }
+    __raw.free(p)
+}
+
+fn proc_cleanup() with sys.Ffi, sys.Exec {
+    while __raw.is_null(g_workers) == 0 { proc_kill(__raw.load64(g_workers, 8)) }
+}
+
+// Pass a trusted command with individually shell-quoted arguments.
+pub fn proc_spawn(cmd: str) -> i64 with sys.Ffi, sys.Exec {
+    if __raw.target_os() == 3 || str.len(cmd) == 0 { return 0 }
+    if g_pgid == 0 {
+        let h = __libc.dlopen(__raw.i64_to_ptr(0), 1)
+        g_detach = __raw.ptr_to_i64(__libc.dlsym(h, "pthread_detach"))
+        g_errno = __raw.ptr_to_i64(__libc.dlsym(h, if __raw.target_os() == 1 { "__error" } else { "__errno_location" }))
+        let sig = __raw.ptr_to_i64(__libc.dlsym(h, "signal"))
+        if g_errno == 0 || g_detach == 0 || sig == 0 { return 0 }
+        if __raw.target_os() == 2 { let _ = __raw.call_c2_i64(sig, 13, 1) } // SIGPIPE
+        g_pgid = __raw.ptr_to_i64(__libc.dlsym(h, "setpgid"))
+        if g_pgid == 0 { return 0 }
+    }
+    let f = __raw.stack_alloc(16)
+    if __libc.pipe(f) != 0 { return 0 }
+    let a = __raw.load32(f, 0); let b = __raw.load32(f, 4)
+    if __libc.pipe(__raw.add(f, 8)) != 0 { let _ = __libc.close_fd(a); let _ = __libc.close_fd(b); return 0 }
+    let c = __raw.load32(f, 8); let d = __raw.load32(f, 12)
+    let av = __raw.stack_alloc(32)
+    __raw.store_ptr(av, 0, "/bin/sh"); __raw.store_ptr(av, 8, "-c"); __raw.store_ptr(av, 16, cmd); __raw.store64(av, 24, 0)
+    var i: i64 = 0
+    while i < 16 && __libc.fcntl(__raw.load32(f, i), 2, 1) == 0 { i += 4 } // FD_CLOEXEC
+    var pid: i64 = -1
+    if i == 16 && os.set_nonblock(b, 1) == 0 && os.set_nonblock(c, 1) == 0 &&
+        (__raw.target_os() != 1 || __libc.fcntl(b, 73, 1) == 0) { pid = __libc.fork() }
+    if pid == 0 {
+        if __raw.call_c2_i32(g_pgid, 0, 0) < 0 || __libc.dup2(a, 0) < 0 || __libc.dup2(d, 1) < 0 { __libc._exit(126) }
+        if a == 0 { let _ = __libc.fcntl(0, 2, 0) }
+        let _ = __libc.execvp("/bin/sh", av)
+        __libc._exit(127)
+    }
+    let _ = __libc.close_fd(a); let _ = __libc.close_fd(d)
+    if pid > 0 {
+        let _ = __raw.call_c2_i32(g_pgid, pid, pid)
+        let state = sync.atomic_new(pid)
+        if __libc.pthread_create(f, __raw.i64_to_ptr(0), __raw.fn_ptr(proc_waiter), __raw.i64_to_ptr(state)) == 0 {
+            let p = __raw.calloc(1, 112)
+            __raw.store_ptr(p, 0, g_workers); __raw.store64(p, 8, pid); __raw.store64(p, 16, state)
+            __raw.store64(p, PR_IN, b); __raw.store64(p, PR_OUT, c); g_workers = p
+            return pid
+        }
+        sync.atomic_free(state)
+        let _ = __libc.kill(0 - pid, 9); let _ = __libc.waitpid(pid, f, 0)
+    }
+    let _ = __libc.close_fd(b); let _ = __libc.close_fd(c)
+    0
+}
+
+// Queue fields are fd, buffer, start, end, capacity. Compact only when full.
+fn proc_reserve(q: Ptr, count: i64) -> i64 with sys.Ffi {
+    let lo = __raw.load64(q, 16); let hi = __raw.load64(q, 24)
+    var cap = __raw.load64(q, 32)
+    if hi + count <= cap { return 1 }
+    let need = hi - lo + count
+    if need > PR_MAX { return 0 }
+    let buf = __raw.load_ptr(q, 8)
+    if lo > 0 { __raw.memmove(buf, __raw.add(buf, lo), hi - lo) }
+    __raw.store64(q, 16, 0); __raw.store64(q, 24, hi - lo)
+    if need <= cap { return 1 }
+    if cap == 0 { cap = 4096 }
+    while cap < need { cap *= 2 }
+    let larger = __raw.realloc(buf, cap)
+    if __raw.is_null(larger) == 1 { return 0 }
+    __raw.store_ptr(q, 8, larger); __raw.store64(q, 32, cap)
+    1
+}
+
+fn proc_flush(q: Ptr) with sys.Ffi {
+    let lo = __raw.load64(q, 16); let hi = __raw.load64(q, 24)
+    if hi <= lo { return }
+    let n = __libc.write_fd(__raw.load64(q, 0), __raw.add(__raw.load_ptr(q, 8), lo), hi - lo)
+    if n > 0 { __raw.store64(q, 16, lo + n) }
+}
+
+pub fn proc_is_alive(pid: i64) -> i64 with sys.Ffi, sys.Exec {
+    let p = proc_find(pid)
+    if __raw.is_null(p) == 1 || sync.atomic_load(__raw.load64(p, 16)) == 0 { return 0 }
+    proc_flush(__raw.add(p, PR_IN))
+    1
+}
+
+pub fn proc_write_line(pid: i64, line: str) -> i64 with sys.Ffi, sys.Exec {
+    if proc_is_alive(pid) == 0 { return 0 }
+    let q = __raw.add(proc_find(pid), PR_IN); let n = str.len(line)
+    if proc_reserve(q, n + 1) == 0 { return 0 }
+    let end = __raw.load64(q, 24); let dst = __raw.add(__raw.load_ptr(q, 8), end)
+    __raw.memcpy(dst, line, n); __raw.store8(dst, n, 10); __raw.store64(q, 24, end + n + 1)
+    proc_flush(q)
+    1
+}
+
+pub fn proc_read_line(pid: i64) -> str with sys.Ffi, sys.Exec {
+    let p = proc_find(pid)
+    if __raw.is_null(p) == 1 { return "" }
+    proc_flush(__raw.add(p, PR_IN))
+    let q = __raw.add(p, PR_OUT)
+    var budget: i64 = 1048576
+    loop {
+        let lo = __raw.load64(q, 16); let len = __raw.load64(q, 24) - lo
+        let start = __raw.add(__raw.load_ptr(q, 8), lo)
+        var n = __raw.load64(p, PR_SCAN)
+        while n < len && __raw.load8(start, n) != 10 { n += 1 }
+        if n < len {
+            __raw.store64(q, 16, lo + n + 1); __raw.store64(p, PR_SCAN, 0)
+            if n > 0 && __raw.load8(start, n - 1) == 13 { n -= 1 }
+            if n == 0 { continue }
+            let line = Bytes.with_capacity(n)
+            __raw.memcpy(__raw.load_ptr(line, 0), start, n); __raw.store64(line, 8, n)
+            return line.to_str()
+        }
+        __raw.store64(p, PR_SCAN, n)
+        if budget <= 0 { break }
+        let chunk = if PR_MAX - len < 65536 { PR_MAX - len } else { 65536 }
+        if chunk == 0 || proc_reserve(q, chunk) == 0 { proc_kill(pid); break }
+        let end = __raw.load64(q, 24)
+        let got = __libc.read_fd(__raw.load64(q, 0), __raw.add(__raw.load_ptr(q, 8), end), chunk)
+        if got <= 0 { break }
+        __raw.store64(q, 24, end + got); budget -= got
+    }
+    ""
+}
+
+pub fn proc_release_line(line: str) with sys.Ffi {
+    if str.len(line) > 0 { __raw.free(__raw.add(line, -16)) }
+}
+
+static mut g_worker_dir: str = ""
+pub fn ext_worker_dir() -> str {
+    if nui_target_os() == 3 || str.len(g_worker_dir) > 0 { return g_worker_dir }
+    let exe = os.realpath(sys.arg(0))
+    var k = str.len(exe) - 1
+    while k > 0 && str.byte_at(exe, k) != 47 { k -= 1 }
+    let dir = str.slice(exe, 0, k)
+    let dirs = StrVec.with_capacity(5)
+    dirs.push(os.getenv("ICHORCAST_WORKER_DIR"))
+    dirs.push(str.concat(dir, "/../raycast/ext_worker")); dirs.push(str.concat(dir, "/../Resources/ext_worker"))
+    dirs.push(str.concat(home_dir(), "/.ichorcast/ext_worker")); dirs.push("raycast/ext_worker")
+    var i: i64 = 0
+    while i < dirs.len() {
+        let path = dirs.get(i)
+        if str.len(path) > 0 && os.stat_kind(str.concat(path, "/worker.mjs")) == 1 { g_worker_dir = os.realpath(path); break }
+        i += 1
+    }
+    g_worker_dir
 }

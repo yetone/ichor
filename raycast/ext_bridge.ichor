@@ -1,0 +1,514 @@
+//! Desktop adapter. Each commit is one escaped TSV line from native.mjs.
+//! React nodes, callback IDs, filtering, picker values and navigation live in JS.
+use std.nui as ui
+use ui.layout as layout
+use ui.backend_macos as mac
+use raycast.tools as tools
+use raycast.store as store
+use raycast.app as host
+
+pub const RC_EV_EXT_TICK: i64 = 150
+const RC_EV_EXT_ROW: i64 = 151
+const RC_EV_EXT_FIELD: i64 = 152
+const RC_EV_EXT_LINK: i64 = 154
+const RC_EV_EXT_MENU: i64 = 155
+static mut g_ext_commands: StrVec = 0
+static mut g_ext_rx: str = ""
+static mut g_ext_cursor: i64 = 0
+static mut g_ext_child: i64 = 0
+static mut g_ext_tick: i64 = 0
+static mut g_ext_catalog: i64 = 0
+static mut g_ext_pending: i64 = 0
+static mut g_ext_migrated: i64 = 0
+static mut g_ext_rendering: i64 = 0
+static mut g_ext_dialog: i64 = 0
+static mut g_ext_depth: i64 = 0
+static mut g_ext_view: str = ""
+static mut g_ext_status: str = ""
+static mut g_ext_selected: i64 = -1
+static mut g_ext_pane: i64 = 0
+static mut g_ext_loading_bar: i64 = 0
+static mut g_ext_rows: i64 = 0
+static mut g_ext_list: i64 = 0
+static mut g_ext_grid: i64 = 0
+static mut g_ext_detail: i64 = 0
+static mut g_ext_markdown: i64 = 0
+static mut g_ext_metadata: i64 = 0
+static mut g_ext_empty: i64 = 0
+static mut g_ext_form: i64 = 0
+static mut g_ext_field_box: i64 = 0
+static mut g_ext_controls: Vec = 0
+static mut g_ext_fields: Vec = 0
+static mut g_ext_ids: StrVec = 0
+static mut g_ext_actions: StrVec = 0
+static mut g_ext_matches: Vec = 0
+static mut g_ext_level: i64 = 0
+static mut g_ext_tray: i64 = 0
+static mut g_ext_menus: Vec = 0
+
+fn st(slot: i64) -> i64 { ui.state_get(slot) }
+pub fn supported() -> i64 with sys.Ffi { if __raw.target_os() == 3 { 0 } else { 1 } }
+pub fn process() -> i64 { g_ext_child }
+pub fn message() -> str { g_ext_status }
+pub fn view_type() -> str { g_ext_view }
+pub fn row_widget() -> i64 { g_ext_rows }
+pub fn row_count() -> i64 { layout.item_count(g_ext_rows) }
+pub fn selection() -> i64 { g_ext_selected }
+pub fn body_widget() -> i64 { g_ext_markdown }
+pub fn metadata_widget() -> i64 { g_ext_metadata }
+pub fn navigation_depth() -> i64 { g_ext_depth }
+pub fn command_count() -> i64 { g_ext_commands.len()/7 }
+pub fn command(i: i64,k: i64) -> str { g_ext_commands.get(i*7+k) }
+
+fn read() -> str {
+    let start = g_ext_cursor
+    while g_ext_cursor < str.len(g_ext_rx) && str.byte_at(g_ext_rx,g_ext_cursor) != 9 { g_ext_cursor += 1 }
+    let s = str.slice(g_ext_rx,start,g_ext_cursor)
+    g_ext_cursor += 1
+    if str.contains(s,"\\") == 1 { ui.kv_unescape(s) } else { s }
+}
+fn number() -> i64 { str.to_i64(read()) }
+
+fn send(op: str,n: i64,text: str) {
+    ui.fmt_begin(); ui.fmt_str(op); ui.fmt_byte(9); ui.fmt_i64(n); ui.fmt_byte(9)
+    ui.fmt_str(ui.kv_escape(text))
+    let _ = ui.proc_write_line(g_ext_child,ui.fmt_end())
+}
+
+fn stop_child() {
+    ui.proc_kill(g_ext_child); g_ext_child = 0
+    if g_ext_tick != 0 { ui.stop_timer(g_ext_tick); g_ext_tick = 0 }
+}
+fn schedule() {
+    if g_ext_tick == 0 { g_ext_tick = ui.set_timer(st(ST_WIN),16,RC_EV_EXT_TICK) }
+}
+fn spawn(args: str) {
+    stop_child()
+    let dir = ui.ext_worker_dir()
+    if str.len(dir) > 0 {
+        ui.fmt_begin()
+        ui.fmt_str("export PATH=\"$PATH:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin\" ICHORCAST_FRONTMOST_PID=")
+        ui.fmt_i64(mac.proc_frontmost_pid())
+        ui.fmt_str("; if [ \"$ICHORCAST_RUNTIME\" = bun ] || ! command -v node >/dev/null; then r=bun; else r=node; fi; exec \"$r\" ")
+        ui.fmt_str(ui.shell_safe_quote(dir)); ui.fmt_byte(47); ui.fmt_str(args)
+        g_ext_child = ui.proc_spawn(ui.fmt_end())
+    }
+    if g_ext_child > 0 { schedule() }
+    else { leave(); host.show_toast(2,"Check the Raycast worker directory and Node or Bun installation") }
+}
+
+// Installation publishes a small projection of each manifest beside its bundle.
+// Only pre-index installs need a one-time asynchronous migration.
+pub fn discover() {
+    g_ext_commands = StrVec.with_capacity(64)
+    if supported() == 0 { return }
+    var home = os.getenv("ICHORCAST_HOME")
+    if str.len(home) == 0 { home = str.concat(ui.home_dir(),"/.ichorcast") }
+    let base = str.concat(home,"/raycast-extensions/")
+    let dirs = os.listdir(base)
+    var i: i64 = 0
+    while i < dirs.len() {
+        let d = dirs.get(i); i += 1
+        if str.starts_with(d,".") == 1 { continue }
+        let path = str.concat(base,d)
+        g_ext_rx = ui.read_file_text(str.concat(path,"/commands.tsv")); g_ext_cursor = 0
+        if str.len(g_ext_rx) == 0 && g_ext_migrated == 0 && os.stat_kind(str.concat(path,"/manifest.json")) == 1 {
+            g_ext_migrated = 1; spawn("installer.mjs index")
+        }
+        while g_ext_cursor < str.len(g_ext_rx) {
+            var k: i64 = 0
+            while k < 7 { g_ext_commands.push(read()); k += 1 }
+        }
+    }
+    g_ext_rx = ""
+}
+pub fn register_store() {
+    discover()
+    if supported() == 1 { host.reg_cmd("Raycast Store","Install from GitHub or a folder","raycast extensions plugins import","@download",0x5E6AD2,CMD_RAYCAST_STORE,"rs") }
+}
+pub fn root_rows(list: i64,q: str) {
+    var i: i64 = 0
+    var count: i64 = 0
+    while i < command_count() && count < 40 {
+        if str.len(q) == 0 || tools.fuzzy_score(q,command(i,2),command(i,6)) > 0 || tools.fuzzy_match(q,command(i,3)) > 0 {
+            if count == 0 { host.row_push(list,NUI_RITEM_SECTION,IK_SECTION,0,"","Raycast Extensions","","","",-1) }
+            host.row_push(list,NUI_RITEM_ROW,CMD_RAYCAST_EXTENSION,i,"@store",command(i,2),command(i,3),command(i,5),command(i,4),-1)
+            count += 1
+        }
+        i += 1
+    }
+}
+
+fn attach() {
+    if g_ext_pane != 0 { return }
+    g_ext_loading_bar = ui.progress(st(ST_EXT_BODY),0,100); ui.set_height(g_ext_loading_bar,4)
+    g_ext_pane = ui.hstack(st(ST_EXT_BODY)); ui.set_flex(g_ext_pane,1)
+    g_ext_list = ui.list(g_ext_pane,RC_EV_EXT_ROW); ui.set_flex(g_ext_list,1)
+    g_ext_grid = ui.grid(g_ext_pane,5,RC_EV_EXT_ROW); ui.set_flex(g_ext_grid,1)
+    g_ext_detail = ui.vstack(g_ext_pane); ui.set_flex(g_ext_detail,1)
+    g_ext_markdown = ui.textarea(g_ext_detail,"",0); ui.set_borderless(g_ext_markdown,1); ui.set_flex(g_ext_markdown,2)
+    g_ext_metadata = ui.list(g_ext_detail,RC_EV_EXT_LINK); ui.set_flex(g_ext_metadata,1)
+    g_ext_form = ui.scroll(g_ext_pane); ui.set_flex(g_ext_form,1)
+    g_ext_field_box = ui.vstack(g_ext_form)
+    ui.set_padding_xy(g_ext_field_box,22,14); ui.set_gap(g_ext_field_box,10)
+    g_ext_empty = ui.heading(g_ext_pane,""); ui.set_flex(g_ext_empty,1)
+    g_ext_actions = StrVec.with_capacity(32); g_ext_matches = Vec.with_capacity(8)
+    g_ext_fields = Vec.with_capacity(16); g_ext_ids = StrVec.with_capacity(16)
+    g_ext_controls = Vec.with_capacity(96); g_ext_menus = Vec.with_capacity(4)
+}
+
+fn loading(on: i64) {
+    ui.set_loading(st(ST_WIN),on)
+    ui.set_visible(g_ext_loading_bar,on)
+}
+pub fn close() {
+    stop_child()
+    if g_ext_pane == 0 { return }
+    g_ext_rendering = 1
+    mac.proc_shortcuts("")
+    if g_ext_tray == 1 { mac.proc_menu_clear(); ui.set_tray(st(ST_WIN),"IchorCast",RC_EV_TRAY); g_ext_tray = 0 }
+    ui.set_visible(g_ext_pane,0); loading(0)
+    clear_fields()
+    g_ext_catalog = 0; g_ext_pending = 0; g_ext_dialog = 0; g_ext_view = ""; g_ext_depth = 0; g_ext_level = 0
+    g_ext_actions.clear(); g_ext_selected = -1; g_ext_rendering = 0
+}
+pub fn leave() {
+    if host.external(st(ST_CUR_VIEW)) == 1 { g_ext_depth = 0; host.pop_view() }
+}
+pub fn launch(i: i64,prefs: i64) {
+    host.push_view(if i < 0 { VIEW_EXT_STORE } else { VIEW_EXT_WORKER })
+    attach(); close(); loading(1)
+    ui.set_visible(st(ST_FILTER),0)
+    if i < 0 { g_ext_catalog = 1; spawn("installer.mjs catalog ''"); return }
+    ui.fmt_begin(); ui.fmt_str("worker.mjs "); ui.fmt_str(ui.shell_safe_quote(command(i,0)))
+    ui.fmt_byte(32); ui.fmt_str(ui.shell_safe_quote(command(i,1)))
+    ui.fmt_str(if ui.is_dark_mode(st(ST_WIN)) == 1 { " dark --native" } else { " light --native" })
+    if prefs == 1 { ui.fmt_str(" --preferences") }
+    spawn(ui.fmt_end())
+}
+pub fn back() -> i64 {
+    if g_ext_depth <= 1 { return 0 }
+    send("K",NUI_KEY_ESC,"")
+    1
+}
+
+// Allocate each field kind lazily at its row position. Hiding the old control
+// instead of replacing the row keeps text input focus across React commits.
+pub fn field_widget(id: str) -> i64 {
+    var i: i64 = 0
+    while i < g_ext_ids.len() {
+        if str.eq(g_ext_ids.get(i),id) == 1 { return g_ext_fields[i] }
+        i += 1
+    }
+    0
+}
+fn clear_fields() {
+    var i: i64 = 0
+    while i < g_ext_fields.len() {
+        let w = g_ext_fields[i]
+        if layout.kind(w) == WK_PASSWORD { ui.set_text(w,"") }
+        ui.set_visible(layout.parent(w),0)
+        i += 1
+    }
+    g_ext_fields.clear(); g_ext_ids.clear()
+}
+fn field() {
+    let k = number()
+    let pos = g_ext_fields.len()*12
+    g_ext_ids.push(read())
+    let label = read(); let value = read(); let hint = read(); let error = number()
+    if k < 1 || k > 10 { return }
+    if pos == g_ext_controls.len() {
+        let row = ui.hstack(g_ext_field_box); ui.set_gap(row,12); ui.set_align(row,NUI_ALIGN_CENTER)
+        let title = ui.label(row,""); ui.set_width(title,168); ui.set_bold(title,1)
+        g_ext_controls.push(title)
+        while g_ext_controls.len() < pos+12 { g_ext_controls.push(0) }
+    }
+    let title = g_ext_controls[pos]
+    let row = layout.parent(title)
+    let prev = g_ext_controls[pos+11]
+    if prev != k && prev != 0 {
+        ui.set_visible(g_ext_controls[pos+prev],0)
+        // Pickers have a second, adjacent control.
+        if prev >= 6 && prev <= 8 { ui.set_visible(layout.next_sibling(g_ext_controls[pos+prev]),0) }
+        if prev == 2 { ui.set_text(g_ext_controls[pos+prev],"") }
+    }
+    ui.set_text(title,label); ui.set_visible(title,if k == 10 { 0 } else { 1 })
+    ui.set_fg(title,if error == 1 { 0xE05263 } else { -1 })
+    ui.set_visible(row,1)
+    g_ext_controls[pos+11] = k
+    var w = g_ext_controls[pos+k]
+    if w == 0 {
+        let ev = RC_EV_EXT_FIELD
+        if k == 2 { w = ui.password(row,"",ev) }
+        else if k == 3 { w = ui.textarea(row,"",ev) }
+        else if k == 4 { w = ui.checkbox(row,"",0,ev) }
+        else if k == 5 { w = ui.select(row,ev) }
+        else if k == 9 { w = ui.label(row,"") }
+        else if k == 10 { w = ui.separator(row) }
+        else { w = ui.input(row,"",ev) }
+        ui.set_flex(w,1)
+        if k != 10 { ui.set_height(w,if k == 3 { 96 } else { 32 }) }
+        if k == 6 || k == 8 { let _ = ui.button(row,"Choose…",ev) }
+        if k == 7 { let picker = ui.select(row,ev); ui.set_flex(picker,1) }
+        g_ext_controls[pos+k] = w
+    }
+    g_ext_fields.push(w); ui.set_visible(w,1)
+    var choice = w
+    if k >= 6 && k <= 8 { choice = layout.next_sibling(w); ui.set_visible(choice,1) }
+    if k == 5 || k == 7 {
+        ui.list_clear(choice)
+        while str.byte_at(g_ext_rx,g_ext_cursor) == 111 {
+            let _ = read(); ui.select_add(choice,read())
+        }
+        ui.set_selected(choice,if k == 7 { 0 } else { str.to_i64(value) })
+    }
+    if k == 4 { ui.set_text(w,hint); ui.set_checked(w,str.to_i64(value)) }
+    else if k != 5 && k != 10 {
+        if k != 9 { ui.set_placeholder(w,hint) }
+        if str.eq(ui.get_text(w),value) == 0 { ui.set_text(w,value) }
+    }
+}
+
+fn edit(w: i64) {
+    var i: i64 = 0
+    while i < g_ext_fields.len() {
+        let k = g_ext_controls[i*12+11]
+        if w == g_ext_fields[i] {
+            let value = if k == 4 { str.from_i64(ui.get_checked(w)) }
+                else if k == 5 { str.from_i64(ui.get_selected(w)) } else { ui.get_text(w) }
+            send("F",i,value)
+            return
+        }
+        if k >= 6 && k <= 8 && w == layout.next_sibling(g_ext_fields[i]) {
+            if k == 7 { send("Y",i,str.from_i64(ui.get_selected(w))) } else { send("I",i,"") }
+            return
+        }
+        i += 1
+    }
+}
+
+fn render() {
+    g_ext_view = read()
+    let depth = number()
+    loading(number())
+    ui.set_text(st(ST_FOOT_CTX),read()); ui.set_placeholder(st(ST_SEARCH),read())
+    let query = read()
+    if str.eq(query,ui.get_text(st(ST_SEARCH))) == 0 { ui.set_text(st(ST_SEARCH),query) }
+    ui.set_text(st(ST_PRI_BTN),read())
+    g_ext_selected = number()
+    let cols = number(); let drop = number()
+    mac.proc_shortcuts(read())
+    let tray = read()
+    if str.len(tray) > 0 {
+        g_ext_tray = 1; ui.set_tray(st(ST_WIN),tray,RC_EV_TRAY)
+        g_ext_menus.clear(); g_ext_menus.push(mac.proc_menu_begin())
+    }
+    let view = if g_ext_catalog > 0 { VIEW_EXT_STORE } else if str.eq(g_ext_view,"Form") == 1 { VIEW_EXT_FORM }
+        else if str.eq(g_ext_view,"Preferences") == 1 { VIEW_EXT_PREFS } else { VIEW_EXT_WORKER }
+    ui.state_set(ST_CUR_VIEW,view)
+    if g_ext_depth != depth { ui.focus(st(ST_SEARCH)); g_ext_level = 0 }
+    g_ext_depth = depth
+    let isform = if view == VIEW_EXT_FORM || view == VIEW_EXT_PREFS { 1 } else { 0 }
+    if isform == 0 { clear_fields() }
+    let old = g_ext_fields.len()
+    g_ext_fields.clear(); g_ext_ids.clear(); g_ext_actions.clear()
+    g_ext_rows = if cols > 0 { g_ext_grid } else { g_ext_list }
+    if cols > 0 { layout.set_grid_cols(g_ext_grid,cols) }
+    // '=' keeps the previous rows on a selection or action-only update.
+    if g_ext_cursor < str.len(g_ext_rx) && str.byte_at(g_ext_rx,g_ext_cursor) == 61 { let _ = read() }
+    else { ui.list_clear(g_ext_rows) }
+    ui.list_clear(g_ext_metadata); ui.list_clear(st(ST_FILTER))
+    var detail: i64 = 0
+    var empty: i64 = 0
+    while g_ext_cursor < str.len(g_ext_rx) {
+        let op = read()
+        if str.eq(op,"R") == 1 {
+            let kind = number(); let icon = read(); let title = read(); let sub = read()
+            let acc = read(); let path = read()
+            let _ = ui.add_rich_item(g_ext_rows,kind,icon,title,sub,acc,path,number())
+        } else if str.eq(op,"F") == 1 { field() }
+        else if str.eq(op,"f") == 1 { focus_field() }
+        else if str.eq(op,"A") == 1 {
+            var n: i64 = 0
+            while n < 5 { g_ext_actions.push(read()); n += 1 }
+        } else if str.eq(op,"O") == 1 { ui.select_add(st(ST_FILTER),read()) }
+        else if str.eq(op,"Z") == 1 { empty = 1; ui.set_text(g_ext_empty,read()) }
+        else if str.eq(op,"D") == 1 {
+            detail = 1
+            let md = read()
+            if str.eq(layout.get_text(g_ext_markdown),md) == 0 { markdown(md) }
+            ui.set_visible(g_ext_markdown,if str.len(md) == 0 { 0 } else { 1 })
+        } else if str.eq(op,"M") == 1 {
+            let kind = number(); let icon = read(); let title = read()
+            let _ = ui.add_rich_item(g_ext_metadata,kind,icon,title,"",read(),"",-1)
+        } else if str.eq(op,"g") == 1 {
+            let ratio = read(); let fit = read()
+            mac.proc_grid_style(g_ext_grid,ratio,fit,read())
+        } else if str.eq(op,"m") == 1 {
+            let level = number(); let kind = number(); let title = read()
+            let item = mac.proc_menu_add(g_ext_menus[level],kind,title,RC_EV_EXT_MENU,number())
+            while g_ext_menus.len() > level+1 { let _ = g_ext_menus.pop() }
+            if kind == 2 { g_ext_menus.push(item) }
+            mac.proc_menu_shortcut(item,number())
+        } else { break }
+    }
+    var i = g_ext_fields.len()
+    while i < old {
+        if g_ext_controls[i*12+11] == 2 { ui.set_text(g_ext_controls[i*12+2],"") }
+        ui.set_visible(layout.parent(g_ext_controls[i*12]),0); i += 1
+    }
+    ui.set_visible(st(ST_FILTER),if drop < 0 { 0 } else { 1 })
+    if drop >= 0 { ui.set_selected(st(ST_FILTER),drop) }
+    ui.set_visible(g_ext_list,if cols == 0 && g_ext_selected >= 0 { 1 } else { 0 })
+    ui.set_visible(g_ext_grid,if cols != 0 && g_ext_selected >= 0 { 1 } else { 0 })
+    ui.set_visible(g_ext_detail,detail); ui.set_visible(g_ext_empty,empty); ui.set_visible(g_ext_form,isform)
+    ui.set_visible(g_ext_metadata,if layout.item_count(g_ext_metadata) == 0 { 0 } else { 1 })
+    ui.set_visible(g_ext_pane,1)
+    if g_ext_selected >= 0 { ui.set_selected(g_ext_rows,g_ext_selected); ui.scroll_to_selected(g_ext_rows) }
+    if st(ST_POP_OPEN) == 1 { host.rebuild_action_panel() }
+    if g_ext_catalog == 1 { stop_child() }
+    ui.relayout(st(ST_WIN))
+}
+
+fn markdown(text: str) with sys.Ffi {
+    if __raw.target_os() == 1 { layout.set_text(g_ext_markdown,text); mac.proc_markdown(g_ext_markdown,text) }
+    else { ui.set_text(g_ext_markdown,text) }
+}
+fn focus_field() {
+    let idx = number()
+    if idx >= 0 && idx < g_ext_fields.len() { ui.focus(g_ext_fields[idx]) }
+}
+
+pub fn panel(w: i64,q: str) -> i64 {
+    g_ext_matches.clear()
+    var i: i64 = 0
+    while i < g_ext_actions.len() {
+        let title = g_ext_actions.get(i)
+        if tools.fuzzy_match(q,title) > 0 {
+            let _ = ui.add_rich_item(w,NUI_RITEM_ROW,g_ext_actions.get(i+1),title,"",g_ext_actions.get(i+2),"",str.to_i64(g_ext_actions.get(i+3)))
+            g_ext_matches.push(i/5)
+        }
+        i += 5
+    }
+    g_ext_matches.len()
+}
+pub fn panel_back() -> i64 {
+    if g_ext_level == 0 { return 0 }
+    g_ext_level -= 1; send("U",0,""); host.open_popover()
+    1
+}
+pub fn panel_close() {
+    if g_ext_level > 0 { send("N",0,""); g_ext_level = 0 }
+}
+pub fn execute(index: i64,from_panel: i64) {
+    let idx = if from_panel == 1 { g_ext_matches[index] } else { index }
+    if g_ext_catalog != 0 {
+        host.close_popover()
+        if g_ext_catalog == 2 { return }
+        let target = if g_ext_pending > 0 || g_ext_child != 0 || g_ext_selected < 0 { ui.get_text(st(ST_SEARCH)) }
+            else { layout.item_acc(g_ext_list,g_ext_selected) }
+        if str.len(target) > 0 {
+            g_ext_pending = 0; g_ext_catalog = 2; loading(1)
+            ui.set_text(st(ST_FOOT_CTX),str.concat("Installing ",target))
+            spawn(str.concat("installer.mjs add ",ui.shell_safe_quote(target)))
+        }
+        return
+    }
+    if idx < 0 || idx*5 >= g_ext_actions.len() { return }
+    send("E",idx,"")
+    if str.eq(g_ext_actions.get(idx*5+4),"1") == 1 { g_ext_level += 1; host.open_popover() }
+    else { host.close_popover() }
+}
+
+fn consume(op: str) {
+    if str.eq(op,"V") == 1 { render(); return }
+    if str.eq(op,"B") == 1 { g_ext_dialog = number(); return }
+    if str.eq(op,"T") == 1 { let style = number(); g_ext_status = read(); host.show_toast(style,g_ext_status); return }
+    if str.eq(op,"H") == 1 { host.clear_toast(); return }
+    if str.eq(op,"f") == 1 { focus_field(); return }
+    if str.eq(op,"X") == 1 { leave(); if number() == 1 { ui.hide_window(st(ST_WIN)) }; return }
+    if str.eq(op,"i") == 1 { stop_child(); discover(); host.rebuild_active_view(); return }
+    if str.eq(op,"!") == 1 || str.eq(op,"a") == 1 {
+        g_ext_status = read()
+        let ok = str.eq(op,"a")
+        stop_child()
+        if ok == 1 { discover() }
+        leave(); host.show_toast(if ok == 1 { 0 } else { 2 },g_ext_status)
+        return
+    }
+    let id = number()
+    var result = "1"
+    if str.eq(op,"C") == 1 { ui.clipboard_set(read()) }
+    else if str.eq(op,"P") == 1 { ui.paste_text(read()) }
+    else if str.eq(op,"G") == 1 { result = ui.clipboard_get() }
+    else if str.eq(op,"W") == 1 { if number() == 1 { ui.hide_window(st(ST_WIN)) } }
+    else if str.eq(op,"J") == 1 {
+        let n = st(ST_QL_CNT)
+        if n < 48 {
+            ui.sarr_set(st(ST_QL_NAME),n,read()); ui.sarr_set(st(ST_QL_URL),n,read())
+            ui.state_set(ST_QL_CNT,n+1)
+            store.save_quicklinks(st(ST_QL_NAME),st(ST_QL_URL),n+1)
+            host.show_toast(0,"Quicklink created")
+        } else { result = "0" }
+    } else { return }
+    send("r",id,result)
+}
+
+fn poll() {
+    if g_ext_pending != 0 && os.epoch_ms() >= g_ext_pending {
+        g_ext_pending = 0
+        spawn(str.concat("installer.mjs catalog ",ui.shell_safe_quote(ui.get_text(st(ST_SEARCH)))))
+    }
+    if layout.get_loading(st(ST_WIN)) == 1 && g_ext_loading_bar != 0 { ui.set_value(g_ext_loading_bar,(os.epoch_ms()/16)%101) }
+    g_ext_rendering = 1
+    ui.begin_update()
+    var i: i64 = 0
+    while g_ext_child > 0 && i < 8 {
+        let alive = ui.proc_is_alive(g_ext_child)
+        let line = ui.proc_read_line(g_ext_child)
+        if str.len(line) == 0 {
+            if alive == 0 { stop_child(); leave(); host.show_toast(2,"Raycast worker exited") }
+            break
+        }
+        g_ext_rx = line; g_ext_cursor = 0
+        consume(read())
+        g_ext_rx = ""; ui.proc_release_line(line); i += 1
+    }
+    ui.end_update()
+    g_ext_rendering = 0
+}
+
+pub fn handle(ev: i64,w: i64,v: i64,kind: i64) -> i64 {
+    if ev == RC_EV_EXT_TICK { if g_ext_rendering == 0 { poll() }; return 1 }
+    if host.external(st(ST_CUR_VIEW)) == 0 { return 0 }
+    if g_ext_rendering != 0 || (kind == NUI_EV_BLUR && g_ext_dialog == 1) { return 1 }
+    if kind == NUI_EV_CLOSE || ev == RC_EV_MNU_QUIT { close(); return 0 }
+    if ev == RC_EV_EXT_MENU { send("M",v,""); return 1 }
+    if ev == RC_EV_FILTER { send("O",v,""); return 1 }
+    if ev == RC_EV_ACT_FILTER && kind == NUI_EV_KEY && v == NUI_KEY_ESC && panel_back() == 1 { return 1 }
+    if ev != RC_EV_SEARCH && ev != RC_EV_EXT_ROW && ev != RC_EV_EXT_FIELD && ev != RC_EV_EXT_LINK { return 0 }
+    if st(ST_IN_SUPPRESS) == 1 { return 1 }
+    if kind == NUI_EV_SUBMIT { execute(0,0) }
+    else if kind == NUI_EV_KEY {
+        if v == NUI_KEY_CMD_K { if st(ST_POP_OPEN) == 1 { host.close_popover() } else { host.open_popover() } }
+        else if v == NUI_KEY_ESC || v == NUI_KEY_BKSP_EMPTY {
+            if st(ST_POP_OPEN) == 0 { host.pop_view() } else if panel_back() == 0 { host.close_popover() }
+        } else if v == NUI_KEY_ENTER { execute(0,0) }
+        else if g_ext_catalog != 0 {
+            let n = row_count()
+            if n > 0 && (v == NUI_KEY_DOWN || v == NUI_KEY_UP) {
+                g_ext_selected = (g_ext_selected+n+(if v == NUI_KEY_DOWN { 1 } else { -1 }))%n
+                ui.set_selected(g_ext_list,g_ext_selected); ui.scroll_to_selected(g_ext_list)
+            }
+        } else { send("K",v,"") }
+    } else if ev == RC_EV_SEARCH && kind == NUI_EV_CHANGE {
+        if g_ext_catalog == 1 { stop_child(); g_ext_pending = os.epoch_ms()+240; schedule() }
+        else if g_ext_catalog == 0 { send("Q",0,ui.get_text(w)) }
+    } else if ev == RC_EV_EXT_ROW {
+        if g_ext_catalog == 1 { g_ext_selected = v } else { send("S",v,"") }
+        if kind == NUI_EV_ACTIVATE { execute(0,0) }
+    } else if ev == RC_EV_EXT_LINK { send("L",v,"") }
+    else if ev == RC_EV_EXT_FIELD { edit(w) }
+    1
+}

@@ -1,0 +1,350 @@
+//! Native transport and real IchorCast integration checks.
+//! Use an isolated HOME. Opt into the official extension cases with
+//! ICHORCAST_OFFICIAL_TEST=1 after installing the fixtures in the README.
+use std.nui as ui
+use ui.layout as layout
+use raycast.app as app
+use raycast.ext_bridge as ext
+
+fn transport() {
+    let child = ui.proc_spawn("exec cat")
+    assert child > 0
+    assert str.len(ui.proc_read_line(child)) == 0
+    var b = StringBuilder.with_capacity(300000)
+    var n: i64 = 0
+    while n < 30000 { b.push_str("🚀 abcde"); n += 1 }
+    let payload = b.finish()
+    assert ui.proc_write_line(child,payload) == 1
+    assert ui.proc_write_line(child,"end") == 1
+    let until = os.epoch_ms()+5000
+    var seen: i64 = 0
+    while os.epoch_ms() < until && seen < 2 {
+        let s = ui.proc_read_line(child)
+        if str.len(s) == 0 { thread.sleep_ms(2); continue }
+        if seen == 0 { assert str.eq(payload,s) == 1 } else { assert str.eq(s,"end") == 1 }
+        ui.proc_release_line(s)
+        seen += 1
+    }
+    ui.proc_kill(child)
+    assert ui.proc_is_alive(child) == 0
+    assert seen == 2
+    println("PASS nonblocking duplex IPC, partial lines, large UTF-8 frame, cleanup")
+}
+
+fn reaped(child: i64) {
+    assert child > 0
+    // Give the waiter time to reap without racing it for the exit status.
+    thread.sleep_ms(120)
+    assert ui.proc_is_alive(child) == 0
+    assert os.waitpid_nohang(child) == -1
+}
+
+fn concurrent() {
+    let a = ui.proc_spawn("printf 'test\\r\\nother\\n'")
+    let b = ui.proc_spawn("exec sleep 20")
+    assert a > 0 && b > 0
+    let until = os.epoch_ms()+1500
+    while ui.proc_is_alive(a) == 1 && os.epoch_ms() < until { thread.sleep_ms(5) }
+    assert ui.proc_is_alive(a) == 0
+    assert os.waitpid_nohang(a) == -1
+    assert ui.proc_is_alive(b) == 1
+    let one = ui.proc_read_line(a)
+    let two = ui.proc_read_line(a)
+    assert str.eq(one,"test") == 1 && str.eq(two,"other") == 1
+    ui.proc_release_line(one)
+    ui.proc_release_line(two)
+    ui.proc_kill(a)
+    ui.proc_kill(b)
+    reaped(b)
+    println("PASS concurrent workers, CRLF after exit, waitpid")
+}
+
+fn tick() {
+    thread.sleep_ms(16)
+    app.on_event(RC_EV_EXT_TICK,0,0)
+}
+
+fn wait_for(kind: str,n: i64) {
+    let until = os.epoch_ms()+25000
+    while os.epoch_ms() < until {
+        tick()
+        if ext.process() == 0 { break }
+        if str.eq(ext.view_type(),kind) == 1 && ext.row_count() >= n && layout.get_loading(ui.state_get(ST_WIN)) == 0 { return }
+    }
+    eprintln(str.concat("Expected ",kind))
+    eprintln(ext.view_type())
+    eprintln(ext.message())
+    assert 0 == 1
+}
+
+fn start(name: str,cmd: str) -> i64 {
+    assert ui.state_get(ST_CUR_VIEW) == VIEW_ROOT
+    ui.simulate_text(ui.state_get(ST_SEARCH),name)
+    var i: i64 = 0
+    while i < ui.state_get(ST_ROW_CNT) {
+        let j = ui.arr_get(ui.state_get(ST_ROW_IDX),i)
+        if ui.arr_get(ui.state_get(ST_ROW_KIND),i) == CMD_RAYCAST_EXTENSION && str.eq(ext.command(j,0),name) == 1 && str.eq(ext.command(j,1),cmd) == 1 {
+            assert str.len(layout.item_ipath(ui.state_get(ST_MAIN_LIST),i)) > 0
+            app.on_event(RC_EV_LIST_SEL,ui.state_get(ST_MAIN_LIST),i)
+            app.on_event(RC_EV_PRI_ACT,0,0)
+            assert ext.process() > 0
+            println(str.concat(name,str.concat("/",cmd)))
+            return ext.process()
+        }
+        i += 1
+    }
+    eprintln(str.concat("Missing root command ",cmd))
+    assert 0 == 1
+    0
+}
+
+fn stop(child: i64) {
+    ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_ESC)
+    assert ui.state_get(ST_CUR_VIEW) == VIEW_ROOT
+    assert ext.process() == 0
+    reaped(child)
+}
+
+fn run_action(title: str) {
+    ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_CMD_K)
+    assert ui.state_get(ST_POP_OPEN) == 1
+    let w = ui.state_get(ST_ACT_LIST)
+    var i: i64 = 0
+    while i < layout.item_count(w) {
+        if str.eq(layout.item_text(w,i),title) == 1 {
+            app.on_event(RC_EV_ACT_SEL,w,i)
+            return
+        }
+        i += 1
+    }
+    eprintln(str.concat("Missing action ",title))
+    assert 0 == 1
+}
+
+fn copy_result() -> str {
+    let until = os.epoch_ms()+4000
+    while os.epoch_ms() < until {
+        tick()
+        let result = ui.clipboard_get()
+        if str.len(result) > 0 { return result }
+    }
+    ""
+}
+
+fn checklist() {
+    ui.clipboard_set("")
+    let a = start("checklist","show-checklists")
+    wait_for("List",0)
+    run_action("Create Checklist")
+    wait_for("Form",0)
+    assert ui.state_get(ST_CUR_VIEW) == VIEW_EXT_FORM && ext.navigation_depth() == 2
+    ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_ESC)
+    wait_for("List",0)
+    assert ext.navigation_depth() == 1
+    run_action("Create Checklist")
+    wait_for("Form",0)
+    run_action("Add Task")
+    let until = os.epoch_ms()+3000
+    while ext.field_widget("0") == 0 && os.epoch_ms() < until { tick() }
+    assert ext.field_widget("0") > 0 && ext.field_widget("title") > 0
+    ui.simulate_text(ext.field_widget("title"),"IchorCast QA")
+    ui.simulate_text(ext.field_widget("0"),"Verify the bridge")
+    run_action("Create Checklist")
+    wait_for("List",1)
+    assert str.eq(layout.item_text(ext.row_widget(),ext.selection()),"IchorCast QA") == 1
+    stop(a)
+    let b = start("checklist","show-checklists")
+    wait_for("List",1)
+    assert str.eq(layout.item_text(ext.row_widget(),ext.selection()),"IchorCast QA") == 1
+    assert str.contains(layout.item_sub(ext.row_widget(),ext.selection()),"1 task") == 1
+    stop(b)
+    println("PASS List → Form → ESC → Form → add task → submit → List → restart: IchorCast QA, 1 task")
+}
+
+fn colors() {
+    let a = start("html-colors","html-color")
+    wait_for("List",150)
+    println(ext.row_count())
+    ui.simulate_text(ui.state_get(ST_SEARCH),"darkgreen")
+    let until = os.epoch_ms()+5000
+    while ext.row_count() != 1 && os.epoch_ms() < until { tick() }
+    assert ext.row_count() == 1
+    run_action("Show Details")
+    let then = os.epoch_ms()+3000
+    while layout.item_count(ext.metadata_widget()) == 0 && os.epoch_ms() < then { tick() }
+    assert layout.item_count(ext.metadata_widget()) > 0
+    ui.clipboard_set("")
+    app.on_event(RC_EV_PRI_ACT,0,0)
+    assert str.eq(copy_result(),"#006400") == 1
+    tick()
+    println(ext.message())
+    stop(a)
+    println("PASS search darkgreen → Show Details → metadata → Copy HEX #006400")
+}
+
+fn grid() {
+    let a = start("random-color","select-color")
+    wait_for("Grid",10)
+    assert layout.item_count(ui.state_get(ST_FILTER)) == 3
+    // "Random (coming soon)" logs the value and sets storeValue, without
+    // changing the generated palette. Confirm persistence on the next launch.
+    ui.simulate_select(ui.state_get(ST_FILTER),1)
+    assert ui.get_selected(ui.state_get(ST_FILTER)) == 1
+    ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_RIGHT)
+    let moved = os.epoch_ms()+3000
+    while ext.selection() != 1 && os.epoch_ms() < moved { tick() }
+    assert ext.selection() == 1
+    ui.clipboard_set("")
+    app.on_event(RC_EV_PRI_ACT,0,0)
+    let color = copy_result()
+    println(color)
+    assert str.starts_with(color,"#") == 1 && str.len(color) == 7
+    assert str.eq(color,layout.item_text(ext.row_widget(),1)) == 1
+    assert layout.item_color(ext.row_widget(),1) >= 0
+    stop(a)
+    let b = start("random-color","select-color")
+    wait_for("Grid",10)
+    assert ui.get_selected(ui.state_get(ST_FILTER)) == 1
+    stop(b)
+    println("PASS Grid, 3 dropdown options, storeValue after restart, selection, clipboard")
+}
+
+fn uuid() {
+    ui.clipboard_set("")
+    let a = start("uuid-generator","generate")
+    wait_for("Preferences",0)
+    assert ui.state_get(ST_CUR_VIEW) == VIEW_EXT_PREFS
+    app.on_event(RC_EV_PRI_ACT,0,0)
+    let until = os.epoch_ms()+5000
+    while ext.process() != 0 && os.epoch_ms() < until { tick() }
+    assert ui.state_get(ST_CUR_VIEW) == VIEW_ROOT
+    reaped(a)
+    let id = ui.clipboard_get()
+    println(id)
+    assert str.len(id) == 36
+    let b = start("uuid-generator","viewHistory")
+    wait_for("List",1)
+    assert str.contains(layout.item_text(ext.row_widget(),ext.selection()),id) == 1
+    stop(b)
+    println("PASS arguments → no-view → clipboard → LocalStorage history")
+}
+
+fn advice() {
+    let a = start("advice-slip","get-advice")
+    wait_for("Detail",0)
+    let body = ui.get_text(ext.body_widget())
+    println(body)
+    assert str.contains(body,"# ") == 1 && str.len(body) > 6
+    stop(a)
+    println("PASS @raycast/utils useFetch → live Advice Slip Detail")
+}
+
+// Import through the real launcher, using a test-only HOME. No network after
+// npm ci, no system clipboard changes and no credentials are needed here.
+fn local_bridge() {
+    let search = ui.state_get(ST_SEARCH)
+    ui.simulate_text(search,"rs")
+    assert str.eq(layout.item_text(ui.state_get(ST_MAIN_LIST),ui.state_get(ST_ROW_SEL)),"Raycast Store") == 1
+    app.on_event(RC_EV_PRI_ACT,0,0)
+    let first = ext.process()
+    let limit = os.epoch_ms()+8000
+    while ext.process() != 0 && os.epoch_ms() < limit { tick() }
+    assert ext.row_count() > 0 && ui.state_get(ST_CUR_VIEW) == VIEW_EXT_STORE
+    reaped(first)
+    ui.simulate_text(search,"raycast/ext_worker/fixtures/bridge")
+    app.on_event(RC_EV_PRI_ACT,0,0)
+    let installer = ext.process()
+    let until = os.epoch_ms()+30000
+    while ext.process() > 0 && os.epoch_ms() < until { tick() }
+    reaped(installer)
+    println(ext.message())
+    assert str.contains(ext.message(),"Installed Bridge Probe") == 1
+    let a = start("bridge-probe","probe")
+    wait_for("Preferences",0)
+    assert ext.field_widget("name") != 0
+    assert ui.get_checked(ext.field_widget("compact")) == 1
+    assert ui.get_selected(ext.field_widget("unit")) == 1
+    assert layout.abs_y(ext.field_widget("unit")) > layout.abs_y(ext.field_widget("name"))
+    ui.simulate_text(ext.field_widget("name"),"Ada")
+    app.on_event(RC_EV_PRI_ACT,0,0)
+    wait_for("List",1)
+    assert str.eq(layout.item_text(ext.row_widget(),0),"Ada") == 1
+    assert str.eq(layout.item_sub(ext.row_widget(),0),"kg") == 1
+    run_action("More")
+    assert ui.state_get(ST_POP_OPEN) == 1
+    let panel = ui.state_get(ST_ACT_LIST)
+    let ready = os.epoch_ms()+4000
+    while str.eq(layout.item_text(panel,0),"Check") == 0 && os.epoch_ms() < ready { tick() }
+    assert str.eq(layout.item_text(panel,0),"Check") == 1
+    app.on_event(RC_EV_ACT_SEL,panel,0)
+    wait_for("Detail",0)
+    assert str.eq(ui.get_text(ext.body_widget()),"Nested") == 1
+    ui.simulate_key(search,NUI_KEY_ESC)
+    wait_for("List",1)
+    ui.simulate_key(search,NUI_KEY_CMD_D)
+    wait_for("Detail",0)
+    assert str.eq(ui.get_text(ext.body_widget()),"Direct") == 1
+    ui.simulate_key(search,NUI_KEY_ESC)
+    wait_for("List",1)
+    run_action("Gallery")
+    wait_for("Grid",1)
+    assert layout.get_grid_cols(ext.row_widget()) == 4
+    assert str.eq(layout.item_icon(ext.row_widget(),0),"@mask:circle") == 1
+    run_action("Edit")
+    wait_for("Form",0)
+    assert ext.navigation_depth() == 3
+    assert layout.abs_y(ext.field_widget("memo")) > layout.abs_y(ext.field_widget("tags"))
+    ui.simulate_text(ext.field_widget("tags"),"blue, red")
+    ui.simulate_text(ext.field_widget("files"),"/tmp/a,b")
+    ui.simulate_text(ext.field_widget("memo"),"Hello bridge\n\t\\🚀")
+    app.on_event(RC_EV_PRI_ACT,0,0)
+    wait_for("Grid",1)
+    println(ext.message())
+    assert str.eq(ext.message(),"blue+red / 2026-02-01 / /tmp/a,b / Hello bridge\n\t\\🚀") == 1
+    ui.simulate_key(search,NUI_KEY_ESC)
+    wait_for("List",1)
+    stop(a)
+    let b = start("bridge-probe","status")
+    wait_for("MenuBarExtra",3)
+    assert str.eq(layout.item_text(ext.row_widget(),ext.selection()),"Start") == 1
+    app.on_event(RC_EV_PRI_ACT,0,0)
+    let done = os.epoch_ms()+3000
+    while str.eq(layout.item_text(ext.row_widget(),ext.selection()),"Done") == 0 && os.epoch_ms() < done { tick() }
+    assert str.eq(layout.item_text(ext.row_widget(),ext.selection()),"Done") == 1
+    stop(b)
+    println("PASS Store → local import → preferences → submenu → shortcut → menu-bar")
+}
+
+pub fn main() -> i64 {
+    if ext.supported() == 0 { return 0 }
+    transport()
+    concurrent()
+    let sample = "metadata\n\t\r\\🚀"
+    assert str.eq(ui.kv_unescape(ui.kv_escape(sample)),sample) == 1
+    let local = str.eq(os.getenv("ICHORCAST_LOCAL_TEST"),"1")
+    let official = str.eq(os.getenv("ICHORCAST_OFFICIAL_TEST"),"1")
+    if local == 1 || official == 1 {
+        let win = app.build_app()
+        assert win > 0 && ui.backend_active() == 1
+        if local == 1 { local_bridge() }
+    }
+    if official == 1 {
+        let migration = ext.process()
+        if migration > 0 {
+            let deadline = os.epoch_ms()+10000
+            while ext.process() > 0 && os.epoch_ms() < deadline { tick() }
+            reaped(migration)
+            println("PASS asynchronous command index migration")
+        }
+        assert ext.command_count() >= 5
+        let old = ui.clipboard_get()
+        checklist()
+        colors()
+        grid()
+        uuid()
+        advice()
+        ui.clipboard_set(old)
+        println("PASS official extensions, all child processes reaped")
+    }
+    0
+}
