@@ -14,7 +14,13 @@ export function installDependencies(cwd, runtime = false) {
     "--no-fund", "--no-audit", "--fetch-retries=2", "--fetch-timeout=30000",
   ];
   const options = { cwd, stdio: ["ignore", 2, 2], windowsHide: true };
-  let run = spawnSync(npm, npmArgs, options);
+  // A cached package index can predate an extension's version requirement.
+  // Refresh only on ETARGET, retaining the same script and peer-dependency policy.
+  let run = spawnSync(npm, npmArgs, { ...options, stdio: ["ignore", 2, "pipe"], maxBuffer: 8 << 20 });
+  if (run.stderr?.length) process.stderr.write(run.stderr);
+  if (run.status && /\bETARGET\b/.test(run.stderr)) {
+    run = spawnSync(npm, npmArgs.map(arg => arg === "--prefer-offline" ? "--prefer-online" : arg), options);
+  }
   if (run.error?.code === "ENOENT" || run.error?.code === "EINVAL") {
     run = spawnSync("bun", ["install", "--ignore-scripts", "--production", "--no-save"], options);
   }

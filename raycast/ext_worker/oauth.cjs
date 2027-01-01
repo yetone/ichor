@@ -24,13 +24,19 @@ function authorizationURL(endpoint) {
 // the key is stored in the user's Keychain and never passed on the command line.
 function encryptionKey(home, account) {
   if (process.platform === "darwin") {
-    const identity = "-s IchorCast.OAuth -a " + account;
-    const read = spawnSync("/usr/bin/security", ["find-generic-password", ...identity.split(" "), "-w"], { encoding: "utf8" });
+    // The login keychain may be locked in an SSH session. A caller can
+    // select an unlocked file keychain without changing the system default.
+    // Keep every argument to the interactive security command a single word.
+    const file = process.env.ICHORCAST_OAUTH_KEYCHAIN;
+    if (file && !/^\/[a-zA-Z0-9_./-]+$/.test(file)) throw new Error("Invalid OAuth keychain path");
+    const identity = ["-s", "IchorCast.OAuth", "-a", account, "-w"];
+    const keychain = file ? [file] : [];
+    const read = spawnSync("/usr/bin/security", ["find-generic-password", ...identity, ...keychain], { encoding: "utf8" });
     if (read.status === 0) return Buffer.from(read.stdout.trim(), "base64");
     if (read.status !== 44) throw new Error("Cannot access IchorCast OAuth key in Keychain");
     const key = randomBytes(32);
     const write = spawnSync("/usr/bin/security", ["-i"], {
-      input: "add-generic-password " + identity + " -w " + key.toString("base64") + "\n",
+      input: ["add-generic-password", ...identity, key.toString("base64"), ...keychain].join(" ") + "\n",
     });
     if (write.status !== 0) throw new Error("Cannot save IchorCast OAuth key in Keychain");
     return key;
@@ -46,7 +52,7 @@ function encryptionKey(home, account) {
   return fs.readFileSync(file);
 }
 
-function createOAuth({ environment, home, open }) {
+function createOAuth({ environment, home, open, consent }) {
   const account = digest(home + "/" + environment.extensionName);
   class PKCEClient {
     constructor(options) {
@@ -124,9 +130,14 @@ function createOAuth({ environment, home, open }) {
         if (url.searchParams.get("state") !== pending.state) throw new Error("OAuth state mismatch");
         return await new Promise((resolve, reject) => {
           Object.assign(pending, { resolve, reject });
-          open(url.href).catch(reject);
+          // Bound the waiting time both while the user reviews consent
+          // and after a successful handoff to the browser.
+          (consent ? consent(this, url.href) : open(url.href)).then(() => {
+            if (pending === this.pending) pending.timer.refresh();
+          }, reject);
         });
       } finally {
+        consent?.dismiss(this);
         if (pending === this.pending) this.stop();
       }
     }

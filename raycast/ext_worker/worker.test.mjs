@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -30,7 +30,13 @@ async function fixture(t, runtime, major) {
   const commands = [
     { name: "view", mode: "view" },
     { name: "sql", mode: "view" },
+    { name: "helpers", mode: "view" },
+    { name: "topics", mode: "view" },
     { name: "actions", mode: "view" },
+    { name: "handoff", mode: "no-view", subtitle: "Original" },
+    { name: "receiver", mode: "view", arguments: [{ name: "text", type: "text", required: true }] },
+    { name: "picker", mode: "view" }, { name: "secure", mode: "view" },
+    { name: "inactive", mode: "menu-bar" }, { name: "gallery", mode: "view" },
     { name: "afterClose", mode: "no-view", preferences: [
       { name: "username", type: "textfield", required: true, default: "existing" },
     ] },
@@ -51,9 +57,11 @@ async function fixture(t, runtime, major) {
   await once(server, "listening");
   t.after(() => server.close());
 
-  function start(name) {
-    const child = spawn(runtime, [join(here, "worker.mjs"), "fixture", name, "light"], {
-      env: { ...process.env, ICHORCAST_HOME: home, FIXTURE_SQLITE: sqlite, FIXTURE_URL: "http://127.0.0.1:" + server.address().port },
+  const session = {};
+  function start(name, native = false) {
+    const child = spawn(runtime, [join(here, "worker.mjs"), "fixture", name, "light", ...(native ? ["--native"] : [])], {
+      env: { ...process.env, ...session, ICHOR_NUI_HEADLESS: "1", ICHORCAST_HOME: home,
+        FIXTURE_SQLITE: sqlite, FIXTURE_URL: "http://127.0.0.1:" + server.address().port },
     });
     const exited = once(child, "exit");
     t.after(() => { if (child.exitCode == null) child.kill("SIGKILL"); });
@@ -69,6 +77,13 @@ async function fixture(t, runtime, major) {
         });
         const { done, value } = await Promise.race([packets.next(), timeout]).finally(() => clearTimeout(timer));
         assert.equal(done, false, logs);
+        if (native) {
+          assert.doesNotMatch(value, /^!\t/, logs);
+          if (value === expected) return value;
+          if (value.startsWith(expected + "\t") && condition(value)) return value;
+          assert.match(value, /^[VB]\t/);
+          continue;
+        }
         const packet = JSON.parse(value);
         assert.equal(packet.jsonrpc, "2.0");
         assert.notEqual(packet.method, "error", packet.params?.message + "\n" + logs);
@@ -78,6 +93,8 @@ async function fixture(t, runtime, major) {
     }
     return {
       data,
+      line: next,
+      sendLine: line => child.stdin.write(line + "\n"),
       event: (method, params = {}) => send({ method, params }),
       action: (node, values) => send({ method: "action", params: { id: node.id, values } }),
       async expect(method, result, condition) {
@@ -92,7 +109,7 @@ async function fixture(t, runtime, major) {
       },
     };
   }
-  return Object.assign(start, { sqlite });
+  return Object.assign(start, { sqlite, data, dir, home, session });
 }
 
 test("Icon enum and native rendering tokens cover the installed official API", () => {
@@ -160,7 +177,116 @@ test("remote image hosts require opt-in, with deduplication and local paths", as
   assert.deepEqual(readFileSync(image(remote)), bytes);
 });
 
+test("inline icons reject active, external and oversized SVG", { timeout: 4000 }, async t => {
+  const supportPath = temporary(t);
+  let refresh;
+  const ready = new Promise(resolve => { refresh = resolve; });
+  const image = createImages({ supportPath, refresh });
+  const svg = content => "data:image/svg+xml," + encodeURIComponent(
+    '<svg width="100" height="100">' + content + '</svg>');
+  const invalid = ['<script>alert(1)</script>', '<circle onload="alert(1)"/>',
+    '<circle fill="url(https://example.org/)"/>', '<image href="file:///etc/hosts"/>',
+    '<path style="fill:red"/>', '<text>&external;</text>', '<svg width="5000" height="5000"></svg>'];
+  for (const value of invalid) image(svg(value));
+  const allowed = svg('<circle cx="50" cy="50" r="20" fill="red"/>');
+  image(allowed);
+  await ready;
+  assert.match(image(allowed), /\.svg$/);
+  for (const value of invalid) assert.equal(image(svg(value)), "@sf:photo");
+  assert.equal(readdirSync(join(supportPath, "images")).length, 1);
+});
+
 for (const runtime of ["node", "bun"]) {
+  test(runtime + " command handoff passes arguments, context, fallback and drafts through real withAccessToken", async t => {
+    const start = await fixture(t, runtime, 19);
+    const { Cache } = createStorage(start.data);
+    new Cache({ namespace: "ichorcast.runtime" }).set("draft-receiver", '{"title":"resume"}');
+    const app = start("handoff");
+    const detail = await app.render();
+    assert.equal(detail.type, "Detail");
+    const props = JSON.parse(detail.props.markdown);
+    assert.deepEqual(props.arguments, { text: "argument" });
+    assert.equal(props.fallbackText, "fallback");
+    assert.deepEqual(props.launchContext, { key: 42 });
+    assert.deepEqual(props.draftValues, { title: "resume" });
+    assert.equal(props.launchType, "userInitiated");
+    const index = readFileSync(join(start.dir, "commands.tsv"), "utf8").split("\t");
+    assert.equal(index[index.indexOf("handoff") + 2], "Test\\tmetadata");
+    const { commands } = JSON.parse(readFileSync(join(start.dir, "manifest.json")));
+    assert.equal(commands.find(c => c.name === "handoff").subtitle, "Original");
+    await app.close();
+
+    const native = start("handoff", true);
+    const frame = await native.line("V");
+    assert.match(frame, /^V\tDetail\t.*\tM\t0\t\t\tPlain metadata\t/);
+    await native.close();
+  });
+
+  test(runtime + " native OAuthService renders consent before opening a browser and reports denied opens", async t => {
+    const start = await fixture(t, runtime, 19);
+    const app = start("secure", true);
+    const consent = await app.line("V");
+    assert.match(consent, /^V\tDetail\t/);
+    assert.match(consent, /Sign in.*GitHub/i);
+    assert.doesNotMatch(consent, /code_challenge|redirect_uri|code_verifier/);
+    app.sendLine("E\t0");
+    assert.match(await app.line("T"), /^T\t2\t.+/);
+    await app.close();
+  });
+
+  test(runtime + " tooltip icons, enableFiltering, date action, link accessory and pop", async t => {
+    const start = await fixture(t, runtime, 19);
+    const app = start("picker");
+    const list = await app.render();
+    assert.equal(list.props.filtering, true);
+    const item = list.children[1].children[0];
+    assert.equal(item.props.icon, "@sf:checkmark.circle");
+    const push = item.props.actions.children[0];
+    app.action(push);
+    const form = await app.render(node => node.type === "Form");
+    app.action(form.props.searchBarAccessory);
+    assert.equal((await app.expect("open")).target, "https://example.org/");
+    const [pick, pop, snippet] = form.props.actions.children;
+    assert.ok(!Object.hasOwn(snippet.props, "snippet"));
+    app.action(snippet);
+    assert.deepEqual(await app.expect("createSnippet"), { name: "Snippet", keyword: "test", text: "Text\nwith a tab\t" });
+    app.action(pick);
+    const day = "2027-01-01T00:00:00.000Z";
+    assert.equal((await app.expect("pickDate", day)).time, false);
+    assert.equal((await app.expect("hud")).title, day);
+    app.action(pop);
+    assert.equal((await app.render(node => node.type === "List")).depth, 1);
+    await app.close();
+
+    const native = start("picker", true);
+    const frame = await native.line("V");
+    assert.match(frame, /^V\tList\t.*\tResults\t/);
+    assert.doesNotMatch(frame, /Empty Section/);
+    native.sendLine("E\t0");
+    assert.match(await native.line("V", line => line.startsWith("V\tForm\t")), /\tA\tInstructions\t/);
+    native.sendLine("E\t2");
+    assert.equal(await native.line("S"), "S\tSnippet\ttest\tText\\nwith a tab\\t");
+    await native.close();
+
+    const grid = start("gallery");
+    assert.equal((await grid.render(node => node.type === "Grid")).props.columns, 6);
+    await grid.close();
+  });
+
+  test(runtime + " inactive menu command updates metadata once and keeps preferences accessible", async t => {
+    const start = await fixture(t, runtime, 19);
+    const native = start("inactive", true);
+    assert.equal(await native.line("u"), "u");
+    const frame = await native.line("V");
+    assert.match(frame, /^V\tMenuBarExtra\t.*\tZ\t.*inactive.*\tA\tCommand Preferences\t/);
+    assert.equal(frame.split("\t")[12], "");
+    native.sendLine("E\t1");
+    assert.match(await native.line("V"), /^V\tPreferences\t/);
+    native.sendLine("E\t0");
+    assert.match(await native.line("V"), /^V\tMenuBarExtra\t/);
+    await native.close();
+  });
+
   for (const major of [18, 19]) {
     test(runtime + " React " + major + " / real utils hooks, slots, navigation, form, menu", { timeout: 25000 }, async t => {
       const start = await fixture(t, runtime, major);
@@ -205,10 +331,15 @@ for (const runtime of ["node", "bun"]) {
       assert.equal(form.children.length, 10);
       assert.equal(form.children[0].props.value, "value");
       assert.equal(form.children[4].props.value, "g");
-      app.event("change", { id: "title", value: "changed" });
       app.event("change", { id: "secret", value: "not-in-drafts" });
       app.event("change", { id: "tags", value: ["blue"] });
+      app.event("change", { id: "title", value: "changed" });
       const changed = await app.render(node => node.children[0].props.value === "changed");
+      const { Cache } = createStorage(app.data);
+      const draft = JSON.parse(new Cache({ namespace: "ichorcast.runtime" }).get("draft-view"));
+      assert.equal(draft.title, "changed");
+      assert.deepEqual(draft.tags, ["blue"]);
+      assert.ok(!Object.hasOwn(draft, "secret"));
       app.action(changed.props.actions.children[0], { title: "changed", day: "2025-01-01", files: ["/tmp/test"] });
       assert.equal((await app.expect("hud")).title, "Saved changed");
       assert.equal((await app.render(node => node.type === "Grid")).depth, 2);
@@ -256,6 +387,24 @@ for (const runtime of ["node", "bun"]) {
     await app.expect("done");
     await app.close();
 
+    if (process.platform === "darwin") {
+      // SSH test sessions cannot necessarily write the login Keychain. Use a
+      // real, disposable keychain for the two workers sharing this fixture.
+      const directory = mkdtempSync("/tmp/ichorcast-oauth-");
+      const keychain = join(directory, "test.keychain-db");
+      const password = crypto.randomUUID();
+      const security = (...args) => {
+        const result = spawnSync("/usr/bin/security", [...args, keychain]);
+        assert.equal(result.status, 0, result.stderr.toString());
+      };
+      security("create-keychain", "-p", password);
+      t.after(() => {
+        security("delete-keychain");
+        rmSync(directory, { recursive: true, force: true });
+      });
+      security("unlock-keychain", "-p", password);
+      start.session.ICHORCAST_OAUTH_KEYCHAIN = keychain;
+    }
     const oauth = start("authorize");
     const { target } = await oauth.expect("open");
     const params = new URL(target).searchParams;
@@ -275,6 +424,40 @@ for (const runtime of ["node", "bun"]) {
     await oauth.close();
     const restart = start("restart");
     await restart.expect("done");
+    await restart.close();
+  });
+  test(runtime + " uncontrolled search dropdown reports a valid initial selection and restores changes", async t => {
+    const start = await fixture(t, runtime, 19);
+    const { Cache } = createStorage(start.data);
+    new Cache({ namespace: "ichorcast.runtime" }).set("value-topics-List.Dropdown", '"removed"');
+    const app = start("topics");
+    const first = await app.render(frame => frame.props.navigationTitle !== "pending");
+    assert.equal(first.props.navigationTitle, "recent");
+    app.event("dropdown", { value: "best" });
+    assert.equal((await app.render()).props.navigationTitle, "best");
+    await app.close();
+    const next = start("topics");
+    const restored = await next.render(frame => frame.props.navigationTitle !== "pending");
+    assert.equal(restored.props.navigationTitle, "best");
+    await next.close();
+  });
+  test(runtime + " utils icons, useLocalStorage, AppleScript and showFailureToast", async t => {
+    const start = await fixture(t, runtime, 19);
+    const app = start("helpers");
+    const list = await app.render(node => !node.props.isLoading &&
+      node.children.slice(1).every(item => item.props.icon.endsWith(".svg")));
+    const [empty, avatar, progress] = list.children;
+    assert.equal(empty.type, "List.EmptyView");
+    assert.equal(avatar.props.title, "0");
+    assert.match(readFileSync(avatar.props.icon, "utf8"), />AL<\/text>/);
+    assert.match(readFileSync(progress.props.icon, "utf8"), /<path .*stroke="#ff6363"/);
+    app.action(avatar.props.actions.children[0]);
+    const toast = await app.expect("toast");
+    assert.equal(toast.style, "FAILURE");
+    assert.equal(toast.title, "Fixture failure");
+    await app.close();
+    const restart = start("helpers");
+    assert.equal((await restart.render(node => !node.props.isLoading)).children[1].props.title, "1");
     await restart.close();
   });
   test(runtime + " utils 2 useSQL reads a real SQLite database", async t => {

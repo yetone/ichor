@@ -3,6 +3,7 @@ const { randomUUID } = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { createOAuth } = require("./oauth.cjs");
+const { createWindowManagement, windowAccess } = require("./window.cjs");
 const execute = promisify(execFile);
 
 const LaunchType = { UserInitiated: "userInitiated", Background: "background" };
@@ -32,6 +33,7 @@ const AI = {
     return response;
   },
   async refreshModels() {},
+  async experimental_decide() { throw unsupported("Raycast AI"); },
 };
 const BrowserExtension = {
   async getTabs() { return []; },
@@ -43,22 +45,15 @@ function textOf(content) {
 }
 const appName = app => typeof app === "string" ? app : app?.path || app?.bundleId || app?.name;
 
-async function linuxApplication(path) {
-  let desktop;
-  if (path) {
-    const mime = (await execute("xdg-mime", ["query", "filetype", path])).stdout.trim();
-    desktop = (await execute("xdg-mime", ["query", "default", mime])).stdout.trim();
-  } else {
-    desktop = (await execute("xdotool", ["getactivewindow", "getwindowclassname"])).stdout.trim();
-  }
-  if (!desktop) throw new Error("No application found");
-  return { name: desktop.replace(/\.desktop$/, ""), path: desktop, bundleId: desktop };
-}
-
 function createAPI({ React, components, renderer, environment, home, storage, Icon, prefs, notify, request, id,
-  openPreferences, windowRequest }) {
+  openPreferences, windowRequest, launchCommand, updateCommandMetadata, consent }) {
   const { List, Form, Detail, ActionPanel, Action } = components;
   const { Cache, LocalStorage } = storage;
+  const WindowManagement = createWindowManagement(request);
+  environment.canAccess = feature => {
+    if (feature === WindowManagement) return windowAccess();
+    return !!feature && feature !== AI && feature !== BrowserExtension;
+  };
   const Clipboard = {
     async copy(content, options) { await request("clipboardCopy", { text: textOf(content), ...options }); },
     async paste(content, options) { await request("clipboardPaste", { text: textOf(content), ...options }); },
@@ -135,6 +130,19 @@ function createAPI({ React, components, renderer, environment, home, storage, Ic
         renderer.navigation.push(p.target, p.onPop);
         await p.onPush?.();
         break;
+      case "Action.Pop":
+        await renderer.navigation.pop();
+        break;
+      case "Action.PickDate": {
+        const result = await request("pickDate", { title: p.title, time: p.type !== "date", min: p.min, max: p.max });
+        if (result == null) return;
+        const date = new Date(result);
+        if (!Number.isFinite(+date) || date < p.min || date > p.max) {
+          return showToast({ style: Toast.Style.Failure, title: "Date outside the allowed range" });
+        }
+        await p.onChange?.(date);
+        break;
+      }
       case "Action.SubmitForm":
         if ((await p.onSubmit?.(renderer.values(values))) !== false) renderer.clearDraft();
         break;
@@ -171,8 +179,14 @@ function createAPI({ React, components, renderer, environment, home, storage, Ic
         await p.onShow?.(p.path);
         break;
       case "Action.CreateQuicklink":
-        await request("createQuicklink", { ...p.quicklink, application: appName(p.quicklink.application) });
+        await perform("createQuicklink", { ...p.quicklink, application: appName(p.quicklink.application) });
         break;
+      case "Action.CreateSnippet": {
+        const { name, keyword, text } = p.snippet;
+        await perform("createSnippet", { name, keyword, text });
+        break;
+      }
+      case "Form.LinkAccessory": return open(p.target);
       case "Action.ToggleQuickLook": {
         const quickLook = node.owner?.props.quickLook;
         const file = quickLook?.path ?? quickLook?.file;
@@ -190,24 +204,27 @@ function createAPI({ React, components, renderer, environment, home, storage, Ic
   const api = {
     ...components, Clipboard, LocalStorage, Cache, environment, Icon, Color, Image, Keyboard, LaunchType,
     PopToRootType, Alert, Toast, showToast, showHUD, confirmAlert, open, getApplications, showInFinder, trash,
-    OAuth: createOAuth({ environment, home, open }), AI, BrowserExtension, unstable_AI: AI,
+    OAuth: createOAuth({ environment, home, open, consent }), AI, BrowserExtension, unstable_AI: AI,
+    launchCommand, updateCommandMetadata, WindowManagement,
     useNavigation: () => renderer.navigation, useId: React.useId, randomId: randomUUID,
     clearSearchBar: renderer.clearSearchBar,
     getPreferenceValues: prefs.values, openExtensionPreferences: openPreferences, openCommandPreferences: openPreferences,
+    get preferences() { return Object.fromEntries(prefs.fields().map(field => [field.name, field])); },
     closeMainWindow: options => windowRequest("closeMainWindow", options), popToRoot: options => windowRequest("popToRoot", options),
-    getDefaultApplication: path => process.platform === "linux" ? linuxApplication(String(path)) : request("getDefaultApplication", { path: String(path) }),
-    getFrontmostApplication: () => process.platform === "linux" ? linuxApplication() : request("getFrontmostApplication"),
+    getDefaultApplication: path => request("getDefaultApplication", { path: String(path) }),
+    getFrontmostApplication: () => request("getFrontmostApplication"),
     getSelectedFinderItems: () => request("getSelectedFinderItems"), getSelectedText: () => request("getSelectedText"),
     captureException: error => console.error(error),
     ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section, ActionPanelSubmenu: ActionPanel.Submenu,
+    FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section, FormTagPickerItem: Form.TagPicker.Item,
     ImageMask: Image.Mask, ToastStyle: Toast.Style, AlertActionStyle: Alert.ActionStyle,
     copyTextToClipboard: Clipboard.copy, clearClipboard: Clipboard.clear, pasteText: Clipboard.paste,
     getLocalStorageItem: LocalStorage.getItem, setLocalStorageItem: LocalStorage.setItem,
     allLocalStorageItems: LocalStorage.allItems, clearLocalStorage: LocalStorage.clear, removeLocalStorageItem: LocalStorage.removeItem,
   };
   for (const key of ["Item", "Section", "Dropdown", "EmptyView"]) api["List" + key] = List[key];
-  for (const key of Object.keys(Form)) if (Form[key]?.$$typeof) api["Form" + key] = Form[key];
-  for (const key of Object.keys(Action)) if (Action[key]?.$$typeof) api[key + "Action"] = Action[key];
+  for (const key of Object.keys(Form)) if (Form[key]?.displayName) api["Form" + key] = Form[key];
+  for (const key of Object.keys(Action)) if (Action[key]?.displayName) api[key + "Action"] = Action[key];
   return { api, action };
 }
 

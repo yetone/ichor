@@ -6,10 +6,13 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { windowAccess, x11Windows } from "./window.cjs";
 
 const execute = promisify(execFile);
 const macScript = fileURLToPath(new URL("./system-macos.js", import.meta.url));
+const windows = { getDesktops: null, getActiveWindow: null, getWindowsOnActiveDesktop: null, setWindowBounds: false };
 const defaults = {
+  ...windows,
   getApplications: [], getDefaultApplication: {}, getFrontmostApplication: {},
   getSelectedFinderItems: [], getSelectedText: "", confirmAlert: false,
   trash: false, showInFinder: false, open: false, pickDate: null, pickFiles: null,
@@ -193,6 +196,10 @@ export async function system(method, params = {}) {
     p.seconds = (Number.isNaN(ms) ? Date.now() : ms) / 1000;
   }
   try {
+    if (Object.hasOwn(windows, method)) {
+      if (!windowAccess()) return fallback;
+      if (process.platform === "linux") return await x11Windows(method, p, cli);
+    }
     if (process.platform === "darwin") return await mac(method, p);
     if (process.platform === "linux") return await linux(method, p);
   } catch { /* Missing tools, denied permissions and cancelled dialogs fail closed. */ }

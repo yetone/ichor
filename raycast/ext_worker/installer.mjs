@@ -14,7 +14,8 @@ import { encode } from "./native.mjs";
 const home = resolve(process.env.ICHORCAST_HOME || join(homedir(), ".ichorcast"));
 const extensions = join(home, "raycast-extensions");
 const catalogFile = join(home, "raycast-store.json");
-const treesURL = "https://api.github.com/repos/raycast/extensions/git/trees/";
+const repoURL = "https://api.github.com/repos/raycast/extensions/";
+const treesURL = repoURL + "git/trees/";
 const rawURL = "https://raw.githubusercontent.com/raycast/extensions/";
 const bundled = ["advice-slip", "checklist", "html-colors", "random-color", "uuid-generator",
   "hacker-news", "kaomoji-search", "raycast-icons", "search-npm", "todo-list"];
@@ -125,7 +126,7 @@ async function download(name, dst) {
   safeName(name);
   // Pin both the file list and raw bodies to a single revision. Never fetch
   // other extensions' files or run git checkout in the user's repository.
-  const { sha } = await (await request(treesURL + "main")).json();
+  const { sha } = await (await request(repoURL + "commits/main")).json();
   if (!/^[\da-f]{40}$/.test(sha)) throw new Error("Invalid store revision");
   const treeURL = treesURL + sha + ":extensions/" + name + "?recursive=1";
   const data = await (await request(treeURL)).json();
@@ -169,23 +170,21 @@ function copyTree(src, dst) {
 function iconPath(target, path) {
   if (!path) return "";
   if (typeof path === "object") path = path.light || path.dark;
-  return join(target, "assets", safeRelative(path.replace(/^\.\//, "")));
+  if (typeof path !== "string") return "";
+  return join(target, "assets", safeRelative(path.replace(/^(?:\.\/)?(?:assets\/)?/, "")));
 }
 
 // Seven fields per command. The index is a single escaped record without a
 // line terminator so the native launcher can read it on startup without JS.
-function writeCommands(dir, manifest) {
+export function writeCommands(dir, manifest, subtitles = {}, target = dir) {
   const name = safeName(manifest.name);
-  const target = join(extensions, name);
   const tokens = [];
   for (const command of manifest.commands) {
     const id = safeName(command.name);
     const title = command.title || id;
-    const subtitle = command.subtitle || manifest.title || name;
+    const subtitle = (Object.hasOwn(subtitles, id) ? subtitles[id] : command.subtitle) ?? manifest.title ?? name;
     let icon = command.icon || manifest.icon || "";
-    if (icon && !icon.startsWith("/")) {
-      icon = icon.startsWith("assets/") ? join(target, safeRelative(icon)) : iconPath(target, icon);
-    }
+    if (typeof icon !== "string" || !icon.startsWith("/")) icon = iconPath(target, icon);
     const keywords = [name, id, manifest.title, title, subtitle, manifest.keywords, command.keywords];
     tokens.push(name, id, title, subtitle, icon, command.mode || "view",
       [...new Set(keywords.flat().filter(Boolean))].join(" "));
@@ -202,8 +201,58 @@ function rebuildIndexes() {
     if (!existsSync(path)) continue;
     const manifest = readJSON(path);
     if (manifest.name !== entry.name) throw new Error("Invalid manifest in " + entry.name);
-    writeCommands(dir, manifest);
+    const overrides = join(dir, ".subtitles.json");
+    writeCommands(dir, manifest, existsSync(overrides) ? readJSON(overrides) : {});
   }
+}
+
+// Raycast normally compiles these bindings itself. Loading a command must
+// still work when it imports a binding for another OS or has a JS fallback.
+const nativeBindings = {
+  name: "raycast-native-bindings",
+  setup(build) {
+    build.onResolve({ filter: /^(swift|rust):/ }, ({ path }) => ({ path, namespace: "native" }));
+    build.onLoad({ filter: /.*/, namespace: "native" }, ({ path }) => {
+      const message = JSON.stringify("Raycast native module " + path + " is unavailable in IchorCast");
+      // esbuild's CommonJS interop copies own keys but preserves the module
+      // prototype. Put the binding lookup there for static and dynamic imports.
+      // Never synthesize 'then', which would turn import() into a native call.
+      return { contents: `
+        const unavailable = () => { throw new Error(${message}); };
+        const bindings = new Proxy(Function.prototype, {
+          get(target, key, receiver) {
+            if (key === "then" || key === "__esModule") return undefined;
+            return Reflect.has(target, key) ? Reflect.get(target, key, receiver) : unavailable;
+          }
+        });
+        module.exports = Object.setPrototypeOf(unavailable, bindings);
+      ` };
+    });
+  },
+};
+
+// Some projects use a dev dependency at runtime or import a package hoisted
+// by their lockfile. Never install a package just because an import mentions
+// it. Only retry missing bare imports with a declared registry version.
+function recoverDependencies(errors, pkg, source, dependencies) {
+  let packages, added = false;
+  for (const { text } of errors || []) {
+    const match = /^Could not resolve "((?:@[\w-][\w.-]*\/)?[\w-][\w.-]*)(?:\/[^"]*)?"$/.exec(text);
+    if (!match) continue;
+    const name = match[1];
+    if (name === "react" || name === "@raycast/api" || name in dependencies) continue;
+    if (!packages) {
+      const lock = join(source, "package-lock.json");
+      packages = existsSync(lock) ? readJSON(lock).packages || {} : {};
+    }
+    const pinned = packages["node_modules/" + name]?.version;
+    const dev = pkg.devDependencies?.[name];
+    const version = [pinned, dev].find(v => typeof v === "string" && /^[~^=]?\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(v));
+    if (!version) continue;
+    dependencies[name] = version;
+    added = true;
+  }
+  return added;
 }
 
 async function build(source, out, revision) {
@@ -228,11 +277,11 @@ async function build(source, out, revision) {
     };
   });
 
-  const react = pkg.dependencies?.react || pkg.devDependencies?.react || "";
+  const react = pkg.dependencies?.react || pkg.devDependencies?.react || pkg.peerDependencies?.react || "";
   const manifest = {
     ...summary(pkg), icon: iconPath(target, pkg.icon), commands, revision,
-    preferences: pkg.preferences || [], dependencies: pkg.dependencies || {},
-    reactMajor: /^[~^= ]*18(?:\.|$)/.test(react) ? 18 : 19,
+    owner: pkg.owner, tools: pkg.tools || [], preferences: pkg.preferences || [], dependencies: pkg.dependencies || {},
+    reactMajor: /^[~^>= v]*18(?:\.|\s|$)/.test(react) ? 18 : 19,
   };
   // Use a clean package root. Do not execute extension install/upload hooks,
   // import project .npmrc, or install a second host React or Raycast runtime.
@@ -240,17 +289,18 @@ async function build(source, out, revision) {
   delete dependencies["@raycast/api"];
   delete dependencies.react;
   const depRoot = dirname(source);
-  if (Object.keys(dependencies).length) {
+  function installPackages() {
     writeJSON(join(depRoot, "package.json"), { private: true, dependencies });
     installDependencies(depRoot);
   }
+  if (Object.keys(dependencies).length) installPackages();
 
   ensureRuntime();
   const { build: bundle } = await import("esbuild");
   mkdirSync(out, { recursive: true });
   const assets = join(source, "assets");
   if (existsSync(assets)) copyTree(assets, join(out, "assets"));
-  await bundle({
+  const options = {
     absWorkingDir: source,
     entryPoints: commands.map(c => ({ in: entry(source, c.name), out: c.name })),
     outdir: out, outExtension: { ".js": ".cjs" },
@@ -259,11 +309,27 @@ async function build(source, out, revision) {
     // The Worker resolves these at load time to the selected reconciler and
     // its own API. Everything else (including @raycast/utils) is bundled.
     external: ["@raycast/api", "react"],
+    plugins: [nativeBindings],
     loader: { ".node": "copy", ".svg": "dataurl", ".png": "dataurl", ".txt": "text", ".md": "text" },
     logLevel: "silent",
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await bundle(options);
+      break;
+    } catch (error) {
+      if (attempt >= 2 || !recoverDependencies(error.errors, pkg, source, dependencies)) throw error;
+      installPackages();
+    }
+  }
+  // Retain original command metadata for import and audit. The normalized
+  // host manifest below has absolute icons and generated bundle names.
+  writeJSON(join(out, "package.json"), {
+    ...summary(pkg), version: pkg.version, owner: pkg.owner, icon: pkg.icon, keywords: pkg.keywords,
+    commands: pkg.commands, tools: pkg.tools, preferences: pkg.preferences, dependencies: pkg.dependencies,
   });
   writeJSON(join(out, "manifest.json"), manifest);
-  writeCommands(out, manifest);
+  writeCommands(out, manifest, {}, target);
   return manifest;
 }
 

@@ -33,6 +33,7 @@ export default function Command() {
             <Action.Push title={ready ? "Check" : "Waiting"} target={<Detail markdown="Nested" />} />
           </ActionPanel.Submenu>
           <Action.Push title="Direct" shortcut={{key:"d",modifiers:["cmd"]}} target={<Detail markdown="Direct" />} />
+          <Action.CreateSnippet title="Save Character" snippet={{ name: "Character", keyword: "!arrow", text: "→\tline\n2" }} />
           <Action.Push title="Gallery" target={
             <Grid columns={4} aspectRatio={Grid.AspectRatio.ThreeToTwo} fit={Grid.Fit.Fill} inset={Grid.Inset.Small}>
               <Grid.Item title="Picture" content={{ source:"test.svg", mask:Image.Mask.Circle }}

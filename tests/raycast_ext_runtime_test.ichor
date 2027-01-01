@@ -312,6 +312,20 @@ fn local_bridge() {
     while str.eq(layout.item_text(ext.row_widget(),ext.selection()),"Done") == 0 && os.epoch_ms() < done { tick() }
     assert str.eq(layout.item_text(ext.row_widget(),ext.selection()),"Done") == 1
     stop(b)
+    let snippets = ui.state_get(ST_SNIP_CNT)
+    let c = start("bridge-probe","probe")
+    wait_for("List",1)
+    run_action("Save Character")
+    let handoff = os.epoch_ms()+4000
+    while ext.process() > 0 && os.epoch_ms() < handoff { tick() }
+    reaped(c)
+    assert ui.state_get(ST_CUR_VIEW) == VIEW_FORM_SNIP
+    assert str.eq(ui.get_text(ui.state_get(ST_FORM_I1)),"Character") == 1
+    assert str.eq(ui.get_text(ui.state_get(ST_FORM_I2)),"!arrow") == 1
+    assert str.eq(ui.get_text(ui.state_get(ST_FORM_TA)),"→\tline\n2") == 1
+    assert ui.state_get(ST_SNIP_CNT) == snippets
+    app.on_event(RC_EV_BACK,0,0)
+    println("PASS CreateSnippet → prefilled native form without saving")
     println("PASS Store → local import → preferences → submenu → shortcut → menu-bar")
 }
 

@@ -7,8 +7,12 @@ import {
   List, LocalStorage, MenuBarExtra, OAuth, Toast, confirmAlert, environment, getPreferenceValues,
   getSelectedText, getApplications, getSelectedFinderItems, showHUD, showToast, useNavigation,
   closeMainWindow, popToRoot, openCommandPreferences, openExtensionPreferences, PopToRootType,
+  launchCommand, LaunchType, updateCommandMetadata, preferences, WindowManagement,
 } from "@raycast/api";
-import { getAvatarIcon, getFavicon, useCachedPromise, useCachedState, useExec, useFetch, useForm, usePromise, useSQL } from "@raycast/utils";
+import {
+  getAvatarIcon, getFavicon, useCachedPromise, useCachedState, useExec, useFetch, useForm, usePromise, useSQL,
+  withAccessToken, OAuthService, getAccessToken, useLocalStorage, getProgressIcon, runAppleScript, showFailureToast,
+} from "@raycast/utils";
 
 const Title = createContext("");
 const promise = async () => "promise";
@@ -237,4 +241,85 @@ async function restart() {
   assert.equal(await pkce.getTokens(), undefined);
 }
 
-export default { view: View, menu: Menu, run, authorize, restart, sql: Database, afterClose, actions: Actions }[environment.commandName];
+async function handoff() {
+  assert.equal(preferences.enabled.value, false);
+  assert.equal(environment.canAccess(undefined), false);
+  assert.equal(typeof WindowManagement.getWindowsOnActiveDesktop, "function");
+  await assert.rejects(AI.experimental_decide({}), /unavailable/);
+  await assert.rejects(BrowserExtension.getContent(), /unavailable/);
+  await assert.rejects(launchCommand({ name: "unknown", type: LaunchType.UserInitiated }), /command/i);
+  await assert.rejects(launchCommand({ name: "authorize", type: LaunchType.Background }), /foreground/);
+  await updateCommandMetadata({ subtitle: "Test\tmetadata" });
+  await launchCommand({ name: "receiver", type: LaunchType.UserInitiated, context: { key: 42 },
+    arguments: { text: "argument" }, fallbackText: "fallback" });
+  await popToRoot();
+  await openCommandPreferences();
+}
+
+function Receiver(props) {
+  assert.deepEqual(environment.launchContext, props.launchContext);
+  assert.equal(environment.commandName, "receiver");
+  assert.equal(getAccessToken().token, "fixture-token");
+  return <Detail markdown={JSON.stringify(props)} metadata="Plain metadata" />;
+}
+
+function Picker() {
+  const item = <List.Item title="Dates" icon={{ value: Icon.CheckCircle, tooltip: "Done" }} actions={
+      <ActionPanel><Action.Push title="Choose" target={
+        <Form searchBarAccessory={<Form.LinkAccessory text="Instructions" target="https://example.org/" />} actions={
+          <ActionPanel>
+            <Action.PickDate title="Choose Day" type={Action.PickDate.Type.Date}
+              onChange={date => showHUD(date ? date.toISOString() : "Cleared")} />
+            <Action.Pop title="Back" />
+            <Action.CreateSnippet snippet={{ name: "Snippet", keyword: "test", text: "Text\nwith a tab\t" }} />
+          </ActionPanel>
+        }><Form.Description text="Choose a date" /></Form>
+      } /></ActionPanel>
+    } />;
+  return List({ enableFiltering: true, onSearchTextChange() {}, children: [
+    <List.Section key="empty" title="Empty Section" />, <List.Section key="data" title="Results">{item}</List.Section>,
+  ] });
+}
+
+function Topics() {
+  const [topic, setTopic] = useState("pending");
+  return <List navigationTitle={topic} searchBarAccessory={
+    <List.Dropdown storeValue defaultValue="recent" onChange={setTopic}>
+      <List.Dropdown.Section title="Topics">
+        <List.Dropdown.Item title="Best" value="best" />
+        <List.Dropdown.Item title="Recent" value="recent" />
+      </List.Dropdown.Section>
+    </List.Dropdown>
+  } />;
+}
+
+function Helpers() {
+  const { value, setValue, isLoading } = useLocalStorage("counter", 0);
+  async function increment() {
+    if (process.platform === "darwin") assert.equal(await runAppleScript('return "ichorcast"'), "ichorcast");
+    else await assert.rejects(runAppleScript('return "ichorcast"'));
+    await setValue(value + 1);
+    await showFailureToast(new Error("expected error"), { title: "Fixture failure" });
+  }
+  return <List isLoading={isLoading}>
+    {List.EmptyView({ title: "Waiting" })}
+    <List.Item title={String(value)} icon={getAvatarIcon("Ada Lovelace")}
+      actions={<ActionPanel><Action title="Increment" onAction={increment} /></ActionPanel>} />
+    <List.Item title="Progress" icon={getProgressIcon(0.25)} />
+  </List>;
+}
+
+function Inactive() {
+  updateCommandMetadata({ subtitle: "Inactive" });
+  return null;
+}
+
+const commands = { view: View, menu: Menu, run, authorize, restart, sql: Database, helpers: Helpers, afterClose, actions: Actions,
+  handoff, picker: Picker, inactive: Inactive, topics: Topics, gallery: () => Grid({ columns: 6 }) };
+if (environment.commandName === "receiver") {
+  commands.receiver = withAccessToken({ authorize: async () => "fixture-token" })(Receiver);
+}
+if (environment.commandName === "secure") {
+  commands.secure = withAccessToken(OAuthService.github({ clientId: "fixture", scope: "read:user" }))(Receiver);
+}
+export default commands[environment.commandName];

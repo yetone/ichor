@@ -112,7 +112,7 @@ pub fn discover() {
         if str.starts_with(d,".") == 1 { continue }
         let path = str.concat(base,d)
         g_ext_rx = ui.read_file_text(str.concat(path,"/commands.tsv")); g_ext_cursor = 0
-        if str.len(g_ext_rx) == 0 && g_ext_migrated == 0 && os.stat_kind(str.concat(path,"/manifest.json")) == 1 {
+        if str.len(g_ext_rx) == 0 && g_ext_migrated == 0 && g_ext_child == 0 && os.stat_kind(str.concat(path,"/manifest.json")) == 1 {
             g_ext_migrated = 1; spawn("installer.mjs index")
         }
         while g_ext_cursor < str.len(g_ext_rx) {
@@ -161,12 +161,15 @@ fn loading(on: i64) {
     ui.set_loading(st(ST_WIN),on)
     ui.set_visible(g_ext_loading_bar,on)
 }
+fn clear_tray() {
+    if g_ext_tray == 1 { mac.proc_menu_clear(); ui.set_tray(st(ST_WIN),"IchorCast",RC_EV_TRAY); g_ext_tray = 0 }
+}
 pub fn close() {
     stop_child()
     if g_ext_pane == 0 { return }
     g_ext_rendering = 1
     mac.proc_shortcuts("")
-    if g_ext_tray == 1 { mac.proc_menu_clear(); ui.set_tray(st(ST_WIN),"IchorCast",RC_EV_TRAY); g_ext_tray = 0 }
+    clear_tray()
     ui.set_visible(g_ext_pane,0); loading(0)
     clear_fields()
     g_ext_catalog = 0; g_ext_pending = 0; g_ext_dialog = 0; g_ext_view = ""; g_ext_depth = 0; g_ext_level = 0
@@ -303,7 +306,7 @@ fn render() {
     if str.len(tray) > 0 {
         g_ext_tray = 1; ui.set_tray(st(ST_WIN),tray,RC_EV_TRAY)
         g_ext_menus.clear(); g_ext_menus.push(mac.proc_menu_begin())
-    }
+    } else { clear_tray() }
     let view = if g_ext_catalog > 0 { VIEW_EXT_STORE } else if str.eq(g_ext_view,"Form") == 1 { VIEW_EXT_FORM }
         else if str.eq(g_ext_view,"Preferences") == 1 { VIEW_EXT_PREFS } else { VIEW_EXT_WORKER }
     ui.state_set(ST_CUR_VIEW,view)
@@ -428,7 +431,17 @@ fn consume(op: str) {
     if str.eq(op,"H") == 1 { host.clear_toast(); return }
     if str.eq(op,"f") == 1 { focus_field(); return }
     if str.eq(op,"X") == 1 { leave(); if number() == 1 { ui.hide_window(st(ST_WIN)) }; return }
+    // A snippet action is a handoff to the existing editor. Only the user
+    // can confirm a save. Never write the extension's payload on arrival.
+    if str.eq(op,"S") == 1 {
+        leave(); host.push_view(VIEW_FORM_SNIP)
+        ui.set_text(st(ST_FORM_I1),read())
+        ui.set_text(st(ST_FORM_I2),read())
+        ui.set_text(st(ST_FORM_TA),read())
+        return
+    }
     if str.eq(op,"i") == 1 { stop_child(); discover(); host.rebuild_active_view(); return }
+    if str.eq(op,"u") == 1 { discover(); return }
     if str.eq(op,"!") == 1 || str.eq(op,"a") == 1 {
         g_ext_status = read()
         let ok = str.eq(op,"a")

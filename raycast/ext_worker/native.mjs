@@ -95,7 +95,7 @@ function listRows(root, query) {
         if (header) rows.push({ node, header: true });
         const before = rows.length;
         collect(node.children);
-        if (header && query && rows.length === before) rows.pop();
+        if (header && rows.length === before) rows.pop();
       } else if (type.endsWith(".Item") && (!query || matches(p, query))) {
         rows.push({ node, id: text(p.id ?? node.id) });
       }
@@ -122,8 +122,22 @@ function emitDetail(out, detail) {
   const links = [];
   out.push("D", detail?.props.markdown);
   const metadata = detail?.props.metadata;
-  for (const node of Array.isArray(metadata) ? metadata : metadata?.children ?? []) {
+  const entries = [metadata].flat().flatMap(node => node?.type?.endsWith(".Metadata") ? node.children : [node]);
+  for (const node of entries) {
+    if (typeof node === "string" || typeof node === "number") {
+      out.push("M", 0, "", "", text(node));
+      links.push(null);
+      continue;
+    }
+    if (!node?.props) continue;
     const p = node.props;
+    if (node.type.endsWith(".TagList") && node.children.some(child => child.props.onAction)) {
+      for (const [index, { id, props }] of node.children.entries()) {
+        out.push("M", 0, props.onAction ? "@link" : source(props.icon), index === 0 ? text(p.title) : "", text(props.text));
+        links.push(props.onAction ? id : null);
+      }
+      continue;
+    }
     const value = join([p.text || p.target, ...node.children.map(child => child.props.text)]);
     out.push("M", Number(!p.title && !value), p.target ? "@link" : source(p.icon), text(p.title), value);
     links.push(p.target ? node.id : null);
@@ -149,6 +163,10 @@ export function createNative({ write, fail }) {
   let sequence = 0, dialogs = 0, lastRows;
   const dispatch = async (name, params = {}) => events[name]?.(params);
   async function request(method, params = {}) {
+    if (method === "createSnippet") {
+      emit("S", params.name, params.keyword, params.text);
+      return true;
+    }
     const op = {
       clipboardCopy: ["C", params.text], clipboardClear: ["C", ""], clipboardPaste: ["P", params.text],
       clipboardRead: ["G"], createQuicklink: ["J", params.name, params.link],
@@ -175,7 +193,11 @@ export function createNative({ write, fail }) {
   function buttons(item) {
     if (root.type === "Preferences") return [button(root.arguments ? "Run" : "Save", "save")];
     let result = actions(item?.props.actions ?? root.props.actions);
-    if (root.type === "MenuBarExtra" && item) result = [{ id: item.id, props: { ...item.props, title: "Run" } }];
+    const link = root.props.searchBarAccessory;
+    if (link?.type === "Form.LinkAccessory") {
+      result.push({ id: link.id, props: { title: link.props.text, icon: "@link" } });
+    }
+    if (item?.type === "MenuBarExtra.Item") result = [{ id: item.id, props: { ...item.props, title: "Run" } }];
     for (const id of screen.menus) {
       const menu = result.find(a => a.id === id);
       if (!menu) { screen.menus.length = 0; break; }
@@ -209,7 +231,7 @@ export function createNative({ write, fail }) {
     panel = buttons(item);
     const codes = panel.map(a => shortcut(a.props.shortcut ?? undefined));
     const keys = codes.map(sc => sc.code).filter(Boolean).join(",");
-    const tray = type === "MenuBarExtra" ? p.title || label : "";
+    const tray = type === "MenuBarExtra" && !p.hidden ? p.title || label : "";
     const header = encode("V", type, root.depth, Number(!!p.isLoading), label, p.searchBarPlaceholder || label, screen.query,
       panel[0]?.props.title || "Back", selected, cols, dropdown, keys, tray);
     const items = [], out = [];
@@ -269,6 +291,7 @@ export function createNative({ write, fail }) {
 
   function notify(method, p = {}) {
     switch (method) {
+      case "metadata": return emit("u");
       case "render": return show(p);
       case "preferences": return show({ type: "Preferences", id: 0, depth: 1, props: {}, children: [], ...p });
       case "toast": {
@@ -396,5 +419,10 @@ export function createNative({ write, fail }) {
         return commit();
     }
   }
-  return { request, notify, receive, attach(handlers, commandTitle) { events = handlers; title = commandTitle; } };
+  return { request, notify, receive, attach(handlers, commandTitle) {
+    events = handlers;
+    title = commandTitle;
+    root = screen = lastRows = toast = undefined;
+    screens.clear();
+  } };
 }

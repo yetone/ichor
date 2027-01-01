@@ -17,6 +17,7 @@ const actionDefaults = {
   ShowInFinder: ["Show in Finder", "Finder"], Trash: ["Move to Trash", "Trash"],
   SubmitForm: ["Submit", "ArrowReturn"], Push: ["Show Details", "ChevronRight"],
   CreateQuicklink: ["Create Quicklink", "Quicklink"], ToggleQuickLook: ["Quick Look", "Eye"],
+  CreateSnippet: ["Create Snippet", "Snippet"], PickDate: ["Choose Date", "Calendar"], Pop: ["Back", "ChevronLeft"],
 };
 const fields = new Set(["TextField", "PasswordField", "TextArea", "Checkbox", "Dropdown", "DatePicker", "TagPicker", "FilePicker"].map(k => "Form." + k));
 
@@ -24,7 +25,7 @@ function components(React) {
   // Render React elements supplied as prop values through the reconciler too.
   // In particular actions, metadata and accessories can be hook-using components.
   function component(type, children = {}) {
-    const result = React.forwardRef(({ children, ...props }, ref) => {
+    function render({ children, ...props }, ref) {
       const mounted = [];
       for (const key of slots) {
         const child = props[key];
@@ -34,7 +35,10 @@ function components(React) {
         delete props[key];
       }
       return React.createElement(type, { ...props, ref }, children, ...mounted);
-    });
+    }
+    // SDK FunctionComponents (including nested items and empty views) can
+    // be called directly. Only the form inputs need forwardRef in React 18.
+    const result = fields.has(type) ? React.forwardRef(render) : (props = {}) => render(props);
     result.displayName = type;
     for (const [name, nested] of Object.entries(children)) result[name] = component(type + "." + name, nested);
     return result;
@@ -55,6 +59,7 @@ function components(React) {
   Action.Style = { Regular: "regular", Destructive: "destructive" };
   ActionPanel.Item = Action;
   Form.DatePicker.Type = { Date: "date", DateTime: "date_time" };
+  Action.PickDate.Type = Form.DatePicker.Type;
   Grid.AspectRatio = {
     One: "1", ThreeToTwo: "3/2", TwoToThree: "2/3", FourToThree: "4/3", ThreeToFour: "3/4",
     SixteenToNine: "16/9", NineToSixteen: "9/16",
@@ -84,7 +89,7 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
       });
     }
   };
-  const image = createImages({ supportPath: environment.supportPath, refresh: schedule });
+  const image = createImages({ supportPath: environment.supportPath, refresh: schedule, tints });
 
   function instance(type, props) {
     return { id: id(), type, props, children: [], value: undefined };
@@ -159,6 +164,7 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
   function icon(value, fallback) {
     if (value == null) return value;
     if (typeof value === "object") {
+      if ("value" in value && "tooltip" in value) return icon(value.value, fallback);
       if (value.fileIcon) return value.fileIcon;
       if (value.source != null) {
         const tint = value.tintColor?.[environment.appearance] ?? value.tintColor;
@@ -183,14 +189,16 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
     if (!content?.tooltip) return source;
     return typeof source === "string" ? { source, tooltip: content.tooltip } : { ...source, tooltip: content.tooltip };
   }
-  function firstItem(node) {
+  function dropdownItems(node, items = []) {
     for (const child of node.children) {
-      const value = child.props.value ?? firstItem(child);
-      if (value != null) return value;
+      if (child.hidden) continue;
+      if (child.type.endsWith(".Item")) items.push(child.props.value);
+      else dropdownItems(child, items);
     }
+    return items;
   }
   function initial(node) {
-    if (dropdownTypes.has(node.type)) return firstItem(node) ?? "";
+    if (dropdownTypes.has(node.type)) return dropdownItems(node)[0] ?? "";
     if (node.type === "Form.Checkbox") return false;
     if (node.type === "Form.DatePicker") return null;
     if (node.type === "Form.TagPicker" || node.type === "Form.FilePicker") return [];
@@ -204,6 +212,19 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
       const saved = cache.get(storeKey(node));
       if (saved !== undefined) node.value = JSON.parse(saved);
     }
+    if (node.type === "List.Dropdown" || node.type === "Grid.Dropdown") {
+      // Uncontrolled search accessories select the restored/default item on
+      // mount. Some commands wait for that event before starting a request.
+      const items = dropdownItems(node);
+      if (!items.length) return "";
+      if (!items.includes(node.value) || !node.initialized) {
+        const selected = [node.value, p.defaultValue].find(value => items.includes(value)) ?? items[0];
+        node.value = selected;
+        node.initialized = true;
+        Promise.resolve().then(() => nodes.has(node.id) && node.props.onChange?.(selected)).catch(fail);
+      }
+      return node.value;
+    }
     return node.value !== undefined ? node.value : p.defaultValue ?? initial(node);
   }
   function json(node, owner) {
@@ -213,7 +234,7 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
     node.owner = owner;
     const { ref, children: ignored, ...props } = node.props;
     if (type === "List" || type === "Grid") {
-      props.filtering ??= !props.onSearchTextChange;
+      props.filtering ??= props.enableFiltering ?? !props.onSearchTextChange;
       props.searchText ??= node.searchText;
     }
     if (owner === node) props.id ??= String(id);
@@ -226,7 +247,7 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
         props.icon ??= Icon[defaults[1]];
       }
       // Action payloads may contain sensitive data. Keep them in the worker.
-      for (const key of ["target", "content", "path", "paths", "url", "quicklink", "application"]) delete props[key];
+      for (const key of ["target", "content", "path", "paths", "url", "quicklink", "snippet", "application"]) delete props[key];
     }
     if (props.icon) props.icon = icon(props.icon);
     if (type === "Grid.Item") {
@@ -251,9 +272,18 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
   function render() {
     const screen = container.children.at(-1);
     current = screen?.children.find(node => !node.hidden);
-    if (!current) return;
     nodes.clear();
     form.clear();
+    if (!current) {
+      // A committed null means the extension intentionally has no status item
+      // right now (e.g. outside working hours). Keep manual launches editable.
+      if (screen && environment.commandMode === "menu-bar" && environment.launchType === "userInitiated") {
+        notify("render", { id: screen.id, type: "MenuBarExtra", depth: container.children.length,
+          props: { hidden: true }, children: [{ type: "MenuBarExtra.EmptyView", children: [],
+            props: { title: "This menu bar command is currently inactive" } }] });
+      }
+      return;
+    }
     notify("render", { ...json(current), depth: container.children.length });
   }
   function parsed(node, value) {
@@ -276,7 +306,11 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
     if (!node) return;
     node.value = parsed(node, value);
     if (node.props.storeValue) cache.set(storeKey(node), JSON.stringify(node.value));
-    if (current.props.enableDrafts) cache.set(draftKey, JSON.stringify(values({}, true)));
+    if (current.props.enableDrafts) {
+      // Controlled fields still have their previous props until React commits.
+      const draft = values({ [node.props.id]: node.value }, true);
+      cache.set(draftKey, JSON.stringify(draft));
+    }
     return node.props.onChange?.(node.value);
   }
   function search(text) {
@@ -302,6 +336,11 @@ function createRenderer({ React, reconciler, major, notify, fail, environment, i
   };
   return {
     navigation, nodes, values, events,
+    dispose() {
+      clearTimeout(current?.timer);
+      stack.length = 0;
+      update();
+    },
     refresh() {
       for (const screen of stack) {
         if (React.isValidElement(screen.element)) screen.element = React.cloneElement(screen.element);

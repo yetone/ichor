@@ -1,4 +1,370 @@
-# Raycast runtime validation
+# Raycast compatibility benchmark
+
+The cohort is pinned to [raycast/extensions at 27f6de4ba59c6c061ca24c142e2ed2e07b98f82b](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions).
+The non-recursive extensions tree returned 4,012 directories with `truncated=false`.
+The five groups cover developer utilities, design, network search, productivity
+and platform integrations. Store links show the cumulative installation counts
+observed during selection. 36 of 50 had at least 10,000 installs, 46 had at
+least 1,000. The four smaller utilities cover file permissions, named colors,
+color grids and a live Markdown API. Install counts are a proxy for popularity.
+The Store does not supply per-command execution frequency here.
+
+## Results on the pinned cohort
+
+The tested revisions are v0.37.0 (`2804d13682c8612a840d6d8eddea92097c9bf46e`)
+and this branch with the compatibility fixes. The same 50 directory names,
+commands, arguments, queries, interaction rules and native subset were used.
+Stages A to C count extensions. Stage A checks every command.
+Each B and C result is for one chosen command.
+The native column uses Node as the child of the compiled application harness.
+
+| Host and client | A, strict | B, launch | C, interaction | D, native subset |
+| --- | ---: | ---: | ---: | ---: |
+| Xiaomi GPU WSL2, Node | 0 → 50 / 50 | 40 → 50 / 50 | 35 → 45 / 50 | GTK3 19 → 25 / 25 |
+| Xiaomi GPU WSL2, Bun | Same installs | 40 → 50 / 50 | 35 → 45 / 50 | — |
+| Mica, Node | 0 → 25 / 25 | 18 → 25 / 25 | 15 → 22 / 25 | AppKit 18 → 25 / 25 |
+| Mica, Bun | Same installs | 17 → 25 / 25 | 14 → 22 / 25 | — |
+
+**47 → 50 extensions bundled on WSL2** (210 → 245 commands). The original
+installer omitted the installed package file for all 47 successful builds.
+That single missing artifact explains the large difference between the
+strict A result and the usable bundles. Mica bundled 23 → 25 in the subset.
+The JS installers ran under Node. Both runtimes launched those bundles.
+
+**45 of 45 eligible views passed the interaction check** on both runtimes
+in WSL2. Three commands ended with no-view output and two stopped for
+required preferences. They earned B only. Successful cycles included
+23 → 26 searches, 19 → 23 selections, 6 → 6 text edits, 5 → 6 clipboard
+copies and 30 → 39 command preference opens per runtime. Searches verify the
+query round trip. Edits send input and check the next action can be used.
+The interaction does not assert every search result or save a form. The six
+copies ran extension actions against an in-memory clipboard. Preferences
+exercise a host action. Submenus were exercised in the local bridge fixture.
+Auth prompts, setup and service errors therefore contribute to the launch
+and UI numbers. These results cannot establish 50 working provider workflows.
+
+### Failure attribution
+
+Counts in the first six rows partition the ten WSL2 launch blockers.
+The remaining rows are independent checks, so their counts overlap.
+
+| Before condition | Before → after failures | Observable change |
+| --- | ---: | --- |
+| Swift/Rust module resolution | 2 → 0 | Color Picker loads its menu and Kill Process uses its JS process list. Calling the native bindings still reports unavailable. |
+| Runtime GraphQL imports absent from production dependencies | 1 → 0 | GitHub bundles all 25 commands using declared or locked packages. |
+| React async root failed during OAuth | 4 → 0 | Linear, Slack, Jira and Spotify suspend behind native consent. GitHub reaches the same prompt after its install fix. |
+| Missing command metadata API | 1 → 0 | Work Time Countdown updates the index and displays an inactive state outside working hours. |
+| Missing snippet action | 1 → 0 | Unicode Symbols mounts. The bridge fixture checks the prefilled editor and verifies no automatic save. |
+| Direct component calls | 1 → 0 | VS Code calls both List and List.EmptyView. The first candidate fixed only List and exposed the nested call. |
+| Bundled installs missing package.json | 47 → 0 | Checked package name and every command against upstream. |
+| Native section headers without selectable items | 2 → 0 per host | Checklist and World Clock now present valid empty lists. |
+| Uncontrolled dropdown never reported its first value | 1 → 0 | Hacker News initially passed with no results. It now loads 30 stories and the query returned 26 in both clients. |
+| Stale npm version metadata on Mica | 1 → 0 | Quick Notes originally failed with ETARGET for marked. A focused test verifies a script-disabled refresh retry. |
+| Mica first-run startup/loading timeouts | 2 → 0 Node, 3 → 0 Bun | See replay below. Host contention can affect these checks. |
+
+On Mica the first baseline timed out on Heroicons and MDN under Node,
+and Cron Description, MDN and Checklist under Bun. A separate replay of
+the **same primary command per installed extension** reached B 20 and C 17
+on both runtimes. The table retains the first run. Timeout recovery is
+not credited to an API change. GTK3 and AppKit both had the two header
+failures above plus GitHub, Spotify, Unicode Symbols and VS Code. AppKit
+also lacked Quick Notes.
+
+### Per-extension results
+
+A, B, C, surface and operations describe WSL2. Node and Bun agreed on the
+pass flags in every row. D shows each platform separately.
+✓ means pass, × means an executed check failed and – means blocked,
+inapplicable or outside D. The number after the chosen command is the total
+command count. **prefs** means opening the command's preferences action.
+The first 12 rows are developer tools, 13–18 design, 19–28 network,
+29–38 productivity and 39–50 integrations.
+
+| # | Official directory | Store installs | Command (total) | A | B | C | D GTK3 | D AppKit | After surface | After operations | Evidence and limitations |
+| ---: | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | [json-format](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/json-format) | [113,388](https://www.raycast.com/destiner/json-format) | `index` (6) | ×→✓ | ✓→✓ | ✓→✓ | – | – | Form | edit, prefs | JSON clipboard and editable form |
+| 2 | [jwt-decoder](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/jwt-decoder) | [20,364](https://www.raycast.com/gdsmith/jwt-decoder) | `jwt-view` (4) | ×→✓ | ✓→✓ | ✓→✓ | – | – | Detail | prefs | Detail with sample token |
+| 3 | [base64](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/base64) | [46,577](https://www.raycast.com/DanielSinclair/base64) | `index` (3) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, copy | Clipboard text |
+| 4 | [uuid-generator](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/uuid-generator) | [39,943](https://www.raycast.com/jmaeso/uuid-generator) | `generate` (9) | ×→✓ | ✓→✓ | –→– | ✓→✓ | ✓→✓ | no-view | – | Argument defaults and UUID HUD |
+| 5 | [unix-timestamp](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/unix-timestamp) | [34,911](https://www.raycast.com/destiner/unix-timestamp) | `current-timestamp` (3) | ×→✓ | ✓→✓ | –→– | – | – | no-view | – | Clipboard HUD |
+| 6 | [http-status-codes](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/http-status-codes) | [23,473](https://www.raycast.com/Alex_/http-status-codes) | `index` (1) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | List | select, search, prefs | HTTP 404 |
+| 7 | [cron-description](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/cron-description) | [4,463](https://www.raycast.com/niall-maloney/cron-description) | `index` (1) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | Form | edit, prefs | Editable expression |
+| 8 | [chmod-lookup](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/chmod-lookup) | [45](https://www.raycast.com/taha_harradi/chmod-lookup) | `chmod` (1) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, prefs | Argument 755 |
+| 9 | [lorem-ipsum](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/lorem-ipsum) | [123,417](https://www.raycast.com/AntonNiklasson/lorem-ipsum) | `paragraphs` (6) | ×→✓ | ✓→✓ | –→– | – | – | no-view | – | One paragraph, clipboard HUD |
+| 10 | [password-generator](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/password-generator) | [47,780](https://www.raycast.com/joshuaiz/password-generator) | `generate-random-password` (3) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | Form | edit, prefs | Editable length |
+| 11 | [regex-tester](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/regex-tester) | [14,783](https://www.raycast.com/allenan/regex-tester) | `index` (1) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | Form | edit, prefs | Editable pattern |
+| 12 | [json2ts](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/json2ts) | [4,937](https://www.raycast.com/gbarba/json2ts) | `index` (1) | ×→✓ | ✓→✓ | ✓→✓ | – | – | Form | edit, prefs | Sample JSON input |
+| 13 | [html-colors](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/html-colors) | [476](https://www.raycast.com/Synacek/html-colors) | `html-color` (1) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | List | select, search, prefs | 156 initial rows |
+| 14 | [random-color](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/random-color) | [301](https://www.raycast.com/srcrip/random-color) | `select-color` (2) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | Grid | select, search, copy | 10 cells |
+| 15 | [tailwindcss](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/tailwindcss) | [88,788](https://www.raycast.com/vimtor/tailwindcss) | `search-documentation` (4) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | List | select, search, copy | Documentation search |
+| 16 | [lucide-icons](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/lucide-icons) | [10,118](https://www.raycast.com/Sn0wye/lucide-icons) | `index` (1) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | Grid | select, search, prefs | Icon search |
+| 17 | [heroicons](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/heroicons) | [4,976](https://www.raycast.com/johndoe123789/heroicons) | `icons` (1) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | Grid | select, search, prefs | Icon search |
+| 18 | [color-picker](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/color-picker) | [726,769](https://www.raycast.com/thomas/color-picker) | `menu-bar` (9) | ×→✓ | –→✓ | –→✓ | – | – | MenuBarExtra | select, prefs | Swift/Rust imports blocked build → menu only. Native eyedropper unavailable |
+| 19 | [search-npm](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/search-npm) | [26,539](https://www.raycast.com/mrmartineau/search-npm) | `index` (2) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | List | search, select, prefs | Live package search |
+| 20 | [search-mdn](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/search-mdn) | [22,008](https://www.raycast.com/krzysztofzuraw/search-mdn) | `index` (1) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | List | search, select, copy | Documentation search |
+| 21 | [hacker-news](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/hacker-news) | [26,111](https://www.raycast.com/thomas/hacker-news) | `frontpage` (1) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, copy | Default topic never emitted → 30 stories |
+| 22 | [wikipedia](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/wikipedia) | [51,221](https://www.raycast.com/vimtor/wikipedia) | `search-page` (4) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, prefs | Moon argument and Earth query |
+| 23 | [dictionary](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/dictionary) | [2,657](https://www.raycast.com/DrChai/dictionary) | `fromCmd` (2) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | search, select, prefs | Live lookup |
+| 24 | [advice-slip](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/advice-slip) | [182](https://www.raycast.com/pernielsentikaer/advice-slip) | `get-advice` (1) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | Detail | prefs | Live Markdown |
+| 25 | [ip-geolocation](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/ip-geolocation) | [30,054](https://www.raycast.com/koinzhang/ip-geolocation) | `query-ip-geolocation` (4) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, prefs | Public IP lookup |
+| 26 | [whois](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/whois) | [7,555](https://www.raycast.com/zavbala/whois) | `whois` (1) | ×→✓ | ✓→✓ | ✓→✓ | – | – | Detail | prefs | Registration detail for example.com |
+| 27 | [dockerhub](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/dockerhub) | [7,161](https://www.raycast.com/k8scat/dockerhub) | `search-image` (5) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, copy | Image search |
+| 28 | [urban-dictionary](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/urban-dictionary) | [6,249](https://www.raycast.com/pernielsentikaer/urban-dictionary) | `index` (1) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, prefs | Definition search |
+| 29 | [checklist](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/checklist) | [1,493](https://www.raycast.com/zeekrey/checklist) | `show-checklists` (1) | ×→✓ | ✓→✓ | ✓→✓ | ×→✓ | ×→✓ | List | search, prefs | First-run empty state. Blank section removed |
+| 30 | [pomodoro](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/pomodoro) | [124,289](https://www.raycast.com/asubbotin/pomodoro) | `pomodoro-menu-bar` (5) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | MenuBarExtra | select, prefs | Timer menu. No timer started |
+| 31 | [world-clock](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/world-clock) | [10,108](https://www.raycast.com/koinzhang/world-clock) | `query-world-time` (3) | ×→✓ | ✓→✓ | ✓→✓ | ×→✓ | ×→✓ | List | search, select, prefs | Blank section removed. Tokyo search |
+| 32 | [work-time-countdown](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/work-time-countdown) | [3,191](https://www.raycast.com/thomas/work-time-countdown) | `index` (1) | ×→✓ | ×→✓ | –→✓ | – | – | MenuBarExtra | prefs | Missing metadata API → inactive outside configured hours |
+| 33 | [currency-exchange](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/currency-exchange) | [21,970](https://www.raycast.com/xeric/currency-exchange) | `index` (1) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | search, prefs | Handled invalid API key toast |
+| 34 | [unicode-symbols](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/unicode-symbols) | [22,958](https://www.raycast.com/mmazzarolo/unicode-symbols) | `index` (1) | ×→✓ | ×→✓ | –→✓ | ×→✓ | ×→✓ | Grid | select, search, prefs | Missing snippet action → grid |
+| 35 | [quick-notes](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/quick-notes) | [8,609](https://www.raycast.com/biknandy/quick-notes) | `create` (7) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ×→✓ | Form | edit, prefs | Editable note. Stale npm metadata on Mac recovered |
+| 36 | [kill-process](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/kill-process) | [895,649](https://www.raycast.com/rolandleth/kill-process) | `index` (1) | ×→✓ | –→✓ | –→✓ | – | – | List | select, search, prefs | Swift import blocked build → Linux process list. No kill |
+| 37 | [git-repos](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/git-repos) | [33,304](https://www.raycast.com/moored/git-repos) | `list` (3) | ×→✓ | ✓→✓ | –→– | ✓→✓ | ✓→✓ | Preferences | – | Required repoScanPath |
+| 38 | [toggl-track](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/toggl-track) | [15,554](https://www.raycast.com/franzwilhelm/toggl-track) | `index` (9) | ×→✓ | ✓→✓ | –→– | ✓→✓ | ✓→✓ | Preferences | – | Required togglApiToken |
+| 39 | [visual-studio-code-recent-projects](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/visual-studio-code-recent-projects) | [472,066](https://www.raycast.com/thomas/visual-studio-code) | `index` (7) | ×→✓ | ×→✓ | –→✓ | ×→✓ | ×→✓ | List | search, prefs | Non-callable List/EmptyView → empty projects |
+| 40 | [brew](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/brew) | [330,085](https://www.raycast.com/nhojb/brew) | `installed` (12) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | List | search, prefs | Missing brew CLI, failure toast |
+| 41 | [docker](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/docker) | [58,819](https://www.raycast.com/priithaamer/docker) | `container_list` (3) | ×→✓ | ✓→✓ | ✓→✓ | – | – | Detail | prefs | Disconnected test socket, error detail |
+| 42 | [github](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/github) | [237,175](https://www.raycast.com/raycast/github) | `my-pull-requests` (25) | ×→✓ | –→✓ | –→✓ | ×→✓ | ×→✓ | Detail | prefs | Missing GraphQL imports → OAuth consent |
+| 43 | [linear](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/linear) | [468,025](https://www.raycast.com/linear/linear) | `search-issues` (14) | ×→✓ | ×→✓ | –→✓ | – | – | Detail | prefs | React async component error → OAuth consent |
+| 44 | [notion](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/notion) | [316,684](https://www.raycast.com/notion/notion) | `manage-connection` (6) | ×→✓ | ✓→✓ | ✓→✓ | ✓→✓ | ✓→✓ | Detail | prefs | No saved connection |
+| 45 | [slack](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/slack) | [386,247](https://www.raycast.com/mommertf/slack) | `search` (9) | ×→✓ | ×→✓ | –→✓ | – | – | Detail | prefs | React async component error → OAuth consent |
+| 46 | [jira](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/jira) | [75,345](https://www.raycast.com/raycast/jira) | `open-issues` (9) | ×→✓ | ×→✓ | –→✓ | – | – | Detail | prefs | React async component error → OAuth consent |
+| 47 | [google-translate](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/google-translate) | [562,603](https://www.raycast.com/gebeto/translate) | `translate` (7) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | search, prefs | No rows within the interaction window |
+| 48 | [weather](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/weather) | [48,253](https://www.raycast.com/tonka3000/weather) | `index` (2) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, prefs | Location lookup |
+| 49 | [spotify-player](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/spotify-player) | [558,557](https://www.raycast.com/mattisssa/spotify-player) | `search` (35) | ×→✓ | ×→✓ | –→✓ | ×→✓ | ×→✓ | Detail | prefs | React async component error → OAuth consent |
+| 50 | [raycast-explorer](https://github.com/raycast/extensions/tree/27f6de4ba59c6c061ca24c142e2ed2e07b98f82b/extensions/raycast-explorer) | [52,303](https://www.raycast.com/raycast/raycast-explorer) | `explore-prompts` (5) | ×→✓ | ✓→✓ | ✓→✓ | – | – | List | select, search, prefs | Prompt catalog. No AI request |
+
+The Google Translate run returned no rows inside the fixed cycle.
+A separate six-second wait after the same `hello` search produced the
+translation, pronunciation and Copy Translation action under Node and Bun.
+This extra observation did not change the table. The shell excerpt below
+shows how to repeat it. The test homes never contained a connected account.
+The probes never approved a provider login, used paid AI or browser APIs,
+queried a Docker daemon, ran a kill action or saved a snippet.
+The five OAuth prompts still depend on provider acceptance of the loopback
+redirect. Notion needs a connection, Git Repos a scan path and Toggl a token.
+Currency Exchange, Brew, Docker and VS Code surfaced their own handled
+configuration, service or missing-data errors. The menu-only Color Picker
+case does not validate sampling a pixel. No Swift or Rust module ran.
+
+## Size and regressions
+
+All measurements are **bytes**, from the same per-host repository stage0
+compiler and `raycast/main.ichor` target, before packaging. Only index refresh,
+snippet handoff and tray cleanup changed in the compiled launcher. The
+reconciler, JS compatibility and benchmark clients live outside the binary.
+
+| Target | Host | 2804d13 | After | Change |
+| --- | --- | ---: | ---: | ---: |
+| macos-arm64 | Mica, confirmed on Mote | 1,387,943 | 1,387,943 | 0 |
+| linux-x64 | Xiaomi GPU WSL2 | 1,366,208 | 1,366,208 | 0 |
+| linux-arm64 | Xiaomi GPU WSL2 | 1,382,568 | 1,382,568 | 0 |
+| windows-x64 | Xiaomi GPU WSL2, confirmed on Windows | 1,713,152 | 1,713,664 | +512 |
+| wasm32 | Xiaomi GPU WSL2 | 235,834 | 235,834 | 0 |
+
+* **Xiaomi GPU**, WSL2 `magpie-desktop`, Node 22.23.4, npm 10.9.9,
+  Bun 1.4.2. Worker `npm test` passed 41/41 with no skips. GTK3 under
+  Xvfb passed `raycast_ext_runtime_test` with both runtimes and
+  `raycast_test`. Node ran the Wasm builds of `raycast_test` and
+  `nui_test`, both returning `0n`. The launcher passed `WebAssembly.validate`.
+  Linux ARM64 was cross-compiled only.
+* **Mica**, macOS ARM64, Node 22.22.0, npm 10.9.4, Bun 1.4.2.
+  The 25 real launches used the same cases as GTK3. Worker `npm test`
+  passed 41/41 with no skips. The dev typings package requested Node
+  22.22.2 or newer and npm warned about the installed version. The initial
+  locked login keychain failed both OAuth persistence tests (16/18).
+  The updated tests create, use and delete an unlocked temporary macOS
+  keychain. Real utils hooks ran against HTTP, SQLite, subprocesses,
+  LocalStorage, the native authorization UI and an AppleScript returning
+  a constant. `codesign --verify --strict` passed on the launcher.
+* **Mote**, macOS ARM64, final serial regression with a fresh HOME for
+  each test. Passed `raycast_ext_runtime_test`, `raycast_test`,
+  `clipboard_pro_test`, `themes_test`, `nui_updater_test` and `nui_test`.
+  Clipboard persistence needs a file-backed database. On Mica the initial
+  baseline attempt with `:memory:` failed and a fresh HOME with the default
+  database passed. JXA returned 77 apps and Safari as the HTTPS handler
+  on Mote. Strict code signature verification passed here too.
+* **Xiaomi GPU**, Windows 11 Pro, sequentially after WSL2. Native builds
+  and headless execution of `raycast_test.exe` (1,641,984 bytes) and
+  `ichorcast.exe` (1,713,664 bytes) both returned `0x00000000`.
+  No `0xC0000139`. External workers remain disabled on Windows and Wasm.
+
+All final protocol workers exited with status zero. Each native case
+checks child reaping. Process checks found no workers left from this
+checkout. The successful native logs had no ReferenceError, TypeError,
+SyntaxError or unhandled exception diagnostics. No manual Accessibility
+approval, window move, live status-bar click, remote provider login, visual
+comparison, DMG packaging or release was performed. AX and EWMH bounds
+operations have isolated tests. The native UI checks run headlessly.
+
+## Method
+
+* **A** invokes `node installer.mjs install <local sparse checkout directory>`.
+  Every command must appear in order in the seven-column index, have the
+  expected mode, appear in the runtime manifest and have a nonempty CJS bundle
+  that parses. The strict check additionally reads the installed
+  `package.json` and compares its name and command definitions with upstream.
+  A missing package file alone does not block testing an otherwise valid install.
+* **B** runs one specified command per extension in a fresh home with each
+  of Node and Bun, over the launcher's flat `--native` protocol. The client
+  answers clipboard requests in memory, submits argument prompts and waits
+  for a settled frame, a required preferences form or visible no-view output
+  followed by completion. It detects worker error packets, exception diagnostics,
+  timeouts, invalid records, nonzero exits and surviving process groups.
+  A setup screen or a handled service error says nothing about successful
+  provider access. Live responses and npm dependency resolution can change.
+* **C** exercises search on lists and grids, selection where rows exist,
+  text entry on editable forms, and a non-destructive action (submenu, copy,
+  or opening command preferences). The latter only verifies the host action.
+  No interaction credit is awarded for a no-view command, a required preference
+  gate or a blocked launch. Logs record the actual operations in `cycle`.
+* **D** runs one compiled native test process per listed case, through
+  `app.build_app`, `ext.launch` and the app's tick handler. It checks the
+  expected view and content, opens and closes the action panel and checks
+  that the child has been reaped. The UUID case submits argument defaults and
+  checks a success HUD instead. Headless AppKit does not exercise a visible
+  status item or click through system dialogs.
+
+## Reproduction
+
+Run from the repository root on the verification host via the appropriate
+runner. Keep `LAB` outside the source tree and use a new label per batch.
+The baseline is reproduced with `62092ab1c167cd0e3caad79f247e69118bab77a2`
+(the probe-only commit over v0.37.0) and the candidate with the next commit.
+Use labels `before` and `mac-pre` on that first revision, then `final`
+and `mac-post` on the second. Use a fresh LAB to repeat the experiment.
+The CLI's `--native` client understands the subtitle refresh notification,
+which the original worker never emitted. The checkout excludes upstream
+marketing screenshots under `metadata/`.
+The script checks the pinned HEAD and a clean tree before and after the run.
+It never edits the checkout. Each label contains per-extension `result.json`
+and optional npm logs, plus aggregate `batch.json` and `native.json`.
+Inspect the rows even when the script exits nonzero.
+Node and Bun use separate homes and share the installed bundles.
+Only Work Time Countdown updated the shared subtitle index.
+The exit code reflects the assertions, including the missing installed
+package file in the baseline.
+
+```sh
+export LAB="$HOME/ichor-rc50-2804d13"
+unset NODE_PATH
+(cd raycast/ext_worker && npm ci --ignore-scripts --prefer-offline --no-audit --no-fund)
+bench=raycast/ext_worker/compat_bench.mjs
+# Fetch once per machine. Reuse the same checkout on the second revision.
+node "$bench" fetch
+mkdir -p build
+case "$(uname)" in
+  Darwin) target=macos-arm64 ;;
+  Linux) target=linux-x64 ;;
+esac
+gzip -dc "bootstrap/ichor_stage0.$target.gz" > build/ichor
+chmod +x build/ichor
+./build/ichor build tests/raycast_ext_runtime_test.ichor -o build/ext_test
+case "$target" in
+  macos-arm64) targets=macos-arm64 ;;
+  linux-x64) targets="linux-x64 linux-arm64 windows-x64 wasm32" ;;
+esac
+for t in $targets; do
+  ./build/ichor build --target "$t" raycast/main.ichor -o "build/ichorcast-$t"
+  wc -c "build/ichorcast-$t"
+done
+# Run each command separately, including native after a nonzero baseline.
+# WSL2 via "$HOME/.local/bin/wsl-run" -C "$PWD" '<shell commands>'
+JOBS=3 node "$bench" batch before
+xvfb-run -a node "$bench" native before build/ext_test
+JOBS=3 node "$bench" batch final
+xvfb-run -a node "$bench" native final build/ext_test
+# Mica via "$HOME/.local/bin/mica-run" -C "$PWD" /bin/bash -c '<shell commands>'
+JOBS=1 node "$bench" subset mac-pre
+node "$bench" native mac-pre build/ext_test
+node "$bench" replay mac-pre
+JOBS=1 node "$bench" subset mac-post
+node "$bench" native mac-post build/ext_test
+codesign --verify --strict build/ichorcast-macos-arm64
+```
+
+The WSL service interrupted several attempts with `Wsl/Service/E_UNEXPECTED`.
+After the host recovered, `JOBS=3 node "$bench" resume before` or
+`JOBS=3 node "$bench" resume final` retained completed rows including
+failures and restarted only cases without a result. The initial baseline
+kept 24 completed rows. A native run can be continued with the same
+`native` command before the aggregate has been written. A new label is
+required after code changes. Intermediate development runs were kept
+separate. Neither the WSL distribution nor any other user's job was restarted.
+
+Both Macs were checked before each verification with SSH, CPU load,
+memory pressure, active processes and the Mica mount. Mica had capacity
+for the serial extension subset. Mote had more headroom for the final
+six headless regressions. The tests below use the same build setup as above.
+
+```sh
+# Worker tests on WSL2 and Mica
+(cd raycast/ext_worker && npm test)
+
+# Mote via "$HOME/.local/bin/mote-run" -C "$PWD" /bin/bash -c '<shell commands>'
+unset ICHORCAST_DB
+for src in raycast_ext_runtime_test raycast_test clipboard_pro_test themes_test nui_updater_test nui_test; do
+  ./build/ichor build "tests/$src.ichor" -o "build/$src"
+  HOME=$(mktemp -d) ICHOR_NUI_HEADLESS=1 ICHORCAST_OFFLINE=1 ICHORCAST_LOCAL_TEST=1 "./build/$src"
+done
+codesign --verify --strict build/ichorcast-macos-arm64
+node --input-type=module -e 'import {system} from "./raycast/ext_worker/system.mjs"; const apps=await system("getApplications"), app=await system("getDefaultApplication",{path:"https://example.com"}); console.log(apps.length,app.name); if(!apps.length||!app.name)process.exit(1)'
+
+# WSL2
+for runtime in node bun; do
+  HOME=$(mktemp -d) ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1 ICHORCAST_OFFLINE=1 ICHORCAST_RUNTIME=$runtime ICHORCAST_LOCAL_TEST=1 timeout 90 xvfb-run -a ./build/ext_test
+done
+./build/ichor build tests/raycast_test.ichor -o build/raycast_test
+HOME=$(mktemp -d) ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1 ICHORCAST_OFFLINE=1 timeout 90 xvfb-run -a ./build/raycast_test && echo "PASS raycast_test"
+for test in raycast_test nui_test; do
+  ./build/ichor build --target wasm32 tests/$test.ichor -o build/$test.wasm
+  node -e 'WebAssembly.instantiate(require("fs").readFileSync(process.argv[1])).then(({instance})=>{const rc=instance.exports.main();console.log(process.argv[1],rc);if(rc!==0n)process.exitCode=1})' "build/$test.wasm"
+done
+node -e 'if(!WebAssembly.validate(require("fs").readFileSync("build/ichorcast-wasm32")))process.exit(1); console.log("valid Wasm32 launcher")'
+# Extra diagnostic for the asynchronous Translate response, outside A–D
+for runtime in node bun; do
+  home=$(mktemp -d)
+  mkdir "$home/.ichorcast"
+  ln -s "$LAB/final/google-translate/.ichorcast/raycast-extensions" "$home/.ichorcast/raycast-extensions"
+  echo "$runtime: diagnostic delay"
+  { sleep 1; printf 'Q\t0\thello\n'; sleep 6; } | env -i PATH="$PATH" HOME="$home" TMPDIR="$home" LANG=en_US.UTF-8 ICHOR_NUI_HEADLESS=1 ICHORCAST_HOME="$home/.ichorcast" "$runtime" "$PWD/raycast/ext_worker/worker.mjs" translate translate dark --native >"$LAB/translate-$runtime.log"
+  grep -q 'Copy Translation' "$LAB/translate-$runtime.log" && echo "PASS longer response";cut -c1-140 "$LAB/translate-$runtime.log" |tail -3
+done
+```
+
+Windows ran last via `"$HOME/.local/bin/win-run" -C "$PWD"` with this
+PowerShell script.
+
+```powershell
+Get-CimInstance Win32_OperatingSystem | Format-List Caption,FreePhysicalMemory
+$ErrorActionPreference="Stop"
+New-Item -ItemType Directory -Force build | Out-Null
+$inputFile=[IO.File]::OpenRead("$PWD\bootstrap\ichor_stage0.windows-x64.gz")
+$gzip=New-Object IO.Compression.GzipStream($inputFile,[IO.Compression.CompressionMode]::Decompress)
+$out=[IO.File]::Create("$PWD\build\ichor.exe")
+try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $inputFile.Dispose() }
+$env:HOME=Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory $env:HOME | Out-Null
+$env:USERPROFILE=$env:HOME
+$env:ICHOR_NUI_HEADLESS='1'
+$env:ICHORCAST_DB=':memory:'
+foreach($name in @("raycast_test","ichorcast")){
+  $src=if($name -eq "ichorcast"){"raycast/main.ichor"}else{"tests/raycast_test.ichor"}
+  & .\build\ichor.exe build --target windows-x64 $src -o "build/$name.exe"
+  if($LASTEXITCODE){exit $LASTEXITCODE}
+  Get-Item "build/$name.exe" | Select-Object Name,Length
+  $p=Start-Process -FilePath "$PWD\build\$name.exe" -PassThru
+  if(!$p.WaitForExit(25000)){ $p.Kill();throw "Timeout $name" }
+  Write-Output ("$name exit 0x{0:X8}" -f $p.ExitCode)
+  if($p.ExitCode -ne 0) { throw "Failed $name" }
+}
+```
+
+---
+
+# Historical validation before v0.37.0
+
+The following archived results cover earlier builds, budgets, upstream
+revisions and much smaller samples. They are retained for reference only.
 
 ## Launcher size gate
 
