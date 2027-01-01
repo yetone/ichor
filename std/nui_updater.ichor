@@ -1,0 +1,879 @@
+//! Release feed and install state for one NUI application. Configure once,
+//! pass the response to handle_response and check status() before installing.
+//! Native apps poll poll_check() from their UI timer. Web uses NUI_EV_HTTP.
+//! Only the feed and the HTTPS hosts it points at are trusted. A checksum
+//! detects a damaged download, it does not authenticate a compromised feed.
+
+use std.nui as ui
+
+pub const UPD_IDLE: i64 = 0
+pub const UPD_CHECKING: i64 = 1
+pub const UPD_UP_TO_DATE: i64 = 2
+pub const UPD_AVAILABLE: i64 = 3
+pub const UPD_DOWNLOADING: i64 = 4
+pub const UPD_VERIFYING: i64 = 5
+pub const UPD_READY: i64 = 6
+pub const UPD_ERROR: i64 = 7
+pub const UPD_SKIPPED: i64 = 8
+
+const CURRENT: i64 = 0
+const PREFIX: i64 = 1
+const DMG: i64 = 2
+const DEFAULT_FEED: i64 = 3
+const FEED: i64 = 4
+const LATEST: i64 = 5
+const NOTES: i64 = 6
+const PAGE: i64 = 7
+const NAME: i64 = 8
+const URL: i64 = 9
+const SUMS: i64 = 10
+const RAW_URL: i64 = 11
+const ERROR_TEXT: i64 = 12
+
+fn get(idx: i64) -> str { ui.sarr_get(fields(), idx) }
+fn put(idx: i64, value: str) { ui.sarr_set(fields(), idx, value) }
+pub fn current_version() -> str { get(CURRENT) }
+pub fn latest_version() -> str { get(LATEST) }
+pub fn release_notes() -> str { get(NOTES) }
+pub fn release_url() -> str { get(PAGE) }
+pub fn asset_name() -> str { get(NAME) }
+pub fn asset_url() -> str { get(URL) }
+pub fn checksums_url() -> str { get(SUMS) }
+pub fn last_error() -> str { get(ERROR_TEXT) }
+
+pub fn status_text() -> str {
+    let st = status()
+    if st == UPD_CHECKING { return "Checking for updates…" }
+    if st == UPD_UP_TO_DATE { return "You're up to date" }
+    if st == UPD_AVAILABLE { return ui.str_concat("Update available · ", latest_version()) }
+    if st == UPD_DOWNLOADING { return "Downloading update…" }
+    if st == UPD_VERIFYING { return "Verifying SHA-256…" }
+    if st == UPD_READY {
+        if ui.platform() == NUI_PLAT_WEB { return "Reload page to load latest WebAssembly build" }
+        return "Update ready"
+    }
+    if st == UPD_ERROR { return last_error() }
+    if st == UPD_SKIPPED { return ui.str_concat("Skipped version ", latest_version()) }
+    "Check for updates"
+}
+
+fn fail(message: str) -> i64 {
+    put(ERROR_TEXT, message)
+    set_status(UPD_ERROR)
+    0
+}
+
+fn reset_release() {
+    var i = LATEST
+    while i <= ERROR_TEXT { put(i, ""); i += 1 }
+}
+
+pub fn configure(repo_slug: str, current_ver: str, asset_prefix: str, dmg_prefix: str) {
+    reset_release()
+    put(CURRENT, untag(current_ver))
+    put(PREFIX, asset_prefix)
+    put(DMG, dmg_prefix)
+    let url = ui.str_concat("https://api.github.com/repos/", ui.str_concat(repo_slug, "/releases/latest"))
+    put(DEFAULT_FEED, url)
+    put(FEED, url)
+    set_force(0)
+    set_status(UPD_IDLE)
+}
+
+pub fn set_feed_url(url: str) {
+    put(FEED, if str.len(url) == 0 { get(DEFAULT_FEED) } else { url })
+}
+
+pub fn skipped_version() -> str { ui.kv_get("updater:skip_ver") }
+pub fn skip_latest() {
+    if status() != UPD_AVAILABLE { return }
+    ui.kv_set("updater:skip_ver", latest_version())
+    set_status(UPD_SKIPPED)
+}
+pub fn clear_skipped() {
+    ui.kv_del("updater:skip_ver")
+    if status() == UPD_SKIPPED { set_status(UPD_AVAILABLE) }
+}
+pub fn auto_check_enabled() -> i64 { 1 - ui.str_eq(ui.kv_get("updater:auto"), "0") }
+pub fn set_auto_check(on: i64) { ui.kv_set("updater:auto", if on == 0 { "0" } else { "1" }) }
+
+// SemVer 2.0. Compare numeric fields by length, then bytes, to avoid overflow.
+fn at(s: str, i: i64) -> i64 {
+    if i < 0 || i >= str.len(s) { return -1 }
+    str.byte_at(s, i)
+}
+fn digit(c: i64) -> i64 { if c >= 48 && c <= 57 { 1 } else { 0 } }
+fn alpha(c: i64) -> i64 {
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { 1 } else { 0 }
+}
+fn untag(s: str) -> str {
+    if at(s, 0) == 118 || at(s, 0) == 86 { return ui.str_slice(s, 1, str.len(s)) }
+    s
+}
+
+fn token_end(s: str, start: i64) -> i64 {
+    var i = start
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if digit(c) == 0 && alpha(c) == 0 && c != 45 { break }
+        i += 1
+    }
+    i
+}
+fn numeric(s: str, start: i64, end: i64) -> i64 {
+    var i = start
+    while i < end {
+        if digit(str.byte_at(s, i)) == 0 { return 0 }
+        i += 1
+    }
+    1
+}
+
+fn valid_version(s: str) -> i64 {
+    var i: i64 = 0
+    var field: i64 = 0
+    while field < 3 {
+        if field > 0 {
+            if at(s, i) != 46 { return 0 }
+            i += 1
+        }
+        let start = i
+        while digit(at(s, i)) == 1 { i += 1 }
+        if start == i || (i > start + 1 && at(s, start) == 48) { return 0 }
+        field += 1
+    }
+    var build: i64 = 0
+    if at(s, i) == 43 { build = 1 }
+    else if at(s, i) != 45 { return if i == str.len(s) { 1 } else { 0 } }
+    while i < str.len(s) {
+        i += 1
+        let end = token_end(s, i)
+        if end == i { return 0 }
+        if build == 0 && end > i + 1 && at(s, i) == 48 && numeric(s, i, end) == 1 { return 0 }
+        i = end
+        if at(s, i) == 43 && build == 0 { build = 1 }
+        else if i < str.len(s) && at(s, i) != 46 { return 0 }
+    }
+    1
+}
+
+// Invalid versions have no ordering and can never authorize an upgrade.
+pub fn semver_compare(a: str, b: str) -> i64 {
+    let x = untag(a)
+    let y = untag(b)
+    if valid_version(x) == 0 || valid_version(y) == 0 { return 0 }
+    var i: i64 = 0
+    var j: i64 = 0
+    var part: i64 = 0
+    while i < str.len(x) && j < str.len(y) {
+        var e = token_end(x, i)
+        var f = token_end(y, j)
+        // The hyphen after the patch number is a separator.
+        if part == 2 {
+            e = i; f = j
+            while digit(at(x, e)) == 1 { e += 1 }
+            while digit(at(y, f)) == 1 { f += 1 }
+        }
+        let nx = numeric(x, i, e)
+        let ny = numeric(y, j, f)
+        if nx != ny { return ny - nx }
+        if nx == 1 && e - i != f - j { return if e - i < f - j { -1 } else { 1 } }
+        while i < e && j < f {
+            if at(x, i) != at(y, j) { return if at(x, i) < at(y, j) { -1 } else { 1 } }
+            i += 1; j += 1
+        }
+        if i < e { return 1 }
+        if j < f { return -1 }
+        let end_x = if i == str.len(x) || at(x, i) == 43 { 1 } else { 0 }
+        let end_y = if j == str.len(y) || at(y, j) == 43 { 1 } else { 0 }
+        if end_x + end_y > 0 {
+            if part == 2 { return end_x - end_y }
+            return end_y - end_x
+        }
+        i += 1; j += 1; part += 1
+    }
+    0
+}
+
+pub fn is_newer(candidate: str, current: str) -> i64 {
+    if semver_compare(candidate, current) > 0 { 1 } else { 0 }
+}
+
+fn hex_value(c: i64) -> i64 {
+    if digit(c) == 1 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+fn valid_digest(s: str) -> i64 {
+    if str.len(s) != 64 { return 0 }
+    var i: i64 = 0
+    while i < 64 {
+        if hex_value(str.byte_at(s, i)) < 0 { return 0 }
+        i += 1
+    }
+    1
+}
+
+pub fn parse_sha256sums(sums_text: str, filename: str) -> str {
+    if str.len(filename) == 0 { return "" }
+    var start: i64 = 0
+    var found = ""
+    while start < str.len(sums_text) {
+        var end = start
+        while end < str.len(sums_text) && at(sums_text, end) != 10 { end += 1 }
+        let next = end + 1
+        if at(sums_text, end - 1) == 13 { end -= 1 }
+        if end == start + 66 + str.len(filename) && at(sums_text, start + 64) == 32 &&
+            (at(sums_text, start + 65) == 32 || at(sums_text, start + 65) == 42) &&
+            ui.str_eq(ui.str_slice(sums_text, start + 66, end), filename) == 1 {
+            let hash = ui.str_slice(sums_text, start, start + 64)
+            if valid_digest(hash) == 0 || str.len(found) != 0 { return "" }
+            found = ui.str_lower(hash)
+        }
+        start = next
+    }
+    found
+}
+
+pub fn verify_bytes_sha256(content: str, expected_hex: str) -> i64 {
+    if str.len(content) == 0 || valid_digest(expected_hex) == 0 { return 0 }
+    ui.str_eq(hash_bytes(content), ui.str_lower(expected_hex))
+}
+
+pub fn verify_file_sha256(file_path: str, expected_hex: str) -> i64 {
+    if valid_digest(expected_hex) == 0 { return 0 }
+    ui.str_eq(file_sha256(file_path), ui.str_lower(expected_hex))
+}
+
+// Walk JSON structurally. Asset fields must belong to the same object,
+// never to an uploader, a substring in release notes, or the next asset.
+fn ws(s: str, pos: i64) -> i64 {
+    var i = pos
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c != 32 && c != 9 && c != 10 && c != 13 { break }
+        i += 1
+    }
+    i
+}
+
+fn matches(s: str, pos: i64, literal: str) -> i64 {
+    if pos < 0 || pos + str.len(literal) > str.len(s) { return 0 }
+    var i: i64 = 0
+    while i < str.len(literal) {
+        if str.byte_at(s, pos + i) != str.byte_at(literal, i) { return 0 }
+        i += 1
+    }
+    1
+}
+
+fn hex4(s: str, pos: i64) -> i64 {
+    var v: i64 = 0
+    var i = pos
+    while i < pos + 4 {
+        let d = hex_value(at(s, i))
+        if d < 0 { return -1 }
+        v = v * 16 + d
+        i += 1
+    }
+    v
+}
+
+fn string_end(s: str, pos: i64) -> i64 {
+    if at(s, pos) != 34 { return -1 }
+    var i = pos + 1
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c == 34 { return i + 1 }
+        if c < 32 { return -1 }
+        if c == 92 {
+            i += 1
+            let e = at(s, i)
+            if e == 117 {
+                if hex4(s, i + 1) < 0 { return -1 }
+                i += 4
+            } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 { return -1 }
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn number_end(s: str, pos: i64) -> i64 {
+    var i = pos
+    if at(s, i) == 45 { i += 1 }
+    if digit(at(s, i)) == 0 { return -1 }
+    if at(s, i) == 48 { i += 1 }
+    else { while digit(at(s, i)) == 1 { i += 1 } }
+    if at(s, i) == 46 {
+        i += 1
+        if digit(at(s, i)) == 0 { return -1 }
+        while digit(at(s, i)) == 1 { i += 1 }
+    }
+    if at(s, i) == 101 || at(s, i) == 69 {
+        i += 1
+        if at(s, i) == 45 || at(s, i) == 43 { i += 1 }
+        if digit(at(s, i)) == 0 { return -1 }
+        while digit(at(s, i)) == 1 { i += 1 }
+    }
+    i
+}
+
+fn value_end(s: str, start: i64, depth: i64) -> i64 {
+    if depth > 48 { return -1 }
+    let c = at(s, start)
+    if c == 34 { return string_end(s, start) }
+    if c == 116 && matches(s, start, "true") == 1 { return start + 4 }
+    if c == 110 && matches(s, start, "null") == 1 { return start + 4 }
+    if c == 102 && matches(s, start, "false") == 1 { return start + 5 }
+    if c != 123 && c != 91 { return number_end(s, start) }
+    let close = c + 2
+    var i = ws(s, start + 1)
+    if at(s, i) == close { return i + 1 }
+    while i < str.len(s) {
+        if c == 123 {
+            i = string_end(s, i)
+            if i < 0 { return -1 }
+            i = ws(s, i)
+            if at(s, i) != 58 { return -1 }
+            i = ws(s, i + 1)
+        }
+        i = value_end(s, i, depth + 1)
+        if i < 0 { return -1 }
+        i = ws(s, i)
+        if at(s, i) == close { return i + 1 }
+        if at(s, i) != 44 { return -1 }
+        i = ws(s, i + 1)
+    }
+    return -1
+}
+
+// Only called after validating the entire document.
+fn member(s: str, obj: i64, key: str) -> i64 {
+    if at(s, obj) != 123 { return -1 }
+    var i = ws(s, obj + 1)
+    while at(s, i) == 34 {
+        let end = string_end(s, i)
+        let value = ws(s, ws(s, end) + 1)
+        if end == i + 2 + str.len(key) && matches(s, i + 1, key) == 1 { return value }
+        i = ws(s, value_end(s, value, 0))
+        if at(s, i) != 44 { break }
+        i = ws(s, i + 1)
+    }
+    return -1
+}
+
+fn emit_utf8(cp: i64) {
+    if cp < 128 { ui.fmt_byte(cp); return }
+    if cp < 2048 { ui.fmt_byte(192 | (cp >> 6)) }
+    else {
+        if cp < 65536 { ui.fmt_byte(224 | (cp >> 12)) }
+        else { ui.fmt_byte(240 | (cp >> 18)); ui.fmt_byte(128 | ((cp >> 12) & 63)) }
+        ui.fmt_byte(128 | ((cp >> 6) & 63))
+    }
+    ui.fmt_byte(128 | (cp & 63))
+}
+
+fn field(s: str, obj: i64, key: str) -> str {
+    let start = member(s, obj, key)
+    if at(s, start) != 34 { return "" }
+    var i = start + 1
+    ui.fmt_begin()
+    while i < str.len(s) && at(s, i) != 34 {
+        let c = at(s, i)
+        i += 1
+        if c != 92 { ui.fmt_byte(c); continue }
+        let e = at(s, i)
+        i += 1
+        if e == 110 { ui.fmt_byte(10) }
+        else if e == 114 { ui.fmt_byte(13) }
+        else if e == 116 { ui.fmt_byte(9) }
+        else if e == 98 { ui.fmt_byte(8) }
+        else if e == 102 { ui.fmt_byte(12) }
+        else if e == 117 {
+            var cp = hex4(s, i)
+            i += 4
+            if cp >= 55296 && cp <= 56319 && matches(s, i, "\\u") == 1 {
+                let lo = hex4(s, i + 2)
+                if lo >= 56320 && lo <= 57343 {
+                    cp = 65536 + (cp - 55296) * 1024 + lo - 56320
+                    i += 6
+                }
+            }
+            if cp >= 55296 && cp <= 57343 { cp = 65533 }
+            emit_utf8(cp)
+        } else { ui.fmt_byte(e) }
+    }
+    ui.fmt_end()
+}
+
+// Restrict both browser launches and curl transfers. In particular, never
+// pass shell expansions, quotes, controls, curl globbing or non-HTTPS schemes.
+fn safe_url(s: str) -> i64 {
+    if matches(s, 0, "https://") == 0 || str.len(s) > 4096 { return 0 }
+    if alpha(at(s, 8)) == 0 && digit(at(s, 8)) == 0 { return 0 }
+    var i: i64 = 8
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if alpha(c) == 0 && digit(c) == 0 && c != 45 && c != 95 && c != 46 && c != 47 &&
+            c != 58 && c != 63 && c != 61 && c != 43 && c != 126 { return 0 }
+        i += 1
+    }
+    1
+}
+
+fn versioned(prefix: str, suffix: str) -> str {
+    ui.str_concat(ui.str_concat(prefix, "-"), ui.str_concat(latest_version(), suffix))
+}
+fn raw_name() -> str {
+    if ui.platform() == NUI_PLAT_WEB { return ui.str_concat(get(PREFIX), ".wasm") }
+    if ui.platform() == NUI_PLAT_MACOS { return versioned(get(PREFIX), "-darwin-arm64") }
+    if ui.platform() == NUI_PLAT_WINDOWS { return versioned(get(PREFIX), "-windows-x64.exe") }
+    if target_arch() == 1 { return versioned(get(PREFIX), "-linux-arm64") }
+    versioned(get(PREFIX), "-linux-x64")
+}
+
+fn select_assets(s: str, start: i64) {
+    let raw = raw_name()
+    let dmg = versioned(get(DMG), "-arm64.dmg")
+    if at(s, start) == 91 {
+        var i = ws(s, start + 1)
+        while i < str.len(s) && at(s, i) != 93 {
+            let name = field(s, i, "name")
+            var url = field(s, i, "browser_download_url")
+            if str.len(url) == 0 { url = field(s, i, "url") }
+            if safe_url(url) == 1 {
+                if ui.str_eq(name, "SHA256SUMS.txt") == 1 { put(SUMS, url) }
+                else if ui.str_eq(name, raw) == 1 { put(RAW_URL, url) }
+                else if ui.platform() == NUI_PLAT_MACOS && ui.str_eq(name, dmg) == 1 {
+                    put(NAME, name); put(URL, url)
+                }
+            }
+            i = ws(s, value_end(s, i, 0))
+            if at(s, i) != 44 { break }
+            i = ws(s, i + 1)
+        }
+    }
+    if str.len(asset_url()) == 0 && str.len(get(RAW_URL)) > 0 {
+        put(NAME, raw); put(URL, get(RAW_URL))
+    }
+    if ui.platform() == NUI_PLAT_WEB && str.len(asset_url()) == 0 { put(URL, release_url()) }
+}
+
+// Returns the new UPD_* state, including UPD_ERROR on malformed input.
+pub fn handle_response(json_body: str) -> i64 {
+    let force = forced()
+    set_force(0)
+    reset_release()
+    if str.len(json_body) > 2097152 {
+        let _ = fail("The release feed is too large")
+        return UPD_ERROR
+    }
+    let root = ws(json_body, 0)
+    let end = value_end(json_body, root, 0)
+    if at(json_body, root) != 123 || end < 0 || ws(json_body, end) != str.len(json_body) {
+        let _ = fail("Could not read the release feed")
+        return UPD_ERROR
+    }
+    var tag = field(json_body, root, "tag_name")
+    if str.len(tag) == 0 { tag = field(json_body, root, "version") }
+    let version = untag(tag)
+    if valid_version(version) == 0 || valid_version(current_version()) == 0 {
+        let _ = fail("Invalid release version")
+        return UPD_ERROR
+    }
+    put(LATEST, version)
+    put(NOTES, field(json_body, root, "body"))
+    let page = field(json_body, root, "html_url")
+    if safe_url(page) == 1 { put(PAGE, page) }
+    select_assets(json_body, member(json_body, root, "assets"))
+    if is_newer(version, current_version()) == 0 { set_status(UPD_UP_TO_DATE) }
+    else if force == 0 && ui.str_eq(version, skipped_version()) == 1 { set_status(UPD_SKIPPED) }
+    else { set_status(UPD_AVAILABLE) }
+    status()
+}
+
+pub fn check_async(ev_id: i64) { begin_check(ev_id, 0) }
+// A manual check ignores a persisted skip just for this response.
+pub fn check_now(ev_id: i64) { begin_check(ev_id, 1) }
+
+fn begin_check(ev_id: i64, force: i64) {
+    if status() == UPD_CHECKING {
+        if force == 1 { set_force(1) }
+        return
+    }
+    reset_release()
+    if safe_url(get(FEED)) == 0 {
+        let _ = fail("Invalid HTTPS update feed")
+        return
+    }
+    set_force(force)
+    set_status(UPD_CHECKING)
+    request_feed(get(FEED), ev_id)
+}
+
+static mut g_fields: i64 = 0
+static mut g_status: i64 = 0
+static mut g_force: i64 = 0
+fn fields() -> i64 {
+    if g_fields == 0 { g_fields = ui.sarr_new(13) + 1 }
+    g_fields - 1
+}
+pub fn status() -> i64 { g_status }
+fn set_status(st: i64) { g_status = st }
+fn forced() -> i64 { g_force }
+fn set_force(v: i64) { g_force = v }
+pub fn target_arch() -> i64 with sys.Ffi { __raw.target_arch() }
+
+// Use the loader's path, even when launched through PATH or a symlink.
+// Keep target intrinsics at the branches so PE builds omit POSIX imports.
+pub fn self_executable() -> str with sys.Ffi, fs.Read {
+    if __raw.target_os() == 2 { return os.readlink("/proc/self/exe") }
+    let buf = __raw.stack_alloc(4096)
+    if __raw.target_os() == 3 {
+        let lib = __libc.win_load_lib("kernel32.dll")
+        let fn_addr = __raw.ptr_to_i64(__libc.win_get_proc(lib, "GetModuleFileNameA"))
+        if fn_addr == 0 { return "" }
+        let n = __raw.call_c3_i64(fn_addr, 0, __raw.ptr_to_i64(buf), 4096)
+        if n <= 0 || n >= 4096 { return "" }
+    } else {
+        let lib = __libc.dlopen(__raw.i64_to_ptr(0), 1)
+        let fn_addr = __raw.ptr_to_i64(__libc.dlsym(lib, "_NSGetExecutablePath"))
+        if fn_addr == 0 { return "" }
+        let size = __raw.stack_alloc(8)
+        __raw.store32(size, 0, 4096)
+        if __raw.call_c2_i64(fn_addr, __raw.ptr_to_i64(buf), __raw.ptr_to_i64(size)) != 0 { return "" }
+    }
+    var sb = StringBuilder.with_capacity(128)
+    var i: i64 = 0
+    while i < 4096 && __raw.load8(buf, i) != 0 {
+        sb.push_byte(__raw.load8(buf, i) & 255)
+        i += 1
+    }
+    os.realpath(sb.finish())
+}
+
+fn kind(path: str) -> i64 with sys.Ffi, fs.Read {
+    if __raw.target_os() == 3 {
+        let attr = __libc.win_get_file_attrs(path)
+        if (attr & 0xffffffff) == 0xffffffff { return 0 }
+        if (attr & 1024) != 0 { return 3 } // reparse point
+        if (attr & 16) != 0 { return 2 }
+        return 1
+    }
+    os.lstat_kind(path)
+}
+
+fn hash_bytes(s: str) -> str { crypto.sha256_str(s) }
+pub fn file_sha256(path: str) -> str {
+    if kind(path) != 1 { return "" }
+    let bytes = fs.read_bytes(path)
+    if bytes.len() == 0 { return "" }
+    crypto.sha256_bytes(bytes)
+}
+
+fn safe_path(path: str) -> i64 {
+    let win = ui.platform() == NUI_PLAT_WINDOWS
+    if win {
+        if alpha(at(path, 0)) == 0 || at(path, 1) != 58 || (at(path, 2) != 92 && at(path, 2) != 47) { return 0 }
+    } else if at(path, 0) != 47 { return 0 }
+    var i: i64 = 0
+    var start: i64 = 0
+    while i <= str.len(path) {
+        let c = at(path, i)
+        if c == 47 || (win && c == 92) || i == str.len(path) {
+            if (i == start + 2 && matches(path, start, "..") == 1) || (i == start + 1 && at(path, start) == 46) { return 0 }
+            start = i + 1
+        } else if digit(c) == 0 && alpha(c) == 0 && c != 32 && c != 45 && c != 46 && c != 95 &&
+            c != 43 && !(win && i == 1 && c == 58) && c < 128 { return 0 }
+        i += 1
+    }
+    1
+}
+
+fn quote(s: str) -> str { str.concat("\"", str.concat(s, "\"")) }
+
+fn ensure_dir(path: str) -> i64 {
+    if kind(path) == 0 { let _ = os.mkdir(path, 448) }
+    if kind(path) == 2 { 1 } else { 0 }
+}
+
+// Never reuse a known download path. Each transfer owns a new 0700 directory.
+pub fn create_temp_dir() -> str {
+    let home = os.getenv(if ui.platform() == NUI_PLAT_WINDOWS { "USERPROFILE" } else { "HOME" })
+    if safe_path(home) == 0 { return "" }
+    let base = str.concat(home, "/.ichorcast")
+    let updates = str.concat(base, "/updates")
+    if ensure_dir(base) == 0 || ensure_dir(updates) == 0 { return "" }
+    let dir = str.concat(updates, str.concat("/stage-", str.from_i64(ui.random_u64() & 0x7fffffffffffffff)))
+    if os.mkdir(dir, 448) != 0 { return "" }
+    dir
+}
+pub fn remove_temp_dir(path: str) {
+    if kind(path) == 2 { let _ = os.rmdir(path) }
+}
+pub fn remove_temp_file(path: str) {
+    if kind(path) == 1 { let _ = os.unlink(path) }
+}
+pub fn stage_text(path: str, content: str) -> i64 {
+    if safe_path(path) == 0 || kind(path) > 1 { return 0 }
+    fs.write_text(path, content)
+}
+
+pub fn cleanup_old_binary(self_exe: str) {
+    if str.len(self_exe) == 0 || kind(self_exe) != 1 { return }
+    remove_temp_file(str.concat(self_exe, ".old"))
+}
+
+// POSIX link(2) preserves the original inode while rename(2) atomically
+// replaces the live pathname. No interval with a missing executable.
+fn backup_binary(target: str, old: str) -> i64 with sys.Ffi, fs.Write {
+    if __raw.target_os() == 3 { return os.rename(target, old) }
+    let lib = __libc.dlopen(__raw.i64_to_ptr(0), 1)
+    let link_fn = __raw.ptr_to_i64(__libc.dlsym(lib, "link"))
+    if link_fn == 0 { return -1 }
+    __raw.call_c2_i64(link_fn, __raw.ptr_to_i64(target), __raw.ptr_to_i64(old))
+}
+
+pub fn atomic_replace_binary(target_exe: str, staged_new: str, expected_sha256: str) -> i64 {
+    if verify_file_sha256(staged_new, expected_sha256) != 1 { return 0 }
+    if kind(target_exe) != 1 || str.eq(target_exe, staged_new) == 1 { return 0 }
+    let old = str.concat(target_exe, ".old")
+    let next = str.concat(target_exe, ".new")
+    if kind(old) != 0 || kind(next) != 0 { return 0 }
+    if ui.platform() == NUI_PLAT_WINDOWS && at(target_exe, 0) == at(staged_new, 0) {
+        if os.rename(target_exe, old) != 0 { return 0 }
+        if os.rename(staged_new, target_exe) == 0 { return 1 }
+        let _ = os.rename(old, target_exe)
+        return 0
+    }
+    // Stage on the destination volume, then verify the exact file being
+    // renamed, including after a short write or a source change.
+    let bytes = fs.read_bytes(staged_new)
+    if bytes.len() == 0 { return 0 }
+    if fs.write_exec(next, bytes) != 1 || verify_file_sha256(next, expected_sha256) != 1 {
+        remove_temp_file(next)
+        return 0
+    }
+    if ui.platform() != NUI_PLAT_WINDOWS && (os.stat_mode(next) & 511) != 493 {
+        remove_temp_file(next)
+        return 0
+    }
+    if backup_binary(target_exe, old) != 0 {
+        remove_temp_file(next)
+        return 0
+    }
+    if os.rename(next, target_exe) != 0 {
+        if ui.platform() == NUI_PLAT_WINDOWS { let _ = os.rename(old, target_exe) }
+        else { remove_temp_file(old) }
+        remove_temp_file(next)
+        return 0
+    }
+    1
+}
+
+fn fetch(url: str, dest: str, limit: str) -> i64 {
+    if safe_url(url) == 0 || safe_path(dest) == 0 || kind(dest) != 0 { return 0 }
+    let curl = if ui.platform() == NUI_PLAT_WINDOWS { "curl.exe" } else { "curl" }
+    var cmd = StringBuilder.with_capacity(256)
+    cmd.push_str(curl)
+    cmd.push_str(" -q -fsSL --proto =https --proto-redir =https --connect-timeout 8 --max-time ")
+    cmd.push_str(limit)
+    cmd.push_str(" -o "); cmd.push_str(quote(dest))
+    cmd.push_str(" -- "); cmd.push_str(quote(url))
+    if sys.exec(cmd.finish()) != 0 { return 0 }
+    if kind(dest) == 1 { 1 } else { 0 }
+}
+
+// Native ui.http_get_async runs curl and dispatches synchronously, including
+// layout work. Do the HTTPS transfer on a worker instead. Only poll_check,
+// called on the UI thread, publishes the response to the application.
+static mut g_worker: i64 = 0
+static mut g_done: i64 = 0
+static mut g_event: i64 = 0
+static mut g_body: str = ""
+static mut g_transfer: str = ""
+static mut g_check_dir: str = ""
+
+fn feed_worker(done: i64) -> i64 {
+    let ok = fetch(g_transfer, str.concat(g_check_dir, "/feed.json"), "20 --max-filesize 2097152")
+    sync.atomic_store(done, 1)
+    ok
+}
+
+fn request_feed(url: str, ev_id: i64) {
+    if ui.is_headless() == 1 { return }
+    if g_worker != 0 { let _ = fail("An update check is already running"); return }
+    let dir = create_temp_dir()
+    if str.len(dir) == 0 { let _ = fail("Cannot create the update directory"); return }
+    g_transfer = url
+    g_check_dir = dir
+    g_event = ev_id
+    g_body = ""
+    g_done = sync.atomic_new(0)
+    g_worker = thread.spawn(feed_worker, g_done)
+    if g_worker == 0 {
+        sync.atomic_free(g_done)
+        remove_temp_dir(dir)
+        let _ = fail("Cannot start the update check")
+    }
+}
+
+pub fn poll_check() -> i64 {
+    if g_worker == 0 || sync.atomic_load(g_done) == 0 { return 0 }
+    let ok = thread.join(g_worker)
+    g_worker = 0
+    sync.atomic_free(g_done)
+    let path = str.concat(g_check_dir, "/feed.json")
+    if ok == 1 { g_body = fs.read_text(path) }
+    remove_temp_file(path)
+    remove_temp_dir(g_check_dir)
+    g_event
+}
+pub fn response_body() -> str { g_body }
+
+fn bundle_path(exe: str) -> str {
+    if ui.platform() != NUI_PLAT_MACOS { return "" }
+    let marker = ".app/Contents/MacOS/"
+    var i = str.len(exe) - str.len(marker) - 1
+    while i > 0 {
+        if matches(exe, i, marker) == 1 { return str.slice(exe, 0, i + 4) }
+        i -= 1
+    }
+    ""
+}
+
+// macOS renamex_np(RENAME_SWAP) exchanges two populated directories in a
+// single operation. The newly staged directory becomes the rollback copy.
+fn exchange_bundles(app: str, staged: str) -> i64 with sys.Ffi {
+    if __raw.target_os() != 1 { return 0 }
+    let lib = __libc.dlopen("/usr/lib/libSystem.B.dylib", 1)
+    let swap = __raw.ptr_to_i64(__libc.dlsym(lib, "renamex_np"))
+    if swap == 0 { return 0 }
+    if __raw.call_c3_i64(swap, __raw.ptr_to_i64(app), __raw.ptr_to_i64(staged), 2) == 0 { 1 } else { 0 }
+}
+
+fn signed_bundle(path: str) -> i64 {
+    if safe_path(path) == 0 || kind(path) != 2 { return 0 }
+    if sys.exec(str.concat("/usr/bin/codesign --verify --deep --strict ", quote(path))) == 0 { 1 } else { 0 }
+}
+
+fn install_bundle(app: str, image: str, dir: str, dry_run: i64) -> i64 {
+    let mount = str.concat(dir, "/mnt")
+    let source = str.concat(mount, str.concat("/", str.concat(get(DMG), ".app")))
+    var old = str.concat(app, ".old")
+    // Never overwrite or delete a previous bundle backup.
+    if kind(old) != 0 { old = str.concat(old, str.concat("-", str.from_i64(ui.random_u64() & 0x7fffffffffffffff))) }
+    if safe_path(app) == 0 || safe_path(source) == 0 || safe_path(image) == 0 { return fail("Invalid application path") }
+    if os.mkdir(mount, 448) != 0 { return fail("Cannot create a mount point") }
+    let attach = str.concat("/usr/bin/hdiutil attach -nobrowse -readonly -mountpoint ", quote(mount))
+    if sys.exec(str.concat(attach, str.concat(" ", quote(image)))) != 0 {
+        remove_temp_dir(mount)
+        return fail("Cannot mount the update image")
+    }
+    var staged: i64 = 0
+    var created: i64 = 0
+    if signed_bundle(source) == 1 {
+        if dry_run != 0 { staged = 1 }
+        else if os.mkdir(old, 448) == 0 {
+            created = 1
+            let copy = str.concat("/usr/bin/ditto ", str.concat(quote(source), str.concat(" ", quote(old))))
+            if sys.exec(copy) == 0 && signed_bundle(old) == 1 { staged = 1 }
+        }
+    }
+    let detached = sys.exec(str.concat("/usr/bin/hdiutil detach ", quote(mount)))
+    if detached == 0 { remove_temp_dir(mount) }
+    if dry_run != 0 && staged == 1 && detached == 0 { return 1 }
+    if staged != 1 || detached != 0 || exchange_bundles(app, old) != 1 {
+        // Only discard a directory we created, never a previous backup.
+        if created == 1 { let _ = sys.exec(str.concat("/bin/rm -rf ", quote(old))) }
+        return fail("Could not verify or replace the application bundle")
+    }
+    if sys.exec(str.concat("/usr/bin/open -n ", quote(app))) != 0 {
+        let _ = exchange_bundles(app, old)
+        return fail("Cannot relaunch the application")
+    }
+    1
+}
+
+fn installable(exe: str) -> i64 {
+    if status() != UPD_AVAILABLE || safe_url(checksums_url()) == 0 || safe_path(exe) == 0 { return 0 }
+    if str.len(bundle_path(exe)) > 0 {
+        if str.eq(asset_name(), versioned(get(DMG), "-arm64.dmg")) == 0 { return 0 }
+        return safe_url(asset_url())
+    }
+    safe_url(get(RAW_URL))
+}
+
+pub fn can_install() -> i64 {
+    if status() != UPD_AVAILABLE { return 0 }
+    installable(self_executable())
+}
+pub fn install_asset_name() -> str {
+    if ui.platform() == NUI_PLAT_MACOS && str.len(bundle_path(self_executable())) == 0 { return raw_name() }
+    asset_name()
+}
+
+fn launch_binary(exe: str) -> i64 with sys.Exec, sys.Ffi {
+    if safe_path(exe) == 0 { return 0 }
+    if __raw.target_os() == 3 {
+        if sys.exec(str.concat("start \"\" ", quote(exe))) == 0 { return 1 }
+        return 0
+    }
+    // Unlike shell backgrounding, posix_spawn reports failed execs, so
+    // the caller need not quit when the new binary cannot be launched.
+    let lib = __libc.dlopen(__raw.i64_to_ptr(0), 1)
+    let spawn_fn = __raw.ptr_to_i64(__libc.dlsym(lib, "posix_spawn"))
+    let env = __libc.dlsym(lib, "environ")
+    if spawn_fn == 0 || __raw.is_null(env) == 1 { return 0 }
+    let pid = __raw.stack_alloc(8)
+    let argv = __raw.stack_alloc(16)
+    __raw.store64(argv, 0, __raw.ptr_to_i64(exe))
+    __raw.store64(argv, 8, 0)
+    let rc = __raw.call_c6_i64(spawn_fn, __raw.ptr_to_i64(pid), __raw.ptr_to_i64(exe), 0, 0, __raw.ptr_to_i64(argv), __raw.load64(env, 0))
+    if rc == 0 { 1 } else { 0 }
+}
+
+fn apply_in_dir(exe: str, dir: str, sums: str, payload: str, dry_run: i64) -> i64 {
+    let app = bundle_path(exe)
+    let is_app = str.len(app) > 0
+    let name = if is_app { asset_name() } else { raw_name() }
+    let url = if is_app { asset_url() } else { get(RAW_URL) }
+    set_status(UPD_DOWNLOADING)
+    if fetch(checksums_url(), sums, "30 --max-filesize 2097152") != 1 { return fail("Cannot download SHA256SUMS.txt") }
+    let expected = parse_sha256sums(fs.read_text(sums), name)
+    if valid_digest(expected) != 1 { return fail("Missing or invalid SHA-256 checksum") }
+    if fetch(url, payload, "300 --max-filesize 536870912") != 1 { return fail("Cannot download the update") }
+    set_status(UPD_VERIFYING)
+    if is_app || dry_run != 0 {
+        if verify_file_sha256(payload, expected) != 1 { return fail("SHA-256 verification failed") }
+        if is_app { return install_bundle(app, payload, dir, dry_run) }
+        return 1
+    }
+    if atomic_replace_binary(exe, payload, expected) != 1 { return fail("Could not verify SHA-256 or replace the executable") }
+    if launch_binary(exe) != 1 {
+        let _ = os.rename(str.concat(exe, ".old"), exe)
+        return fail("Cannot restart the application")
+    }
+    1
+}
+
+// A dry run downloads and verifies without modifying the installed app.
+pub fn download_and_apply(self_exe: str, dry_run: i64) -> i64 {
+    if status() != UPD_AVAILABLE { return 0 }
+    if installable(self_exe) == 0 {
+        if dry_run == 0 && safe_url(release_url()) == 1 { return ui.open_url(release_url()) }
+        return fail("No verified update is available for this installation")
+    }
+    let dir = create_temp_dir()
+    if str.len(dir) == 0 { return fail("Cannot create the update directory") }
+    let sums = str.concat(dir, "/SHA256SUMS.txt")
+    let payload = str.concat(dir, if str.len(bundle_path(self_exe)) > 0 { "/update.dmg" } else { "/update.bin" })
+    let ok = apply_in_dir(self_exe, dir, sums, payload, dry_run)
+    remove_temp_file(payload)
+    remove_temp_file(sums)
+    remove_temp_dir(dir)
+    if ok == 1 { set_status(UPD_READY) }
+    ok
+}

@@ -15,6 +15,7 @@
 // Compiles UNCHANGED to macOS ARM64, Linux x64, Linux ARM64, Windows x64, AND Web Wasm32!
 
 use std.nui as ui
+use std.nui_updater as updater
 use raycast.calc as calc
 use raycast.tools as tools
 use raycast.emoji as emoji
@@ -60,6 +61,11 @@ pub const RC_EV_CLIP_EXCLUDE: i64 = 131
 pub const RC_EV_CLIP_APPS: i64    = 132
 pub const RC_EV_PREF_THEME_SEL: i64 = 135
 pub const RC_EV_MNU_THEMES: i64     = 136
+pub const RC_EV_UPD_CHECK: i64      = 140
+pub const RC_EV_UPD_RESP: i64       = 141
+pub const RC_EV_UPD_INSTALL: i64    = 142
+pub const RC_EV_UPD_SKIP: i64       = 143
+pub const RC_EV_MNU_UPDATE: i64     = 144
 
 // Navigation Stack View IDs
 pub const VIEW_ROOT: i64          = 0
@@ -90,6 +96,7 @@ pub const VIEW_FORM_EXT: i64      = 24
 pub const VIEW_FORM_AI_CFG: i64   = 25
 pub const VIEW_FX_RATES: i64      = 26
 pub const VIEW_THEMES: i64        = 27
+pub const VIEW_UPDATE: i64        = 28
 
 // External workers have their own render tree. React owns the inner stack.
 pub const VIEW_EXT_FORM: i64 = 35
@@ -102,6 +109,7 @@ const ST_EXT_BODY: i64 = 160
 pub const ST_THEME_ID: i64 = 161
 pub const ST_THEME_PREV: i64 = 162
 pub const ST_PREF_THEME_SEL: i64 = 163
+pub const ST_UPD_STATUS: i64 = 164
 
 // Root Item Kinds
 const IK_SECTION: i64  = 0
@@ -147,6 +155,7 @@ const CMD_CREATE_EVENT: i64 = 29
 const CMD_CREATE_EXT: i64  = 30
 const CMD_FX_RATES: i64    = 31
 const CMD_THEMES: i64      = 32
+const CMD_CHECK_UPDATE: i64 = 33
 
 // ===========================================================================
 // State Slot Indices (allocated via ui.state_new in build_app — 100% Wasm32-safe!)
@@ -313,6 +322,7 @@ const ACT_AI_CONFIG: i64     = 13
 const ACT_AI_CLEAR: i64      = 14
 const ACT_FX_REFRESH: i64    = 15
 const ACT_OPEN_THEMES: i64   = 16
+const ACT_CHECK_UPDATE: i64  = 17
 const ACT_CLIP_COPY: i64     = 20
 const ACT_CLIP_PATH: i64     = 21
 const ACT_CLIP_REVEAL: i64   = 22
@@ -440,7 +450,7 @@ fn external(v: i64) -> i64 {
 fn view_uses_layout(v: i64) -> i64 {
     if external(v) == 1 { return 4 }
     // 0 = single list, 1 = split list+detail, 2 = 8-col grid, 3 = form/prefs
-    if v == VIEW_CLIPBOARD || v == VIEW_SNIPPETS || v == VIEW_FILE_SEARCH || v == VIEW_STORE || v == VIEW_DEV_TOOLS || v == VIEW_NOTES || v == VIEW_FOCUS || v == VIEW_OUTPUT || v == VIEW_AI_CHAT || v == VIEW_FX_RATES || v == VIEW_THEMES {
+    if v == VIEW_CLIPBOARD || v == VIEW_SNIPPETS || v == VIEW_FILE_SEARCH || v == VIEW_STORE || v == VIEW_DEV_TOOLS || v == VIEW_NOTES || v == VIEW_FOCUS || v == VIEW_OUTPUT || v == VIEW_AI_CHAT || v == VIEW_FX_RATES || v == VIEW_THEMES || v == VIEW_UPDATE {
         return 1
     }
     if v == VIEW_EMOJI { return 2 }
@@ -553,6 +563,8 @@ fn search_hint(v: i64) -> str {
         return "Filter currencies (USD, 美元, 欧元, 日元, HKD)..."
     } else if v == VIEW_THEMES {
         return "Search 8 studio themes..."
+    } else if v == VIEW_UPDATE {
+        return "IchorCast Software Update"
     } else {
         return "Fill form below and press Submit..."
     }
@@ -596,9 +608,15 @@ fn apply_pane_visibility(v: i64) {
     let use_mono = if v == VIEW_CLIPBOARD || v == VIEW_DEV_TOOLS || v == VIEW_OUTPUT || v == VIEW_SNIPPETS || v == VIEW_THEMES { 1 } else { 0 }
     ui.set_mono(ui.state_get(ST_DET_BODY), use_mono)
 
-    // Show extra quick buttons in split detail only for DevTools / Focus / Notes / AI Chat / FX Rates
-    let show_tb = if v == VIEW_DEV_TOOLS || v == VIEW_FOCUS || v == VIEW_NOTES || v == VIEW_AI_CHAT || v == VIEW_FX_RATES { 1 } else { 0 }
+    // The split views share a single toolbar. Restore controls disabled by the updater.
+    let show_tb = if v == VIEW_DEV_TOOLS || v == VIEW_FOCUS || v == VIEW_NOTES || v == VIEW_AI_CHAT || v == VIEW_FX_RATES || v == VIEW_UPDATE { 1 } else { 0 }
     ui.set_visible(ui.state_get(ST_DET_TOOLS), show_tb)
+    if show_tb == 1 { ui.set_width(ui.state_get(ST_TOOL_B2), if v == VIEW_UPDATE { 166 } else { 108 }) }
+    if show_tb == 1 && v != VIEW_UPDATE {
+        ui.set_enabled(ui.state_get(ST_TOOL_B1), 1)
+        ui.set_enabled(ui.state_get(ST_TOOL_B2), 1)
+        ui.set_enabled(ui.state_get(ST_TOOL_B3), 1)
+    }
     if v == VIEW_DEV_TOOLS {
         set_tool_labels("Run Transform", "Load Sample", "Copy Output")
     } else if v == VIEW_FOCUS {
@@ -839,7 +857,8 @@ fn rebuild_root(q: str) {
         }
     }
 
-    // 1.5 Exact Command Alias Match (Raycast Aliases: cb, em, wm, st, ai, fs, cal, sc, sn, ql...)
+    // Match either the bare alias or its displayed spelling (e.g. up or ~up).
+    let alias_q = if str.len(ql) > 1 && str.byte_at(ql, 0) == 126 { ui.str_slice(ql, 1, str.len(ql)) } else { ql }
     if has_q == 1 && (flt == 0 || flt == 2) {
         let cmd_cnt = ui.state_get(ST_CMD_CNT)
         let c_al = ui.state_get(ST_CMD_ALIAS)
@@ -847,7 +866,7 @@ fn rebuild_root(q: str) {
         var ai: i64 = 0
         while ai < cmd_cnt {
             let al = ui.sarr_get(c_al, ai)
-            if str.len(al) > 0 && ui.str_eq(ql, al) == 1 {
+            if str.len(al) > 0 && ui.str_eq(alias_q, al) == 1 {
                 row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Alias Match", "", "", "", -1)
                 row_push(lw, NUI_RITEM_ROW, IK_CMD, ai, ui.sarr_get(ui.state_get(ST_CMD_ICONS), ai), ui.sarr_get(ui.state_get(ST_CMD_NAMES), ai), ui.sarr_get(ui.state_get(ST_CMD_SUBS), ai), ui.sarr_get(c_acc, ai), "", ui.arr_get(ui.state_get(ST_CMD_COLS), ai))
                 break
@@ -877,7 +896,7 @@ fn rebuild_root(q: str) {
             let al = ui.sarr_get(c_al, i)
             var ok: i64 = 1
             if has_q == 1 {
-                if str.len(al) > 0 && ui.str_eq(ql, al) == 1 { ok = 0 } // already hoisted in Alias Match!
+                if str.len(al) > 0 && ui.str_eq(alias_q, al) == 1 { ok = 0 } // already hoisted in Alias Match!
                 else {
                     let s1 = tools.fuzzy_match(ql, nm)
                     let s2 = tools.fuzzy_match(ql, kw)
@@ -1660,6 +1679,60 @@ fn rebuild_themes(q: str) {
     set_footer("Switch Theme", "Apply Theme")
 }
 
+fn rebuild_update() {
+    let lw = ui.state_get(ST_SPLIT_LIST)
+    ui.state_set(ST_UPD_STATUS, updater.status())
+    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "IchorCast", "", "", "", -1)
+    row_push(lw, NUI_RITEM_ROW, IK_CMD, 0, "@download", "Latest Release", "", updater.latest_version(), "", 0x1D9A7C)
+    row_push(lw, NUI_RITEM_ROW, IK_CMD, 1, "@copy", "Installed", "", updater.current_version(), "", 0x3B82F6)
+    if ui.platform() != NUI_PLAT_WEB {
+        let auto = if updater.auto_check_enabled() == 1 { "On" } else { "Off" }
+        row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Preferences", "", "", "", -1)
+        row_push(lw, NUI_RITEM_ROW, IK_CMD, 2, "@settings", "Check on Launch", "", auto, "", 0x5E6AD2)
+    }
+}
+
+fn update_release_detail(idx: i64) {
+    let st = updater.status()
+    let latest = updater.latest_version()
+    let installed = updater.current_version()
+    let available = if st == UPD_AVAILABLE { 1 } else { 0 }
+    let install = updater.can_install()
+    let busy = if st == UPD_CHECKING || st == UPD_DOWNLOADING || st == UPD_VERIFYING { 1 } else { 0 }
+    set_tool_labels("Check Now", if install == 1 { "Download & Install" } else { "Open Release" }, "Skip Version")
+    ui.set_enabled(ui.state_get(ST_TOOL_B1), 1 - busy)
+    let has_action = if install == 1 || str.len(updater.release_url()) > 0 || ui.platform() == NUI_PLAT_WEB { 1 } else { 0 }
+    ui.set_enabled(ui.state_get(ST_TOOL_B2), available * has_action)
+    ui.set_enabled(ui.state_get(ST_TOOL_B3), available)
+
+    let title = if str.len(latest) > 0 { ui.str_concat("IchorCast ", latest) } else { "IchorCast" }
+    let badge = if st == UPD_ERROR { "Error" } else if st == UPD_SKIPPED { "Skipped" }
+        else if st == UPD_UP_TO_DATE { "Current" } else if available == 1 { "Available" }
+        else if busy == 1 { "Working" } else if st == UPD_READY { "Ready" } else { "Updates" }
+    let status = updater.status_text()
+    let notes = updater.release_notes()
+    let err = updater.last_error()
+    ui.fmt_begin()
+    ui.fmt_str(status)
+    ui.fmt_str("\nInstalled  ·  "); ui.fmt_str(installed)
+    if str.len(latest) > 0 { ui.fmt_str("     Latest  ·  "); ui.fmt_str(latest) }
+    if st == UPD_ERROR && ui.str_eq(status, err) == 0 { ui.fmt_str("\n\n"); ui.fmt_str(err) }
+    if st == UPD_SKIPPED { ui.fmt_str("\n\nChoose Check Now to see this release again.") }
+    if str.len(notes) > 0 { ui.fmt_str("\n\nRelease Notes\n"); ui.fmt_str(notes) }
+    let text = ui.fmt_end()
+    ui.set_text(ui.state_get(ST_DET_TITLE), title)
+    ui.set_text(ui.state_get(ST_DET_BADGE), badge)
+    ui.set_text(ui.state_get(ST_DET_BODY), text)
+    let meta = if idx == 2 { "Check GitHub Releases at startup. Installation always requires approval." }
+        else if available == 1 && install == 1 { ui.str_concat("Verify SHA-256 and restart  ·  ", updater.install_asset_name()) }
+        else if available == 1 && has_action == 0 { "No verified download or release page for this platform." }
+        else if ui.platform() == NUI_PLAT_WEB { "Reload the page to use the latest WebAssembly build." }
+        else { ui.str_concat("GitHub Releases  ·  ", ui.platform_name()) }
+    ui.set_text(ui.state_get(ST_DET_META), meta)
+    ui.str_state_set(SSTR_CUR_VAL, if idx == 1 { installed } else { latest })
+    set_footer("Software Update", if idx == 2 { "Toggle Auto-Check" } else if idx == 1 { "Copy Version" } else { "Check Now" })
+}
+
 fn rebuild_active_view() {
     let v = ui.state_get(ST_CUR_VIEW)
     if view_uses_layout(v) >= 3 { return }
@@ -1687,6 +1760,7 @@ fn rebuild_active_view() {
     else if v == VIEW_SCHEDULE { rebuild_schedule(q) }
     else if v == VIEW_FX_RATES { rebuild_fx_rates(q) }
     else if v == VIEW_THEMES { rebuild_themes(q) }
+    else if v == VIEW_UPDATE { rebuild_update() }
 
     let sel = ui.state_get(ST_ROW_SEL)
     if sel >= 0 {
@@ -1795,6 +1869,8 @@ fn update_selection_detail() {
 
     if v == VIEW_CLIPBOARD {
         clipboard_detail(idx)
+    } else if v == VIEW_UPDATE {
+        update_release_detail(idx)
     } else if v == VIEW_SNIPPETS {
         let kw = ui.sarr_get(ui.state_get(ST_SNIP_KW), idx)
         let nm = ui.sarr_get(ui.state_get(ST_SNIP_TTL), idx)
@@ -1992,6 +2068,7 @@ fn execute_builtin_cmd(act: i64) {
     if act == CMD_CREATE_EXT { push_view(VIEW_FORM_EXT); return }
     if act == CMD_FX_RATES { push_view(VIEW_FX_RATES); return }
     if act == CMD_THEMES { push_view(VIEW_THEMES); return }
+    if act == CMD_CHECK_UPDATE { open_updates(); return }
     if act == CMD_CONFETTI {
         ui.trigger_confetti(ui.state_get(ST_WIN))
         show_toast(1, "Confetti!")
@@ -2162,6 +2239,13 @@ fn execute_selected(secondary: i64) {
         ui.state_set(ST_THEME_PREV, -1)
         apply_theme(idx, 1, 1)
         pop_view()
+    } else if v == VIEW_UPDATE {
+        if idx == 1 { copy_and_notify(updater.current_version(), "Copied installed version") }
+        else if idx == 2 {
+            updater.set_auto_check(1 - updater.auto_check_enabled())
+            rebuild_active_view()
+            select_row_at(sel)
+        } else { update_action(RC_EV_UPD_CHECK) }
     } else if v == VIEW_SCRIPTS {
         execute_script_idx(idx)
     } else if v == VIEW_STORE {
@@ -2471,6 +2555,10 @@ fn rebuild_action_panel() {
         pop_push(al, ACT_RUN_SECONDARY, "@hash", "Copy Unicode Codepoint", "⌘ ↵", 0x6366F1, fq)
     } else if v == VIEW_FX_RATES {
         pop_push(al, ACT_FX_REFRESH, "@globe", "Refresh Live Exchange Rates", "", 0x3B82F6, fq)
+    } else if v == VIEW_UPDATE {
+        if str.len(ui.str_state_get(SSTR_CUR_VAL)) > 0 {
+            pop_push(al, ACT_COPY_VAL, "@copy", "Copy Version Number", "", 0x38BDF8, fq)
+        }
     } else {
         pop_push(al, ACT_COPY_VAL, "@copy", "Copy Primary Value", "⌘ ⇧ C", 0x9CA3AF, fq)
         if v == VIEW_ROOT {
@@ -2485,6 +2573,9 @@ fn rebuild_action_panel() {
     }
     pop_push(al, ACT_TOGGLE_THEME, "@theme", "Toggle Dark / Light Mode", "", 0x6366F1, fq)
     pop_push(al, ACT_CONFETTI, "@party", "Trigger Confetti", "", 0xFB7185, fq)
+    if v != VIEW_UPDATE {
+        pop_push(al, ACT_CHECK_UPDATE, "@download", "Check for Updates", "", 0x1D9A7C, fq)
+    }
     pop_push(al, ACT_OPEN_PREFS, "@settings", "IchorCast Preferences", "⌘ ,", 0x9CA3AF, fq)
     pop_push(al, ACT_HIDE_HUD, "@eye-off", "Hide IchorCast", "Esc", 0x9CA3AF, fq)
 
@@ -2571,6 +2662,7 @@ fn run_popover_action(idx: i64) {
     } else if aid == ACT_FX_REFRESH {
         fx_refresh_live(0)
     } else if aid == ACT_OPEN_THEMES { push_view(VIEW_THEMES) }
+    else if aid == ACT_CHECK_UPDATE { open_updates() }
     else if aid == ACT_TOGGLE_THEME { toggle_theme() }
     else if aid == ACT_CONFETTI { ui.trigger_confetti(ui.state_get(ST_WIN)); show_toast(1, "Confetti!") }
     else if aid == ACT_OPEN_PREFS { push_view(VIEW_PREFS) }
@@ -2580,6 +2672,50 @@ fn run_popover_action(idx: i64) {
 // ===========================================================================
 // Unified Event Dispatcher (All 5 Targets!)
 // ===========================================================================
+
+fn open_updates() {
+    let win = ui.state_get(ST_WIN)
+    if ui.is_window_visible(win) == 0 { ui.show_window(win) }
+    let st = updater.status()
+    if ui.is_headless() == 0 && (st == UPD_IDLE || st == UPD_UP_TO_DATE || st == UPD_SKIPPED || st == UPD_ERROR) {
+        updater.check_now(RC_EV_UPD_RESP)
+    }
+    if ui.state_get(ST_CUR_VIEW) == VIEW_UPDATE { rebuild_active_view() }
+    else { push_view(VIEW_UPDATE) }
+}
+
+fn update_action(action: i64) {
+    if ui.state_get(ST_CUR_VIEW) != VIEW_UPDATE { return }
+    let st = updater.status()
+    if st == UPD_CHECKING || st == UPD_DOWNLOADING || st == UPD_VERIFYING { return }
+    if action == RC_EV_UPD_CHECK {
+        if ui.is_headless() == 0 { updater.check_now(RC_EV_UPD_RESP) }
+    } else if action == RC_EV_UPD_SKIP && st == UPD_AVAILABLE {
+        updater.skip_latest()
+    } else if action == RC_EV_UPD_INSTALL && st == UPD_AVAILABLE && ui.is_headless() == 0 {
+        let installed = updater.download_and_apply(updater.self_executable(), 0)
+        if installed == 1 && updater.status() == UPD_READY && ui.platform() != NUI_PLAT_WEB {
+            ui.quit(ui.state_get(ST_WIN))
+            return
+        }
+    }
+    rebuild_active_view()
+}
+
+// Native workers finish on a timer tick. Web fetches dispatch RC_EV_UPD_RESP.
+// A late response must never replace the contents of another split view.
+fn sync_update(received: i64) {
+    if received == 1 && updater.status() == UPD_CHECKING {
+        let _ = updater.handle_response(updater.response_body())
+    }
+    let st = updater.status()
+    if st == ui.state_get(ST_UPD_STATUS) { return }
+    ui.state_set(ST_UPD_STATUS, st)
+    if ui.state_get(ST_CUR_VIEW) == VIEW_UPDATE { rebuild_active_view() }
+    else if st == UPD_AVAILABLE {
+        show_toast(0, ui.str_concat("IchorCast update available  ·  ", updater.latest_version()))
+    }
+}
 
 pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     let evk = ui.last_event_kind()
@@ -2606,6 +2742,14 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
             ui.hide_window(ui.state_get(ST_WIN))
         }
         return
+    }
+
+    if ev_id == RC_EV_MNU_UPDATE { open_updates(); return }
+    if ev_id == RC_EV_UPD_RESP { sync_update(1); return }
+    if ui.state_get(ST_CUR_VIEW) == VIEW_UPDATE {
+        if ev_id == RC_EV_TOOL_BTN1 || ev_id == RC_EV_UPD_CHECK { update_action(RC_EV_UPD_CHECK); return }
+        if ev_id == RC_EV_TOOL_BTN2 || ev_id == RC_EV_UPD_INSTALL { update_action(RC_EV_UPD_INSTALL); return }
+        if ev_id == RC_EV_TOOL_BTN3 || ev_id == RC_EV_UPD_SKIP { update_action(RC_EV_UPD_SKIP); return }
     }
 
     // Async Live Exchange Rate HTTP Response (Native + Web Wasm32!)
@@ -2635,6 +2779,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
 
     // 1-Second Real OS Timer: Pomodoro + Toast Auto-Dismiss + Live FX TTL Refresh
     if ev_id == RC_EV_TICK {
+        sync_update(if updater.poll_check() == RC_EV_UPD_RESP { 1 } else { 0 })
         let fxb = ui.state_get(ST_FX_BOOT)
         if ui.is_headless() == 0 && (fxb == 0 || fxb == 1) {
             let cctx = ui.state_get(ST_CCTX)
@@ -2980,13 +3125,15 @@ pub fn build_app() -> i64 {
     ui.set_theme(win, init_theme)
 
     var si: i64 = 0
-    while si <= ST_PREF_THEME_SEL { let _ = ui.state_new(0); si += 1 }
+    while si <= ST_UPD_STATUS { let _ = ui.state_new(0); si += 1 }
     var ss: i64 = 0
     while ss <= 6 { let _ = ui.str_state_new(""); ss += 1 }
 
     ui.state_set(ST_WIN, win)
     ui.state_set(ST_THEME_ID, init_theme)
     ui.state_set(ST_THEME_PREV, -1)
+    updater.configure("yetone/ichor", "0.34.0", "ichorcast", "IchorCast")
+    if ui.is_headless() == 0 { updater.cleanup_old_binary(updater.self_executable()) }
     let cctx = calc.new_ctx()
     calc.fx_set_base_code(cctx, store.pref_get_str("fx_base", "CNY"))
     let fx_blob = store.load_fx_rates()
@@ -3118,6 +3265,7 @@ pub fn build_app() -> i64 {
     reg_cmd("Generate Strong Password", "24-char CSPRNG password to clipboard", "password secret keygen", "@lock", 0x1D9A7C, CMD_PASS, "")
     reg_cmd("Toggle Appearance", "Switch Dark / Light glass theme", "theme dark light appearance", "@theme", 0x5E6AD2, CMD_THEME, "")
     reg_cmd("Preferences", "Hotkey, Theme, Hide-on-Blur, Storage", "preferences settings config hotkey", "@settings", 0x464B58, CMD_PREFS, "")
+    reg_cmd("Check for Updates", "Check GitHub Releases, verify SHA-256 & update IchorCast", "update upgrade version release check sparkle", "@download", 0x1D9A7C, CMD_CHECK_UPDATE, "up")
 
     // Hydrate from Real Persistent Store (SQLite WAL / File KV / localStorage) — seed defaults if first boot!
     let s_loaded = store.load_snippets(s_kw, s_tl, s_tp, 48)
@@ -3393,9 +3541,12 @@ pub fn build_app() -> i64 {
     let _ = ui.label(pref_box, ui.str_concat("Persistence: SQLite WAL / localStorage  ·  ", ui.host_info()))
     let p_row = ui.hstack(pref_box)
     ui.set_align(p_row, NUI_ALIGN_CENTER)
+    ui.set_gap(p_row, 8)
     let p_clr = ui.danger_button(p_row, "Clear History", RC_EV_PREF_CLR)
     ui.set_size(p_clr, 124, 30)
     let _ = ui.spacer(p_row)
+    let p_update = ui.button(p_row, "Check for Updates", RC_EV_MNU_UPDATE)
+    ui.set_size(p_update, 156, 30)
     let p_bk = ui.primary_button(p_row, "Done", RC_EV_BACK)
     ui.set_size(p_bk, 96, 30)
 
@@ -3511,6 +3662,7 @@ pub fn build_app() -> i64 {
 
     // Native OS Menu Bar (macOS App Menu for Cmd+Q / Cmd+,)
     let m_app = ui.menu(win, "IchorCast")
+    ui.menu_item(m_app, "Check for Updates...", "", RC_EV_MNU_UPDATE)
     ui.menu_item(m_app, "Preferences...", ",", RC_EV_MNU_PREFS)
     ui.menu_item(m_app, "Switch Theme...", "", RC_EV_MNU_THEMES)
     ui.menu_item(m_app, "Toggle Dark/Light Theme", "t", RC_EV_PREF_THEME)
@@ -3527,6 +3679,10 @@ pub fn build_app() -> i64 {
     if ui.platform() == NUI_PLAT_MACOS { let _ = ui.set_timer(win, 250, RC_EV_CLIP_POLL) }
     ui.set_handler(on_event)
     ui.focus(search)
+    if ui.platform() != NUI_PLAT_WEB && ui.is_headless() == 0 && updater.auto_check_enabled() == 1 {
+        updater.check_async(RC_EV_UPD_RESP)
+        ui.state_set(ST_UPD_STATUS, updater.status())
+    }
     win
 }
 

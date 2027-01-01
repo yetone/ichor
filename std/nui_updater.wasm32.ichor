@@ -1,0 +1,695 @@
+//! Release feed and install state for one NUI application. Configure once,
+//! pass the response to handle_response and check status() before installing.
+//! Native apps poll poll_check() from their UI timer. Web uses NUI_EV_HTTP.
+//! Only the feed and the HTTPS hosts it points at are trusted. A checksum
+//! detects a damaged download, it does not authenticate a compromised feed.
+
+use std.nui as ui
+
+pub const UPD_IDLE: i64 = 0
+pub const UPD_CHECKING: i64 = 1
+pub const UPD_UP_TO_DATE: i64 = 2
+pub const UPD_AVAILABLE: i64 = 3
+pub const UPD_DOWNLOADING: i64 = 4
+pub const UPD_VERIFYING: i64 = 5
+pub const UPD_READY: i64 = 6
+pub const UPD_ERROR: i64 = 7
+pub const UPD_SKIPPED: i64 = 8
+
+const CURRENT: i64 = 0
+const PREFIX: i64 = 1
+const DMG: i64 = 2
+const DEFAULT_FEED: i64 = 3
+const FEED: i64 = 4
+const LATEST: i64 = 5
+const NOTES: i64 = 6
+const PAGE: i64 = 7
+const NAME: i64 = 8
+const URL: i64 = 9
+const SUMS: i64 = 10
+const RAW_URL: i64 = 11
+const ERROR_TEXT: i64 = 12
+
+fn get(idx: i64) -> str { ui.sarr_get(fields(), idx) }
+fn put(idx: i64, value: str) { ui.sarr_set(fields(), idx, value) }
+pub fn current_version() -> str { get(CURRENT) }
+pub fn latest_version() -> str { get(LATEST) }
+pub fn release_notes() -> str { get(NOTES) }
+pub fn release_url() -> str { get(PAGE) }
+pub fn asset_name() -> str { get(NAME) }
+pub fn asset_url() -> str { get(URL) }
+pub fn checksums_url() -> str { get(SUMS) }
+pub fn last_error() -> str { get(ERROR_TEXT) }
+
+pub fn status_text() -> str {
+    let st = status()
+    if st == UPD_CHECKING { return "Checking for updates…" }
+    if st == UPD_UP_TO_DATE { return "You're up to date" }
+    if st == UPD_AVAILABLE { return ui.str_concat("Update available · ", latest_version()) }
+    if st == UPD_DOWNLOADING { return "Downloading update…" }
+    if st == UPD_VERIFYING { return "Verifying SHA-256…" }
+    if st == UPD_READY {
+        if ui.platform() == NUI_PLAT_WEB { return "Reload page to load latest WebAssembly build" }
+        return "Update ready"
+    }
+    if st == UPD_ERROR { return last_error() }
+    if st == UPD_SKIPPED { return ui.str_concat("Skipped version ", latest_version()) }
+    "Check for updates"
+}
+
+fn fail(message: str) -> i64 {
+    put(ERROR_TEXT, message)
+    set_status(UPD_ERROR)
+    0
+}
+
+fn reset_release() {
+    var i = LATEST
+    while i <= ERROR_TEXT { put(i, ""); i += 1 }
+}
+
+pub fn configure(repo_slug: str, current_ver: str, asset_prefix: str, dmg_prefix: str) {
+    reset_release()
+    put(CURRENT, untag(current_ver))
+    put(PREFIX, asset_prefix)
+    put(DMG, dmg_prefix)
+    let url = ui.str_concat("https://api.github.com/repos/", ui.str_concat(repo_slug, "/releases/latest"))
+    put(DEFAULT_FEED, url)
+    put(FEED, url)
+    set_force(0)
+    set_status(UPD_IDLE)
+}
+
+pub fn set_feed_url(url: str) {
+    put(FEED, if str.len(url) == 0 { get(DEFAULT_FEED) } else { url })
+}
+
+pub fn skipped_version() -> str { ui.kv_get("updater:skip_ver") }
+pub fn skip_latest() {
+    if status() != UPD_AVAILABLE { return }
+    ui.kv_set("updater:skip_ver", latest_version())
+    set_status(UPD_SKIPPED)
+}
+pub fn clear_skipped() {
+    ui.kv_del("updater:skip_ver")
+    if status() == UPD_SKIPPED { set_status(UPD_AVAILABLE) }
+}
+pub fn auto_check_enabled() -> i64 { 1 - ui.str_eq(ui.kv_get("updater:auto"), "0") }
+pub fn set_auto_check(on: i64) { ui.kv_set("updater:auto", if on == 0 { "0" } else { "1" }) }
+
+// SemVer 2.0. Compare numeric fields by length, then bytes, to avoid overflow.
+fn at(s: str, i: i64) -> i64 {
+    if i < 0 || i >= str.len(s) { return -1 }
+    str.byte_at(s, i)
+}
+fn digit(c: i64) -> i64 { if c >= 48 && c <= 57 { 1 } else { 0 } }
+fn alpha(c: i64) -> i64 {
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { 1 } else { 0 }
+}
+fn untag(s: str) -> str {
+    if at(s, 0) == 118 || at(s, 0) == 86 { return ui.str_slice(s, 1, str.len(s)) }
+    s
+}
+
+fn token_end(s: str, start: i64) -> i64 {
+    var i = start
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if digit(c) == 0 && alpha(c) == 0 && c != 45 { break }
+        i += 1
+    }
+    i
+}
+fn numeric(s: str, start: i64, end: i64) -> i64 {
+    var i = start
+    while i < end {
+        if digit(str.byte_at(s, i)) == 0 { return 0 }
+        i += 1
+    }
+    1
+}
+
+fn valid_version(s: str) -> i64 {
+    var i: i64 = 0
+    var field: i64 = 0
+    while field < 3 {
+        if field > 0 {
+            if at(s, i) != 46 { return 0 }
+            i += 1
+        }
+        let start = i
+        while digit(at(s, i)) == 1 { i += 1 }
+        if start == i || (i > start + 1 && at(s, start) == 48) { return 0 }
+        field += 1
+    }
+    var build: i64 = 0
+    if at(s, i) == 43 { build = 1 }
+    else if at(s, i) != 45 { return if i == str.len(s) { 1 } else { 0 } }
+    while i < str.len(s) {
+        i += 1
+        let end = token_end(s, i)
+        if end == i { return 0 }
+        if build == 0 && end > i + 1 && at(s, i) == 48 && numeric(s, i, end) == 1 { return 0 }
+        i = end
+        if at(s, i) == 43 && build == 0 { build = 1 }
+        else if i < str.len(s) && at(s, i) != 46 { return 0 }
+    }
+    1
+}
+
+// Invalid versions have no ordering and can never authorize an upgrade.
+pub fn semver_compare(a: str, b: str) -> i64 {
+    let x = untag(a)
+    let y = untag(b)
+    if valid_version(x) == 0 || valid_version(y) == 0 { return 0 }
+    var i: i64 = 0
+    var j: i64 = 0
+    var part: i64 = 0
+    while i < str.len(x) && j < str.len(y) {
+        var e = token_end(x, i)
+        var f = token_end(y, j)
+        // The hyphen after the patch number is a separator.
+        if part == 2 {
+            e = i; f = j
+            while digit(at(x, e)) == 1 { e += 1 }
+            while digit(at(y, f)) == 1 { f += 1 }
+        }
+        let nx = numeric(x, i, e)
+        let ny = numeric(y, j, f)
+        if nx != ny { return ny - nx }
+        if nx == 1 && e - i != f - j { return if e - i < f - j { -1 } else { 1 } }
+        while i < e && j < f {
+            if at(x, i) != at(y, j) { return if at(x, i) < at(y, j) { -1 } else { 1 } }
+            i += 1; j += 1
+        }
+        if i < e { return 1 }
+        if j < f { return -1 }
+        let end_x = if i == str.len(x) || at(x, i) == 43 { 1 } else { 0 }
+        let end_y = if j == str.len(y) || at(y, j) == 43 { 1 } else { 0 }
+        if end_x + end_y > 0 {
+            if part == 2 { return end_x - end_y }
+            return end_y - end_x
+        }
+        i += 1; j += 1; part += 1
+    }
+    0
+}
+
+pub fn is_newer(candidate: str, current: str) -> i64 {
+    if semver_compare(candidate, current) > 0 { 1 } else { 0 }
+}
+
+fn hex_value(c: i64) -> i64 {
+    if digit(c) == 1 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+fn valid_digest(s: str) -> i64 {
+    if str.len(s) != 64 { return 0 }
+    var i: i64 = 0
+    while i < 64 {
+        if hex_value(str.byte_at(s, i)) < 0 { return 0 }
+        i += 1
+    }
+    1
+}
+
+pub fn parse_sha256sums(sums_text: str, filename: str) -> str {
+    if str.len(filename) == 0 { return "" }
+    var start: i64 = 0
+    var found = ""
+    while start < str.len(sums_text) {
+        var end = start
+        while end < str.len(sums_text) && at(sums_text, end) != 10 { end += 1 }
+        let next = end + 1
+        if at(sums_text, end - 1) == 13 { end -= 1 }
+        if end == start + 66 + str.len(filename) && at(sums_text, start + 64) == 32 &&
+            (at(sums_text, start + 65) == 32 || at(sums_text, start + 65) == 42) &&
+            ui.str_eq(ui.str_slice(sums_text, start + 66, end), filename) == 1 {
+            let hash = ui.str_slice(sums_text, start, start + 64)
+            if valid_digest(hash) == 0 || str.len(found) != 0 { return "" }
+            found = ui.str_lower(hash)
+        }
+        start = next
+    }
+    found
+}
+
+pub fn verify_bytes_sha256(content: str, expected_hex: str) -> i64 {
+    if str.len(content) == 0 || valid_digest(expected_hex) == 0 { return 0 }
+    ui.str_eq(hash_bytes(content), ui.str_lower(expected_hex))
+}
+
+pub fn verify_file_sha256(file_path: str, expected_hex: str) -> i64 {
+    if valid_digest(expected_hex) == 0 { return 0 }
+    ui.str_eq(file_sha256(file_path), ui.str_lower(expected_hex))
+}
+
+// Walk JSON structurally. Asset fields must belong to the same object,
+// never to an uploader, a substring in release notes, or the next asset.
+fn ws(s: str, pos: i64) -> i64 {
+    var i = pos
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c != 32 && c != 9 && c != 10 && c != 13 { break }
+        i += 1
+    }
+    i
+}
+
+fn matches(s: str, pos: i64, literal: str) -> i64 {
+    if pos < 0 || pos + str.len(literal) > str.len(s) { return 0 }
+    var i: i64 = 0
+    while i < str.len(literal) {
+        if str.byte_at(s, pos + i) != str.byte_at(literal, i) { return 0 }
+        i += 1
+    }
+    1
+}
+
+fn hex4(s: str, pos: i64) -> i64 {
+    var v: i64 = 0
+    var i = pos
+    while i < pos + 4 {
+        let d = hex_value(at(s, i))
+        if d < 0 { return -1 }
+        v = v * 16 + d
+        i += 1
+    }
+    v
+}
+
+fn string_end(s: str, pos: i64) -> i64 {
+    if at(s, pos) != 34 { return -1 }
+    var i = pos + 1
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c == 34 { return i + 1 }
+        if c < 32 { return -1 }
+        if c == 92 {
+            i += 1
+            let e = at(s, i)
+            if e == 117 {
+                if hex4(s, i + 1) < 0 { return -1 }
+                i += 4
+            } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 { return -1 }
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn number_end(s: str, pos: i64) -> i64 {
+    var i = pos
+    if at(s, i) == 45 { i += 1 }
+    if digit(at(s, i)) == 0 { return -1 }
+    if at(s, i) == 48 { i += 1 }
+    else { while digit(at(s, i)) == 1 { i += 1 } }
+    if at(s, i) == 46 {
+        i += 1
+        if digit(at(s, i)) == 0 { return -1 }
+        while digit(at(s, i)) == 1 { i += 1 }
+    }
+    if at(s, i) == 101 || at(s, i) == 69 {
+        i += 1
+        if at(s, i) == 45 || at(s, i) == 43 { i += 1 }
+        if digit(at(s, i)) == 0 { return -1 }
+        while digit(at(s, i)) == 1 { i += 1 }
+    }
+    i
+}
+
+fn value_end(s: str, start: i64, depth: i64) -> i64 {
+    if depth > 48 { return -1 }
+    let c = at(s, start)
+    if c == 34 { return string_end(s, start) }
+    if c == 116 && matches(s, start, "true") == 1 { return start + 4 }
+    if c == 110 && matches(s, start, "null") == 1 { return start + 4 }
+    if c == 102 && matches(s, start, "false") == 1 { return start + 5 }
+    if c != 123 && c != 91 { return number_end(s, start) }
+    let close = c + 2
+    var i = ws(s, start + 1)
+    if at(s, i) == close { return i + 1 }
+    while i < str.len(s) {
+        if c == 123 {
+            i = string_end(s, i)
+            if i < 0 { return -1 }
+            i = ws(s, i)
+            if at(s, i) != 58 { return -1 }
+            i = ws(s, i + 1)
+        }
+        i = value_end(s, i, depth + 1)
+        if i < 0 { return -1 }
+        i = ws(s, i)
+        if at(s, i) == close { return i + 1 }
+        if at(s, i) != 44 { return -1 }
+        i = ws(s, i + 1)
+    }
+    return -1
+}
+
+// Only called after validating the entire document.
+fn member(s: str, obj: i64, key: str) -> i64 {
+    if at(s, obj) != 123 { return -1 }
+    var i = ws(s, obj + 1)
+    while at(s, i) == 34 {
+        let end = string_end(s, i)
+        let value = ws(s, ws(s, end) + 1)
+        if end == i + 2 + str.len(key) && matches(s, i + 1, key) == 1 { return value }
+        i = ws(s, value_end(s, value, 0))
+        if at(s, i) != 44 { break }
+        i = ws(s, i + 1)
+    }
+    return -1
+}
+
+fn emit_utf8(cp: i64) {
+    if cp < 128 { ui.fmt_byte(cp); return }
+    if cp < 2048 { ui.fmt_byte(192 | (cp >> 6)) }
+    else {
+        if cp < 65536 { ui.fmt_byte(224 | (cp >> 12)) }
+        else { ui.fmt_byte(240 | (cp >> 18)); ui.fmt_byte(128 | ((cp >> 12) & 63)) }
+        ui.fmt_byte(128 | ((cp >> 6) & 63))
+    }
+    ui.fmt_byte(128 | (cp & 63))
+}
+
+fn field(s: str, obj: i64, key: str) -> str {
+    let start = member(s, obj, key)
+    if at(s, start) != 34 { return "" }
+    var i = start + 1
+    ui.fmt_begin()
+    while i < str.len(s) && at(s, i) != 34 {
+        let c = at(s, i)
+        i += 1
+        if c != 92 { ui.fmt_byte(c); continue }
+        let e = at(s, i)
+        i += 1
+        if e == 110 { ui.fmt_byte(10) }
+        else if e == 114 { ui.fmt_byte(13) }
+        else if e == 116 { ui.fmt_byte(9) }
+        else if e == 98 { ui.fmt_byte(8) }
+        else if e == 102 { ui.fmt_byte(12) }
+        else if e == 117 {
+            var cp = hex4(s, i)
+            i += 4
+            if cp >= 55296 && cp <= 56319 && matches(s, i, "\\u") == 1 {
+                let lo = hex4(s, i + 2)
+                if lo >= 56320 && lo <= 57343 {
+                    cp = 65536 + (cp - 55296) * 1024 + lo - 56320
+                    i += 6
+                }
+            }
+            if cp >= 55296 && cp <= 57343 { cp = 65533 }
+            emit_utf8(cp)
+        } else { ui.fmt_byte(e) }
+    }
+    ui.fmt_end()
+}
+
+// Restrict both browser launches and curl transfers. In particular, never
+// pass shell expansions, quotes, controls, curl globbing or non-HTTPS schemes.
+fn safe_url(s: str) -> i64 {
+    if matches(s, 0, "https://") == 0 || str.len(s) > 4096 { return 0 }
+    if alpha(at(s, 8)) == 0 && digit(at(s, 8)) == 0 { return 0 }
+    var i: i64 = 8
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if alpha(c) == 0 && digit(c) == 0 && c != 45 && c != 95 && c != 46 && c != 47 &&
+            c != 58 && c != 63 && c != 61 && c != 43 && c != 126 { return 0 }
+        i += 1
+    }
+    1
+}
+
+fn versioned(prefix: str, suffix: str) -> str {
+    ui.str_concat(ui.str_concat(prefix, "-"), ui.str_concat(latest_version(), suffix))
+}
+fn raw_name() -> str {
+    if ui.platform() == NUI_PLAT_WEB { return ui.str_concat(get(PREFIX), ".wasm") }
+    if ui.platform() == NUI_PLAT_MACOS { return versioned(get(PREFIX), "-darwin-arm64") }
+    if ui.platform() == NUI_PLAT_WINDOWS { return versioned(get(PREFIX), "-windows-x64.exe") }
+    if target_arch() == 1 { return versioned(get(PREFIX), "-linux-arm64") }
+    versioned(get(PREFIX), "-linux-x64")
+}
+
+fn select_assets(s: str, start: i64) {
+    let raw = raw_name()
+    let dmg = versioned(get(DMG), "-arm64.dmg")
+    if at(s, start) == 91 {
+        var i = ws(s, start + 1)
+        while i < str.len(s) && at(s, i) != 93 {
+            let name = field(s, i, "name")
+            var url = field(s, i, "browser_download_url")
+            if str.len(url) == 0 { url = field(s, i, "url") }
+            if safe_url(url) == 1 {
+                if ui.str_eq(name, "SHA256SUMS.txt") == 1 { put(SUMS, url) }
+                else if ui.str_eq(name, raw) == 1 { put(RAW_URL, url) }
+                else if ui.platform() == NUI_PLAT_MACOS && ui.str_eq(name, dmg) == 1 {
+                    put(NAME, name); put(URL, url)
+                }
+            }
+            i = ws(s, value_end(s, i, 0))
+            if at(s, i) != 44 { break }
+            i = ws(s, i + 1)
+        }
+    }
+    if str.len(asset_url()) == 0 && str.len(get(RAW_URL)) > 0 {
+        put(NAME, raw); put(URL, get(RAW_URL))
+    }
+    if ui.platform() == NUI_PLAT_WEB && str.len(asset_url()) == 0 { put(URL, release_url()) }
+}
+
+// Returns the new UPD_* state, including UPD_ERROR on malformed input.
+pub fn handle_response(json_body: str) -> i64 {
+    let force = forced()
+    set_force(0)
+    reset_release()
+    if str.len(json_body) > 2097152 {
+        let _ = fail("The release feed is too large")
+        return UPD_ERROR
+    }
+    let root = ws(json_body, 0)
+    let end = value_end(json_body, root, 0)
+    if at(json_body, root) != 123 || end < 0 || ws(json_body, end) != str.len(json_body) {
+        let _ = fail("Could not read the release feed")
+        return UPD_ERROR
+    }
+    var tag = field(json_body, root, "tag_name")
+    if str.len(tag) == 0 { tag = field(json_body, root, "version") }
+    let version = untag(tag)
+    if valid_version(version) == 0 || valid_version(current_version()) == 0 {
+        let _ = fail("Invalid release version")
+        return UPD_ERROR
+    }
+    put(LATEST, version)
+    put(NOTES, field(json_body, root, "body"))
+    let page = field(json_body, root, "html_url")
+    if safe_url(page) == 1 { put(PAGE, page) }
+    select_assets(json_body, member(json_body, root, "assets"))
+    if is_newer(version, current_version()) == 0 { set_status(UPD_UP_TO_DATE) }
+    else if force == 0 && ui.str_eq(version, skipped_version()) == 1 { set_status(UPD_SKIPPED) }
+    else { set_status(UPD_AVAILABLE) }
+    status()
+}
+
+pub fn check_async(ev_id: i64) { begin_check(ev_id, 0) }
+// A manual check ignores a persisted skip just for this response.
+pub fn check_now(ev_id: i64) { begin_check(ev_id, 1) }
+
+fn begin_check(ev_id: i64, force: i64) {
+    if status() == UPD_CHECKING {
+        if force == 1 { set_force(1) }
+        return
+    }
+    reset_release()
+    if safe_url(get(FEED)) == 0 {
+        let _ = fail("Invalid HTTPS update feed")
+        return
+    }
+    set_force(force)
+    set_status(UPD_CHECKING)
+    request_feed(get(FEED), ev_id)
+}
+
+// NUI reserves the first 2 KiB for registers and formatting scratch.
+// Store only handles and scalar state in the unused gap after REG_AUX_PAR.
+// Use persistent NUI arrays so responses survive the next DOM patch.
+const REG_FIELDS: i64 = 1024
+const REG_STATUS: i64 = 1032
+const REG_FORCE: i64 = 1040
+const REG_SHA: i64 = 1048
+
+fn fields() -> i64 {
+    if mem.load(REG_FIELDS) == 0 { mem.store(REG_FIELDS, ui.sarr_new(13) + 1) }
+    mem.load(REG_FIELDS) - 1
+}
+pub fn status() -> i64 { mem.load(REG_STATUS) }
+fn set_status(st: i64) { mem.store(REG_STATUS, st) }
+fn forced() -> i64 { mem.load(REG_FORCE) }
+fn set_force(v: i64) { mem.store(REG_FORCE, v) }
+pub fn target_arch() -> i64 { 0 }
+pub fn self_executable() -> str { "" }
+
+fn request_feed(url: str, ev_id: i64) { ui.http_get_async(url, ev_id) }
+pub fn poll_check() -> i64 { 0 }
+pub fn response_body() -> str { ui.http_last_resp() }
+pub fn can_install() -> i64 { 0 }
+pub fn install_asset_name() -> str { asset_name() }
+
+// The browser owns the executable and its cache. Never interpret a virtual
+// filesystem entry as an installed binary.
+pub fn create_temp_dir() -> str { "" }
+pub fn remove_temp_dir(path: str) { let _ = path }
+pub fn remove_temp_file(path: str) { let _ = path }
+pub fn stage_text(path: str, content: str) -> i64 { let _ = path; let _ = content; 0 }
+pub fn file_sha256(path: str) -> str { let _ = path; "" }
+pub fn cleanup_old_binary(self_exe: str) { let _ = self_exe }
+pub fn atomic_replace_binary(target_exe: str, staged_new: str, expected_sha256: str) -> i64 {
+    let _ = target_exe; let _ = staged_new; let _ = expected_sha256
+    0
+}
+pub fn download_and_apply(self_exe: str, dry_run: i64) -> i64 {
+    let _ = self_exe
+    if status() != UPD_AVAILABLE { return 0 }
+    if dry_run == 0 && safe_url(release_url()) == 1 { return ui.open_url(release_url()) }
+    set_status(UPD_READY)
+    1
+}
+
+// Wasm32 has no crypto.* intrinsic. Keep one reusable FIPS 180-4 context
+// (K[64], schedule[64], state[8], block[64]) as in raycast/tools.ichor.
+fn new_sha() -> i64 {
+    let ctx = ui.arr_new(200)
+    ui.arr_set(ctx, 0,  0x428a2f98); ui.arr_set(ctx, 1,  0x71374491); ui.arr_set(ctx, 2,  0xb5c0fbcf); ui.arr_set(ctx, 3,  0xe9b5dba5)
+    ui.arr_set(ctx, 4,  0x3956c25b); ui.arr_set(ctx, 5,  0x59f111f1); ui.arr_set(ctx, 6,  0x923f82a4); ui.arr_set(ctx, 7,  0xab1c5ed5)
+    ui.arr_set(ctx, 8,  0xd807aa98); ui.arr_set(ctx, 9,  0x12835b01); ui.arr_set(ctx, 10, 0x243185be); ui.arr_set(ctx, 11, 0x550c7dc3)
+    ui.arr_set(ctx, 12, 0x72be5d74); ui.arr_set(ctx, 13, 0x80deb1fe); ui.arr_set(ctx, 14, 0x9bdc06a7); ui.arr_set(ctx, 15, 0xc19bf174)
+    ui.arr_set(ctx, 16, 0xe49b69c1); ui.arr_set(ctx, 17, 0xefbe4786); ui.arr_set(ctx, 18, 0x0fc19dc6); ui.arr_set(ctx, 19, 0x240ca1cc)
+    ui.arr_set(ctx, 20, 0x2de92c6f); ui.arr_set(ctx, 21, 0x4a7484aa); ui.arr_set(ctx, 22, 0x5cb0a9dc); ui.arr_set(ctx, 23, 0x76f988da)
+    ui.arr_set(ctx, 24, 0x983e5152); ui.arr_set(ctx, 25, 0xa831c66d); ui.arr_set(ctx, 26, 0xb00327c8); ui.arr_set(ctx, 27, 0xbf597fc7)
+    ui.arr_set(ctx, 28, 0xc6e00bf3); ui.arr_set(ctx, 29, 0xd5a79147); ui.arr_set(ctx, 30, 0x06ca6351); ui.arr_set(ctx, 31, 0x14292967)
+    ui.arr_set(ctx, 32, 0x27b70a85); ui.arr_set(ctx, 33, 0x2e1b2138); ui.arr_set(ctx, 34, 0x4d2c6dfc); ui.arr_set(ctx, 35, 0x53380d13)
+    ui.arr_set(ctx, 36, 0x650a7354); ui.arr_set(ctx, 37, 0x766a0abb); ui.arr_set(ctx, 38, 0x81c2c92e); ui.arr_set(ctx, 39, 0x92722c85)
+    ui.arr_set(ctx, 40, 0xa2bfe8a1); ui.arr_set(ctx, 41, 0xa81a664b); ui.arr_set(ctx, 42, 0xc24b8b70); ui.arr_set(ctx, 43, 0xc76c51a3)
+    ui.arr_set(ctx, 44, 0xd192e819); ui.arr_set(ctx, 45, 0xd6990624); ui.arr_set(ctx, 46, 0xf40e3585); ui.arr_set(ctx, 47, 0x106aa070)
+    ui.arr_set(ctx, 48, 0x19a4c116); ui.arr_set(ctx, 49, 0x1e376c08); ui.arr_set(ctx, 50, 0x2748774c); ui.arr_set(ctx, 51, 0x34b0bcb5)
+    ui.arr_set(ctx, 52, 0x391c0cb3); ui.arr_set(ctx, 53, 0x4ed8aa4a); ui.arr_set(ctx, 54, 0x5b9cca4f); ui.arr_set(ctx, 55, 0x682e6ff3)
+    ui.arr_set(ctx, 56, 0x748f82ee); ui.arr_set(ctx, 57, 0x78a5636f); ui.arr_set(ctx, 58, 0x84c87814); ui.arr_set(ctx, 59, 0x8cc70208)
+    ui.arr_set(ctx, 60, 0x90befffa); ui.arr_set(ctx, 61, 0xa4506ceb); ui.arr_set(ctx, 62, 0xbef9a3f7); ui.arr_set(ctx, 63, 0xc67178f2)
+    ctx
+}
+
+fn hex_lo(d: i64) -> i64 {
+    let v = d & 15
+    if v < 10 { return 48 + v }
+    87 + v
+}
+
+fn emit_hex_nibbles(v: i64, count: i64) {
+    var i = count - 1
+    while i >= 0 {
+        ui.fmt_byte(hex_lo((v >> (i * 4)) & 15))
+        i -= 1
+    }
+}
+
+fn rotr32(x: i64, n: i64) -> i64 {
+    let u = x & 4294967295
+    return ((u >> n) | (u << (32 - n))) & 4294967295
+}
+
+fn sha256_compress(ctx: i64) {
+    var i: i64 = 0
+    while i < 16 {
+        let b0 = ui.arr_get(ctx, 136 + i * 4) & 255
+        let b1 = ui.arr_get(ctx, 136 + i * 4 + 1) & 255
+        let b2 = ui.arr_get(ctx, 136 + i * 4 + 2) & 255
+        let b3 = ui.arr_get(ctx, 136 + i * 4 + 3) & 255
+        ui.arr_set(ctx, 64 + i, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+        i += 1
+    }
+    while i < 64 {
+        let w15 = ui.arr_get(ctx, 64 + i - 15) & 4294967295
+        let w2 = ui.arr_get(ctx, 64 + i - 2) & 4294967295
+        let s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ (w15 >> 3)
+        let s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ (w2 >> 10)
+        let wi = (ui.arr_get(ctx, 64 + i - 16) + s0 + ui.arr_get(ctx, 64 + i - 7) + s1) & 4294967295
+        ui.arr_set(ctx, 64 + i, wi)
+        i += 1
+    }
+
+    var a = ui.arr_get(ctx, 128)
+    var b = ui.arr_get(ctx, 129)
+    var c = ui.arr_get(ctx, 130)
+    var d = ui.arr_get(ctx, 131)
+    var e = ui.arr_get(ctx, 132)
+    var f = ui.arr_get(ctx, 133)
+    var g = ui.arr_get(ctx, 134)
+    var h = ui.arr_get(ctx, 135)
+
+    var r: i64 = 0
+    while r < 64 {
+        let S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+        let ch = (e & f) ^ (((e ^ 4294967295) & 4294967295) & g)
+        let t1 = (h + S1 + ch + ui.arr_get(ctx, r) + ui.arr_get(ctx, 64 + r)) & 4294967295
+        let S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let t2 = (S0 + maj) & 4294967295
+        h = g; g = f; f = e; e = (d + t1) & 4294967295
+        d = c; c = b; b = a; a = (t1 + t2) & 4294967295
+        r += 1
+    }
+
+    ui.arr_set(ctx, 128, (ui.arr_get(ctx, 128) + a) & 4294967295)
+    ui.arr_set(ctx, 129, (ui.arr_get(ctx, 129) + b) & 4294967295)
+    ui.arr_set(ctx, 130, (ui.arr_get(ctx, 130) + c) & 4294967295)
+    ui.arr_set(ctx, 131, (ui.arr_get(ctx, 131) + d) & 4294967295)
+    ui.arr_set(ctx, 132, (ui.arr_get(ctx, 132) + e) & 4294967295)
+    ui.arr_set(ctx, 133, (ui.arr_get(ctx, 133) + f) & 4294967295)
+    ui.arr_set(ctx, 134, (ui.arr_get(ctx, 134) + g) & 4294967295)
+    ui.arr_set(ctx, 135, (ui.arr_get(ctx, 135) + h) & 4294967295)
+}
+
+fn hash_bytes(s: str) -> str {
+    if mem.load(REG_SHA) == 0 { mem.store(REG_SHA, new_sha() + 1) }
+    let ctx = mem.load(REG_SHA) - 1
+    ui.arr_set(ctx, 128, 0x6a09e667); ui.arr_set(ctx, 129, 0xbb67ae85)
+    ui.arr_set(ctx, 130, 0x3c6ef372); ui.arr_set(ctx, 131, 0xa54ff53a)
+    ui.arr_set(ctx, 132, 0x510e527f); ui.arr_set(ctx, 133, 0x9b05688c)
+    ui.arr_set(ctx, 134, 0x1f83d9ab); ui.arr_set(ctx, 135, 0x5be0cd19)
+
+    let n = str.len(s)
+    var bpos: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        ui.arr_set(ctx, 136 + bpos, str.byte_at(s, i) & 255)
+        bpos += 1
+        if bpos == 64 { sha256_compress(ctx); bpos = 0 }
+        i += 1
+    }
+    ui.arr_set(ctx, 136 + bpos, 0x80)
+    bpos += 1
+    if bpos > 56 {
+        while bpos < 64 { ui.arr_set(ctx, 136 + bpos, 0); bpos += 1 }
+        sha256_compress(ctx)
+        bpos = 0
+    }
+    while bpos < 56 { ui.arr_set(ctx, 136 + bpos, 0); bpos += 1 }
+    let bits = n * 8
+    var k: i64 = 0
+    while k < 8 {
+        ui.arr_set(ctx, 136 + 56 + k, (bits >> ((7 - k) * 8)) & 255)
+        k += 1
+    }
+    sha256_compress(ctx)
+
+    ui.fmt_begin()
+    var hi: i64 = 0
+    while hi < 8 {
+        emit_hex_nibbles(ui.arr_get(ctx, 128 + hi), 8)
+        hi += 1
+    }
+    ui.fmt_end()
+}
