@@ -1,0 +1,429 @@
+// Reactive components for std.nui. Forward the application's three event
+// arguments to handle(). The returned 1 means the control handled the event.
+//
+//     let clicks = rx.sig_i64(0)
+//     rx.bind_text_i64(ui.label(row, ""), clicks, "Clicks: ", "")
+//     let _ = rx.btn_inc(row, "+1", clicks, 1)
+//     rx.run(win)
+//
+// Bindings are indexed by signal, so updates visit only their subscribers.
+// A list owns all controls bound inside its builder, including nested lists.
+// Remove them via list_box_resize / list_box_clear before reusing widget IDs.
+
+use std.nui as ui
+
+// Wasm32 has no mutable globals. One auto-allocated, tagged state cell points
+// to our private tables. It may follow arbitrary application state cells.
+// Capacities match std.nui's portable widget and signal spaces.
+const RX_TAG: i64 = 0x4E55495F55490000
+const RX_WIDGETS: i64 = 512
+const RX_SLOTS: i64 = 1024
+const RX_SIGNATURE: i64 = 0
+const RX_NEXT_EVENT: i64 = 1
+const RX_HEAD: i64 = 2
+const RX_SOURCE: i64 = 3
+const RX_NEXT: i64 = 4
+const RX_TEXTS: i64 = 5
+const RX_ACTIONS: i64 = 6
+const RX_KEYS: i64 = 7
+const RX_TYPES: i64 = 8
+const RX_IDS: i64 = 9
+const RX_SCOPE: i64 = 10
+const RX_OWNER: i64 = 11
+const RX_TAIL: i64 = 12
+const RX_PREV: i64 = 13
+const RX_COUNT: i64 = 14
+const RX_USED_NUMBERS: i64 = 15
+const RX_USED_STRINGS: i64 = 16
+
+const RX_TEXT: i64 = 0
+const RX_VALUE: i64 = 1
+const RX_VISIBLE: i64 = 2
+const RX_ENABLED: i64 = 3
+const RX_CHECKED: i64 = 4
+const RX_THEME: i64 = 5
+const RX_SELECTED: i64 = 6
+const RX_PROPS: i64 = 7
+
+fn registry() -> i64 {
+    var i: i64 = 0
+    while i < RX_SLOTS {
+        let tag = ui.state_get(i)
+        if tag >= RX_TAG && tag < RX_TAG + 65536 {
+            let h = tag - RX_TAG
+            if ui.arr_get(h, RX_SIGNATURE) == RX_TAG { return h }
+        }
+        i += 1
+    }
+    let r = ui.arr_new(RX_USED_STRINGS + 1)
+    ui.arr_set(r, RX_SIGNATURE, RX_TAG)
+    ui.arr_set(r, RX_NEXT_EVENT, 10000)
+    ui.arr_set(r, RX_HEAD, ui.arr_new(2 * RX_SLOTS + 2))
+    ui.arr_set(r, RX_SOURCE, ui.arr_new(RX_WIDGETS * RX_PROPS))
+    ui.arr_set(r, RX_NEXT, ui.arr_new(RX_WIDGETS * RX_PROPS))
+    ui.arr_set(r, RX_TEXTS, ui.sarr_new(RX_WIDGETS * 3))
+    ui.arr_set(r, RX_ACTIONS, ui.arr_new(RX_WIDGETS * 4))
+    ui.arr_set(r, RX_KEYS, ui.sarr_new(RX_SLOTS))
+    ui.arr_set(r, RX_TYPES, ui.arr_new(RX_SLOTS))
+    ui.arr_set(r, RX_IDS, ui.arr_new(RX_SLOTS))
+    ui.arr_set(r, RX_OWNER, ui.arr_new(RX_WIDGETS))
+    ui.arr_set(r, RX_TAIL, ui.arr_new(RX_WIDGETS))
+    ui.arr_set(r, RX_PREV, ui.arr_new(RX_WIDGETS))
+    ui.arr_set(r, RX_COUNT, ui.arr_new(RX_WIDGETS))
+    let slot = ui.state_new(RX_TAG + r)
+    ui.arr_set(r, RX_USED_NUMBERS, slot + 1)
+    r
+}
+
+// Return -1 on exhaustion instead of wrapping into an existing signal.
+pub fn sig_i64(init: i64) -> i64 {
+    let r = registry()
+    if ui.arr_get(r, RX_USED_NUMBERS) >= RX_SLOTS { return -1 }
+    let sig = ui.state_new(init)
+    ui.arr_set(r, RX_USED_NUMBERS, sig + 1)
+    sig
+}
+
+pub fn sig_str(init: str) -> i64 {
+    let r = registry()
+    if ui.arr_get(r, RX_USED_STRINGS) >= RX_SLOTS { return -1 }
+    let sig = ui.str_state_new(init)
+    ui.arr_set(r, RX_USED_STRINGS, sig + 1)
+    sig
+}
+
+pub fn get_i64(sig: i64) -> i64 { if sig < 0 || sig >= RX_SLOTS { return 0 }; ui.state_get(sig) }
+pub fn get_str(sig: i64) -> str { if sig < 0 || sig >= RX_SLOTS { return "" }; ui.str_state_get(sig) }
+
+// Even channels carry integers, odd channels carry text. Reserve zero for
+// unbound properties, since both state stores can return slot number zero.
+fn apply_binding(r: i64, key: i64, channel: i64) {
+    let wid = key / RX_PROPS
+    let prop = key % RX_PROPS
+    let sig = channel / 2 - 1
+    if prop == RX_TEXT {
+        let strings = ui.arr_get(r, RX_TEXTS)
+        let offset = wid * 3
+        ui.fmt_begin()
+        ui.fmt_str(ui.sarr_get(strings, offset))
+        if (channel & 1) == 1 { ui.fmt_str(get_str(sig)) }
+        else { ui.fmt_i64(get_i64(sig)) }
+        ui.fmt_str(ui.sarr_get(strings, offset + 1))
+        let output = ui.fmt_end()
+        // The reusable owned-string API keeps formatted widget text alive
+        // across Wasm arena resets. It never touches the system clipboard.
+        ui.clipboard_store(strings, offset + 2, output)
+        ui.clipboard_dispose(output)
+        ui.set_text(wid, ui.sarr_get(strings, offset + 2))
+        return
+    }
+    let n = get_i64(sig)
+    let on = if n != 0 { 1 } else { 0 }
+    if prop == RX_VALUE { ui.set_value(wid, n) }
+    else if prop == RX_VISIBLE { ui.set_visible(wid, on) }
+    else if prop == RX_ENABLED { ui.set_enabled(wid, on) }
+    else if prop == RX_CHECKED { ui.set_checked(wid, on) }
+    else if prop == RX_THEME { ui.set_theme(wid, n) }
+    else if prop == RX_SELECTED { ui.set_selected(wid, n) }
+}
+
+fn publish(channel: i64) {
+    let r = registry()
+    let links = ui.arr_get(r, RX_NEXT)
+    var key = ui.arr_get(ui.arr_get(r, RX_HEAD), channel)
+    while key != 0 {
+        apply_binding(r, key, channel)
+        key = ui.arr_get(links, key)
+    }
+}
+
+pub fn set_i64(sig: i64, v: i64) {
+    if sig < 0 || sig >= RX_SLOTS || get_i64(sig) == v { return }
+    ui.state_set(sig, v)
+    publish(2 * sig + 2)
+}
+
+pub fn inc_i64(sig: i64, delta: i64) -> i64 {
+    let n = get_i64(sig) + delta
+    set_i64(sig, n)
+    n
+}
+
+pub fn set_str(sig: i64, v: str) {
+    if sig < 0 || sig >= RX_SLOTS || ui.str_eq(get_str(sig), v) == 1 { return }
+    ui.str_state_set(sig, v)
+    publish(2 * sig + 3)
+}
+
+fn detach(r: i64, key: i64) {
+    let sources = ui.arr_get(r, RX_SOURCE)
+    let channel = ui.arr_get(sources, key)
+    if channel == 0 { return }
+    let heads = ui.arr_get(r, RX_HEAD)
+    let links = ui.arr_get(r, RX_NEXT)
+    let first = ui.arr_get(heads, channel)
+    let next = ui.arr_get(links, key)
+    if first == key { ui.arr_set(heads, channel, next) }
+    else {
+        var prev = first
+        while prev != 0 && ui.arr_get(links, prev) != key { prev = ui.arr_get(links, prev) }
+        if prev != 0 { ui.arr_set(links, prev, next) }
+    }
+    ui.arr_set(sources, key, 0)
+    ui.arr_set(links, key, 0)
+}
+
+fn track(r: i64, wid: i64) {
+    let row = ui.arr_get(r, RX_SCOPE)
+    if row != 0 && row != wid { ui.arr_set(ui.arr_get(r, RX_OWNER), wid, row) }
+}
+
+fn attach(wid: i64, sig: i64, prop: i64, is_str: i64, prefix: str, suffix: str) {
+    if wid <= 0 || wid >= RX_WIDGETS || sig < 0 || sig >= RX_SLOTS { return }
+    let r = registry()
+    let key = wid * RX_PROPS + prop
+    let channel = 2 * sig + 2 + is_str
+    let heads = ui.arr_get(r, RX_HEAD)
+    track(r, wid)
+    detach(r, key)
+    if prop == RX_TEXT {
+        let strings = ui.arr_get(r, RX_TEXTS)
+        ui.clipboard_store(strings, wid * 3, prefix)
+        ui.clipboard_store(strings, wid * 3 + 1, suffix)
+    }
+    ui.arr_set(ui.arr_get(r, RX_SOURCE), key, channel)
+    ui.arr_set(ui.arr_get(r, RX_NEXT), key, ui.arr_get(heads, channel))
+    ui.arr_set(heads, channel, key)
+    apply_binding(r, key, channel)
+}
+
+pub fn bind_text_i64(wid: i64, sig: i64, prefix: str, suffix: str) { attach(wid, sig, RX_TEXT, 0, prefix, suffix) }
+pub fn bind_text_str(wid: i64, sig: i64, prefix: str, suffix: str) { attach(wid, sig, RX_TEXT, 1, prefix, suffix) }
+pub fn bind_value(wid: i64, sig: i64) { attach(wid, sig, RX_VALUE, 0, "", "") }
+pub fn bind_visible(wid: i64, sig: i64) { attach(wid, sig, RX_VISIBLE, 0, "", "") }
+pub fn bind_enabled(wid: i64, sig: i64) { attach(wid, sig, RX_ENABLED, 0, "", "") }
+pub fn bind_checked(wid: i64, sig: i64) { attach(wid, sig, RX_CHECKED, 0, "", "") }
+pub fn bind_theme(win: i64, sig: i64) { attach(win, sig, RX_THEME, 0, "", "") }
+pub fn bind_selected(wid: i64, sig: i64) { attach(wid, sig, RX_SELECTED, 0, "", "") }
+
+// These predicates report the bound condition, independent of ancestor state.
+fn bound_flag(wid: i64, prop: i64) -> i64 {
+    let channel = ui.arr_get(ui.arr_get(registry(), RX_SOURCE), wid * RX_PROPS + prop)
+    if channel == 0 { return 1 }
+    if get_i64(channel / 2 - 1) != 0 { 1 } else { 0 }
+}
+pub fn is_visible(wid: i64) -> i64 { bound_flag(wid, RX_VISIBLE) }
+pub fn is_enabled(wid: i64) -> i64 { bound_flag(wid, RX_ENABLED) }
+
+pub fn action_id() -> i64 {
+    let r = registry()
+    let id = ui.arr_get(r, RX_NEXT_EVENT)
+    ui.arr_set(r, RX_NEXT_EVENT, id + 1)
+    id
+}
+
+// Optional get-or-create names let separately compiled component builders
+// and event handlers share handles without reserving any application slots.
+fn named(name: str, kind: i64, number: i64, text: str) -> i64 {
+    let r = registry()
+    let keys = ui.arr_get(r, RX_KEYS)
+    let types = ui.arr_get(r, RX_TYPES)
+    let ids = ui.arr_get(r, RX_IDS)
+    var slot = kind
+    var i: i64 = 0
+    while i < ui.str_len(name) {
+        slot = (slot * 33 + str.byte_at(name, i)) % RX_SLOTS
+        i += 1
+    }
+    var probes: i64 = 0
+    while probes < RX_SLOTS {
+        let typ = ui.arr_get(types, slot)
+        if typ == 0 {
+            var id: i64 = 0
+            if kind == 1 { id = sig_i64(number) }
+            else if kind == 2 { id = sig_str(text) }
+            else { id = action_id() }
+            ui.clipboard_store(keys, slot, name)
+            ui.arr_set(types, slot, kind)
+            ui.arr_set(ids, slot, id)
+            return id
+        }
+        if typ == kind && ui.str_eq(ui.sarr_get(keys, slot), name) == 1 { return ui.arr_get(ids, slot) }
+        slot = (slot + 1) % RX_SLOTS
+        probes += 1
+    }
+    return -1
+}
+
+pub fn named_i64(name: str, init: i64) -> i64 { named(name, 1, init, "") }
+pub fn named_str(name: str, init: str) -> i64 { named(name, 2, 0, init) }
+pub fn named_action(name: str) -> i64 { named(name, 3, 0, "") }
+pub fn match_ev(ev: i64, expected: i64) -> i64 { if ev > 0 && ev == expected { 1 } else { 0 } }
+
+// Keep one action per widget, independent of the total number of events
+// allocated. Checking both the ID and widget rejects stale queued events.
+const RX_INCREMENT: i64 = 1
+const RX_ASSIGN: i64 = 2
+const RX_CHANGE: i64 = 3
+
+fn wire(wid: i64, ev: i64, op: i64, sig: i64, arg: i64) -> i64 {
+    let r = registry()
+    let a = ui.arr_get(r, RX_ACTIONS)
+    track(r, wid)
+    ui.arr_set(a, wid * 4, ev)
+    ui.arr_set(a, wid * 4 + 1, op)
+    ui.arr_set(a, wid * 4 + 2, sig)
+    ui.arr_set(a, wid * 4 + 3, arg)
+    wid
+}
+
+pub fn dispatch(ev_id: i64, wid: i64, val: i64) -> i64 {
+    if ev_id <= 0 || wid <= 0 || wid >= RX_WIDGETS { return 0 }
+    let a = ui.arr_get(registry(), RX_ACTIONS)
+    if match_ev(ev_id, ui.arr_get(a, wid * 4)) == 0 { return 0 }
+    let op = ui.arr_get(a, wid * 4 + 1)
+    let sig = ui.arr_get(a, wid * 4 + 2)
+    let arg = ui.arr_get(a, wid * 4 + 3)
+    if op == RX_INCREMENT { let _ = inc_i64(sig, arg) }
+    else if op == RX_ASSIGN { set_i64(sig, arg) }
+    else if op == RX_CHANGE { set_i64(sig, val) }
+    else { return 0 }
+    1
+}
+
+pub fn handle(ev_id: i64, wid: i64, val: i64) -> i64 {
+    if ui.last_event_kind() == NUI_EV_KEY { return 0 }
+    dispatch(ev_id, wid, val)
+}
+
+// Apps using only the built-in actions need no event handler at all.
+fn route_action(ev: i64, wid: i64, val: i64) { let _ = handle(ev, wid, val) }
+pub fn run(win: i64) -> i64 { ui.run(win, route_action) }
+
+pub fn btn_inc(parent: i64, label: str, sig: i64, delta: i64) -> i64 {
+    let ev = action_id()
+    wire(ui.button(parent, label, ev), ev, RX_INCREMENT, sig, delta)
+}
+
+pub fn btn_set_i64(parent: i64, label: str, sig: i64, val: i64) -> i64 {
+    let ev = action_id()
+    wire(ui.button(parent, label, ev), ev, RX_ASSIGN, sig, val)
+}
+
+pub fn toggle_sig(parent: i64, label: str, sig: i64) -> i64 {
+    let ev = action_id()
+    let wid = ui.toggle(parent, label, get_i64(sig), ev)
+    bind_checked(wid, sig)
+    wire(wid, ev, RX_CHANGE, sig, 0)
+}
+
+pub fn slider_sig(parent: i64, min_v: i64, max_v: i64, sig: i64) -> i64 {
+    let ev = action_id()
+    let wid = ui.slider(parent, min_v, max_v, get_i64(sig), ev)
+    bind_value(wid, sig)
+    wire(wid, ev, RX_CHANGE, sig, 0)
+}
+
+// Order follows NUI_THEME_* so the selection is directly usable by bind_theme.
+pub fn select_sig(parent: i64, sig: i64) -> i64 {
+    let ev = action_id()
+    let wid = ui.select(parent, ev)
+    ui.select_add(wid, "Tahoe Light")
+    ui.select_add(wid, "Tahoe Dark")
+    ui.select_add(wid, "Ichor")
+    ui.select_add(wid, "Ichor Archival")
+    ui.select_add(wid, "Tokyo Night")
+    ui.select_add(wid, "Catppuccin")
+    ui.select_add(wid, "Nord")
+    ui.select_add(wid, "Gruvbox")
+    bind_selected(wid, sig)
+    wire(wid, ev, RX_CHANGE, sig, 0)
+}
+
+// Dispose bindings and their text buffers immediately before destruction.
+fn release_widget(r: i64, wid: i64) {
+    var p: i64 = 0
+    while p < RX_PROPS { detach(r, wid * RX_PROPS + p); p += 1 }
+    ui.arr_set(ui.arr_get(r, RX_ACTIONS), wid * 4, 0)
+    ui.arr_set(ui.arr_get(r, RX_OWNER), wid, 0)
+    let strings = ui.arr_get(r, RX_TEXTS)
+    ui.clipboard_store(strings, wid * 3, "")
+    ui.clipboard_store(strings, wid * 3 + 1, "")
+    ui.clipboard_store(strings, wid * 3 + 2, "")
+}
+
+fn pop_row(r: i64, container: i64) -> i64 {
+    let tails = ui.arr_get(r, RX_TAIL)
+    let prev = ui.arr_get(r, RX_PREV)
+    let counts = ui.arr_get(r, RX_COUNT)
+    let row = ui.arr_get(tails, container)
+    ui.arr_set(tails, container, ui.arr_get(prev, row))
+    ui.arr_set(prev, row, 0)
+    ui.arr_set(counts, container, ui.arr_get(counts, container) - 1)
+    while ui.arr_get(tails, row) != 0 { let _ = pop_row(r, row) }
+    let owners = ui.arr_get(r, RX_OWNER)
+    var w: i64 = 1
+    while w < RX_WIDGETS {
+        if ui.arr_get(owners, w) == row {
+            while ui.arr_get(tails, w) != 0 { let _ = pop_row(r, w) }
+            release_widget(r, w)
+        }
+        w += 1
+    }
+    release_widget(r, row)
+    row
+}
+
+pub fn list_box_clear(container: i64) {
+    if container <= 0 || container >= RX_WIDGETS { return }
+    let r = registry()
+    let tails = ui.arr_get(r, RX_TAIL)
+    while ui.arr_get(tails, container) != 0 { let _ = pop_row(r, container) }
+    ui.clear_children(container)
+}
+
+// Use for a standalone bound control or a container of managed rows.
+pub fn destroy_widget(wid: i64) {
+    if wid <= 0 || wid >= RX_WIDGETS { return }
+    let r = registry()
+    let tails = ui.arr_get(r, RX_TAIL)
+    while ui.arr_get(tails, wid) != 0 { let _ = pop_row(r, wid) }
+    release_widget(r, wid)
+    ui.destroy_widget(wid)
+}
+
+// Reconcile by index. Existing rows retain focus, input values and IDs.
+// build(row, index) receives a fresh vertical stack and zero-based index.
+pub fn list_box_resize(container: i64, count: i64, build: fn(i64, i64)) {
+    if container <= 0 || container >= RX_WIDGETS { return }
+    let r = registry()
+    let tails = ui.arr_get(r, RX_TAIL)
+    let counts = ui.arr_get(r, RX_COUNT)
+    let scope = ui.arr_get(r, RX_SCOPE)
+    let target = if count > 0 { count } else { 0 }
+    track(r, container)
+    ui.begin_update()
+    var n = ui.arr_get(counts, container)
+    while n > target {
+        ui.destroy_widget(pop_row(r, container))
+        n -= 1
+    }
+    while n < target && ui.live_widget_count() < RX_WIDGETS - 1 {
+        let row = ui.vstack(container)
+        ui.arr_set(ui.arr_get(r, RX_PREV), row, ui.arr_get(tails, container))
+        ui.arr_set(tails, container, row)
+        ui.arr_set(counts, container, n + 1)
+        ui.arr_set(r, RX_SCOPE, row)
+        build(row, n)
+        ui.arr_set(r, RX_SCOPE, scope)
+        n += 1
+    }
+    ui.end_update()
+}
+
+pub fn list_box_rebuild(container: i64, count: i64, build: fn(i64, i64)) {
+    ui.begin_update()
+    list_box_clear(container)
+    list_box_resize(container, count, build)
+    ui.end_update()
+}

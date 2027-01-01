@@ -1,0 +1,329 @@
+// Production NUI integration checks, shared by the four native targets and Wasm32.
+// Use ICHOR_NUI_HEADLESS=1 on native (under Xvfb for GTK). This keeps post_event
+// synchronous without running the platform event loop.
+
+use std.nui as ui
+use std.nui_ui as rx
+
+// Capture the complete callback payload. In particular, native simulated drop
+// paths are only valid until the callback returns.
+pub fn production_event(ev: i64, wid: i64, val: i64) {
+    if rx.handle(ev, wid, val) != 0 { return }
+    let kind = ui.last_event_kind()
+    rx.set_i64(rx.named_i64("kind", 0), kind)
+    rx.set_i64(rx.named_i64("action", 0), ev)
+    rx.set_i64(rx.named_i64("widget", 0), wid)
+    rx.set_i64(rx.named_i64("value", 0), val)
+    if kind == NUI_EV_DROP {
+        rx.set_str(rx.named_str("paths", ""), ui.drop_paths())
+    }
+}
+
+fn expect_event(kind: i64, ev: i64, wid: i64, val: i64) {
+    let action = rx.named_i64("action", 0)
+    assert rx.get_i64(action) == ev
+    assert rx.get_i64(rx.named_i64("kind", 0)) == kind
+    assert rx.get_i64(rx.named_i64("widget", 0)) == wid
+    assert rx.get_i64(rx.named_i64("value", 0)) == val
+    // A second, identical event must be delivered again.
+    rx.set_i64(action, 0)
+}
+
+fn check_signals(win: i64, root: i64) {
+    let level = rx.sig_i64(12)
+    let active = rx.sig_i64(0)
+    let title = rx.sig_str("Ready")
+    let theme = rx.sig_i64(NUI_THEME_ICHOR)
+    let meter = ui.label(root, "")
+    let status = ui.label(root, "")
+    let progress = ui.progress(root, 0, 100)
+    rx.bind_text_i64(meter, level, "Level ", "%")
+    rx.bind_text_str(status, title, "[", "]")
+    rx.bind_value(progress, level)
+    rx.bind_theme(win, theme)
+    assert ui.str_eq(ui.get_text(meter), "Level 12%") == 1
+    assert ui.str_eq(ui.get_text(status), "[Ready]") == 1
+    assert ui.get_value(progress) == 12
+    assert ui.get_theme(win) == NUI_THEME_ICHOR
+    rx.set_str(title, "完成")
+    assert ui.str_eq(rx.get_str(title), "完成") == 1
+    assert ui.str_eq(ui.get_text(status), "[完成]") == 1
+
+    let plus = rx.btn_inc(root, "Raise", level, 5)
+    let reset = rx.btn_set_i64(root, "Reset", level, 0)
+    let toggle = rx.toggle_sig(root, "Edit", active)
+    let mirror = ui.checkbox(root, "Enabled", 1, 0)
+    let slider = rx.slider_sig(root, 0, 100, level)
+    let picker = rx.select_sig(root, theme)
+    rx.bind_visible(plus, active)
+    rx.bind_enabled(reset, active)
+    rx.bind_checked(mirror, active)
+    ui.relayout(win)
+    assert rx.is_visible(plus) == 0 && rx.is_enabled(reset) == 0
+    assert ui.get_checked(mirror) == 0 && ui.get_value(slider) == 12
+    let first = ui.focus_next(win)
+    let second = ui.focus_next(win)
+    assert first > 0 && second != first
+    assert ui.focus_prev(win) == first
+    // Native focus traversal exposes the actual visible, enabled controls.
+    // On Web these steps are applied by the DOM host.
+    if ui.platform() != NUI_PLAT_WEB { assert first == toggle && second == mirror }
+    ui.simulate_click(toggle)
+    assert rx.get_i64(active) == 1 && ui.get_checked(mirror) == 1
+    assert rx.is_visible(plus) == 1 && rx.is_enabled(reset) == 1
+    if ui.platform() != NUI_PLAT_WEB {
+        assert ui.focus_prev(win) == reset
+        assert ui.focus_prev(win) == plus
+    }
+
+    ui.simulate_click(plus)
+    assert rx.get_i64(level) == 17 && ui.get_value(slider) == 17
+    assert ui.str_eq(ui.get_text(meter), "Level 17%") == 1
+    ui.simulate_value(slider, 84)
+    assert rx.get_i64(level) == 84 && ui.get_value(progress) == 84
+    assert rx.inc_i64(level, -2) == 82
+    assert ui.get_value(slider) == 82 && ui.get_value(progress) == 82
+    ui.simulate_click(reset)
+    assert rx.get_i64(level) == 0 && ui.get_value(slider) == 0
+    rx.set_i64(active, 0)
+    assert ui.get_checked(toggle) == 0 && ui.get_checked(mirror) == 0
+    assert rx.is_visible(plus) == 0 && rx.is_enabled(reset) == 0
+    var p: i64 = 0
+    while p < NUI_THEME_COUNT {
+        ui.simulate_select(picker, p)
+        assert rx.get_i64(theme) == p && ui.get_theme(win) == p
+        p += 1
+    }
+    rx.set_i64(theme, NUI_THEME_ICHOR)
+    assert ui.get_selected(picker) == NUI_THEME_ICHOR
+    assert ui.get_theme(win) == NUI_THEME_ICHOR
+
+    // A replacement binding must stop receiving updates from the old signal.
+    let replacement = rx.sig_i64(8)
+    rx.bind_text_i64(meter, replacement, "New ", "")
+    rx.set_i64(level, 19)
+    assert ui.str_eq(ui.get_text(meter), "New 8") == 1
+    assert ui.get_value(progress) == 19
+    rx.set_i64(replacement, -5)
+    assert ui.str_eq(ui.get_text(meter), "New -5") == 1
+    rx.destroy_widget(meter)
+    let reused = ui.label(root, "Reused")
+    rx.set_i64(replacement, 100)
+    assert ui.str_eq(ui.get_text(reused), "Reused") == 1
+}
+
+fn build_row(row: i64, index: i64) {
+    let count = rx.named_i64("row count", 0)
+    let label = ui.label(row, "")
+    rx.bind_text_i64(label, count, "#", "")
+    let button = rx.btn_inc(row, "Add", count, index + 1)
+    if index == 0 {
+        rx.set_i64(rx.named_i64("first button", 0), button)
+        rx.set_i64(rx.named_i64("first label", 0), label)
+    }
+}
+
+fn nested_rows(row: i64, index: i64) {
+    rx.list_box_rebuild(row, index + 1, build_row)
+}
+
+fn check_lifecycle(root: i64) {
+    let box = ui.vstack(root)
+    let baseline = ui.live_widget_count()
+    let high = ui.widget_count()
+    ui.begin_update()
+    var i: i64 = 0
+    while i < 200 {
+        let card = ui.card(box)
+        let line = ui.hstack(card)
+        let _ = ui.label(line, "Transient")
+        let _ = ui.badge(line, "Test")
+        assert ui.live_widget_count() == baseline + 4
+        if i % 3 == 0 { ui.destroy_widget(card) }
+        else if i % 3 == 1 { ui.remove_child(box, card) }
+        else { ui.clear_children(box) }
+        assert ui.live_widget_count() == baseline
+        i += 1
+    }
+    ui.end_update()
+    assert ui.widget_count() <= high + 4
+
+    rx.list_box_rebuild(box, 4, build_row)
+    assert ui.live_widget_count() == baseline + 12
+    let button = rx.get_i64(rx.named_i64("first button", 0))
+    let label = rx.get_i64(rx.named_i64("first label", 0))
+    rx.list_box_resize(box, 1, build_row)
+    assert ui.live_widget_count() == baseline + 3
+    ui.simulate_click(button)
+    assert ui.str_eq(ui.get_text(label), "#1") == 1
+    rx.list_box_clear(box)
+    assert ui.live_widget_count() == baseline
+    // Reuse the released IDs. A stale binding would now change an unrelated label.
+    let a = ui.label(box, "a")
+    let b = ui.label(box, "b")
+    let c = ui.label(box, "c")
+    rx.set_i64(rx.named_i64("row count", 0), 10)
+    assert ui.str_eq(ui.get_text(a), "a") == 1
+    assert ui.str_eq(ui.get_text(b), "b") == 1
+    assert ui.str_eq(ui.get_text(c), "c") == 1
+    ui.clear_children(box)
+    assert ui.live_widget_count() == baseline
+    rx.list_box_rebuild(box, 2, nested_rows)
+    assert ui.live_widget_count() == baseline + 11
+    rx.list_box_resize(box, 1, nested_rows)
+    assert ui.live_widget_count() == baseline + 4
+    rx.list_box_clear(box)
+    assert ui.live_widget_count() == baseline
+}
+
+fn check_table(root: i64) {
+    let sort_ev = rx.action_id()
+    let grid = ui.table(root, rx.action_id(), sort_ev)
+    assert ui.table_add_col(grid, "Name", 3) == 0
+    assert ui.table_add_col(grid, "Rank", 2) == 1
+    assert ui.table_add_col(grid, "State", 1) == 2
+    // Scramble 200 distinct fixed-width keys, with a second column tied to each key.
+    ui.begin_update()
+    var i: i64 = 0
+    while i < 200 {
+        let rank = 1000 + (i * 73) % 200
+        ui.fmt_begin()
+        ui.fmt_str("Job ")
+        ui.fmt_i64(rank)
+        ui.fmt_byte(9)
+        ui.fmt_i64(rank)
+        ui.fmt_byte(9)
+        ui.fmt_str("Ready")
+        let row = ui.table_add_row(grid, ui.fmt_end())
+        assert row == i
+        i += 1
+    }
+    ui.end_update()
+    ui.table_commit(grid)
+    assert ui.table_row_count(grid) == 200
+    var asc: i64 = 1
+    while asc >= 0 {
+        ui.simulate_table_sort(grid, 1)
+        expect_event(NUI_EV_TABLE_SORT, sort_ev, grid, 1)
+        assert ui.table_sort_col(grid) == 1 && ui.table_sort_asc(grid) == asc
+        i = 0
+        while i < 200 {
+            let expected = ui.str_from_i64(if asc == 1 { 1000 + i } else { 1199 - i })
+            assert ui.str_eq(ui.table_cell(grid, i, 1), expected) == 1
+            assert ui.str_eq(ui.table_cell(grid, i, 0), ui.str_concat("Job ", expected)) == 1
+            i += 1
+        }
+        asc -= 1
+    }
+    ui.table_set_cell(grid, 17, 1, "Edited")
+    assert ui.str_eq(ui.table_cell(grid, 17, 0), "Job 1182") == 1
+    assert ui.str_eq(ui.table_cell(grid, 17, 1), "Edited") == 1
+    assert ui.str_eq(ui.table_cell(grid, 17, 2), "Ready") == 1
+    ui.table_clear(grid)
+    assert ui.table_row_count(grid) == 0
+}
+
+fn check_tree(root: i64) {
+    let toggle_ev = rx.action_id()
+    let tree = ui.tree(root, rx.action_id(), toggle_ev)
+    let src = ui.tree_add_node(tree, -1, "D", "src", 1)
+    let lib = ui.tree_add_node(tree, src, "D", "lib", 1)
+    let file = ui.tree_add_node(tree, lib, "F", "nui.ichor", 0)
+    let _ = ui.tree_add_node(tree, src, "F", "main.ichor", 0)
+    let _ = ui.tree_add_node(tree, -1, "F", "README", 0)
+    ui.tree_commit(tree)
+    assert ui.tree_vis_count(tree) == 2 && ui.tree_is_expanded(tree, src) == 0
+    assert ui.str_eq(ui.tree_node_label(tree, file), "nui.ichor") == 1
+    ui.simulate_tree_toggle(tree, src)
+    expect_event(NUI_EV_TREE_TOGGLE, toggle_ev, tree, src)
+    assert ui.tree_vis_count(tree) == 4 && ui.tree_is_expanded(tree, src) == 1
+    ui.simulate_tree_toggle(tree, lib)
+    expect_event(NUI_EV_TREE_TOGGLE, toggle_ev, tree, lib)
+    assert ui.tree_vis_count(tree) == 5 && ui.tree_selected_node(tree) == lib
+    ui.simulate_tree_toggle(tree, src)
+    expect_event(NUI_EV_TREE_TOGGLE, toggle_ev, tree, src)
+    assert ui.tree_vis_count(tree) == 2 && ui.tree_is_expanded(tree, src) == 0
+    ui.tree_set_expanded(tree, src, 1)
+    assert ui.tree_vis_count(tree) == 5
+    ui.tree_clear(tree)
+    assert ui.tree_vis_count(tree) == 0
+}
+
+fn check_canvas(root: i64) {
+    let click_ev = rx.action_id()
+    let canvas = ui.canvas(root, 320, 160, click_ev)
+    ui.canvas_clear(canvas, 0x0B0C14)
+    ui.canvas_rect(canvas, 5, 5, 100, 32, 0xC42B22, 90)
+    ui.canvas_rrect(canvas, 5, 50, 140, 40, 6, 0xEAB308, 80)
+    ui.canvas_circle(canvas, 210, 60, 18, 0x20A4D0, 100)
+    ui.canvas_line(canvas, 8, 100, 290, 100, 2, 0xAAAAAA, 75)
+    ui.canvas_text(canvas, 10, 125, "Latency", 14, 0xFFFFFF)
+    ui.canvas_commit(canvas)
+    ui.simulate_canvas_click(canvas, 287, 119)
+    expect_event(NUI_EV_CANVAS_CLICK, click_ev, canvas, (287 << 16) | 119)
+}
+
+fn check_interactions(win: i64, root: i64) {
+    let row = ui.hstack(root)
+    ui.set_size(row, 160, 80)
+    ui.set_wrap(row, 1)
+    let a = ui.badge(row, "First")
+    let b = ui.badge(row, "Second")
+    ui.set_size(a, 140, 50)
+    ui.set_max_size(a, 100, 30)
+    ui.set_size(b, 100, 30)
+    ui.relayout(win)
+    if ui.platform() != NUI_PLAT_WEB {
+        assert ui.rect_w(a) == 100 && ui.rect_h(a) == 30
+        assert ui.rect_x(b) == ui.rect_x(a) && ui.rect_y(b) > ui.rect_y(a)
+    }
+    let input = ui.input(root, "Drop files", 0)
+    ui.set_a11y_label(input, "Import files")
+    ui.set_a11y_role(input, "textbox")
+    assert ui.str_eq(ui.get_a11y_label(input), "Import files") == 1
+    assert ui.str_eq(ui.get_a11y_role(input), "textbox") == 1
+    assert ui.is_ime_composing(input) == 0
+    let drop_ev = rx.action_id()
+    ui.enable_drop(input, drop_ev)
+    let paths = "src/main.ichor\n测试/second file.txt"
+    ui.simulate_drop(input, paths)
+    expect_event(NUI_EV_DROP, drop_ev, input, str.len(paths))
+    assert ui.str_eq(rx.get_str(rx.named_str("paths", "")), paths) == 1
+    ui.context_menu_begin(win)
+    ui.context_menu_add("Inspect", "I", rx.action_id())
+    ui.context_menu_add("Copy", "C", rx.action_id())
+    ui.context_menu_show(win, 48, 64)
+}
+
+pub fn main() -> i64 {
+    let win = ui.window("Production checks", 960, 900)
+    assert ui.window_count() == 1
+    // A client may have its own state before the first reactive component.
+    let preexisting = ui.state_new(817)
+    let storage = ui.arr_new(3)
+    ui.arr_set(storage, 0, 9876)
+    let post_ev = rx.action_id()
+    assert post_ev == 10000
+    let inspect = rx.named_action("inspect")
+    assert inspect != post_ev && inspect == rx.named_action("inspect")
+    ui.set_handler(production_event)
+    ui.post_event(win, post_ev, 123456)
+    expect_event(NUI_EV_POST, post_ev, win, 123456)
+    let root = ui.vstack(win)
+    check_signals(win, root)
+    check_lifecycle(root)
+    check_table(root)
+    check_tree(root)
+    check_canvas(root)
+    check_interactions(win, root)
+    let modal = ui.modal_window(win, "Inspector", 320, 200)
+    assert modal != win && ui.window_count() == 2
+    let _ = ui.label(modal, "Detail")
+    ui.close_window(modal)
+    assert ui.window_count() == 1
+    ui.close_window(win)
+    assert ui.window_count() == 0
+    assert ui.state_get(preexisting) == 817
+    assert ui.arr_get(storage, 0) == 9876
+    0
+}

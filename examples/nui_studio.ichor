@@ -1,275 +1,572 @@
-// examples/nui_studio.ichor — 100% Pure-Ichor Cross-Platform Pure-Native + Wasm32 Flagship App
-//
-// ONE SINGLE SOURCE FILE compiles unchanged with ZERO LLVM, ZERO Clang, ZERO MSVC, ZERO Electron to:
-//   - macOS ARM64:    ./build/ichor build examples/nui_studio.ichor -o build/nui_studio          (AppKit / Cocoa)
-//   - Linux x64/A64:  ./build/ichor build --target linux-x64 examples/nui_studio.ichor -o ...   (GTK3 via dlopen)
-//   - Windows x64:    ./build/ichor build --target windows-x64 examples/nui_studio.ichor -o ... (Win32 / ComCtl32)
-//   - Web Wasm32:     ./build/ichor build --target wasm32 examples/nui_studio.ichor -o ...      (Native Browser DOM)
-
+// NUI Studio · the same components and event router on desktop and Wasm32.
 use std.nui as ui
+use std.nui_ui as rx
 
-// Event IDs
-const EV_INC_COUNTER: i64   = 1
-const EV_TOGGLE_THEME: i64  = 2
-const EV_ADD_TASK: i64      = 3
-const EV_CLEAR_TASKS: i64   = 4
-const EV_SELECT_TASK: i64   = 5
-const EV_SLIDER_MOVE: i64   = 6
-const EV_CHECK_OPT: i64     = 7
-const EV_TOGGLE_LIVE: i64   = 8
-const EV_PICK_PRESET: i64   = 9
-const EV_NOTE_EDIT: i64     = 10
-const EV_NOTE_RESET: i64    = 11
-const EV_COPY_CLIP: i64     = 12
-const EV_SHOW_ABOUT: i64    = 13
-const EV_TAB_CHANGE: i64    = 14
-const EV_MENU_QUIT: i64     = 15
+// Named references let the top-level handler reach component state without
+// closures or assumptions about the order in which the tabs are constructed.
+fn signal(name: str) -> i64 { rx.named_i64(name, 0) }
+fn value(name: str) -> i64 { rx.get_i64(signal(name)) }
+fn remember(name: str, n: i64) { rx.set_i64(signal(name), n) }
+fn text(name: str) -> i64 { rx.named_str(name, "") }
+fn action(name: str) -> i64 { rx.named_action(name) }
 
-// State Slot Indices (allocated deterministically in main)
-const ST_WIN: i64        = 0
-const ST_COUNT: i64      = 1
-const ST_DARK: i64       = 2
-const ST_TASK_CNT: i64   = 3
-const ST_INP_TASK: i64   = 4
-const ST_LST_TASK: i64   = 5
-const ST_PROG_TASK: i64  = 6
-const ST_LBL_SEL: i64    = 7
-const ST_SLIDER_V: i64   = 8
-const ST_PROG_SL: i64    = 9
-const ST_LBL_STAT: i64   = 10
-const ST_NOTES: i64      = 11
-const ST_LBL_CHARS: i64  = 12
-const ST_THEME_BTN: i64  = 13
+fn status(parent: i64, name: str) {
+    let lbl = ui.label(parent, "")
+    ui.set_a11y_role(lbl, "status")
+    rx.bind_text_str(lbl, text(name), "", "")
+}
+
+fn toolbar(parent: i64) -> i64 {
+    let row = ui.hstack(parent)
+    ui.set_gap(row, 12)
+    ui.set_align(row, NUI_ALIGN_CENTER)
+    row
+}
+
+// Filter UTF-8 bytes with ASCII case folding, without slicing every candidate.
+fn matches(haystack: str, needle: str) -> i64 {
+    let n = ui.str_len(needle)
+    if n == 0 { return 1 }
+    let end = ui.str_len(haystack) - n
+    var i: i64 = 0
+    while i <= end {
+        var j: i64 = 0
+        while j < n {
+            var ch = str.byte_at(haystack, i + j)
+            if ch >= 65 && ch <= 90 { ch += 32 }
+            if ch != str.byte_at(needle, j) { break }
+            j += 1
+        }
+        if j == n { return 1 }
+        i += 1
+    }
+    0
+}
+
+// DataGrid · deterministic sample data, with fixed-width metrics so the
+// shared text comparator also orders the numeric columns correctly.
+fn target_name(i: i64) -> str {
+    if i == 0 { return "macOS ARM64" }
+    if i == 1 { return "Linux x64" }
+    if i == 2 { return "Linux ARM64" }
+    if i == 3 { return "Windows x64" }
+    "Web Wasm32"
+}
+
+fn stage_name(i: i64) -> str {
+    if i == 0 { return "Layout" }
+    if i == 1 { return "Filter" }
+    if i == 2 { return "Render" }
+    if i == 3 { return "Search" }
+    if i == 4 { return "Decode" }
+    "Dispatch"
+}
+
+fn telemetry_row(i: i64) -> str {
+    let p50 = 100 + (i * 137) % 640
+    ui.fmt_begin()
+    ui.fmt_str("RUN-"); ui.fmt_i64(1000 + i); ui.fmt_byte(9)
+    ui.fmt_str(stage_name(i % 6)); ui.fmt_byte(9)
+    ui.fmt_str(target_name(i % 5)); ui.fmt_byte(9)
+    ui.fmt_i64(p50); ui.fmt_byte(9)
+    ui.fmt_i64(p50 + 36 + (i * 53) % 199); ui.fmt_byte(9)
+    ui.fmt_i64(128 + (i * 89) % 768)
+    ui.fmt_end()
+}
+
+fn inspect_row(grid: i64, row: i64, activated: i64) {
+    if row < 0 || row >= ui.table_row_count(grid) {
+        rx.set_str(text("row"), "No matches. Try a run ID, stage or target.")
+        return
+    }
+    ui.fmt_begin()
+    ui.fmt_str(if activated == 1 { "Opened  " } else { "Selected  " })
+    ui.fmt_str(ui.table_cell(grid, row, 0))
+    ui.fmt_str("   ·   "); ui.fmt_str(ui.table_cell(grid, row, 1))
+    ui.fmt_str(" on "); ui.fmt_str(ui.table_cell(grid, row, 2))
+    ui.fmt_str("   ·   p95  "); ui.fmt_str(ui.table_cell(grid, row, 4))
+    ui.fmt_str(" μs   ·   "); ui.fmt_str(ui.table_cell(grid, row, 5)); ui.fmt_str(" KiB")
+    rx.set_str(text("row"), ui.fmt_end())
+}
+
+fn filter_rows(query: str) {
+    let grid = value("grid")
+    let samples = value("samples")
+    let needle = ui.str_lower(query)
+    let col = ui.table_sort_col(grid)
+    let asc = ui.table_sort_asc(grid)
+    ui.begin_update()
+    ui.table_clear(grid)
+    var i: i64 = 0
+    while i < 1000 {
+        let row = ui.sarr_get(samples, i)
+        if matches(row, needle) == 1 { let _ = ui.table_add_row(grid, row) }
+        i += 1
+    }
+    if col >= 0 { ui.table_sort(grid, col, asc) }
+    ui.table_commit(grid)
+    let count = ui.table_row_count(grid)
+    remember("runs", count)
+    ui.set_selected(grid, if count > 0 { 0 } else { -1 })
+    inspect_row(grid, 0, 0)
+    ui.end_update()
+}
+
+fn data_grid(tabs: i64) {
+    let page = ui.tab_page(tabs, "DataGrid")
+    let bar = toolbar(page)
+    let _ = ui.heading(bar, "Sample telemetry")
+    rx.bind_text_i64(ui.badge(bar, ""), signal("runs"), "", " runs")
+    let _ = ui.spacer(bar)
+    let search = ui.input(bar, "Filter runs, stages or targets…", action("filter"))
+    ui.set_a11y_label(search, "Filter telemetry")
+    ui.set_width(search, 280)
+    let grid = ui.table(page, action("select row"), action("sort"))
+    remember("grid", grid)
+    ui.set_a11y_label(grid, "Benchmark telemetry")
+    ui.set_flex(grid, 1)
+    ui.set_min_size(grid, 0, 300)
+    let _ = ui.table_add_col(grid, "Run ID", 15)
+    let _ = ui.table_add_col(grid, "Stage", 17)
+    let _ = ui.table_add_col(grid, "Target", 23)
+    let _ = ui.table_add_col(grid, "p50 (μs)", 15)
+    let _ = ui.table_add_col(grid, "p95 (μs)", 15)
+    let _ = ui.table_add_col(grid, "Peak (KiB)", 15)
+    let footer = ui.card(page)
+    ui.set_padding_xy(footer, 16, 12)
+    status(footer, "row")
+    // Generate once. Filtering reuses the same strings even after the Wasm
+    // formatting arena resets. The owned-string API uses a private array.
+    let samples = ui.sarr_new(1000)
+    remember("samples", samples)
+    var i: i64 = 0
+    while i < 1000 {
+        let sample = telemetry_row(i)
+        ui.clipboard_store(samples, i, sample)
+        ui.clipboard_dispose(sample)
+        i += 1
+    }
+    filter_rows("")
+}
+
+// Explorer · store metadata by the actual node IDs returned by the tree.
+fn node(tree: i64, parent: i64, name: str, folder: i64, summary: str) -> i64 {
+    let id = ui.tree_add_node(tree, parent, if folder == 1 { "▧" } else { "◇" }, name, folder)
+    ui.sarr_set(value("descriptions"), id, summary)
+    ui.arr_set(value("folders"), id, folder)
+    id
+}
+
+fn inspect_node(tree: i64, id: i64) {
+    let folder = ui.arr_get(value("folders"), id)
+    let label = ui.tree_node_label(tree, id)
+    rx.set_str(text("filename"), label)
+    rx.set_str(text("description"), ui.sarr_get(value("descriptions"), id))
+    if folder == 1 {
+        rx.set_str(text("type"), if ui.tree_is_expanded(tree, id) == 1 { "Open folder" } else { "Closed folder" })
+    } else {
+        rx.set_str(text("type"), if ui.str_eq(label, "worker.mjs") == 1 { "JavaScript module" } else { "Ichor source" })
+    }
+    remember("visible nodes", ui.tree_vis_count(tree))
+}
+
+fn explorer(tabs: i64) {
+    let page = ui.tab_page(tabs, "Project Explorer")
+    let bar = toolbar(page)
+    let _ = ui.heading(bar, "Ichor source")
+    rx.bind_text_i64(ui.badge(bar, ""), signal("visible nodes"), "", " visible")
+    let split = ui.hsplit(page, 42)
+    ui.set_flex(split, 1)
+    let tree = ui.tree(split, action("select node"), action("toggle node"))
+    ui.set_a11y_label(tree, "Project files")
+    ui.set_flex(tree, 1)
+    ui.set_min_size(tree, 0, 300)
+    let details = ui.card(split)
+    ui.set_flex(details, 1)
+    ui.set_gap(details, 16)
+    let _ = ui.label(details, "NODE INSPECTOR")
+    rx.bind_text_str(ui.heading(details, ""), text("filename"), "", "")
+    let kind = ui.hstack(details)
+    rx.bind_text_str(ui.badge(kind, ""), text("type"), "", "")
+    let _ = ui.separator(details)
+    status(details, "description")
+    remember("descriptions", ui.sarr_new(32))
+    remember("folders", ui.arr_new(32))
+    ui.begin_update()
+    let lib = node(tree, -1, "std/", 1, "Portable libraries and target-specific overlays.")
+    let _ = node(tree, lib, "nui.ichor", 0, "Desktop widgets, event dispatch and bindings.")
+    let _ = node(tree, lib, "nui.wasm32.ichor", 0, "Wasm command stream and browser state bridge.")
+    let _ = node(tree, lib, "nui_ui.ichor", 0, "Signals, actions and dynamic component lists.")
+    let views = node(tree, -1, "ui/", 1, "Layout, platform adapters and browser packaging.")
+    let _ = node(tree, views, "layout.ichor", 0, "Measures widgets and arranges the retained tree.")
+    let _ = node(tree, views, "web_pack.ichor", 0, "Builds the HTML host for a Wasm application.")
+    let _ = node(tree, views, "backend_macos.ichor", 0, "AppKit controls and native event callbacks.")
+    let _ = node(tree, views, "backend_linux.ichor", 0, "GTK widgets and GLib event loop.")
+    let _ = node(tree, views, "backend_windows.ichor", 0, "Win32 controls and message dispatch.")
+    let app = node(tree, -1, "raycast/", 1, "IchorCast launcher and command extensions.")
+    let _ = node(tree, app, "main.ichor", 0, "Starts the launcher.")
+    let _ = node(tree, app, "themes.ichor", 0, "The eight built-in color palettes.")
+    let worker = node(tree, app, "ext_worker/", 1, "Desktop extension runtime.")
+    let _ = node(tree, worker, "worker.mjs", 0, "Runs commands in the extension worker.")
+    let compiler = node(tree, -1, "compiler/", 1, "Ichor frontend, code generators and linkers.")
+    let _ = node(tree, compiler, "ichorc.ichor", 0, "Compiler driver and Wasm emitter.")
+    let _ = node(tree, compiler, "arm64_enc.ichor", 0, "Encodes AArch64 instructions.")
+    let _ = node(tree, compiler, "x64_enc.ichor", 0, "Encodes x86-64 instructions.")
+    ui.tree_set_expanded(tree, views, 1)
+    ui.set_selected(tree, views)
+    ui.tree_commit(tree)
+    ui.end_update()
+    inspect_node(tree, views)
+}
+
+// Vector Canvas · rational parametrization of a semicircle keeps the dial
+// precise on targets without a math library. t ranges from -100 to 100.
+fn dial_x(t: i64, radius: i64) -> i64 { 700 + radius * 200 * t / (10000 + t * t) }
+fn dial_y(t: i64, radius: i64) -> i64 { 200 + radius * (t * t - 10000) / (10000 + t * t) }
+
+fn draw_chart() {
+    let canvas = value("chart")
+    let load = value("load")
+    let tick = value("tick")
+    let ink = 0xeae0cc
+    let gold = 0xe2b965
+    let red = 0xe14d43
+    ui.canvas_clear(canvas, 0x0b0c14)
+    ui.canvas_text(canvas, 28, 34, "RELATIVE STAGE COST", 14, ink)
+    ui.canvas_text(canvas, 597, 34, "SIMULATED LOAD", 14, ink)
+    ui.canvas_line(canvas, 540, 24, 540, 286, 1, ink, 16)
+    var i: i64 = 0
+    while i < 5 {
+        let y = 62 + i * 48
+        ui.canvas_line(canvas, 28, y, 510, y, 1, ink, 14)
+        i += 1
+    }
+    i = 0
+    while i < 6 {
+        let x = 38 + i * 81
+        let phase = (tick + i * 29) % 48
+        let wave = if phase < 24 { phase } else { 48 - phase }
+        let height = 12 + (50 + (i * 47) % 88 + wave * 2) * load / 100
+        ui.canvas_rrect(canvas, x, 254 - height, 52, height, 5, if i == 2 { red } else { gold }, 94)
+        ui.canvas_rect(canvas, x, 250, 52, 4, 0x0b0c14, 15)
+        ui.canvas_text(canvas, x, 277, stage_name(i), 12, ink)
+        i += 1
+    }
+    i = 0
+    while i <= 40 {
+        let t = i * 5 - 100
+        let r = if i % 5 == 0 { 88 } else { 98 }
+        let color = if i > 32 { red } else { gold }
+        ui.canvas_line(canvas, dial_x(t, r), dial_y(t, r), dial_x(t, 105), dial_y(t, 105), 3, color, if i * 100 <= load * 40 { 100 } else { 28 })
+        i += 1
+    }
+    let angle = load * 2 - 100
+    ui.canvas_line(canvas, 700, 200, dial_x(angle, 80), dial_y(angle, 80), 4, red, 100)
+    ui.canvas_circle(canvas, 700, 200, 10, ink, 100)
+    ui.canvas_circle(canvas, 700, 200, 5, red, 100)
+    ui.canvas_text(canvas, 590, 223, "0", 12, ink)
+    ui.canvas_text(canvas, 793, 223, "100", 12, ink)
+    ui.canvas_text(canvas, 670, 266, ui.sarr_get(value("percentages"), load), 26, ink)
+    ui.canvas_commit(canvas)
+}
+
+fn chart_timer(active: i64) {
+    let timer = value("timer")
+    if active == 1 && timer == 0 {
+        remember("timer", ui.set_timer(value("window"), 100, action("animate")))
+    } else if active == 0 && timer != 0 {
+        ui.stop_timer(timer)
+        remember("timer", 0)
+    }
+}
+
+fn inspect_point(xy: i64) {
+    ui.fmt_begin()
+    ui.fmt_str("Canvas position   x = "); ui.fmt_i64((xy >> 16) & 65535)
+    ui.fmt_str("   y = "); ui.fmt_i64(xy & 65535)
+    rx.set_str(text("point"), ui.fmt_end())
+}
+
+fn vector_canvas(tabs: i64) {
+    let page = ui.tab_page(tabs, "Vector Canvas")
+    let bar = toolbar(page)
+    let _ = ui.heading(bar, "Vector benchmark")
+    let _ = ui.spacer(bar)
+    let _ = rx.toggle_sig(bar, "Animate", rx.named_i64("animate chart", 1))
+    let load = rx.named_i64("load", 72)
+    let slider = rx.slider_sig(bar, 0, 100, load)
+    ui.set_a11y_label(slider, "Simulated load")
+    rx.bind_text_i64(ui.label(bar, ""), load, "Load  ", "%")
+    let panel = ui.card(page)
+    ui.set_align(panel, NUI_ALIGN_CENTER)
+    let chart = ui.canvas(panel, 860, 310, action("point"))
+    ui.set_a11y_label(chart, "Benchmark chart")
+    ui.set_radius(chart, 10)
+    remember("chart", chart)
+    // The timer reuses the labels instead of allocating a string every frame.
+    let labels = ui.sarr_new(101)
+    remember("percentages", labels)
+    var i: i64 = 0
+    while i <= 100 {
+        ui.fmt_begin(); ui.fmt_i64(i); ui.fmt_str("%")
+        let pct = ui.fmt_end()
+        ui.clipboard_store(labels, i, pct)
+        ui.clipboard_dispose(pct)
+        i += 1
+    }
+    draw_chart()
+    status(panel, "point")
+    rx.set_str(text("point"), "Click the chart to inspect its coordinates.")
+}
+
+// Lifecycle · the list retains unchanged rows, and removes whole subtrees
+// when shrinking. The bounded demo stays below the Wasm widget pool limit.
+const MAX_CARDS: i64 = 32
+
+fn build_card(row: i64, index: i64) {
+    let card = ui.card(row)
+    let line = toolbar(card)
+    let _ = ui.badge(line, ui.str_concat("Run ", ui.str_from_i64(index + 1)))
+    let _ = ui.label(line, stage_name(index % 6))
+    let _ = ui.spacer(line)
+    let _ = ui.label(line, target_name(index % 5))
+}
+
+fn resize_cards(count: i64) {
+    if count < 0 || count > MAX_CARDS { return }
+    let list = value("cards")
+    if count == 0 { rx.list_box_clear(list) }
+    else { rx.list_box_resize(list, count, build_card) }
+    remember("card count", count)
+    remember("space", MAX_CARDS - count)
+    remember("widgets", ui.live_widget_count())
+}
+
+fn open_inspector() {
+    if value("dialog") != 0 { return }
+    let win = value("window")
+    let dialog = ui.modal_window(win, "Session inspector", 440, 256)
+    remember("dialog", dialog)
+    ui.set_theme(dialog, ui.get_theme(win))
+    let panel = ui.vstack(dialog)
+    ui.set_padding(panel, 20)
+    ui.set_gap(panel, 14)
+    let _ = ui.heading(panel, ui.platform_name())
+    let _ = ui.label(panel, ui.str_concat("Open windows    ", ui.str_from_i64(ui.window_count())))
+    let _ = ui.label(panel, ui.str_concat("Dynamic cards    ", ui.str_from_i64(value("card count"))))
+    let _ = ui.label(panel, ui.str_concat("Filtered runs     ", ui.str_from_i64(value("runs"))))
+    let _ = ui.spacer(panel)
+    let _ = ui.primary_button(panel, "Close Inspector", action("close"))
+    ui.relayout(dialog)
+    ui.show_window(dialog)
+    remember("widgets", ui.live_widget_count())
+}
+
+fn close_inspector() {
+    let dialog = value("dialog")
+    if dialog == 0 { return }
+    remember("dialog", 0)
+    // On Wasm, destroying a window closes it and decrements the open count.
+    // Sending an additional close before destruction would count it twice.
+    if ui.platform() != NUI_PLAT_WEB { ui.close_window(dialog) }
+    ui.destroy_widget(dialog)
+    remember("widgets", ui.live_widget_count())
+}
+
+fn show_menu() {
+    let win = value("window")
+    ui.context_menu_begin(win)
+    ui.context_menu_add("Add Card", "", action("add"))
+    ui.context_menu_add("Open Inspector Window", "", action("open"))
+    ui.context_menu_add("Clear All", "", action("clear"))
+    ui.context_menu_show(win, 260, 220)
+}
+
+fn lifecycle(tabs: i64) {
+    let page = ui.tab_page(tabs, "Lifecycle")
+    let top = toolbar(page)
+    let _ = ui.heading(top, "Dynamic cards")
+    rx.bind_text_i64(ui.badge(top, ""), signal("widgets"), "", " live widgets")
+    let _ = ui.spacer(top)
+    rx.bind_text_i64(ui.label(top, ""), signal("card count"), "", " cards")
+    rx.bind_enabled(ui.primary_button(top, "Add Card", action("add")), signal("space"))
+    rx.bind_enabled(ui.button(top, "Remove Card", action("remove")), signal("card count"))
+    rx.bind_enabled(ui.danger_button(top, "Clear All", action("clear")), signal("card count"))
+    let tools = ui.card(page)
+    let buttons = toolbar(tools)
+    let _ = ui.button(buttons, "Open Inspector Window", action("open"))
+    let _ = ui.button(buttons, "Context Menu", action("menu"))
+    let _ = ui.button(buttons, "Trigger Background Event", action("post"))
+    rx.bind_text_i64(ui.label(buttons, ""), signal("posts"), "Delivered  ", "")
+    let cloud = toolbar(tools)
+    ui.set_wrap(cloud, 1)
+    ui.set_max_size(cloud, 520, 140)
+    ui.set_min_size(cloud, 0, 64)
+    ui.set_gap(cloud, 8)
+    let _ = ui.label(cloud, "Flex wrap")
+    var i: i64 = 0
+    while i < 5 {
+        let _ = ui.badge(cloud, target_name(i))
+        i += 1
+    }
+    let drop = ui.card(page)
+    ui.set_a11y_label(drop, "Drop files here")
+    ui.enable_drop(drop, action("drop"))
+    status(drop, "files")
+    rx.set_str(text("files"), "Drop files here to inspect their names.")
+    let scroll = ui.scroll(page)
+    ui.set_flex(scroll, 1)
+    let cards = ui.vstack(scroll)
+    ui.set_a11y_label(cards, "Dynamic cards")
+    ui.set_a11y_role(cards, "group")
+    remember("cards", cards)
+    resize_cards(2)
+}
+
+// Native controls · the load signal also drives the chart in the preceding
+// workspace. The scratchpad search and length update only on committed text.
+fn search_notes() {
+    let editor = value("editor")
+    let search = value("find")
+    if ui.is_ime_composing(editor) != 0 || ui.is_ime_composing(search) != 0 { return }
+    let notes = ui.get_text(editor)
+    let query = ui.str_lower(ui.get_text(search))
+    remember("bytes", ui.str_len(notes))
+    if ui.str_len(query) == 0 { rx.set_str(text("result"), "Ready") }
+    else if matches(notes, query) == 1 { rx.set_str(text("result"), "Match found") }
+    else { rx.set_str(text("result"), "No match") }
+}
+
+fn controls(tabs: i64) {
+    let page = ui.tab_page(tabs, "Controls & Scratchpad")
+    let panel = ui.card(page)
+    let bar = toolbar(panel)
+    let load = signal("load")
+    let _ = ui.heading(bar, "Simulated load")
+    rx.bind_text_i64(ui.badge(bar, ""), load, "", "%")
+    let slider = rx.slider_sig(bar, 0, 100, load)
+    ui.set_flex(slider, 1)
+    ui.set_a11y_label(slider, "Load percentage")
+    let _ = rx.btn_set_i64(bar, "Reset", load, 72)
+    let show_meter = rx.sig_i64(1)
+    let _ = rx.toggle_sig(bar, "Show meter", show_meter)
+    let meter = ui.progress(panel, 0, 100)
+    ui.set_a11y_label(meter, "Load meter")
+    rx.bind_value(meter, load)
+    rx.bind_visible(meter, show_meter)
+
+    let scratch = ui.card(page)
+    ui.set_flex(scratch, 1)
+    let tools = toolbar(scratch)
+    let _ = ui.heading(tools, "Scratchpad")
+    let _ = ui.spacer(tools)
+    let find = ui.input(tools, "Find in scratchpad…", action("notes"))
+    ui.set_a11y_label(find, "Find in scratchpad")
+    remember("find", find)
+    let _ = ui.primary_button(tools, "Copy to Clipboard", action("copy"))
+    let editor = ui.textarea(scratch, "Ichor NUI Studio\n\nUse the load slider to change the chart in Vector Canvas.\nTry a search in any language.  世界  ·  世界へようこそ", action("notes"))
+    ui.set_a11y_label(editor, "Scratchpad")
+    ui.set_flex(editor, 1)
+    ui.set_mono(editor, 1)
+    remember("editor", editor)
+    let footer = toolbar(scratch)
+    status(footer, "result")
+    let _ = ui.spacer(footer)
+    rx.bind_text_i64(ui.label(footer, ""), signal("bytes"), "", " UTF-8 bytes")
+    let edits = rx.sig_i64(1)
+    let _ = rx.toggle_sig(footer, "Allow editing", edits)
+    rx.bind_enabled(editor, edits)
+    search_notes()
+}
 
 pub fn on_event(ev: i64, wid: i64, val: i64) {
-    let win = ui.state_get(ST_WIN)
-    if ev == EV_INC_COUNTER {
-        let next = ui.state_get(ST_COUNT) + 1
-        ui.state_set(ST_COUNT, next)
+    let kind = ui.last_event_kind()
+    if kind == NUI_EV_CLOSE {
+        if wid == value("dialog") { close_inspector() }
         return
     }
-    if ev == EV_TOGGLE_THEME {
-        let dark = 1 - ui.state_get(ST_DARK)
-        ui.state_set(ST_DARK, dark)
-        ui.set_theme(win, dark)
-        let tbtn = ui.state_get(ST_THEME_BTN)
-        ui.set_text(tbtn, if dark == 1 { "Light Theme" } else { "Dark Theme" })
-        return
-    }
-    if ev == EV_ADD_TASK {
-        if wid == ui.state_get(ST_INP_TASK) && ui.last_event_kind() != NUI_EV_SUBMIT {
-            return
+    if rx.handle(ev, wid, val) != 0 {
+        if value("canvas active") == 1 {
+            chart_timer(value("animate chart"))
+            draw_chart()
         }
-        let inp = ui.state_get(ST_INP_TASK)
-        let txt = ui.get_text(inp)
-        let lst = ui.state_get(ST_LST_TASK)
-        let cnt = ui.state_get(ST_TASK_CNT) + 1
-        if ui.str_len(txt) > 0 {
-            ui.list_add(lst, txt)
-        } else {
-            ui.fmt_begin(); ui.fmt_str("Native Task #"); ui.fmt_i64(cnt)
-            ui.list_add(lst, ui.fmt_end())
-        }
-        ui.set_text(inp, "")
-        ui.state_set(ST_TASK_CNT, cnt)
-        let pct = if cnt * 20 > 100 { 100 } else { cnt * 20 }
-        ui.set_value(ui.state_get(ST_PROG_TASK), pct)
         return
     }
-    if ev == EV_CLEAR_TASKS {
-        ui.list_clear(ui.state_get(ST_LST_TASK))
-        ui.state_set(ST_TASK_CNT, 0)
-        ui.set_value(ui.state_get(ST_PROG_TASK), 0)
-        ui.set_text(ui.state_get(ST_LBL_SEL), "Selected: none")
-        return
-    }
-    if ev == EV_SELECT_TASK {
-        ui.fmt_begin(); ui.fmt_str("Selected task row #"); ui.fmt_i64(val + 1)
-        ui.set_text(ui.state_get(ST_LBL_SEL), ui.fmt_end())
-        return
-    }
-    if ev == EV_SLIDER_MOVE {
-        ui.state_set(ST_SLIDER_V, val)
-        ui.set_value(ui.state_get(ST_PROG_SL), val)
-        return
-    }
-    if ev == EV_CHECK_OPT || ev == EV_TOGGLE_LIVE {
-        ui.fmt_begin()
-        ui.fmt_str(if ev == EV_CHECK_OPT { "Hardware-native flag: " } else { "Live telemetry: " })
-        ui.fmt_str(if val != 0 { "ENABLED" } else { "DISABLED" })
-        ui.set_text(ui.state_get(ST_LBL_STAT), ui.fmt_end())
-        return
-    }
-    if ev == EV_PICK_PRESET {
-        let lbl = ui.state_get(ST_LBL_STAT)
-        if val == 0 { ui.set_text(lbl, "Profile: Native Performance (0% Electron)") }
-        else if val == 1 { ui.set_text(lbl, "Profile: Ultra-Compact Static Binary") }
-        else { ui.set_text(lbl, "Profile: Portable Wasm32 Browser DOM") }
-        return
-    }
-    if ev == EV_NOTE_EDIT {
-        ui.fmt_begin(); ui.fmt_str("Characters: "); ui.fmt_i64(val)
-        ui.set_text(ui.state_get(ST_LBL_CHARS), ui.fmt_end())
-        return
-    }
-    if ev == EV_NOTE_RESET {
-        let sample = "Ichor NUI — 100% Pure-Ichor Cross-Platform Native UI\nZero Electron, Zero LLVM, Zero JS framework bloat."
-        ui.set_text(ui.state_get(ST_NOTES), sample)
-        ui.fmt_begin(); ui.fmt_str("Characters: "); ui.fmt_i64(ui.str_len(sample))
-        ui.set_text(ui.state_get(ST_LBL_CHARS), ui.fmt_end())
-        return
-    }
-    if ev == EV_COPY_CLIP {
-        ui.clipboard_set(ui.get_text(ui.state_get(ST_NOTES)))
-        ui.set_text(ui.state_get(ST_LBL_STAT), "Copied scratchpad to OS clipboard!")
-        return
-    }
-    if ev == EV_SHOW_ABOUT {
-        ui.alert(win, "Ichor NUI Studio", ui.str_concat("Running 100% Pure-Ichor Native UI on ", ui.platform_name()))
-        return
-    }
-    if ev == EV_TAB_CHANGE {
-        ui.fmt_begin(); ui.fmt_str("Active workspace tab #"); ui.fmt_i64(val + 1)
-        ui.set_text(ui.state_get(ST_LBL_STAT), ui.fmt_end())
-        return
-    }
-    if ev == EV_MENU_QUIT {
-        ui.quit(win)
+    if kind == NUI_EV_TAB {
+        let active = if val == 2 { 1 } else { 0 }
+        remember("canvas active", active)
+        chart_timer(active * value("animate chart"))
+        if active == 1 { draw_chart() }
+    } else if kind == NUI_EV_TIMER {
+        let _ = rx.inc_i64(signal("tick"), 1)
+        draw_chart()
+    } else if kind == NUI_EV_CANVAS_CLICK {
+        inspect_point(val)
+    } else if kind == NUI_EV_TABLE_SORT {
+        ui.set_selected(wid, 0)
+        inspect_row(wid, 0, 0)
+    } else if ev == action("select row") {
+        inspect_row(wid, val, if kind == NUI_EV_ACTIVATE { 1 } else { 0 })
+    } else if ev == action("filter") {
+        if kind == NUI_EV_CHANGE && ui.is_ime_composing(wid) == 0 { filter_rows(ui.get_text(wid)) }
+    } else if ev == action("select node") || kind == NUI_EV_TREE_TOGGLE {
+        inspect_node(wid, val)
+    } else if ev == action("add") {
+        resize_cards(value("card count") + 1)
+    } else if ev == action("remove") {
+        resize_cards(value("card count") - 1)
+    } else if ev == action("clear") {
+        resize_cards(0)
+    } else if ev == action("open") {
+        open_inspector()
+    } else if ev == action("close") {
+        close_inspector()
+    } else if ev == action("menu") {
+        show_menu()
+    } else if ev == action("post") {
+        ui.post_event(value("window"), action("delivered"), 1)
+    } else if kind == NUI_EV_POST {
+        let _ = rx.inc_i64(signal("posts"), val)
+    } else if kind == NUI_EV_DROP {
+        rx.set_str(text("files"), ui.str_concat("Dropped    ", ui.drop_paths()))
+    } else if ev == action("notes") {
+        if kind == NUI_EV_CHANGE || kind == NUI_EV_SUBMIT { search_notes() }
+    } else if ev == action("copy") {
+        ui.clipboard_set(ui.get_text(value("editor")))
+        rx.set_str(text("result"), "Copied to clipboard")
     }
 }
 
 pub fn main() -> i64 {
-    let win = ui.window("Ichor NUI Studio — Pure System-Native & Wasm32", 1040, 680)
-    // Reserve deterministic state slots 0..13
-    let _ = ui.state_new(win)  // 0: ST_WIN
-    let _ = ui.state_new(0)    // 1: ST_COUNT
-    let _ = ui.state_new(1)    // 2: ST_DARK
-    let _ = ui.state_new(3)    // 3: ST_TASK_CNT
-    let _ = ui.state_new(0)    // 4: ST_INP_TASK
-    let _ = ui.state_new(0)    // 5: ST_LST_TASK
-    let _ = ui.state_new(0)    // 6: ST_PROG_TASK
-    let _ = ui.state_new(0)    // 7: ST_LBL_SEL
-    let _ = ui.state_new(68)   // 8: ST_SLIDER_V
-    let _ = ui.state_new(0)    // 9: ST_PROG_SL
-    let _ = ui.state_new(0)    // 10: ST_LBL_STAT
-    let _ = ui.state_new(0)    // 11: ST_NOTES
-    let _ = ui.state_new(0)    // 12: ST_LBL_CHARS
-    let _ = ui.state_new(0)    // 13: ST_THEME_BTN
-
-    // Native OS Menu Bar
-    let m_file = ui.menu(win, "File")
-    ui.menu_item(m_file, "New Task", "n", EV_ADD_TASK)
-    ui.menu_item(m_file, "Copy Scratchpad", "c", EV_COPY_CLIP)
-    ui.menu_item(m_file, "Quit", "q", EV_MENU_QUIT)
-    let m_view = ui.menu(win, "View")
-    ui.menu_item(m_view, "Toggle Dark/Light Theme", "t", EV_TOGGLE_THEME)
-    let m_help = ui.menu(win, "Help")
-    ui.menu_item(m_help, "About Ichor NUI", "", EV_SHOW_ABOUT)
-
-    // Root VStack
+    let win = ui.window("Ichor NUI Studio", 1120, 760)
+    remember("window", win)
+    let theme = rx.sig_i64(NUI_THEME_ICHOR)
+    rx.bind_theme(win, theme)
     let root = ui.vstack(win)
-    ui.set_padding(root, 18)
-    ui.set_gap(root, 12)
+    ui.set_flex(root, 1)
+    ui.set_padding(root, 20)
+    ui.set_gap(root, 16)
+    let header = toolbar(root)
+    ui.set_a11y_role(header, "banner")
+    let title = ui.heading(header, "Ichor NUI Studio")
+    ui.set_font_size(title, 25)
+    let _ = ui.badge(header, ui.platform_name())
+    let _ = ui.spacer(header)
+    let clicks = rx.sig_i64(0)
+    rx.bind_text_i64(ui.label(header, ""), clicks, "Clicks  ", "")
+    let _ = rx.btn_inc(header, "+1", clicks, 1)
+    let _ = ui.label(header, "Theme")
+    let picker = rx.select_sig(header, theme)
+    ui.set_a11y_label(picker, "Theme")
 
-    // Top Header Bar
-    let hdr = ui.hstack(root)
-    ui.set_gap(hdr, 12)
-    let _ = ui.heading(hdr, "Ichor NUI Studio")
-    let plat_b = ui.badge(hdr, ui.platform_name())
-    let _ = plat_b
-    let _ = ui.spacer(hdr)
-    let lbl_cnt = ui.label(hdr, "Clicks: 0")
-    ui.bind_i64(lbl_cnt, ST_COUNT, "Clicks: ", "")
-    let _ = ui.primary_button(hdr, "+1 Click", EV_INC_COUNTER)
-    let tbtn = ui.button(hdr, "Light Theme", EV_TOGGLE_THEME)
-    ui.state_set(ST_THEME_BTN, tbtn)
-    let _ = ui.button(hdr, "About", EV_SHOW_ABOUT)
-
-    let _ = ui.separator(root)
-
-    // Multi-tab Workspace
-    let tb = ui.tabs(root, EV_TAB_CHANGE)
-    ui.set_flex(tb, 1)
-
-    // ---- Tab 1: Workspace & Tasks ----
-    let p1 = ui.tab_page(tb, "Tasks & Layout")
-    let sp1 = ui.hsplit(p1, 58)
-    ui.set_flex(sp1, 1)
-
-    let left_card = ui.card(sp1)
-    let _ = ui.heading(left_card, "Native Task Queue")
-    let row_add = ui.hstack(left_card)
-    let inp = ui.input(row_add, "Enter a task and press Add...", EV_ADD_TASK)
-    ui.set_flex(inp, 1)
-    ui.state_set(ST_INP_TASK, inp)
-    let _ = ui.primary_button(row_add, "Add Task", EV_ADD_TASK)
-    let _ = ui.danger_button(row_add, "Clear", EV_CLEAR_TASKS)
-
-    let lst = ui.list(left_card, EV_SELECT_TASK)
-    ui.set_flex(lst, 1)
-    ui.list_add(lst, "Replace 200 MB Electron shell with pure native binary")
-    ui.list_add(lst, "Verify macOS AppKit, Linux GTK3 & Windows Win32 widgets")
-    ui.list_add(lst, "Compile exact same source to Wasm32 Browser DOM")
-    ui.state_set(ST_LST_TASK, lst)
-
-    let right_card = ui.card(sp1)
-    let _ = ui.heading(right_card, "Live Metrics")
-    let lbl_tcnt = ui.label(right_card, "Tasks: 3")
-    ui.bind_i64(lbl_tcnt, ST_TASK_CNT, "Queued tasks: ", "")
-    let lbl_sel = ui.label(right_card, "Selected: row #1")
-    ui.state_set(ST_LBL_SEL, lbl_sel)
-    let p_task = ui.progress(right_card, 60, 100)
-    ui.state_set(ST_PROG_TASK, p_task)
-    let _ = ui.separator(right_card)
-    let _ = ui.label(right_card, "Zero Chromium, zero Node.js, zero GC pauses.")
-    let _ = ui.label(right_card, "100% OS-native typography, IME, menus & dark mode.")
-
-    // ---- Tab 2: Native Controls Gallery ----
-    let p2 = ui.tab_page(tb, "Native Controls")
-    let g_card = ui.card(p2)
-    let _ = ui.heading(g_card, "System-Native Interactive Controls")
-    let row_tog = ui.hstack(g_card)
-    let _ = ui.checkbox(row_tog, "Zero-LLVM Native Binary", 1, EV_CHECK_OPT)
-    let _ = ui.toggle(row_tog, "Live Reactive Bindings", 1, EV_TOGGLE_LIVE)
-
-    let row_sl = ui.hstack(g_card)
-    let lbl_sl = ui.label(row_sl, "Value: 68%")
-    ui.bind_i64(lbl_sl, ST_SLIDER_V, "Power: ", "%")
-    let sl = ui.slider(row_sl, 0, 100, 68, EV_SLIDER_MOVE)
-    ui.set_flex(sl, 1)
-    let p_sl = ui.progress(g_card, 68, 100)
-    ui.state_set(ST_PROG_SL, p_sl)
-
-    let row_sel = ui.hstack(g_card)
-    let _ = ui.label(row_sel, "Runtime Profile:")
-    let sel = ui.select(row_sel, EV_PICK_PRESET)
-    ui.select_add(sel, "Native Desktop (AppKit / GTK3 / Win32)")
-    ui.select_add(sel, "Ultra-Compact Standalone Binary")
-    ui.select_add(sel, "WebAssembly Browser DOM (Wasm32)")
-    let _ = ui.password(row_sel, "Native password field...", 0)
-
-    let lbl_stat = ui.label(g_card, "Ready — all controls backed by real OS widgets.")
-    ui.state_set(ST_LBL_STAT, lbl_stat)
-
-    // ---- Tab 3: Notes & Scratchpad ----
-    let p3 = ui.tab_page(tb, "Scratchpad")
-    let n_card = ui.card(p3)
-    ui.set_flex(n_card, 1)
-    let row_nh = ui.hstack(n_card)
-    let _ = ui.heading(row_nh, "Native Multiline Editor")
-    let _ = ui.spacer(row_nh)
-    let lbl_ch = ui.label(row_nh, "Characters: 102")
-    ui.state_set(ST_LBL_CHARS, lbl_ch)
-    let _ = ui.button(row_nh, "Copy to Clipboard", EV_COPY_CLIP)
-    let _ = ui.button(row_nh, "Reset Sample", EV_NOTE_RESET)
-
-    let init_note = "Ichor NUI — 100% Pure-Ichor Cross-Platform Native UI\nZero Electron, Zero LLVM, Zero JS framework bloat."
-    let ta = ui.textarea(n_card, init_note, EV_NOTE_EDIT)
-    ui.set_flex(ta, 1)
-    ui.set_mono(ta, 1)
-    ui.state_set(ST_NOTES, ta)
-
-    ui.set_theme(win, NUI_THEME_DARK)
+    let tabs = ui.tabs(root, rx.action_id())
+    ui.set_flex(tabs, 1)
+    data_grid(tabs)
+    explorer(tabs)
+    vector_canvas(tabs)
+    lifecycle(tabs)
+    controls(tabs)
+    remember("widgets", ui.live_widget_count())
     ui.run(win, on_event)
     0
 }
