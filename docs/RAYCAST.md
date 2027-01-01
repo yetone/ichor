@@ -51,7 +51,7 @@ PATH=/nonexistent ./build/ichor build ui/web_pack.ichor -o build/nui_pack
 
 | Platform | Binary Size | Verification |
 |---|---:|---|
-| **macOS ARM64 (AppKit)** | **1,259 KiB** (`1,288,855 B`, Mach-O; `854,741 B` signed `.dmg` with `Contents/Resources/ext_worker/`) | **PASS** (`mica.local` & `mote.local`: `nui_test`, `nui_prod_test`, `nui_macos_prod_test`, `nui_updater_test`, `raycast_test`, `clipboard_pro_test`, `raycast_ext_runtime_test`, `themes_test`, visible AppKit & signed DMG mount/launch/detach) |
+| **macOS ARM64 (AppKit)** | **1,259 KiB** (`1,288,855 B`, Mach-O; `1,074,505 B` Developer ID signed and notarized `.dmg` with `Contents/Resources/ext_worker/`) | **PASS** (`mica.local` & `mote.local`: `nui_test`, `nui_prod_test`, `nui_macos_prod_test`, `nui_updater_test`, `raycast_test`, `clipboard_pro_test`, `raycast_ext_runtime_test`, `themes_test`, visible AppKit & signed DMG mount/launch/detach) |
 | **Linux x86-64 (GTK3)** | **1,226 KiB** (`1,255,160 B`, ELF64) | **PASS** (`xiaomi-gpu` WSL2 GTK3 under Xvfb: **9/9** incl. `nui_linux_prod_test` & `nui_updater_test`, live GTK3 verified) |
 | **Linux ARM64 (GTK3)** | **1,222 KiB** (`1,251,056 B`, ELF64) | **PASS** (deterministic ELF64 cross-compile verified 2× byte-identical) |
 | **Windows 11 x86-64 (Win32 + GDI+)** | **1,520 KiB** (`1,555,968 B`, PE32+ `.exe`) | **PASS** (`xiaomi-gpu` Windows 11 native: **9/9** exit `0` incl. `nui_win_prod_test` & `nui_updater_test`, zero `0xC0000139`, bit-identical to WSL2 cross-compile) |
