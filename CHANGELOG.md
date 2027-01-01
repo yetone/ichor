@@ -4,6 +4,42 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.34.0] - 2027-01-02
+
+### Summary — General Compiler & Runtime Performance Round 2 (**Beats Clang `-O3` by 1.15×–1.22× in Cycles & -3.0%–3.7% Fewer Instructions at `t=1`**, **1.36×–1.68× Faster Than `v0.32`**, **9%–14% Smaller Native Binaries**, 0% LLVM)
+
+A second wave of 100%-general, sound compiler & runtime optimizations (zero benchmark-specific changes; [`bench/realworld_web_corpus.ichor`](bench/realworld_web_corpus.ichor) untouched) that closed and surpassed the remaining gap to Clang `-O3` on macOS ARM64 (`t=1` & `t=2`) while shrinking self-hosted compiler seeds by **5.3%–14.1%**:
+
+- **Escape-Guided Zero-Copy `StringBuilder.finish()` View + Materialize-on-`StrVec.push` ([`runtime/runtime.ichor`](runtime/runtime.ichor), [`compiler/ichorc.ichor`](compiler/ichorc.ichor))**:
+  - Reserved a 16-byte `RT_STR_MAGIC` header prefix inside `StringBuilder`'s buffer (`ichor_sb_new`, `rt_sb_grow_slow`, `ichor_sb_free`) and added inlineable 5-instruction `ichor_sb_view(sb)` plus `ichor_str_dup(s)`.
+  - Added sound, fail-closed lexical escape & SB-mutation analysis (`var_escapes_no_return`, `ast_expr_may_mutate_sb`, `cg_can_use_sb_view`): when an immutable `let w = sb.finish()` does not escape (except direct `NK_IDENT` `StrVec.push(w)`), is not returned, and no `StringBuilder` mutation or unsafe/unknown call occurs before `w`'s last use, the compiler emits inlined `ichor_sb_view(sb)` (zero heap alloc, zero copy, zero free, zero MT atomics) and materializes `ichor_str_dup(w)` only on `StrVec.push(w)`.
+  - Tightened `esc_scan` for `StrVec.push` so non-`NK_IDENT` arguments (e.g. `sv.push(if c { w } else { "x" })`) conservatively treat `w` as escaping for both `dflag` and `sb_view`.
+- **`StrMap` 1-Slot Last-Hit Entry Cache ([`runtime/runtime.ichor`](runtime/runtime.ichor))**:
+  - Added `last_ep` at offset `56` of `StrMap`'s 64-byte header (invalidated on `rt_strmap_alloc` / `rt_strmap_grow` / `ichor_strmap_clear`, populated by `get_or` / `contains` / `insert`).
+  - Split `ichor_strmap_insert` into a compact leaf fast path checking exact key length and bytes (`rt_bytes_eq_len`) against `last_ep` before tail-calling `rt_strmap_insert_miss`, eliminating redundant `wyhash` + SwissTable probing on the `get_or(k) -> insert(k, v)` update idiom while remaining 100% sound even with reused `sb_view` buffers.
+- **MIR Non-Null Proof Propagation, In-Block `STORE64 -> LOAD64` Forwarding & Call-Aware Slowpath Sinking ([`compiler/mir_opt.ichor`](compiler/mir_opt.ichor))**:
+  - Added intra-block proven non-null propagation (from dereferenced pointers / `base ± small_imm` / `ADDR_*` / `SLOT_ADDR`) to fold dead null checks, exact normalized `[base + off]` `MOP_STORE64 -> MOP_LOAD64` forwarding, and Pass 1d fallthrough/unreferenced-label cleanup (collapsing inlined `ichor_sb_view` + `str.len(w)` from 12 instructions + merge slot into a single `cmp`).
+  - Guarded non-terminal loop slowpath sinking in `sink_cold_trap_blocks` to only sink when call-free and bounded (`<= 96` MIR insts to anchor), preventing cold grow slowpaths from stretching hot-path temps across unrelated calls or synthesizing fake nested loops.
+- **ARM64 & x86-64 Register Allocation & `MOP_ICMP` Immediate Folding ([`compiler/arm64_isel.ichor`](compiler/arm64_isel.ichor), [`compiler/x64_isel.ichor`](compiler/x64_isel.ichor))**:
+  - Fixed loop back-edge slot-span extension so slots strictly inside a loop starting with `MOP_SLOT_STORE` retain their true short spans (stopping inlined sub-loop indices from stealing callee-saved GPRs for the entire enclosing function).
+  - Added Wu-Larus static branch-aware block weighting (`cond_depth`), weight-aware callee-saved slot reservation (`ov_cc_slots + hotter_cc_v < num_cc_gprs`), and weight-based callee-saved eviction (`v_weight[vic] < v_weight[v]`) so hot call-crossing vregs (`buf`, `n`, `text_sb`, `word_sb`) win callee-saved GPRs over cold parameters and rare counters.
+  - Folded single-use constant `b` operands directly into `MOP_ICMP` (`cmp_i` on ARM64, `cmp_ri32` on x86-64), eliminating redundant `mov` + register pressure before `csel`/`cmovcc`.
+- **Soundness Tests & Verification ([`tests/selfhost_suite.ichor`](tests/selfhost_suite.ichor))**:
+  - Added `sb_view_and_strmap_cache_soundness` covering `sb_view` + `StrVec.push` materialization, pre-last-use mutation, aliased `StringBuilder` mutation, mutating callee, returned `sb.finish()`, conditional non-ident `StrVec.push`, `StrMap` `last_ep` same-buffer different-content collision resistance, and `clear`/`grow` invalidation.
+  - **Bit-exact cross-platform self-hosting (`Stage-0 == Stage-1 == Stage-2 == Stage-3`)** verified on macOS ARM64 (`mica`, `mote`) and Native Windows 11 x64 (`xiaomi-gpu` `win-run`), with all 4 `bootstrap/ichor_stage0.*.gz` seeds refreshed (-5.3% to -14.1% smaller).
+  - **11/11 `tests/run_all.ichor` PASS** (incl. 6/6 `selfhost_suite`, 35/35 `soundness_audit`, 12/12 `ivim/test_suite.ichor`, `std.nui`, `raycast`, `browser` v0.8.6), **`clipboard_pro_test` & `themes_test` PASS**, **18/18 `bench/run_vs_grace.ichor` bit-exact PASS**, and zero Track 1/2 regressions (`json` `-11.2%` insts, `sort` `-11.7%` cycles, `mapint` `-0.8%` cycles).
+
+### Real-World Cached HTML Corpus Results (2,000 pages / 711 domains / 234.86 MB, bit-exact hash `-8664732099353083975`)
+
+| Host & Threads | Ichor v0.31.0 | Ichor v0.32.0 | **Ichor v0.34.0** | Clang `-O3` Reference | vs v0.31 / vs v0.32 / vs Clang `-O3` |
+|---|---:|---:|---:|---:|---|
+| **macOS ARM64 (`mica`, `t=1` PMU)** | `52.72B` inst / `10.79B` cyc (`782 MiB`) | `22.59B` inst / `4.87B` cyc (`65.5 MiB`) | **`15.88B` inst / `3.59B` cyc (`67.0 MiB`)** | `16.48B` inst / `4.11B` cyc (`55.3 MiB`) | **3.01×** vs v0.31 · **1.36×** vs v0.32 · **1.15× faster cycles (-3.7% insts) vs Clang `-O3`** |
+| **macOS ARM64 (`mote`, `t=1` PMU)** | — | `21.68B` inst / `5.03B` cyc (`66.6 MiB`) | **`16.14B` inst / `3.73B` cyc (`65.8 MiB`)** | `16.63B` inst / `4.56B` cyc (`60.8 MiB`) | **1.35×** vs v0.32 · **1.22× faster cycles (-3.0% insts) vs Clang `-O3`** |
+| **macOS ARM64 (`mica`, `t=8` PMU)** | `53.10B` inst / `12.75B` cyc (`796 MiB`) | `23.09B` inst / `6.68B` cyc (`58.8 MiB`) | **`15.89B` inst / `3.98B` cyc (`58.6 MiB`)** | `11.27B` inst / `2.61B` cyc (`53.2 MiB`) | **3.21×** vs v0.31 · **1.68×** vs v0.32 · `13.6×` lower RSS |
+| **Windows 11 x64 (`xiaomi-gpu` Zen 5, `t=16`)** | — | — | **`276.8 ms` (`848.5 MB/s`)** | — | Native PE32+ verified (`Stage0 == Stage1 == Stage2`) |
+
+---
+
 ## [0.33.0] - 2027-01-02
 
 ### Summary — `ichorcast` & `std.nui`: 8 Cross-Platform Studio Themes Featuring Official **Ichor** & **Ichor Archival** + Live-Preview Theme Picker (Zero Background Gradients)

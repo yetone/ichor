@@ -571,6 +571,26 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
         k += 1
     }
 
+    // Fold single-use imm32 MOP_CONST_I64 operands directly into MOP_ICMP (zero mov/reg/spill!)
+    var icmp_imm_dead = Vec.with_capacity(nv + 4)
+    v = 0
+    while v < nv { icmp_imm_dead.push(0); v += 1 }
+    k = 0
+    while k < ilen {
+        let idx = ioff + k
+        if mir.inst_op(idx) == MOP_ICMP {
+            let ib = mir.inst_b(idx)
+            if ib >= 0 && ib < nv && vuses[ib] == 1 && def_pos[ib] >= 0 && mir.inst_op(ioff + def_pos[ib]) == MOP_CONST_I64 {
+                let cv = mir.inst_imm(ioff + def_pos[ib])
+                if cv >= -2147483648 && cv <= 2147483647 {
+                    icmp_imm_dead[ib] = 1
+                    last_use[ib] = -1
+                }
+            }
+        }
+        k += 1
+    }
+
     // Save raw last_use before loop back-edge extension (enables 100% sound zero-copy MOP_SLOT_LOAD coalescing!)
     var v_raw_lu = Vec.with_capacity(nv + 4)
     v = 0
@@ -838,8 +858,45 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
         if ldepth > 0 { in_loop[k] = ldepth }
         k += 1
     }
+    // Static branch-aware nesting depth (Wu-Larus style): forward same-loop-depth skips discount cold arms!
+    var cond_diff = Vec.with_capacity(ilen + 2)
+    var cond_depth = Vec.with_capacity(ilen + 2)
+    k = 0
+    while k <= ilen { cond_diff.push(0); cond_depth.push(0); k += 1 }
+    k = 0
+    while k < ilen {
+        let idx = ioff + k
+        let op = mir.inst_op(idx)
+        var tfar: i64 = -1
+        if op == MOP_BR {
+            let b0 = mir.inst_b(idx); let b1 = mir.inst_c(idx)
+            let p0 = if b0 >= 0 && b0 < nlbls { lbl_pos[b0] } else { -1 }
+            let p1 = if b1 >= 0 && b1 < nlbls { lbl_pos[b1] } else { -1 }
+            tfar = if p0 > p1 { p0 } else { p1 }
+        } else if op == MOP_BR_CMP || op == MOP_BR_FCMP {
+            let b0 = mir.inst_aoff(idx); let b1 = mir.inst_alen(idx)
+            let p0 = if b0 >= 0 && b0 < nlbls { lbl_pos[b0] } else { -1 }
+            let p1 = if b1 >= 0 && b1 < nlbls { lbl_pos[b1] } else { -1 }
+            tfar = if p0 > p1 { p0 } else { p1 }
+        } else if op == MOP_JMP {
+            let b0 = mir.inst_imm(idx)
+            if b0 >= 0 && b0 < nlbls { tfar = lbl_pos[b0] }
+        }
+        if tfar > k + 1 && tfar < ilen && in_loop[tfar] == in_loop[k] {
+            cond_diff[k + 1] = cond_diff[k + 1] + 1
+            cond_diff[tfar] = cond_diff[tfar] - 1
+        }
+        k += 1
+    }
+    var cdepth: i64 = 0
+    k = 0
+    while k < ilen {
+        cdepth += cond_diff[k]
+        if cdepth > 0 { cond_depth[k] = if cdepth > 4 { 4 } else { cdepth } }
+        k += 1
+    }
 
-    // Compute per-vreg loop-nesting-weighted spill cost for Poletto-Sarkar density eviction!
+    // Compute per-vreg loop+branch-weighted spill cost for Poletto-Sarkar density eviction!
     var v_weight = Vec.with_capacity(nv + 4)
     v = 0
     while v < nv { v_weight.push(0); v += 1 }
@@ -849,7 +906,9 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
         let op = mir.inst_op(idx)
         if op != MOP_NOP && op != MOP_LABEL {
             let ld = in_loop[k]
-            let w = if ld == 0 { 1 } else if ld == 1 { 16 } else if ld == 2 { 256 } else { 2048 }
+            let bw = if ld == 0 { 1 } else if ld == 1 { 16 } else if ld == 2 { 128 } else { 1024 }
+            var w = bw >> cond_depth[k]
+            if w < 1 { w = 1 }
             let wd = mir.inst_dst(idx)
             let wa = mir.inst_a(idx)
             let wb = mir.inst_b(idx)
@@ -918,7 +977,9 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                     if in_loop[k] > 0 { slot_loop_store[sid] = 1 }
                 }
                 let sld = in_loop[k]
-                let sw = if sld == 0 { 1 } else if sld == 1 { 16 } else if sld == 2 { 256 } else { 2048 }
+                let sbw = if sld == 0 { 1 } else if sld == 1 { 16 } else if sld == 2 { 128 } else { 1024 }
+                var sw = sbw >> cond_depth[k]
+                if sw < 1 { sw = 1 }
                 slot_weight[sid] = slot_weight[sid] + sw
                 if k < slot_first[sid] { slot_first[sid] = k }
                 if k > slot_last[sid] { slot_last[sid] = k }
@@ -939,9 +1000,12 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 let bk = be_k[bi0]
                 s0 = 0
                 while s0 < nslots {
-                    if slot_last[s0] >= lp && slot_first[s0] <= bk {
-                        if lp < slot_first[s0] { slot_first[s0] = lp; sc_chg = 1 }
-                        if bk > slot_last[s0] { slot_last[s0] = bk; sc_chg = 1 }
+                    let sf0 = slot_first[s0]
+                    let sl0 = slot_last[s0]
+                    if sf0 <= sl0 && ((sf0 < lp && sl0 >= lp) || (sf0 <= bk && sl0 > bk) ||
+                       (sf0 >= lp && sl0 <= bk && mir.inst_op(ioff + sf0) == MOP_SLOT_LOAD)) {
+                        if lp < sf0 { slot_first[s0] = lp; sc_chg = 1 }
+                        if bk > sl0 { slot_last[s0] = bk; sc_chg = 1 }
                     }
                     s0 += 1
                 }
@@ -969,6 +1033,18 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
     var gpr_promo_cc = Vec.with_capacity(5)
     gpr_promo_cc.push(X64_R15); gpr_promo_cc.push(X64_R14); gpr_promo_cc.push(X64_R13); gpr_promo_cc.push(X64_R12); gpr_promo_cc.push(X64_RBX)
 
+    // Collect non-slot-load call-crossing GPR vregs so colder slots NEVER steal callee-saved regs from hotter vregs!
+    let num_cc_gprs = if is_win == 1 { 7 } else { 5 }
+    var cc_v_id = Vec.with_capacity(32)
+    v = 0
+    while v < nv {
+        if mir.fn_vreg_ty(fid, v) != MTY_F64 && def_pos[v] >= 0 && last_use[v] > def_pos[v] &&
+           cross_call[v] == 1 && mir.inst_op(ioff + def_pos[v]) != MOP_SLOT_LOAD {
+            cc_v_id.push(v)
+        }
+        v += 1
+    }
+
     loop {
         var best_s: i64 = -1
         var best_w: i64 = 1
@@ -986,9 +1062,17 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
         let shi = slot_last[best_s]
         // Count how many promoted/pinned GPRs already overlap [slo, shi]
         var ov_cnt: i64 = 0
+        var ov_cc_slots: i64 = 0
         var ovi: i64 = 0
         while ovi < ps_gpr_reg.len() {
-            if spans_overlap_x64(slo, shi, ps_gpr_lo[ovi], ps_gpr_hi[ovi]) == 1 { ov_cnt += 1 }
+            if spans_overlap_x64(slo, shi, ps_gpr_lo[ovi], ps_gpr_hi[ovi]) == 1 {
+                ov_cnt += 1
+                let or0 = ps_gpr_reg[ovi]
+                if or0 == X64_RBX || or0 == X64_R12 || or0 == X64_R13 || or0 == X64_R14 || or0 == X64_R15 ||
+                   (is_win == 1 && (or0 == X64_RDI || or0 == X64_RSI)) {
+                    ov_cc_slots += 1
+                }
+            }
             ovi += 1
         }
         let max_ov = if is_win == 0 { if call_positions.len() == 0 { 7 } else { 6 } } else { 4 }
@@ -1008,13 +1092,26 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 }
             }
             if picked_sr < 0 {
-                var pgi: i64 = 0
-                while pgi < gpr_promo_cc.len() {
-                    let pr = gpr_promo_cc[pgi]
-                    if reg_slot_free_x64(pr, slo, shi, ps_gpr_reg, ps_gpr_lo, ps_gpr_hi) == 1 {
-                        picked_sr = pr; break
+                var hotter_cc_v: i64 = 0
+                var cvi: i64 = 0
+                while cvi < cc_v_id.len() {
+                    let cv0 = cc_v_id[cvi]
+                    if v_weight[cv0] > slot_weight[best_s] &&
+                       spans_overlap_x64(slo, shi, def_pos[cv0], last_use[cv0]) == 1 {
+                        hotter_cc_v += 1
+                        if ov_cc_slots + hotter_cc_v >= num_cc_gprs { break }
                     }
-                    pgi += 1
+                    cvi += 1
+                }
+                if ov_cc_slots + hotter_cc_v < num_cc_gprs {
+                    var pgi: i64 = 0
+                    while pgi < gpr_promo_cc.len() {
+                        let pr = gpr_promo_cc[pgi]
+                        if reg_slot_free_x64(pr, slo, shi, ps_gpr_reg, ps_gpr_lo, ps_gpr_hi) == 1 {
+                            picked_sr = pr; break
+                        }
+                        pgi += 1
+                    }
                 }
             }
         }
@@ -1254,21 +1351,22 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                         pi += 1
                     }
                 }
+                var ev_cc_r: i64 = -1; var ev_cc_w: i64 = v_weight[v]; var ev_cc_lu: i64 = -1
                 var pi: i64 = 0
                 while pi < gpr_callee.len() {
                     let pr = gpr_callee[pi]
                     let vic = gpr_owner[pr]
-                    if vic >= 0 && gpr_busy[pr] > lu &&
+                    if vic >= 0 && gpr_busy[pr] >= dp &&
                        reg_slot_free_x64(pr, dp, lu, ps_gpr_reg, ps_gpr_lo, ps_gpr_hi) == 1 {
                         let vlu = last_use[vic]
-                        let vsc = (v_weight[vic] * 64) / (vlu - def_pos[vic] + 1)
-                        if (vsc < v_sc || (vsc == v_sc && vlu > lu + 4)) &&
-                           (vsc < ev_sc || (vsc == ev_sc && vlu > ev_lu)) {
-                            ev_r = pr; ev_sc = vsc; ev_lu = vlu
+                        let vw = v_weight[vic]
+                        if vw < ev_cc_w || (vw == ev_cc_w && (vw < v_weight[v] || vlu > lu + 4) && vlu > ev_cc_lu) {
+                            ev_cc_r = pr; ev_cc_w = vw; ev_cc_lu = vlu
                         }
                     }
                     pi += 1
                 }
+                if ev_r < 0 && ev_cc_r >= 0 { ev_r = ev_cc_r }
                 if ev_r >= 0 {
                     let vic = gpr_owner[ev_r]
                     vloc[vic] = -1 - n_spills; n_spills += 1
@@ -1484,6 +1582,9 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
             if is_loop_hdr[imm] == 1 { x64.nop_align(code, 16) }
             lbl_code_off[imm] = code.len()
         } else if op == MOP_CONST_I64 {
+            if dst >= 0 && icmp_imm_dead[dst] == 1 {
+                // Folded directly into its sole MOP_ICMP consumer
+            } else {
             // Peephole: fuse single-use `const_i64` immediately followed by `ret dst` directly into RAX!
             var fused_ret: i64 = 0
             if dst >= 0 && vuses[dst] == 1 {
@@ -1503,6 +1604,7 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 let dr = if dst >= 0 && vloc[dst] >= 0 { vloc[dst] } else { X64_RAX }
                 x64.mov_ri64(code, dr, imm)
                 if dst >= 0 && vloc[dst] < 0 { store_gpr(code, dr, dst, vloc, spills_base_disp) }
+            }
             }
         } else if op == MOP_CONST_F64 {
             x64.mov_ri64(code, X64_RAX, imm)
@@ -1808,6 +1910,12 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 store_gpr(code, X64_RAX, dst, vloc, spills_base_disp)
             } else if op == MOP_ICMP {
                 // Fused `icmp + 1 or 2 consecutive non-f64 select` -> single `cmp + cmovcc` (zero setcc/movzbl/test!)
+                var has_icmp_imm: i64 = 0
+                var icmp_cv: i64 = 0
+                if b >= 0 && def_pos[b] >= 0 && mir.inst_op(ioff + def_pos[b]) == MOP_CONST_I64 {
+                    let cv = mir.inst_imm(ioff + def_pos[b])
+                    if cv >= -2147483648 && cv <= 2147483647 { has_icmp_imm = 1; icmp_cv = cv }
+                }
                 var did_sel_fuse: i64 = 0
                 if dst >= 0 && (vuses[dst] == 1 || vuses[dst] == 2) {
                     var k1 = k + 1
@@ -1831,8 +1939,12 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                         }
                         if vuses[dst] == 1 || k2 >= 0 {
                             let ra = load_gpr(code, X64_R10, a, vloc, spills_base_disp)
-                            let rb = load_gpr(code, X64_R11, b, vloc, spills_base_disp)
-                            x64.cmp_rr(code, ra, rb)
+                            if has_icmp_imm == 1 {
+                                x64.cmp_ri32(code, ra, icmp_cv)
+                            } else {
+                                let rb = load_gpr(code, X64_R11, b, vloc, spills_base_disp)
+                                x64.cmp_rr(code, ra, rb)
+                            }
                             let cc_t = icmp_to_x64_cc(imm)
                             let cc_f = cc_t ^ 1
                             var si2: i64 = 0
@@ -1863,8 +1975,12 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 }
                 if did_sel_fuse == 0 {
                     let ra = load_gpr(code, X64_R10, a, vloc, spills_base_disp)
-                    let rb = load_gpr(code, X64_R11, b, vloc, spills_base_disp)
-                    x64.cmp_rr(code, ra, rb)
+                    if has_icmp_imm == 1 {
+                        x64.cmp_ri32(code, ra, icmp_cv)
+                    } else {
+                        let rb = load_gpr(code, X64_R11, b, vloc, spills_base_disp)
+                        x64.cmp_rr(code, ra, rb)
+                    }
                     x64.setcc(code, icmp_to_x64_cc(imm), X64_RAX)
                     x64.movzx_rr8(code, X64_RAX, X64_RAX)
                     store_gpr(code, X64_RAX, dst, vloc, spills_base_disp)

@@ -93,3 +93,100 @@ test "hw_crypto_crc32c_sha256_base64_json" {
     assert doc.is_valid() == 1
     assert doc.len() == 3
 }
+
+fn ret_sb_finished() -> str {
+    var sb = StringBuilder.with_capacity(32)
+    sb.push_str("returned_ok")
+    let w = sb.finish()
+    return w
+}
+
+fn mutate_sb_helper(sb: StringBuilder) {
+    sb.push_str("_mut")
+}
+
+test "sb_view_and_strmap_cache_soundness" {
+    // 1. Escape-guided sb_view + StrVec.push materialization (subsequent sb overwrite must NOT corrupt sv)
+    var sb = StringBuilder.with_capacity(64)
+    var sv = StrVec.with_capacity(8)
+    var sm = StrMap.with_capacity(16)
+    sb.push_str("alpha_word")
+    let w1 = sb.finish()
+    assert str.len(w1) == 10
+    sm.insert(w1, 1)
+    sv.push(w1)
+    sb.clear()
+    sb.push_str("zzzzzzzzzz")
+    assert str.eq(sv.get(0), "alpha_word") == 1
+    assert sm.get_or("alpha_word", -1) == 1
+
+    // 2. Mutation before last use of w MUST NOT use sb_view
+    sb.clear()
+    sb.push_str("before")
+    let w2 = sb.finish()
+    sb.push_byte(88)
+    assert str.eq(w2, "before") == 1
+
+    // 3. Aliased StringBuilder mutation before last use MUST NOT use sb_view
+    sb.clear()
+    sb.push_str("aliased")
+    let w3 = sb.finish()
+    let sb2 = sb
+    sb2.clear()
+    sb2.push_str("clobber")
+    assert str.eq(w3, "aliased") == 1
+
+    // 4. Callee mutating StringBuilder before last use MUST NOT use sb_view
+    sb.clear()
+    sb.push_str("callee")
+    let w4 = sb.finish()
+    mutate_sb_helper(sb)
+    assert str.eq(w4, "callee") == 1
+
+    // 5. Returning sb.finish() MUST materialize an owned string
+    let wr = ret_sb_finished()
+    assert str.eq(wr, "returned_ok") == 1
+
+    // 6. Non-ident conditional StrVec.push MUST NOT alias sb
+    sb.clear()
+    sb.push_str("cond_push")
+    let w5 = sb.finish()
+    let flag: i64 = 1
+    sv.push(if flag == 1 { w5 } else { "other" })
+    sb.clear()
+    sb.push_str("overwritten")
+    assert str.eq(sv.get(1), "cond_push") == 1
+
+    // 7. StrMap last_ep cache: same sb_view buffer address with DIFFERENT string content must NOT collide!
+    sb.clear()
+    sb.push_str("alpha_word")
+    let k_hit = sb.finish()
+    assert sm.get_or(k_hit, -1) == 1
+    sb.clear()
+    sb.push_str("beta_other")
+    let k_diff = sb.finish()
+    sm.insert(k_diff, 99)
+    assert sm.get_or("alpha_word", -1) == 1
+    assert sm.get_or("beta_other", -1) == 99
+
+    // 8. StrMap clear & grow invalidate last_ep safely
+    sm.clear()
+    sm.insert("alpha_word", 7)
+    assert sm.get_or("alpha_word", -1) == 7
+    var gi: i64 = 0
+    while gi < 300 {
+        sb.clear()
+        sb.push_str("grow_key_")
+        sb.push_i64(gi)
+        let gk = sb.finish()
+        let prev = sm.get_or(gk, -1)
+        assert prev == -1
+        sm.insert(gk, gi * 5 + 1)
+        let cur = sm.get_or(gk, -1)
+        assert cur == gi * 5 + 1
+        sm.insert(gk, cur + 10)
+        gi += 1
+    }
+    assert sm.get_or("grow_key_0", -1) == 11
+    assert sm.get_or("grow_key_299", -1) == 1506
+}

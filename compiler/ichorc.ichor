@@ -287,6 +287,7 @@ static mut g_loc_vt: Vec = 0
 static mut g_loc_mut: Vec = 0
 static mut g_loc_moved: Vec = 0
 static mut g_loc_dflag: Vec = 0
+static mut g_loc_sb_view: Vec = 0
 static mut g_loc_prev: Vec = 0
 static mut g_loc_map: StrMap = 0
 static mut g_loop_cond: Vec = 0
@@ -587,6 +588,7 @@ fn init_pools() {
     g_loc_mut = Vec.with_capacity(256)
     g_loc_moved = Vec.with_capacity(256)
     g_loc_dflag = Vec.with_capacity(256)
+    g_loc_sb_view = Vec.with_capacity(256)
     g_loc_prev = Vec.with_capacity(256)
     g_loc_map = StrMap.with_capacity(256)
     g_type_errors = 0
@@ -7254,6 +7256,7 @@ fn loc_alloc_ex(nm: str, vt: i64, is_mut: i64) -> i64 {
     g_loc_mut.push(is_mut)
     g_loc_moved.push(0)
     g_loc_dflag.push(-1)
+    g_loc_sb_view.push(0)
     g_loc_prev.push(prev)
     g_loc_map.insert(nm, idx)
     sid
@@ -7928,11 +7931,16 @@ fn esc_scan(e: i64, nm: str, cur_mod: str, target_mark: i64, mode: i64) -> i64 {
             } else {
                 if esc_scan(rc, nm, cur_mod, target_mark, 0) == 1 { return 1 }
             }
+            let is_svp = if rvt == VT_STRVEC && str.eq(m, "push") == 1 && g_esc_allow_strvec_push == 1 { 1 } else { 0 }
             let stores_arg = if (is_vec_vt(rvt) == 1 && str.eq(m, "push") == 1) ||
                                 (rvt == VT_STRVEC && ((str.eq(m, "push") == 1 && g_esc_allow_strvec_push == 0) || str.eq(m, "set") == 1)) { 1 } else { 0 }
             var i: i64 = 0
             while i < g_nc_len[e] {
-                if esc_scan(child_at(e, i), nm, cur_mod, target_mark, stores_arg) == 1 { return 1 }
+                let ch_nd = child_at(e, i)
+                let am_ch = if is_svp == 1 {
+                    if ch_nd >= 0 && g_nk[ch_nd] == NK_IDENT { 0 } else { 1 }
+                } else { stores_arg }
+                if esc_scan(ch_nd, nm, cur_mod, target_mark, am_ch) == 1 { return 1 }
                 i += 1
             }
             return 0
@@ -8096,6 +8104,296 @@ fn var_escapes_in_block_scoped(b: i64, start_i: i64, nm: str, cur_mod: str, use_
 
 fn var_escapes_in_block(b: i64, start_i: i64, nm: str) -> i64 {
     var_escapes_in_block_scoped(b, start_i, nm, g_cur_mod, 1)
+}
+
+fn var_escapes_no_return(b: i64, start_i: i64, nm: str) -> i64 {
+    let saved_cg = g_esc_use_cg_locs
+    esc_reset(1)
+    let tmark = g_esc_b_vt.len()
+    var i = start_i
+    let n = g_nc_len[b]
+    while i < n {
+        let st = child_at(b, i)
+        let sk = g_nk[st]
+        if sk == NK_LET || sk == NK_VAR {
+            let val = g_ni1[st]
+            if esc_scan(val, nm, g_cur_mod, tmark, 1) == 1 {
+                esc_pop_to(tmark)
+                g_esc_use_cg_locs = saved_cg
+                return 1
+            }
+            var vt = g_ni0[st]
+            if vt < 0 { vt = esc_infer_vt(val, g_cur_mod) }
+            esc_bind_ex(g_ns0.get(st), vt, 0)
+        } else if sk == NK_EXPR_STMT || sk == NK_ASSERT {
+            if esc_scan(g_ni0[st], nm, g_cur_mod, tmark, 0) == 1 {
+                esc_pop_to(tmark)
+                g_esc_use_cg_locs = saved_cg
+                return 1
+            }
+        }
+        i += 1
+    }
+    let r = esc_scan(g_ni0[b], nm, g_cur_mod, tmark, 1)
+    esc_pop_to(tmark)
+    g_esc_use_cg_locs = saved_cg
+    r
+}
+
+fn sb_is_safe_ns(rns: str) -> i64 {
+    if str.eq(rns, "str") == 1 || str.eq(rns, "math") == 1 || str.eq(rns, "hash") == 1 ||
+       str.eq(rns, "enc") == 1 || str.eq(rns, "crypto") == 1 || str.eq(rns, "sort") == 1 ||
+       str.eq(rns, "time") == 1 || str.eq(rns, "os") == 1 || str.eq(rns, "fs") == 1 ||
+       str.eq(rns, "json") == 1 || str.eq(rns, "Vec") == 1 || str.eq(rns, "Bytes") == 1 ||
+       str.eq(rns, "StrVec") == 1 || str.eq(rns, "StrMap") == 1 || str.eq(rns, "Map") == 1 ||
+       str.eq(rns, "HashMap") == 1 || str.eq(rns, "BinaryHeap") == 1 || str.eq(rns, "Arena") == 1 {
+        return 1
+    }
+    0
+}
+
+fn sb_find_fn_node(fnm: str) -> i64 {
+    var fi: i64 = 0
+    while fi < g_fn_names_all.len() {
+        if str.eq(g_fn_names_all.get(fi), fnm) == 1 { return g_fn_nodes_all[fi] }
+        fi += 1
+    }
+    return -1
+}
+
+fn sb_callee_may_mutate(fnm: str, cur_mod: str, depth: i64) -> i64 {
+    if str.len(fnm) == 0 || depth >= 4 { return 1 }
+    if g_ext_fn_map.contains(fnm) == 1 || g_rt_fns.contains(fnm) == 1 { return 1 }
+    let fn_nd = sb_find_fn_node(fnm)
+    if fn_nd < 0 || g_nk[fn_nd] != NK_FN { return 1 }
+    let saved_cg = g_esc_use_cg_locs
+    g_esc_use_cg_locs = 0
+    let bmark = g_esc_b_vt.len()
+    var pi: i64 = 0
+    while pi < g_nc_len[fn_nd] {
+        let p = child_at(fn_nd, pi)
+        esc_bind_ex(g_ns0.get(p), g_ni0[p], 0)
+        pi += 1
+    }
+    let tmod = if g_fn_mod.contains(fnm) == 1 { g_fn_mod_v.get(g_fn_mod.get_or(fnm, 0)) } else { cur_mod }
+    let res = ast_expr_may_mutate_sb(g_ni1[fn_nd], tmod, depth + 1)
+    esc_pop_to(bmark)
+    g_esc_use_cg_locs = saved_cg
+    res
+}
+
+fn ast_expr_may_mutate_sb(e: i64, cur_mod: str, depth: i64) -> i64 {
+    if e < 0 { return 0 }
+    let k = g_nk[e]
+    if k == NK_INT || k == NK_BOOL || k == NK_FLOAT || k == NK_STR || k == NK_IDENT || k == NK_BREAK || k == NK_CONT {
+        return 0
+    }
+    if k == NK_UNARY { return ast_expr_may_mutate_sb(g_ni1[e], cur_mod, depth) }
+    if k == NK_CAST || k == NK_FIELD || k == NK_RETURN {
+        return ast_expr_may_mutate_sb(g_ni0[e], cur_mod, depth)
+    }
+    if k == NK_BINARY {
+        if ast_expr_may_mutate_sb(g_ni1[e], cur_mod, depth) == 1 { return 1 }
+        return ast_expr_may_mutate_sb(g_ni2[e], cur_mod, depth)
+    }
+    if k == NK_INDEX {
+        if ast_expr_may_mutate_sb(g_ni0[e], cur_mod, depth) == 1 { return 1 }
+        return ast_expr_may_mutate_sb(g_ni1[e], cur_mod, depth)
+    }
+    if k == NK_ASSIGN {
+        if esc_infer_vt(g_ni1[e], cur_mod) == VT_SB { return 1 }
+        if ast_expr_may_mutate_sb(g_ni1[e], cur_mod, depth) == 1 { return 1 }
+        return ast_expr_may_mutate_sb(g_ni2[e], cur_mod, depth)
+    }
+    if k == NK_STRUCT_LIT {
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_expr_may_mutate_sb(g_ni1[child_at(e, i)], cur_mod, depth) == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_ENUM_LIT {
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_expr_may_mutate_sb(child_at(e, i), cur_mod, depth) == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_IF {
+        if ast_expr_may_mutate_sb(g_ni0[e], cur_mod, depth) == 1 { return 1 }
+        if ast_expr_may_mutate_sb(g_ni1[e], cur_mod, depth) == 1 { return 1 }
+        return ast_expr_may_mutate_sb(g_ni2[e], cur_mod, depth)
+    }
+    if k == NK_WHILE {
+        if ast_expr_may_mutate_sb(g_ni0[e], cur_mod, depth) == 1 { return 1 }
+        return ast_expr_may_mutate_sb(g_ni1[e], cur_mod, depth)
+    }
+    if k == NK_FOR {
+        if ast_expr_may_mutate_sb(g_ni0[e], cur_mod, depth) == 1 { return 1 }
+        if ast_expr_may_mutate_sb(g_ni1[e], cur_mod, depth) == 1 { return 1 }
+        let fmark = g_esc_b_vt.len()
+        esc_bind_ex(g_ns0.get(e), VT_I64, 0)
+        let r = ast_expr_may_mutate_sb(g_ni2[e], cur_mod, depth)
+        esc_pop_to(fmark)
+        return r
+    }
+    if k == NK_LOOP { return ast_expr_may_mutate_sb(g_ni0[e], cur_mod, depth) }
+    if k == NK_MATCH {
+        if ast_expr_may_mutate_sb(g_ni0[e], cur_mod, depth) == 1 { return 1 }
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            let arm = child_at(e, i)
+            let amark = g_esc_b_vt.len()
+            if g_ni0[arm] == 2 {
+                var bi: i64 = 0
+                while bi < g_nc_len[arm] {
+                    esc_bind_ex(g_ns0.get(child_at(arm, bi)), -1, 0)
+                    bi += 1
+                }
+            }
+            let r = ast_expr_may_mutate_sb(g_ni2[arm], cur_mod, depth)
+            esc_pop_to(amark)
+            if r == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_BLOCK {
+        let bmark = g_esc_b_vt.len()
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            let st = child_at(e, i)
+            let sk = g_nk[st]
+            if sk == NK_LET || sk == NK_VAR {
+                if ast_expr_may_mutate_sb(g_ni1[st], cur_mod, depth) == 1 { esc_pop_to(bmark); return 1 }
+                var vt = g_ni0[st]
+                if vt < 0 { vt = esc_infer_vt(g_ni1[st], cur_mod) }
+                esc_bind_ex(g_ns0.get(st), vt, 0)
+            } else if sk == NK_EXPR_STMT || sk == NK_ASSERT {
+                if ast_expr_may_mutate_sb(g_ni0[st], cur_mod, depth) == 1 { esc_pop_to(bmark); return 1 }
+            } else {
+                esc_pop_to(bmark); return 1
+            }
+            i += 1
+        }
+        let tr = ast_expr_may_mutate_sb(g_ni0[e], cur_mod, depth)
+        esc_pop_to(bmark)
+        return tr
+    }
+    if k == NK_CALL {
+        let cal = g_ni0[e]
+        if ast_expr_may_mutate_sb(cal, cur_mod, depth) == 1 { return 1 }
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_expr_may_mutate_sb(child_at(e, i), cur_mod, depth) == 1 { return 1 }
+            i += 1
+        }
+        if cal >= 0 && g_nk[cal] == NK_IDENT && esc_is_shadowed_ns(g_ns0.get(cal)) == 0 {
+            let direct_cn = oct_resolve_callee_name(cal, cur_mod)
+            if str.eq(direct_cn, "println") == 1 || str.eq(direct_cn, "print") == 1 ||
+               str.eq(direct_cn, "eprintln") == 1 || str.eq(direct_cn, "panic") == 1 {
+                return 0
+            }
+            return sb_callee_may_mutate(direct_cn, cur_mod, depth)
+        }
+        return 1
+    }
+    if k == NK_MCALL {
+        let rc = g_ni0[e]
+        let m = g_ns0.get(e)
+        if ast_expr_may_mutate_sb(rc, cur_mod, depth) == 1 { return 1 }
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_expr_may_mutate_sb(child_at(e, i), cur_mod, depth) == 1 { return 1 }
+            i += 1
+        }
+        if rc >= 0 && g_nk[rc] == NK_IDENT && esc_is_shadowed_ns(g_ns0.get(rc)) == 0 {
+            let rns = g_ns0.get(rc)
+            if sb_is_safe_ns(rns) == 1 { return 0 }
+            if g_st_map.contains(rns) == 1 {
+                return sb_callee_may_mutate(str.concat(rns, str.concat("__", m)), cur_mod, depth)
+            }
+            if g_mod_alias.contains(rns) == 1 {
+                let mpref = g_mod_prefix_v.get(g_mod_alias.get_or(rns, 0))
+                return sb_callee_may_mutate(str.concat(mpref, str.concat("__", m)), cur_mod, depth)
+            }
+            return 1
+        }
+        let rvt = esc_infer_vt(rc, cur_mod)
+        if rvt == VT_SB {
+            if str.eq(m, "len") == 1 { return 0 }
+            return 1
+        }
+        if is_vec_vt(rvt) == 1 || rvt == VT_BYTES || rvt == VT_STRVEC || rvt == VT_STRMAP ||
+           rvt == VT_MAP || rvt == VT_HEAP || rvt == VT_JSON || rvt == VT_ARENA {
+            return 0
+        }
+        if rvt >= VT_STRUCT_BASE && rvt < VT_ENUM_BASE {
+            return sb_callee_may_mutate(str.concat(g_st_names.get(rvt - VT_STRUCT_BASE), str.concat("__", m)), cur_mod, depth)
+        }
+        return 1
+    }
+    1
+}
+
+fn cg_can_use_sb_view(b: i64, stmt_i: i64, nm: str, val: i64) -> i64 {
+    if val < 0 || g_nk[val] != NK_MCALL || g_nc_len[val] != 0 { return 0 }
+    if str.eq(g_ns0.get(val), "finish") == 0 { return 0 }
+    let rc = g_ni0[val]
+    if rc < 0 || g_nk[rc] != NK_IDENT { return 0 }
+    let sb_lidx = loc_find(g_ns0.get(rc))
+    if sb_lidx < 0 || g_loc_vt[sb_lidx] != VT_SB || g_loc_moved[sb_lidx] != 0 { return 0 }
+    g_esc_allow_strvec_push = 1
+    let esc_v = var_escapes_no_return(b, stmt_i + 1, nm)
+    g_esc_allow_strvec_push = 0
+    if esc_v != 0 { return 0 }
+    let n = g_nc_len[b]
+    var last_u: i64 = -1
+    var j = stmt_i + 1
+    while j < n {
+        let st = child_at(b, j)
+        let sk = g_nk[st]
+        if (sk == NK_LET || sk == NK_VAR) && ast_refs_var(g_ni1[st], nm) == 1 { last_u = j }
+        else if (sk == NK_EXPR_STMT || sk == NK_ASSERT) && ast_refs_var(g_ni0[st], nm) == 1 { last_u = j }
+        j += 1
+    }
+    if g_ni0[b] >= 0 && ast_refs_var(g_ni0[b], nm) == 1 { last_u = n }
+    if last_u < 0 { return 1 }
+    let saved_cg = g_esc_use_cg_locs
+    esc_reset(1)
+    let bmark = g_esc_b_vt.len()
+    esc_bind_ex(nm, VT_STR, 0)
+    let lim = if last_u < n { last_u } else { n - 1 }
+    j = stmt_i + 1
+    while j <= lim {
+        let st = child_at(b, j)
+        let sk = g_nk[st]
+        if sk == NK_LET || sk == NK_VAR {
+            if ast_expr_may_mutate_sb(g_ni1[st], g_cur_mod, 0) == 1 {
+                esc_pop_to(bmark); g_esc_use_cg_locs = saved_cg; return 0
+            }
+            var vt = g_ni0[st]
+            if vt < 0 { vt = esc_infer_vt(g_ni1[st], g_cur_mod) }
+            esc_bind_ex(g_ns0.get(st), vt, 0)
+        } else if sk == NK_EXPR_STMT || sk == NK_ASSERT {
+            if ast_expr_may_mutate_sb(g_ni0[st], g_cur_mod, 0) == 1 {
+                esc_pop_to(bmark); g_esc_use_cg_locs = saved_cg; return 0
+            }
+        } else {
+            esc_pop_to(bmark); g_esc_use_cg_locs = saved_cg; return 0
+        }
+        j += 1
+    }
+    if last_u == n && g_ni0[b] >= 0 {
+        if ast_expr_may_mutate_sb(g_ni0[b], g_cur_mod, 0) == 1 {
+            esc_pop_to(bmark); g_esc_use_cg_locs = saved_cg; return 0
+        }
+    }
+    esc_pop_to(bmark)
+    g_esc_use_cg_locs = saved_cg
+    1
 }
 
 fn compute_param_escapes_fn(it: i64) -> i64 {
@@ -8509,7 +8807,20 @@ fn cg_block(b: i64) {
         let sk = g_nk[st]
         if sk == NK_LET || sk == NK_VAR {
             let val = g_ni1[st]
-            cg_expr(val)
+            let nm = g_ns0.get(st)
+            var use_sb_view: i64 = 0
+            if sk == NK_LET && g_cur_is_rt == 0 && str.eq(nm, "_") == 0 && (g_ni0[st] < 0 || g_ni0[st] == VT_STR) {
+                if cg_can_use_sb_view(b, i, nm, val) == 1 {
+                    use_sb_view = 1
+                }
+            }
+            if use_sb_view == 1 {
+                cg_expr(g_ni0[val])
+                g_last_vr = mir_call1("ichor_sb_view", MTY_PTR, g_last_vr, MTY_PTR)
+                g_last_vt = VT_STR
+            } else {
+                cg_expr(val)
+            }
             let vr = g_last_vr
             let inferred_vt = g_last_vt
             var vt = inferred_vt
@@ -8520,7 +8831,6 @@ fn cg_block(b: i64) {
                 }
             }
             if vt == VT_VOID { vt = VT_I64 }
-            let nm = g_ns0.get(st)
             if str.eq(nm, "_") == 1 {
                 if g_cur_is_rt == 0 && is_owned_value_expr(val, vt) == 1 && vr >= 0 {
                     let dvt = if vt >= VT_STRUCT_BASE && vt < VT_VEC_STRUCT_BASE { VT_RAW_FREE } else { vt }
@@ -8532,7 +8842,9 @@ fn cg_block(b: i64) {
                 var sv = vr
                 if sv < 0 { sv = if vt == VT_F64 { mir.emit_const_f64_bits(0) } else { mir.emit_const_i64(0) } }
                 mir.emit_slot_store(slot, vt_mty(vt), sv)
-                if g_cur_is_rt == 0 && is_owned_value_expr(val, vt) == 1 {
+                if use_sb_view == 1 {
+                    g_loc_sb_view[g_loc_vt.len() - 1] = 1
+                } else if g_cur_is_rt == 0 && is_owned_value_expr(val, vt) == 1 {
                     let esc0 = var_escapes_in_block(b, i + 1, nm)
                     if esc0 == 0 {
                         let dvt = if vt >= VT_STRUCT_BASE && vt < VT_VEC_STRUCT_BASE { VT_RAW_FREE } else { vt }
@@ -13299,11 +13611,15 @@ fn cg_mcall(e: i64) {
         if str.eq(m, "push") == 1 {
             let _ = cg_mcall_arity(e, 1, "StrVec.push")
             let arg_nd = child_at(e, 0)
-            let a0 = cg_mcall_arg(e, 0, VT_STR, "StrVec.push")
+            var a0 = cg_mcall_arg(e, 0, VT_STR, "StrVec.push")
             if arg_nd >= 0 && g_nk[arg_nd] == NK_IDENT {
                 let lidx = loc_find(g_ns0.get(arg_nd))
-                if lidx >= 0 && g_loc_vt[lidx] == VT_STR && g_loc_dflag[lidx] >= 0 {
-                    mir.emit_slot_store(g_loc_dflag[lidx], MTY_I64, mir.emit_const_i64(0))
+                if lidx >= 0 && g_loc_vt[lidx] == VT_STR {
+                    if g_loc_sb_view[lidx] == 1 {
+                        a0 = mir_call1("ichor_str_dup", MTY_PTR, a0, MTY_PTR)
+                    } else if g_loc_dflag[lidx] >= 0 {
+                        mir.emit_slot_store(g_loc_dflag[lidx], MTY_I64, mir.emit_const_i64(0))
+                    }
                 }
             }
             let _ = mir_call2("ichor_strvec_push", MTY_VOID, rv, MTY_PTR, a0, MTY_PTR)
@@ -13647,7 +13963,7 @@ fn cg_fn(fn_id: i64) {
     g_cur_mod = if g_fn_mod.contains(fname) == 1 { g_fn_mod_v.get(g_fn_mod.get_or(fname, 0)) } else { "" }
     g_cur_fn_node = fn_id
     g_term = 0
-    g_loc_slot.clear(); g_loc_name.clear(); g_loc_vt.clear(); g_loc_mut.clear(); g_loc_moved.clear(); g_loc_dflag.clear(); g_loc_prev.clear(); g_loc_map.clear()
+    g_loc_slot.clear(); g_loc_name.clear(); g_loc_vt.clear(); g_loc_mut.clear(); g_loc_moved.clear(); g_loc_dflag.clear(); g_loc_sb_view.clear(); g_loc_prev.clear(); g_loc_map.clear()
     g_own_slot.clear(); g_own_vt.clear(); g_own_name.clear(); g_own_lidx.clear()
     g_loop_cond.clear(); g_loop_end.clear(); g_loop_own_mark.clear()
     g_loop_mv_off.clear(); g_loop_mv_len.clear(); g_loop_mv_data.clear()
@@ -13730,7 +14046,7 @@ fn emit_closure_fn(ci: i64) {
     g_cur_fn_caps = -1
     g_cur_fn_node = g_clos_owner_fn[ci]
     g_term = 0
-    g_loc_slot.clear(); g_loc_name.clear(); g_loc_vt.clear(); g_loc_mut.clear(); g_loc_moved.clear(); g_loc_dflag.clear(); g_loc_prev.clear(); g_loc_map.clear()
+    g_loc_slot.clear(); g_loc_name.clear(); g_loc_vt.clear(); g_loc_mut.clear(); g_loc_moved.clear(); g_loc_dflag.clear(); g_loc_sb_view.clear(); g_loc_prev.clear(); g_loc_map.clear()
     g_own_slot.clear(); g_own_vt.clear(); g_own_name.clear(); g_own_lidx.clear()
     g_loop_cond.clear(); g_loop_end.clear(); g_loop_own_mark.clear()
     g_loop_mv_off.clear(); g_loop_mv_len.clear(); g_loop_mv_data.clear()
