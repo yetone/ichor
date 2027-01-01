@@ -519,6 +519,21 @@ fn select_font(family: i64, cp: i64) -> TtfFont {
     font_by_id(select_font_id(family, cp))
 }
 
+fn fallback_glyph_index(f: TtfFont, cp: i64) -> i64 {
+    var gid = ttf_glyph_index(f, cp)
+    if gid > 0 { return gid }
+    if cp == 0x276f {
+        gid = ttf_glyph_index(f, 62)
+        if gid == 0 { gid = ttf_glyph_index(f, 0x203a) }
+    } else if cp == 0x276e {
+        gid = ttf_glyph_index(f, 60)
+        if gid == 0 { gid = ttf_glyph_index(f, 0x2039) }
+    } else if cp == 0x2715 || cp == 0x2716 {
+        gid = ttf_glyph_index(f, 0x00d7)
+    }
+    gid
+}
+
 // Fast cached glyph advance in 1/100 px (matches rasterize_cached_glyph to 0.00 px, ZERO rasterization!)
 fn glyph_advance_100(family: i64, psz: i64, cp: i64) -> i64 {
     let fid = select_font_id(family, cp)
@@ -545,7 +560,7 @@ fn glyph_advance_100(family: i64, psz: i64, cp: i64) -> i64 {
     let upm = if f.upm > 0 { f.upm } else { 1000 }
     if raw_adv == -1 {
         if f.valid == 1 {
-            raw_adv = ttf_advance_units(f, ttf_glyph_index(f, cp))
+            raw_adv = ttf_advance_units(f, fallback_glyph_index(f, cp))
         } else {
             raw_adv = -2
         }
@@ -1108,7 +1123,7 @@ fn rasterize_cached_glyph_ex(family: i64, px_size: i64, cp: i64, italic: i64, ro
     let f = font_by_id(fid)
     let slot = FONT_GC_W.len()
     let scale = (psz as f64) / (f.upm as f64)
-    let gid = ttf_glyph_index(f, cp)
+    let gid = fallback_glyph_index(f, cp)
     let adv_px = if f.valid == 1 {
         (ttf_advance_units(f, gid) as f64) * scale
     } else {
