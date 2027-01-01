@@ -35,13 +35,44 @@ extern "libgtk-3.so.0" {
     fn gtk_menu_shell_activate_item(menu: i64, item: i64, force: i64)
     fn gtk_scrolled_window_get_vadjustment(widget: i64) -> i64
     fn gtk_adjustment_get_value(adj: i64) -> f64
+    fn gtk_scrolled_window_get_policy(sw: i64, h: i64, v: i64)
+    fn gtk_scrolled_window_get_overlay_scrolling(sw: i64) -> i64
+    fn gtk_widget_get_window(widget: i64) -> i64
+    fn gtk_widget_get_opacity(widget: i64) -> f64
+    fn gtk_widget_is_focus(widget: i64) -> i64
+    fn gtk_widget_get_allocated_width(widget: i64) -> i64
+    fn gtk_widget_get_allocated_height(widget: i64) -> i64
+    fn gtk_widget_translate_coordinates(src: i64, dest: i64, x: i64, y: i64, dx: i64, dy: i64) -> i64
+    fn gtk_entry_get_text(entry: i64) -> str
+    fn gtk_entry_set_text(entry: i64, value: str)
+    fn gtk_text_view_get_buffer(tv: i64) -> i64
+    fn gtk_text_view_get_cursor_visible(tv: i64) -> i64
+    fn gtk_text_view_get_wrap_mode(tv: i64) -> i64
+    fn gtk_text_view_get_editable(tv: i64) -> i64
+    fn gtk_text_view_get_window(tv: i64, kind: i64) -> i64
+    fn gtk_text_view_get_iter_location(tv: i64, iter: i64, rect: i64)
+    fn gtk_text_view_buffer_to_window_coords(tv: i64, kind: i64, x: i64, y: i64, wx: i64, wy: i64)
+    fn gtk_text_buffer_get_char_count(buf: i64) -> i64
+    fn gtk_text_buffer_get_iter_at_offset(buf: i64, iter: i64, offset: i64)
+    fn gtk_text_iter_get_tags(iter: i64) -> i64
 }
 extern "libglib-2.0.so.0" {
     fn g_list_length(head: i64) -> i64
     fn g_list_nth_data(head: i64, index: i64) -> i64
     fn g_list_free(head: i64)
+    fn g_slist_free(head: i64)
+    fn g_free(p: i64)
+    fn g_strcmp0(p: i64, text: str) -> i64
+    fn g_main_current_source() -> i64
+    fn g_source_get_id(source: i64) -> i64
+    fn g_main_context_find_source_by_id(context: i64, id: i64) -> i64
 }
 extern "libgobject-2.0.so.0" {
+    fn g_object_get_data(obj: i64, key: str) -> i64
+    fn g_object_ref(obj: i64) -> i64
+    fn g_object_weak_ref(obj: i64, callback: i64, data: i64)
+    fn g_signal_connect_data(widget: i64, signal: str, callback: i64, data: i64, destroy: i64, flags: i64) -> i64
+    fn property(obj: i64, name: str, dest: i64, end: i64) = "g_object_get"
     fn emit_preedit(widget: i64, name: str, text: str) = "g_signal_emit_by_name"
     fn emit_with_result(widget: i64, name: str, data: i64, result: i64) = "g_signal_emit_by_name"
     fn emit_drop(widget: i64, name: str, context: i64, x: i64, y: i64, selection: i64, info: i64, time: i64) = "g_signal_emit_by_name"
@@ -50,6 +81,8 @@ extern "libgdk-3.so.0" {
     fn gdk_atom_intern(name: str, only_if_exists: i64) -> i64
     fn gdk_event_new(kind: i64) -> i64
     fn gdk_event_free(event: i64)
+    fn gdk_window_get_cursor(window: i64) -> i64
+    fn gdk_rgba_free(color: i64)
 }
 extern "libatk-1.0.so.0" {
     fn atk_object_get_name(obj: i64) -> str
@@ -77,6 +110,10 @@ const EV_TICK: i64 = 110
 const EV_FIRST: i64 = 111
 const EV_SECOND: i64 = 112
 const EV_REENTRANT: i64 = 113
+const EV_LINK: i64 = 114
+const EV_SPLIT: i64 = 115
+const EV_CELL: i64 = 116
+const EV_FADE: i64 = 117
 const POSTS: i64 = 256
 
 static mut main_win: i64 = 0
@@ -85,6 +122,15 @@ static mut table_id: i64 = 0
 static mut tree_id: i64 = 0
 static mut canvas_id: i64 = 0
 static mut list_id: i64 = 0
+static mut rich_id: i64 = 0
+static mut horiz: i64 = 0
+static mut vert: i64 = 0
+static mut finalized: i64 = 0
+static mut cell_edits: i64 = 0
+static mut fade_id: i64 = 0
+static mut fade_source: i64 = 0
+static mut fade_done: i64 = 0
+static mut frames: i64 = 0
 static mut main_thread: i64 = 0
 static mut closes: i64 = 0
 static mut edits: i64 = 0
@@ -123,26 +169,154 @@ fn send_signal(widget: i64, name: str, data: i64) with sys.Ffi {
     __raw.free(handled)
 }
 
-fn press(widget: i64, kind: i64) with sys.Ffi {
+fn pointer_event(widget: i64, kind: i64, x: i64, y: i64, mods: i64) with sys.Ffi {
     let event = gdk_event_new(kind)
-    // GdkEventButton on 64-bit Linux. Emit on the target widget directly.
+    // GdkEventMotion and GdkEventButton on 64-bit Linux.
     let p = __raw.i64_to_ptr(event)
-    __raw.store64(p, 24, os.f64_to_bits(13.0))
-    __raw.store64(p, 32, os.f64_to_bits(7.0))
-    __raw.store32(p, 52, 1)
-    send_signal(widget, "button-press-event", event)
+    let window = if widget == ui.native_handle(rich_id) { gtk_text_view_get_window(widget, 2) }
+                 else { gtk_widget_get_window(widget) }
+    if window != 0 { __raw.store64(p, 8, g_object_ref(window)) }
+    __raw.store64(p, 24, os.f64_to_bits(x as f64))
+    __raw.store64(p, 32, os.f64_to_bits(y as f64))
+    __raw.store32(p, 48, mods)
+    if kind != 3 { __raw.store32(p, 52, 1) }
+    let signal = if kind == 3 { "motion-notify-event" } else if kind == 7 { "button-release-event" } else { "button-press-event" }
+    send_signal(widget, signal, event)
     gdk_event_free(event)
 }
 
-fn key(widget: i64, keyval: i64) with sys.Ffi {
+fn press(widget: i64, kind: i64) { pointer_event(widget, kind, 13, 7, 0) }
+
+fn modified_key(widget: i64, keyval: i64, mods: i64) with sys.Ffi {
     let event = gdk_event_new(8) // GDK_KEY_PRESS
+    __raw.store32(__raw.i64_to_ptr(event), 24, mods)
     __raw.store32(__raw.i64_to_ptr(event), 28, keyval)
     send_signal(widget, "key-press-event", event)
     gdk_event_free(event)
 }
 
+fn key(widget: i64, keyval: i64) { modified_key(widget, keyval, 0) }
+
 fn has_class(wid: i64, name: str) -> i64 {
     gtk_style_context_has_class(gtk_widget_get_style_context(ui.native_handle(wid)), name)
+}
+
+fn object_finalized(data: i64, obj: i64) { finalized += 1 }
+
+fn watch(obj: i64) with sys.Ffi {
+    assert obj != 0
+    g_object_weak_ref(obj, __raw.ptr_to_i64(__raw.fn_ptr(object_finalized)), 0)
+}
+
+fn tag_at(buf: i64, offset: i64) -> i64 with sys.Ffi {
+    let iter = __raw.ptr_to_i64(__raw.stack_alloc(128))
+    gtk_text_buffer_get_iter_at_offset(buf, iter, offset)
+    let tags = gtk_text_iter_get_tags(iter)
+    assert tags != 0
+    let tag = __raw.load64(__raw.i64_to_ptr(tags), 0)
+    g_slist_free(tags)
+    tag
+}
+
+fn check_rich_lifetime(root: i64) {
+    let baseline = ui.live_widget_count()
+    let slots = ui.widget_count()
+    let native = ui.backend_active()
+    ui.begin_update()
+    var n: i64 = 0
+    while n < 500 {
+        let id = ui.richtext(root, EV_LINK)
+        ui.richtext_span(id, "旧", -1, -1, NUI_RT_LINK, 41)
+        ui.richtext_commit(id)
+        if native == 1 {
+            let tv = ui.native_handle(id)
+            let buf = gtk_text_view_get_buffer(tv)
+            watch(tv)
+            watch(buf)
+            watch(tag_at(buf, 0))
+        }
+        ui.richtext_clear(id)
+        ui.richtext_span(id, "new", -1, -1, NUI_RT_MONO, 0)
+        ui.richtext_commit(id)
+        if native == 1 {
+            let buf = gtk_text_view_get_buffer(ui.native_handle(id))
+            watch(buf)
+            watch(tag_at(buf, 1))
+        }
+        ui.destroy_widget(id)
+        assert ui.live_widget_count() == baseline && ui.native_handle(id) == 0
+        n += 1
+    }
+    ui.end_update()
+    assert ui.widget_count() <= slots + 1
+    if native == 1 {
+        assert finalized == 2500
+        assert child_count(ui.native_handle(root)) == 0
+    }
+    println("  PASS  500 rich text recommit and destroy cycles")
+}
+
+fn tag_property(tag: i64, name: str) -> i64 with sys.Ffi {
+    let result = __raw.stack_alloc(8)
+    __raw.store64(result, 0, 0)
+    property(tag, name, __raw.ptr_to_i64(result), 0)
+    __raw.load64(result, 0)
+}
+
+fn component(p: i64, offset: i64) -> i64 with sys.Ffi {
+    (os.f64_from_bits(__raw.load64(__raw.i64_to_ptr(p), offset)) * 255.0 + 0.5) as i64
+}
+
+fn tag_color(tag: i64, name: str) -> i64 {
+    let rgba = tag_property(tag, name)
+    assert rgba != 0
+    let rgb = (component(rgba, 0) << 16) | (component(rgba, 8) << 8) | component(rgba, 16)
+    gdk_rgba_free(rgba)
+    rgb
+}
+
+fn click_char(tv: i64, offset: i64) with sys.Ffi {
+    let iter = __raw.ptr_to_i64(__raw.stack_alloc(128))
+    let rect = __raw.stack_alloc(16)
+    let p = __raw.ptr_to_i64(rect)
+    gtk_text_buffer_get_iter_at_offset(gtk_text_view_get_buffer(tv), iter, offset)
+    gtk_text_view_get_iter_location(tv, iter, p)
+    assert __raw.load32(rect, 8) > 0 && __raw.load32(rect, 12) > 0
+    let x = __raw.load32(rect, 0) + __raw.load32(rect, 8) * 3 / 4
+    let y = __raw.load32(rect, 4) + __raw.load32(rect, 12) / 2
+    gtk_text_view_buffer_to_window_coords(tv, 2, x, y, p, p + 4)
+    pointer_event(tv, 7, __raw.load32(rect, 0), __raw.load32(rect, 4), 0)
+}
+
+fn check_rich_native() {
+    let tv = ui.native_handle(rich_id)
+    assert gtk_widget_get_mapped(tv) == 1
+    assert gtk_text_view_get_editable(tv) == 0 && gtk_text_view_get_cursor_visible(tv) == 0
+    assert gtk_text_view_get_wrap_mode(tv) == 3
+    let buf = gtk_text_view_get_buffer(tv)
+    assert gtk_text_buffer_get_char_count(buf) == 9
+    let styled = tag_at(buf, 0)
+    assert tag_property(styled, "weight") == 700 && tag_property(styled, "style") == 2
+    assert tag_property(styled, "strikethrough") == 1
+    let code = tag_at(buf, 2)
+    let family = tag_property(code, "family")
+    assert g_strcmp0(family, "monospace") == 0
+    g_free(family)
+    let link = tag_at(buf, 5)
+    assert tag_property(link, "underline") == 1
+    assert tag_color(link, "foreground-rgba") == 0xFE8019
+    assert tag_color(code, "background-rgba") == 0x32302F
+    ui.set_theme(main_win, NUI_THEME_ICHOR)
+    assert tag_color(link, "foreground-rgba") == 0xC42B22
+    assert tag_color(code, "background-rgba") == 0x131624
+    assert tag_color(styled, "foreground-rgba") == 0x123456 && tag_color(styled, "background-rgba") == 0xFEDCBA
+    click_char(tv, 6)
+    expect(NUI_EV_LINK, EV_LINK, rich_id, 713)
+    click_char(tv, 7)
+    expect(NUI_EV_LINK, EV_LINK, rich_id, 714)
+    click_char(tv, 4)
+    expect(NUI_EV_LINK, EV_LINK, rich_id, 714)
+    println("  PASS  GtkTextTags, theme colors and UTF-8 link hit testing")
 }
 
 fn check_lifecycle(root: i64) {
@@ -161,6 +335,7 @@ fn check_lifecycle(root: i64) {
     }
     assert ui.widget_count() <= allocated + 2
     if ui.backend_active() == 1 { assert child_count(ui.native_handle(root)) == 0 }
+    check_rich_lifetime(root)
 
     hud = ui.hud_window("HUD", 280, 120)
     let modal = ui.modal_window(main_win, "Modal", 300, 150)
@@ -186,6 +361,29 @@ fn check_lifecycle(root: i64) {
     println("  PASS  1000 recursive destroy/reuse cycles and modal lifecycle")
 }
 
+fn check_policy(sw: i64, policy: i64, overlay: i64, thin: i64) with sys.Ffi {
+    let axes = __raw.stack_alloc(8)
+    let p = __raw.ptr_to_i64(axes)
+    gtk_scrolled_window_get_policy(sw, p, p + 4)
+    assert __raw.load32(axes, 0) == policy && __raw.load32(axes, 4) == policy
+    assert gtk_scrolled_window_get_overlay_scrolling(sw) == overlay
+    assert gtk_style_context_has_class(gtk_widget_get_style_context(sw), "nui-thin") == thin
+}
+
+fn check_scrollbars(id: i64) {
+    let k = L.kind(id)
+    let sw = if k == WK_TABLE || k == WK_TREE { L.get_aux_h(id) } else { ui.native_handle(id) }
+    ui.set_scrollbar_style(id, NUI_SCROLL_ALWAYS)
+    if ui.backend_active() == 1 { check_policy(sw, 0, 0, 0) }
+    ui.set_scrollbar_style(id, NUI_SCROLL_HIDDEN)
+    if ui.backend_active() == 1 { check_policy(sw, 2, 1, 0) }
+    ui.set_scrollbar_style(id, NUI_SCROLL_THIN)
+    if ui.backend_active() == 1 { check_policy(sw, 1, 1, 1) }
+    ui.set_scrollbar_style(id, NUI_SCROLL_AUTO)
+    if ui.backend_active() == 1 { check_policy(sw, 1, 1, 0) }
+    assert ui.scrollbar_style(id) == NUI_SCROLL_AUTO
+}
+
 fn check_editors(root: i64) {
     let label = ui.label(root, "Wrap this long label onto several lines even in a wide window.")
     ui.set_width(label, 150)
@@ -196,6 +394,7 @@ fn check_editors(root: i64) {
     let entry = ui.input(root, "Search", EV_EDIT)
     let skip = ui.button(root, "Disabled", 0)
     let area = ui.textarea(root, "", EV_EDIT)
+    check_scrollbars(area)
     ui.set_height(area, 72)
     ui.set_enabled(skip, 0)
     ui.set_a11y_label(entry, "Search files")
@@ -324,8 +523,64 @@ fn build_views(root: i64) {
         theme += 1
     }
     assert theme == 8
+    check_scrollbars(table_id)
+    check_scrollbars(tree_id)
+    check_scrollbars(list_id)
+    horiz = ui.hsplit(root, 40)
+    ui.set_height(horiz, 112)
+    rich_id = ui.richtext(horiz, EV_LINK)
+    ui.richtext_span(rich_id, "你好", 0x123456, 0xFEDCBA, NUI_RT_BOLD | NUI_RT_ITALIC | NUI_RT_STRIKE, 0)
+    ui.richtext_span(rich_id, "fn", -1, -1, NUI_RT_CODE, 0)
+    ui.richtext_span(rich_id, " ", -1, -1, 0, 0)
+    ui.richtext_span(rich_id, "Go", -1, -1, NUI_RT_LINK, 713)
+    ui.richtext_span(rich_id, "To", -1, -1, NUI_RT_UNDERLINE, 714)
+    ui.richtext_commit(rich_id)
+    vert = ui.vsplit(horiz, 40)
+    check_scrollbars(ui.scroll(vert))
+    check_scrollbars(ui.grid(vert, 2, 0))
+    ui.set_split_resizable(horiz, 1)
+    ui.set_split_resizable(vert, 1)
+    ui.set_split_limits(horiz, 2500, 7500)
+    ui.set_split_limits(vert, 2500, 7500)
+    ui.set_split_on_resize(horiz, EV_SPLIT)
+    ui.set_split_on_resize(vert, EV_SPLIT)
     ui.relayout(main_win)
     println("  PASS  10000 retained rows, sort, tree, rich list, canvas and eight themes")
+    if ui.backend_active() == 1 { println("  PASS  four scrollbar policies on all six scroll containers") }
+}
+
+fn check_drag(id: i64) {
+    let box = L.get_aux_h(id)
+    assert box != 0 && gtk_widget_get_mapped(box) == 1
+    assert gdk_window_get_cursor(gtk_widget_get_window(box)) != 0
+    assert gtk_widget_get_allocated_width(box) == L.split_divider_w(id)
+    assert gtk_widget_get_allocated_height(box) == L.split_divider_h(id)
+    pointer_event(box, 4, 2, 2, 0)
+    if id == horiz { pointer_event(box, 3, 2, 18, 256) }
+    else { pointer_event(box, 3, 18, 2, 256) }
+    assert ui.split_ratio_bp(id) == 4000
+    pointer_event(box, 3, 16, 16, 256)
+    let moved = ui.split_ratio_bp(id)
+    assert moved > 4000 && moved < 7500
+    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, moved)
+    pointer_event(box, 3, 2000, 2000, 256)
+    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 7500)
+    pointer_event(box, 3, -2000, -2000, 256)
+    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 2500)
+    pointer_event(box, 7, 2, 2, 0)
+    pointer_event(box, 3, 32, 32, 0)
+    assert ui.split_ratio_bp(id) == 2500
+    pointer_event(box, 5, 2, 2, 0)
+    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 5000)
+    ui.set_split_limits(id, 5500, 7500)
+    pointer_event(box, 5, 2, 2, 0)
+    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 5500)
+    let before = finalized
+    watch(box)
+    ui.set_split_resizable(id, 0)
+    assert L.get_aux_h(id) == 0 && finalized == before + 1
+    ui.set_split_resizable(id, 1)
+    assert L.get_aux_h(id) != 0 && child_count(ui.native_handle(id)) == 3
 }
 
 fn pixel(data: i64, x: i64, y: i64) -> i64 with sys.Ffi {
@@ -422,6 +677,153 @@ fn check_native_views() {
     println(str.concat("  PASS  GTK headers, row events, disclosure and scrolling. Materialized table rows = ", str.from_i64(n)))
 }
 
+fn selected_class(row: i64) -> i64 {
+    gtk_style_context_has_class(gtk_widget_get_style_context(row), "nui-selected")
+}
+
+fn table_editor() -> i64 { g_object_get_data(L.get_aux2_h(table_id), "nui-editor") }
+
+fn check_table_input() {
+    let id = table_id
+    let rows = L.get_aux2_h(id)
+    let n = child_count(rows)
+    assert n >= 3 && n <= 40
+    ui.table_set_multi_select(id, 1)
+    let first = child(rows, 0)
+    let second = child(rows, 1)
+    let third = child(rows, 2)
+    press(first, 4)
+    pointer_event(third, 4, 10, 5, 4)
+    assert ui.table_selected_count(id) == 2
+    assert selected_class(first) == 1 && selected_class(second) == 0 && selected_class(third) == 1
+    pointer_event(third, 4, 10, 5, 4)
+    assert ui.table_selected_count(id) == 1 && selected_class(third) == 0
+    pointer_event(third, 4, 10, 5, 1)
+    assert ui.table_selected_count(id) == 3 && selected_class(second) == 1
+    modified_key(ui.native_handle(id), 97, 4)
+    assert ui.table_selected_count(id) == 10000 && ui.table_is_selected(id, 9999) == 1
+    ui.scroll_to_selected(id)
+    assert child_count(rows) == n
+    var i: i64 = 0
+    while i < n {
+        let row = child(rows, i)
+        assert g_object_get_data(row, "nui-index") >= 10000 - n
+        assert selected_class(row) == 1
+        i += 1
+    }
+    ui.table_clear_selection(id)
+    assert selected_class(first) == 0 && selected_class(third) == 0
+    key(ui.native_handle(id), 0xFF50)
+    assert ui.table_selected_count(id) == 1 && selected_class(first) == 1
+    println("  PASS  Ctrl, Shift, Ctrl+A and selection CSS across 10000 virtual rows")
+
+    ui.table_set_edit_event(id, EV_CELL)
+    ui.table_set_editable(id, 2)
+    assert ui.table_begin_edit(id, 1, 0) == 0 && table_editor() == 0
+    assert ui.table_begin_edit(id, 1, 1) == 1
+    let entry = table_editor()
+    assert entry != 0 && gtk_widget_is_focus(entry) == 1
+    assert str.eq(gtk_entry_get_text(entry), "19998") == 1
+    let before = finalized
+    watch(entry)
+    gtk_entry_set_text(entry, "新值")
+    assert gtk_widget_activate(entry) != 0
+    expect(NUI_EV_CELL_EDIT, EV_CELL, id, 257)
+    assert finalized == before + 1 && table_editor() == 0 && child_count(rows) == n
+    assert str.eq(ui.table_cell(id, 1, 1), "新值") == 1
+    assert str.eq(gtk_label_get_text(child(child(second, 0), 1)), "新值") == 1
+    let x = gtk_widget_get_allocated_width(second) * 5 / 6
+    pointer_event(second, 5, x, 8, 0)
+    assert ui.table_editing_row(id) == 1 && ui.table_editing_col(id) == 1
+    let cancel = table_editor()
+    watch(cancel)
+    gtk_entry_set_text(cancel, "discard")
+    key(cancel, 0xFF1B)
+    assert finalized == before + 2 && cell_edits == 1 && table_editor() == 0
+    assert ui.table_editing_row(id) == -1 && str.eq(ui.table_cell(id, 1, 1), "新值") == 1
+    key(ui.native_handle(id), 0xFF0D)
+    assert ui.table_editing_col(id) == 1 && gtk_widget_is_focus(table_editor()) == 1
+    ui.table_set_editable(id, 0)
+    assert table_editor() == 0 && cell_edits == 1 && child_count(rows) == n
+    println("  PASS  focused GtkEntry, activate commit, double click, Escape and Enter")
+}
+
+fn opacity_changed(widget: i64, pspec: i64, data: i64) {
+    if fade_id == 0 || ui.anim_is_running(fade_id) == 0 { return }
+    let source = g_source_get_id(g_main_current_source())
+    if frames == 0 { fade_source = source }
+    assert source != 0 && source == fade_source
+    frames += 1
+}
+
+fn watch_opacity(widget: i64) with sys.Ffi {
+    let cb = __raw.ptr_to_i64(__raw.fn_ptr(opacity_changed))
+    assert g_signal_connect_data(widget, "notify::opacity", cb, 0, 0, 0) != 0
+}
+
+fn start_fade() {
+    let widget = ui.native_handle(canvas_id)
+    ui.set_opacity(canvas_id, 375)
+    let actual = gtk_widget_get_opacity(widget)
+    assert actual > 0.372 && actual < 0.378
+    watch_opacity(widget)
+    fade_id = ui.anim_tween(canvas_id, NUI_ANIM_OPACITY, 375, 1000, 144, NUI_EASE_LINEAR, EV_FADE)
+    assert fade_id > 0 && ui.anim_active_count() == 1
+    let other = ui.anim_tween(0, NUI_ANIM_CUSTOM, 0, 1000, 2000, NUI_EASE_LINEAR, 0)
+    assert other > 0 && ui.anim_active_count() == 2
+    ui.anim_cancel(other)
+    assert ui.anim_active_count() == 1
+}
+
+fn check_fade() {
+    assert fade_done == 1 && frames >= 2 && fade_source != 0
+    assert ui.anim_active_count() == 0 && ui.anim_value(fade_id) == 1000
+    assert gtk_widget_get_opacity(ui.native_handle(canvas_id)) == 1.0
+    assert g_main_context_find_source_by_id(0, fade_source) == 0
+    assert ui.rect_w(rich_id) == (ui.rect_w(horiz) - 6) * 5500 / 10000
+    assert gtk_widget_get_allocated_width(L.get_aux_h(vert)) == L.split_divider_w(vert)
+    println(str.concat("  PASS  GTK opacity, animation convergence and idle source removal. Frames = ", str.from_i64(frames)))
+}
+
+// Let GTK allocate an editor over the last virtual row and start another
+// animation. Close the owning window while both are still active.
+fn prepare_close() {
+    ui.table_set_editable(table_id, 2)
+    assert ui.table_begin_edit(table_id, 9999, 1) == 1
+    frames = 0
+    fade_source = 0
+    fade_id = ui.anim_tween(canvas_id, NUI_ANIM_OPACITY, 1000, 0, 2000, NUI_EASE_LINEAR, 0)
+    assert fade_id > 0
+}
+
+fn check_editor_position(entry: i64, row: i64) with sys.Ffi {
+    let xy = __raw.stack_alloc(8)
+    let p = __raw.ptr_to_i64(xy)
+    assert gtk_widget_translate_coordinates(entry, row, 0, 0, p, p + 4) != 0
+    let width = gtk_widget_get_allocated_width(row)
+    assert __raw.load32(xy, 0) == width * 2 / 3 && __raw.load32(xy, 4) == 0
+    assert gtk_widget_get_allocated_width(entry) == width - width * 2 / 3
+    assert gtk_widget_get_allocated_height(entry) == gtk_widget_get_allocated_height(row)
+}
+
+fn check_close() {
+    let rows = L.get_aux2_h(table_id)
+    let entry = table_editor()
+    assert gtk_widget_get_mapped(entry) == 1 && str.eq(gtk_entry_get_text(entry), "10000") == 1
+    let row = child(rows, 9999 % (child_count(rows) - 1))
+    assert g_object_get_data(row, "nui-index") == 9999
+    check_editor_position(entry, row)
+    let before = finalized
+    watch(entry)
+    watch(L.get_aux_h(horiz))
+    watch(L.get_aux_h(vert))
+    assert g_main_context_find_source_by_id(0, fade_source) != 0
+    ui.close_window(main_win)
+    assert finalized == before + 3 && ui.table_editing_row(table_id) == -1
+    assert ui.anim_active_count() == 0 && g_main_context_find_source_by_id(0, fade_source) == 0
+    println("  PASS  last-row editor placement and active editor, dividers and animation released on close")
+}
+
 fn check_menu() {
     ui.context_menu_begin(main_win)
     ui.context_menu_add("Open", "Ctrl+O", EV_MENU)
@@ -491,17 +893,26 @@ fn tick(timer: i64) {
         gtk_widget_destroy(ui.native_handle(hud))
         assert closes == 2 && ui.window_count() == 1
         check_native_views()
+        check_table_input()
+        check_rich_native()
+        check_drag(vert)
+        check_drag(horiz)
+        println("  PASS  both GtkEventBox dividers, drag, limits, reset and teardown")
         check_canvas()
         check_native_drop()
         check_menu()
+        start_fade()
         let a = thread.spawn(producer, EV_FIRST)
         let b = thread.spawn(producer, EV_SECOND)
         assert thread.join(a) == POSTS && thread.join(b) == POSTS
         // Neither producer may have dispatched callbacks synchronously.
         assert first_count == 0 && second_count == 0
-    } else if drained == 1 {
+    } else if drained == 1 && fade_done == 1 && ui.anim_active_count() == 0 {
+        check_fade()
+        prepare_close()
+    } else if drained == 1 && fade_done == 1 && frames > 0 {
         ui.stop_timer(timer)
-        ui.close_window(main_win)
+        check_close()
     }
 }
 
@@ -515,6 +926,13 @@ fn on_event(ev: i64, wid: i64, value: i64) {
     if kind == NUI_EV_CLOSE {
         assert ev == EV_CLOSE
         closes += 1
+    } else if kind == NUI_EV_CELL_EDIT {
+        assert wid == table_id && ev == EV_CELL && table_editor() == 0
+        assert ui.table_editing_row(wid) == -1 && str.eq(ui.table_cell(wid, 1, 1), "新值") == 1
+        cell_edits += 1
+    } else if kind == NUI_EV_ANIM {
+        assert ev == EV_FADE && wid == canvas_id && value == 1000
+        fade_done += 1
     } else if kind == NUI_EV_POST {
         assert wid == main_win
         if ev == EV_FIRST {
@@ -545,6 +963,8 @@ pub fn main() -> i64 {
     assert ui.platform() == NUI_PLAT_LINUX
     main_thread = thread.current_id()
     if ui.is_headless() == 0 { assert ui.backend_active() == 1 }
+    if ui.backend_active() == 0 { println("  Running without a display, layout only") }
+    else { println("  Running with GTK3") }
     let baseline = ui.live_widget_count()
     ui.set_handler(on_event)
     main_win = ui.window("GTK production verification", 720, 820)

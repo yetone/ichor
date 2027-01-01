@@ -7,6 +7,7 @@
 // on both Wayland and X11 (Linux x86-64 & Linux ARM64).
 
 use ui.layout as L
+use std.nui as nui
 
 const LIN_EV_CLICK: i64  = 1
 const LIN_EV_CHANGE: i64 = 2
@@ -76,6 +77,9 @@ static mut g_gtk_win_set_pos: i64 = 0
 static mut g_gtk_win_resize: i64 = 0
 static mut g_gtk_win_present: i64 = 0
 static mut g_gtk_widget_set_op: i64 = 0
+static mut g_gtk_widget_add_events: i64 = 0
+static mut g_gdk_event_coords: i64 = 0
+static mut g_gtk_event_box_new: i64 = 0
 static mut g_gtk_container_add: i64 = 0
 static mut g_gtk_widget_show: i64 = 0
 static mut g_gtk_widget_show_all: i64 = 0
@@ -534,8 +538,9 @@ fn gtk_cb_win_destroy(win_w: i64, wid: i64) -> i64 {
     // pointer before calling user code, including when closed by the WM.
     release_subtree(wid, 0)
     emit_event(wid, LIN_EV_CLOSE, L.get_ev_id(wid), 0)
-    if L.open_window_count() <= 0 && ffi_c0_i64(g_gtk_main_level) > 0 {
-        let _ = ffi_c0_i64(g_gtk_main_quit)
+    if L.open_window_count() <= 0 {
+        set_anim_running(0)
+        if ffi_c0_i64(g_gtk_main_level) > 0 { let _ = ffi_c0_i64(g_gtk_main_quit) }
     }
     0
 }
@@ -601,6 +606,9 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_gtk_win_resize = sym(h_gtk, "gtk_window_resize")
     g_gtk_win_present = sym(h_gtk, "gtk_window_present")
     g_gtk_widget_set_op = sym(h_gtk, "gtk_widget_set_opacity")
+    g_gtk_widget_add_events = sym(h_gtk, "gtk_widget_add_events")
+    g_gdk_event_coords = sym(h_gdk, "gdk_event_get_coords")
+    g_gtk_event_box_new = sym(h_gtk, "gtk_event_box_new")
     g_gtk_container_add = sym(h_gtk, "gtk_container_add")
     g_gtk_widget_show = sym(h_gtk, "gtk_widget_show")
     g_gtk_widget_show_all = sym(h_gtk, "gtk_widget_show_all")
@@ -815,8 +823,10 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         if L.get_native_h(L.parent(wid)) == 0 { return }
     } else if pfix == 0 { return }
 
-    if k == WK_TABLE || k == WK_TREE || k == WK_CANVAS {
-        let widget = if k == WK_CANVAS { create_canvas(wid) } else { create_view(wid) }
+    if k == WK_TABLE || k == WK_TREE || k == WK_CANVAS || k == WK_RICHTEXT {
+        let widget = if k == WK_CANVAS { create_canvas(wid) }
+            else if k == WK_RICHTEXT { create_richtext(wid) }
+            else { create_view(wid) }
         if widget != 0 {
             L.set_native_h(wid, widget)
             let _ = __raw.call_c4_i64(g_gtk_fixed_put, pfix, widget, 0, 0)
@@ -1242,6 +1252,7 @@ fn apply_layout_rec(wid: i64) with sys.Ffi {
         }
         let _ = __raw.call_c3_i64(g_gtk_widget_set_sz, h, rw, rh)
         if k == WK_TABLE || k == WK_TREE { layout_view(wid) }
+        if k == WK_HSPLIT || k == WK_VSPLIT { update_split_config(wid) }
         if L.get_visible(wid) == 1 {
             if k == WK_IMAGE && g_gtk_image_new != 0 && (L.get_aux_h(wid) != rw || L.get_aux2_h(wid) != rh) {
                 bind_gtk_image(wid, h, L.get_text(wid))
@@ -1468,9 +1479,34 @@ fn reveal_row(adj: i64, page: i64, top: i64, height: i64) with sys.Ffi {
     }
 }
 
+// GtkTextTags and the scoped CSS share the same panel and accent colors.
+fn theme_panel(t: i64) -> str {
+    if t == 0 { return "#ffffff" }
+    if t == 2 { return "#131624" }
+    if t == 3 { return "#faf5ea" }
+    if t == 4 { return "#24283b" }
+    if t == 5 { return "#313244" }
+    if t == 6 { return "#3b4252" }
+    if t == 7 { return "#32302f" }
+    "#1e222d"
+}
+
+fn theme_accent(t: i64) -> str {
+    if t == 2 { return "#c42b22" }
+    if t == 3 { return "#a6211a" }
+    if t == 4 { return "#7aa2f7" }
+    if t == 5 { return "#cba6f7" }
+    if t == 6 { return "#88c0d0" }
+    if t == 7 { return "#fe8019" }
+    "#5e6ad2"
+}
+
 // One provider, scoped by window. Opening a light dialog must not recolor
 // a dark HUD, and changing themes must not stack up providers on the screen.
-fn palette(css: StringBuilder, scope: str, bg: str, fg: str, hud: str, panel: str, accent: str, ink: str, muted: str) {
+fn palette(css: StringBuilder, theme: i64, bg: str, fg: str, hud: str, ink: str, muted: str) {
+    let scope = str.concat("window.", theme_class(theme))
+    let panel = theme_panel(theme)
+    let accent = theme_accent(theme)
     css.push_str(scope); css.push_str(" { background-color: "); css.push_str(bg)
     css.push_str("; color: "); css.push_str(fg); css.push_str("; } ")
     css.push_str(scope); css.push_str(".nui-hud { background-color: "); css.push_str(hud)
@@ -1481,6 +1517,8 @@ fn palette(css: StringBuilder, scope: str, bg: str, fg: str, hud: str, panel: st
     css.push_str(scope); css.push_str(" .nui-badge { background-color: "); css.push_str(accent)
     css.push_str("; color: "); css.push_str(ink); css.push_str("; } ")
     css.push_str(scope); css.push_str(" .nui-section { color: "); css.push_str(muted); css.push_str("; } ")
+    css.push_str(scope); css.push_str(" .nui-richtext, "); css.push_str(scope)
+    css.push_str(" .nui-richtext text { background: transparent; color: "); css.push_str(fg); css.push_str("; } ")
     css.push_str(scope); css.push_str(" .nui-list, "); css.push_str(scope); css.push_str(" .nui-table, ")
     css.push_str(scope); css.push_str(" .nui-tree, "); css.push_str(scope); css.push_str(" .nui-canvas { background-color: ")
     css.push_str(hud); css.push_str("; color: "); css.push_str(fg); css.push_str("; } ")
@@ -1511,14 +1549,17 @@ fn theme_stylesheet() -> str {
     css.push_str(".nui-list row, .nui-tree-row, .nui-table-row { border-radius: 6px; } .nui-tree-row:hover, .nui-table-row:hover { background-color: alpha(currentColor, 0.08); } ")
     css.push_str(".nui-table-hdr, .nui-disclosure { min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; text-shadow: none; background: none; color: inherit; } ")
     css.push_str(".nui-table-hdr { padding: 0 6px; font-weight: 600; } .nui-disclosure:hover { background-color: alpha(currentColor, 0.12); } ")
-    palette(css, "window.nui-light", "#f5f6f8", "#18181b", "#f6f6f7", "#ffffff", "#5e6ad2", "#ffffff", "#71717a")
-    palette(css, "window.nui-dark", "#141720", "#f4f4f5", "#242527", "#1e222d", "#5e6ad2", "#ffffff", "#8e929c")
-    palette(css, "window.nui-ichor", "#07080d", "#eae0cc", "#0b0c14", "#131624", "#c42b22", "#eae0cc", "#c8a258")
-    palette(css, "window.nui-archival", "#ebe4d5", "#0b0c14", "#f2ece0", "#faf5ea", "#a6211a", "#f2ece0", "#9e782e")
-    palette(css, "window.nui-tokyo", "#16161e", "#c0caf5", "#1a1b26", "#24283b", "#7aa2f7", "#16161e", "#bb9af7")
-    palette(css, "window.nui-mocha", "#181825", "#cdd6f4", "#1e1e2e", "#313244", "#cba6f7", "#181825", "#f5c2e7")
-    palette(css, "window.nui-nord", "#272c36", "#eceff4", "#2e3440", "#3b4252", "#88c0d0", "#2e3440", "#81a1c1")
-    palette(css, "window.nui-gruvbox", "#1d2021", "#ebdbb2", "#282828", "#32302f", "#fe8019", "#1d2021", "#fabd2f")
+    css.push_str(".nui-cell-editor { min-width: 0; min-height: 0; padding: 0 5px; margin: 0; background-image: none; } ")
+    css.push_str(".nui-divider { background: alpha(currentColor, 0.12); } .nui-divider:hover { background: alpha(currentColor, 0.25); } ")
+    css.push_str(".nui-thin > scrollbar, .nui-thin > scrollbar trough, .nui-thin > scrollbar slider { padding: 0; margin: 0; border: 0; min-width: 4px; min-height: 4px; background-image: none; } ")
+    palette(css, 0, "#f5f6f8", "#18181b", "#f6f6f7", "#ffffff", "#71717a")
+    palette(css, 1, "#141720", "#f4f4f5", "#242527", "#ffffff", "#8e929c")
+    palette(css, 2, "#07080d", "#eae0cc", "#0b0c14", "#eae0cc", "#c8a258")
+    palette(css, 3, "#ebe4d5", "#0b0c14", "#f2ece0", "#f2ece0", "#9e782e")
+    palette(css, 4, "#16161e", "#c0caf5", "#1a1b26", "#16161e", "#bb9af7")
+    palette(css, 5, "#181825", "#cdd6f4", "#1e1e2e", "#181825", "#f5c2e7")
+    palette(css, 6, "#272c36", "#eceff4", "#2e3440", "#2e3440", "#81a1c1")
+    palette(css, 7, "#1d2021", "#ebdbb2", "#282828", "#1d2021", "#fabd2f")
     css.finish()
 }
 
@@ -1547,6 +1588,7 @@ pub fn set_theme(win: i64, theme: i64) with sys.Ffi {
     if last > 0 { remove_css_class(h, theme_class(last - 1)) }
     add_css_class(h, theme_class(theme))
     gtk_set_data(h, "nui-theme", theme + 1)
+    refresh_richtext_theme(win, theme)
 }
 
 // ===========================================================================
@@ -1872,6 +1914,7 @@ pub fn tile_window(layout_id: i64) -> str {
 // ===========================================================================
 
 fn release_subtree(wid: i64, destroy_native: i64) with sys.Ffi {
+    if nui.anim_active_count() > 0 { nui.anim_cancel_widget(wid) }
     var child = L.first_child(wid)
     while child != 0 {
         let next = L.next_sibling(child)
@@ -2109,11 +2152,11 @@ pub fn context_menu_add(label: str, shortcut: str, ev_id: i64) with sys.Ffi {
 }
 
 extern "libgtk-3.so.0" {
-    fn menu_window(w: i64) -> i64 = "gtk_widget_get_window"
+    fn widget_window(w: i64) -> i64 = "gtk_widget_get_window"
     fn menu_ref(w: i64) -> i64 = "g_object_ref"
     fn menu_new_event(kind: i64) -> i64 = "gdk_event_new"
     fn menu_set_device(event: i64, device: i64) = "gdk_event_set_device"
-    fn menu_display(w: i64) -> i64 = "gtk_widget_get_display"
+    fn widget_display(w: i64) -> i64 = "gtk_widget_get_display"
     fn menu_seat(display: i64) -> i64 = "gdk_display_get_default_seat"
     fn menu_pointer(seat: i64) -> i64 = "gdk_seat_get_pointer"
 }
@@ -2121,7 +2164,7 @@ extern "libgtk-3.so.0" {
 // Commands invoked by a timer or keyboard may have no current pointer event.
 // Supply the owner-relative anchor and pointer device expected by GTK3.
 fn menu_anchor(owner: i64, x: i64, y: i64) -> i64 with sys.Ffi {
-    let window = menu_window(owner)
+    let window = widget_window(owner)
     if window == 0 { return 0 }
     let event = menu_new_event(4) // GdkEventButton, GDK_BUTTON_PRESS
     let p = __raw.i64_to_ptr(event)
@@ -2129,7 +2172,7 @@ fn menu_anchor(owner: i64, x: i64, y: i64) -> i64 with sys.Ffi {
     __raw.store64(p, 24, os.f64_to_bits(x as f64))
     __raw.store64(p, 32, os.f64_to_bits(y as f64))
     __raw.store32(p, 52, 3)
-    menu_set_device(event, menu_pointer(menu_seat(menu_display(owner))))
+    menu_set_device(event, menu_pointer(menu_seat(widget_display(owner))))
     event
 }
 
@@ -2152,19 +2195,22 @@ static mut g_view_new: i64 = 0
 static mut g_view_put: i64 = 0
 static mut g_view_move: i64 = 0
 static mut g_view_set_size: i64 = 0
-static mut g_view_event_box: i64 = 0
 static mut g_view_child: i64 = 0
 static mut g_view_ellipsis: i64 = 0
 static mut g_view_margin: i64 = 0
 static mut g_view_can_focus: i64 = 0
 static mut g_view_get_width: i64 = 0
 
+extern "libgtk-3.so.0" {
+    fn view_entry_width(entry: i64, chars: i64) = "gtk_entry_set_width_chars"
+    fn view_raise(window: i64) = "gdk_window_raise"
+}
+
 fn load_views(gtk: Ptr) with sys.Ffi {
     g_view_new = sym(gtk, "gtk_layout_new")
     g_view_put = sym(gtk, "gtk_layout_put")
     g_view_move = sym(gtk, "gtk_layout_move")
     g_view_set_size = sym(gtk, "gtk_layout_set_size")
-    g_view_event_box = sym(gtk, "gtk_event_box_new")
     g_view_child = sym(gtk, "gtk_bin_get_child")
     g_view_ellipsis = sym(gtk, "gtk_label_set_ellipsize")
     g_view_margin = sym(gtk, "gtk_widget_set_margin_start")
@@ -2176,7 +2222,13 @@ fn destroy_view(wid: i64) {
     // GTK owns the row pool and all cache entries. Ignore adjustment changes
     // during its teardown, including reentrant changes on window close.
     let body = L.get_aux2_h(wid)
-    if body != 0 { gtk_set_data(body, "nui-busy", 1) }
+    if body != 0 {
+        gtk_set_data(body, "nui-busy", 1)
+        if L.kind(wid) == WK_TABLE {
+            gtk_set_data(body, "nui-editor", 0)
+            L.table_cancel_edit(wid)
+        }
+    }
 }
 
 fn create_view(wid: i64) -> i64 with sys.Ffi {
@@ -2221,8 +2273,7 @@ fn gtk_cb_view_sort(btn: i64, wid: i64) -> i64 {
     let col = gtk_data(btn, "nui-column")
     if view_ready(wid) == 0 || col >= L.table_col_count(wid) { return 0 }
     let asc = if L.table_sort_col(wid) == col { 1 - L.table_sort_asc(wid) } else { 1 }
-    L.table_sort(wid, col, asc)
-    sync_table(wid)
+    nui.table_sort(wid, col, asc)
     emit_event(wid, LIN_EV_TABLE_SORT, L.get_ev2_id(wid), col)
     0
 }
@@ -2244,6 +2295,7 @@ fn gtk_cb_view_toggle(btn: i64, wid: i64) -> i64 {
 
 fn view_pick(wid: i64, row: i64, event: i64) {
     if row < 0 || row >= view_count(wid) { return }
+    if L.table_is_multi_select(wid) == 1 { L.table_clear_selection(wid) }
     L.set_selected(wid, row)
     select_view(wid, row)
     scroll_view(wid)
@@ -2251,12 +2303,65 @@ fn view_pick(wid: i64, row: i64, event: i64) {
     emit_event(wid, event, L.get_ev_id(wid), value)
 }
 
+// Use the same cumulative boundaries as view_columns, including the final
+// pixel when the column weights don't divide the width evenly.
+fn view_pressed_column(wid: i64, ev: i64) -> i64 with sys.Ffi {
+    let body = L.get_aux2_h(wid)
+    let width = gtk_data(body, "nui-width")
+    let total = gtk_data(body, "nui-weight")
+    let x = os.f64_from_bits(__raw.load64(__raw.i64_to_ptr(ev), 24)) as i64
+    if x < 0 || x >= width || total == 0 { return -1 }
+    var c: i64 = 0
+    var weight: i64 = 0
+    while weight < total {
+        weight += L.table_col_weight(wid, c)
+        if x < width * weight / total { return c }
+        c += 1
+    }
+    return -1
+}
+
+fn view_modified_pick(wid: i64, row: i64, state: i64) {
+    let body = L.get_aux2_h(wid)
+    let anchor = gtk_data(body, "nui-anchor") - 1
+    if (state & 1) != 0 && anchor >= 0 { // Shift, optionally with Ctrl
+        if (state & 4) == 0 { L.table_clear_selection(wid) }
+        L.table_select_range(wid, anchor, row)
+        L.table_select_row(wid, row, 1)
+        select_view(wid, row)
+        gtk_set_data(body, "nui-anchor", anchor + 1)
+    } else {
+        L.table_toggle_row(wid, row)
+        update_table_selection(wid)
+    }
+    emit_event(wid, LIN_EV_SELECT, L.get_ev_id(wid), L.get_selected(wid))
+}
+
 fn gtk_cb_view_press(box: i64, ev: i64, wid: i64) -> i64 {
     if ev == 0 || view_ready(wid) == 0 || ffi_load_u32(ev, 52) != 1 { return 0 }
     let kind = ffi_load_u32(ev, 0) // GDK_BUTTON_PRESS / GDK_2BUTTON_PRESS
     if kind != 4 && kind != 5 { return 0 }
+    let row = gtk_data(box, "nui-index")
     let _ = ffi_c1_i64(g_gtk_widget_focus, L.get_native_h(wid))
-    view_pick(wid, gtk_data(box, "nui-index"), if kind == 5 { LIN_EV_ACTIVATE } else { LIN_EV_SELECT })
+    if L.kind(wid) == WK_TABLE {
+        nui.table_cancel_edit(wid)
+        let col = view_pressed_column(wid, ev)
+        gtk_set_data(L.get_aux2_h(wid), "nui-focus-col", col + 1)
+        let state = ffi_load_u32(ev, 48)
+        if kind == 4 && L.table_is_multi_select(wid) == 1 && (state & 5) != 0 {
+            view_modified_pick(wid, row, state)
+            return 1
+        }
+        if kind == 5 && L.table_is_col_editable(wid, col) == 1 {
+            if L.get_selected(wid) != row {
+                L.table_clear_selection(wid)
+                L.table_select_row(wid, row, 1)
+                update_table_selection(wid)
+            }
+            return nui.table_begin_edit(wid, row, col)
+        }
+    }
+    view_pick(wid, row, if kind == 5 { LIN_EV_ACTIVATE } else { LIN_EV_SELECT })
     1
 }
 
@@ -2264,6 +2369,24 @@ fn gtk_cb_view_key(box: i64, ev: i64, wid: i64) -> i64 {
     if ev == 0 || view_ready(wid) == 0 { return 0 }
     let key = ffi_load_u32(ev, 28)
     let row = L.get_selected(wid)
+    if L.kind(wid) == WK_TABLE {
+        // Leave navigation and text selection to the focused GtkEntry.
+        if L.table_editing_row(wid) >= 0 { return 0 }
+        if (key == 97 || key == 65) && (ffi_load_u32(ev, 24) & 4) != 0 && L.table_is_multi_select(wid) == 1 {
+            nui.table_select_all(wid)
+            emit_event(wid, LIN_EV_SELECT, L.get_ev_id(wid), L.get_selected(wid))
+            return 1
+        }
+        if (key == 0xFF0D || key == 0xFF8D) && row >= 0 {
+            var col = gtk_data(L.get_aux2_h(wid), "nui-focus-col") - 1
+            if col < 0 {
+                let cols = L.table_col_count(wid)
+                col = 0
+                while col < cols && L.table_is_col_editable(wid, col) == 0 { col += 1 }
+            }
+            if nui.table_begin_edit(wid, row, col) == 1 { return 1 }
+        }
+    }
     if key == 0xFF52 { view_pick(wid, row - 1, LIN_EV_SELECT) }
     else if key == 0xFF54 { view_pick(wid, row + 1, LIN_EV_SELECT) }
     else if key == 0xFF50 { view_pick(wid, 0, LIN_EV_SELECT) }
@@ -2289,7 +2412,7 @@ fn view_button() -> i64 with sys.Ffi {
 }
 
 fn view_make_row(wid: i64, cols: i64) -> i64 with sys.Ffi {
-    let row = __raw.call_c0_i64(g_view_event_box)
+    let row = __raw.call_c0_i64(g_gtk_event_box_new)
     let box = __raw.call_c2_i64(g_gtk_box_new, 0, 0)
     if L.kind(wid) == WK_TREE {
         add_css_class(row, "nui-tree-row")
@@ -2336,11 +2459,12 @@ fn view_columns(wid: i64, box: i64, width: i64, idx: i64, total: i64) with sys.F
         let right = width * weight / total
         let span = right - left
         if idx < 0 {
-            var title = L.table_col_title(wid, c)
+            let title = L.table_col_title(wid, c)
+            var text: i64 = 0
             if L.table_sort_col(wid) == c {
-                title = str.concat(title, if L.table_sort_asc(wid) == 1 { "  ▴" } else { "  ▾" })
-            }
-            let text = cstr_alloc(title)
+                let sorted = str.concat(title, if L.table_sort_asc(wid) == 1 { "  ▴" } else { "  ▾" })
+                text = cstr_alloc(sorted)
+            } else { text = cstr_alloc(title) }
             let lbl = __raw.call_c1_i64(g_view_child, item)
             let _ = __raw.call_c2_i64(g_gtk_label_set_text, lbl, text)
             cstr_free(text)
@@ -2383,7 +2507,7 @@ fn view_tree_row(wid: i64, box: i64, idx: i64) with sys.Ffi {
 }
 
 fn view_highlight(wid: i64, row: i64, idx: i64) with sys.Ffi {
-    var active = if L.get_selected(wid) == idx { 1 } else { 0 }
+    var active = L.table_is_selected(wid, idx)
     if L.kind(wid) == WK_TREE {
         active = if L.tree_selected_node(wid) == L.tree_vis_node(wid, idx) { 1 } else { 0 }
     }
@@ -2393,12 +2517,15 @@ fn view_highlight(wid: i64, row: i64, idx: i64) with sys.Ffi {
 
 fn select_view(wid: i64, idx: i64) with sys.Ffi {
     if view_ready(wid) == 0 { return }
+    let body = L.get_aux2_h(wid)
     if L.kind(wid) == WK_TREE { L.tree_set_selected_node(wid, L.tree_vis_node(wid, idx)) }
-    let head = __raw.call_c1_i64(g_gtk_cont_children, L.get_aux2_h(wid))
+    else { gtk_set_data(body, "nui-anchor", idx + 1) }
+    let layer = view_editor_layer(body)
+    let head = __raw.call_c1_i64(g_gtk_cont_children, body)
     var link = head
     while link != 0 {
         let row = view_item(link)
-        view_highlight(wid, row, gtk_data(row, "nui-index"))
+        if row != layer { view_highlight(wid, row, gtk_data(row, "nui-index")) }
         link = view_next(link)
     }
     if head != 0 { let _ = __raw.call_c1_i64(g_g_list_free, head) }
@@ -2411,7 +2538,100 @@ fn scroll_view(wid: i64) with sys.Ffi {
     let body = L.get_aux2_h(wid)
     if page <= 1 { gtk_set_data(body, "nui-scroll", 1); return }
     gtk_set_data(body, "nui-scroll", 0)
-    reveal_row(adj, page, L.get_selected(wid) * VIEW_ROW_H, VIEW_ROW_H)
+    let editing = L.table_editing_row(wid)
+    let row = if editing >= 0 { editing } else { L.get_selected(wid) }
+    reveal_row(adj, page, row * VIEW_ROW_H, VIEW_ROW_H)
+}
+
+pub fn update_table_selection(id: i64) with sys.Ffi {
+    if L.kind(id) == WK_TABLE { select_view(id, L.get_selected(id)) }
+}
+
+// The editor's event box owns a GdkWindow above the row windows. It lives
+// in virtual coordinates independently of the ring, so scrolling the edited
+// row out of view and back cannot rebind the entry to a different record.
+fn view_editor_layer(body: i64) -> i64 with sys.Ffi {
+    let entry = gtk_data(body, "nui-editor")
+    if entry == 0 { return 0 }
+    __raw.call_c1_i64(g_gtk_widget_parent, entry)
+}
+
+fn position_table_editor(id: i64, layer: i64) with sys.Ffi {
+    let body = L.get_aux2_h(id)
+    let total = gtk_data(body, "nui-weight")
+    let width = gtk_data(body, "nui-width")
+    let col = L.table_editing_col(id)
+    if total <= 0 || col < 0 { return }
+    var weight: i64 = 0
+    var c: i64 = 0
+    while c < col { weight += L.table_col_weight(id, c); c += 1 }
+    let left = width * weight / total
+    let right = width * (weight + L.table_col_weight(id, col)) / total
+    let _ = __raw.call_c3_i64(g_gtk_widget_set_sz, layer, if right > left { right - left } else { 1 }, VIEW_ROW_H)
+    let _ = __raw.call_c4_i64(g_view_move, body, layer, left, L.table_editing_row(id) * VIEW_ROW_H)
+    let window = widget_window(layer)
+    if window != 0 { view_raise(window) }
+}
+
+fn view_editor_matches(wid: i64, entry: i64) -> i64 {
+    if view_ready(wid) == 0 || gtk_data(L.get_aux2_h(wid), "nui-editor") != entry { return 0 }
+    if gtk_data(entry, "nui-preedit") != 0 { return 0 }
+    1
+}
+
+fn free_owned_string(text: str) with sys.Ffi {
+    if str.len(text) > 0 { __raw.free(__raw.add(text, -16)) }
+}
+
+fn gtk_cb_cell_activate(entry: i64, wid: i64) -> i64 {
+    if view_editor_matches(wid, entry) == 0 { return 0 }
+    let text = cstr_read(ffi_c1_i64(g_gtk_entry_get_text, entry))
+    let _ = nui.table_commit_edit(wid, text)
+    // The model owns a sanitized copy, even if the handler removed the table.
+    free_owned_string(text)
+    0
+}
+
+fn gtk_cb_cell_key(entry: i64, ev: i64, wid: i64) -> i64 {
+    if ev == 0 || ffi_load_u32(ev, 28) != 0xFF1B || view_editor_matches(wid, entry) == 0 { return 0 }
+    nui.table_cancel_edit(wid)
+    1
+}
+
+pub fn begin_table_edit(id: i64, row: i64, col: i64) with sys.Ffi {
+    if view_ready(id) == 0 || L.table_editing_row(id) != row || L.table_editing_col(id) != col { return }
+    let body = L.get_aux2_h(id)
+    if gtk_data(body, "nui-editor") != 0 { end_table_edit(id, 0) }
+    scroll_view(id)
+    let layer = __raw.call_c0_i64(g_gtk_event_box_new)
+    let entry = __raw.call_c0_i64(g_gtk_entry_new)
+    add_css_class(entry, "nui-cell-editor")
+    view_entry_width(entry, 1)
+    let text = L.table_cell(id, row, col)
+    let cs = cstr_alloc(text)
+    let _ = __raw.call_c2_i64(g_gtk_entry_set_text, entry, cs)
+    cstr_free(cs)
+    free_owned_string(text)
+    connect_sig(entry, "preedit-changed", __raw.fn_ptr(gtk_cb_preedit), id)
+    connect_sig(entry, "activate", __raw.fn_ptr(gtk_cb_cell_activate), id)
+    connect_sig(entry, "key-press-event", __raw.fn_ptr(gtk_cb_cell_key), id)
+    let _ = __raw.call_c2_i64(g_gtk_container_add, layer, entry)
+    gtk_set_data(body, "nui-editor", entry)
+    gtk_set_data(body, "nui-focus-col", col + 1)
+    let _ = __raw.call_c4_i64(g_view_put, body, layer, 0, row * VIEW_ROW_H)
+    position_table_editor(id, layer)
+    let _ = __raw.call_c1_i64(g_gtk_widget_show_all, layer)
+    let _ = __raw.call_c1_i64(g_gtk_widget_focus, entry)
+}
+
+pub fn end_table_edit(id: i64, committed: i64) with sys.Ffi {
+    if view_ready(id) == 0 || L.kind(id) != WK_TABLE { return }
+    let body = L.get_aux2_h(id)
+    let layer = view_editor_layer(body)
+    if layer == 0 { return }
+    gtk_set_data(body, "nui-editor", 0)
+    let _ = __raw.call_c1_i64(g_gtk_widget_destroy, layer)
+    let _ = __raw.call_c1_i64(g_gtk_widget_focus, L.get_native_h(id))
 }
 
 fn view_refresh(wid: i64, force: i64) with sys.Ffi {
@@ -2459,6 +2679,8 @@ fn view_refresh(wid: i64, force: i64) with sys.Ffi {
     gtk_set_data(body, "nui-first", first)
     gtk_set_data(body, "nui-size", size)
     gtk_set_data(body, "nui-width", width)
+    gtk_set_data(body, "nui-weight", total)
+    let layer = view_editor_layer(body)
     let head = __raw.call_c1_i64(g_gtk_cont_children, body)
     var link = head
     var slot: i64 = 0
@@ -2467,6 +2689,7 @@ fn view_refresh(wid: i64, force: i64) with sys.Ffi {
         if link != 0 {
             row = view_item(link)
             link = view_next(link)
+            if row == layer { continue }
             if slot >= size || cols != old_cols {
                 let _ = __raw.call_c1_i64(g_gtk_widget_destroy, row)
                 row = 0
@@ -2489,6 +2712,7 @@ fn view_refresh(wid: i64, force: i64) with sys.Ffi {
         slot += 1
     }
     if head != 0 { let _ = __raw.call_c1_i64(g_g_list_free, head) }
+    if layer != 0 && (resize == 1 || old_cols != cols) { position_table_editor(wid, layer) }
     gtk_set_data(body, "nui-cols", cols)
     gtk_set_data(body, "nui-busy", 0)
 }
@@ -2527,14 +2751,10 @@ extern "libcairo.so.2" {
 
 static mut g_canvas_area_new: i64 = 0
 static mut g_canvas_queue_draw: i64 = 0
-static mut g_canvas_add_events: i64 = 0
-static mut g_canvas_event_coords: i64 = 0
 
 fn load_canvas(gtk: Ptr) with sys.Ffi {
     g_canvas_area_new = sym(gtk, "gtk_drawing_area_new")
     g_canvas_queue_draw = sym(gtk, "gtk_widget_queue_draw")
-    g_canvas_add_events = sym(gtk, "gtk_widget_add_events")
-    g_canvas_event_coords = sym(gtk, "gdk_event_get_coords")
 }
 
 fn canvas_source(cr: i64, rgb: i64, alpha_pct: i64) with sys.Ffi {
@@ -2601,7 +2821,7 @@ fn gtk_cb_canvas_draw(da: i64, cr: i64, wid: i64) -> i64 with sys.Ffi {
 fn canvas_press_coords(event: i64) -> i64 with sys.Ffi {
     let xy = __raw.alloc(16)
     let p = __raw.ptr_to_i64(xy)
-    let ok = __raw.call_c3_i32(g_canvas_event_coords, event, p, p + 8)
+    let ok = __raw.call_c3_i32(g_gdk_event_coords, event, p, p + 8)
     if ok == 0 { __raw.free(xy); return -1 }
     let x = os.f64_from_bits(__raw.load64(xy, 0)) as i64
     let y = os.f64_from_bits(__raw.load64(xy, 8)) as i64
@@ -2623,8 +2843,8 @@ fn create_canvas(wid: i64) -> i64 with sys.Ffi {
     if da == 0 { return 0 }
     add_css_class(da, "nui-canvas")
     connect_sig(da, "draw", __raw.fn_ptr(gtk_cb_canvas_draw), wid)
-    if g_canvas_add_events != 0 && g_canvas_event_coords != 0 {
-        let _ = __raw.call_c2_i64(g_canvas_add_events, da, 256) // GDK_BUTTON_PRESS_MASK
+    if g_gtk_widget_add_events != 0 && g_gdk_event_coords != 0 {
+        let _ = __raw.call_c2_i64(g_gtk_widget_add_events, da, 256) // GDK_BUTTON_PRESS_MASK
         connect_sig(da, "button-press-event", __raw.fn_ptr(gtk_cb_canvas_press), wid)
     }
     da
@@ -2636,12 +2856,319 @@ pub fn sync_canvas(wid: i64) with sys.Ffi {
     if da != 0 { let _ = __raw.call_c1_i64(g_canvas_queue_draw, da) }
 }
 
-// Wave 2 native rendering and input hooks.
-pub fn commit_richtext(id: i64) with sys.Ffi {}
-pub fn update_split_config(id: i64) with sys.Ffi {}
-pub fn update_table_selection(id: i64) with sys.Ffi {}
-pub fn begin_table_edit(id: i64, row: i64, col: i64) with sys.Ffi {}
-pub fn end_table_edit(id: i64, committed: i64) with sys.Ffi {}
-pub fn set_widget_opacity(id: i64, permille: i64) with sys.Ffi {}
-pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {}
-pub fn set_anim_running(active: i64) with sys.Ffi {}
+// Each committed buffer owns its tag table, including the link hit ranges.
+// Replacing the buffer or destroying its view releases the entire snapshot.
+extern "libgtk-3.so.0" {
+    fn gtk_text_view_set_cursor_visible(tv: i64, visible: i64)
+    fn gtk_text_view_set_buffer(tv: i64, buf: i64)
+    fn gtk_text_buffer_new(table: i64) -> i64
+    fn gtk_text_buffer_set_text(buf: i64, text: str, bytes: i64)
+    fn gtk_text_buffer_create_tag(buf: i64, name: i64, first_property: i64) -> i64
+    fn gtk_text_buffer_apply_tag(buf: i64, tag: i64, start: i64, end: i64)
+    fn gtk_text_buffer_get_tag_table(buf: i64) -> i64
+    fn gtk_text_tag_table_foreach(table: i64, callback: i64, data: i64)
+    fn gtk_text_buffer_get_iter_at_offset(buf: i64, iter: i64, offset: i64)
+    fn gtk_text_view_get_window_type(tv: i64, window: i64) -> i64
+    fn gtk_text_view_window_to_buffer_coords(tv: i64, kind: i64, x: i64, y: i64, bx: i64, by: i64)
+    fn gtk_text_view_get_iter_at_location(tv: i64, iter: i64, x: i64, y: i64) -> i64
+    fn gtk_text_view_get_iter_at_position(tv: i64, iter: i64, trailing: i64, x: i64, y: i64) -> i64
+    fn gtk_text_iter_get_offset(iter: i64) -> i64
+    fn gtk_text_iter_get_tags(iter: i64) -> i64
+}
+extern "libglib-2.0.so.0" {
+    fn g_utf8_strlen(text: str, bytes: i64) -> i64
+    fn g_slist_free(head: i64)
+}
+extern "libgobject-2.0.so.0" {
+    fn tag_set(tag: i64, prop: str, value: i64, end: i64) = "g_object_set"
+    fn tag_set_str(tag: i64, prop: str, value: str, end: i64) = "g_object_set"
+}
+
+fn create_richtext(wid: i64) -> i64 with sys.Ffi {
+    let tv = __raw.call_c0_i64(g_gtk_tv_new)
+    let _ = __raw.call_c2_i64(g_gtk_tv_editable, tv, 0)
+    let _ = __raw.call_c2_i64(g_gtk_tv_wrap, tv, 3) // GTK_WRAP_WORD_CHAR
+    gtk_text_view_set_cursor_visible(tv, 0)
+    add_css_class(tv, "nui-richtext")
+    let _ = __raw.call_c2_i64(g_gtk_widget_add_events, tv, 512) // GDK_BUTTON_RELEASE_MASK
+    connect_sig(tv, "button-release-event", __raw.fn_ptr(gtk_cb_richtext_release), wid)
+    tv
+}
+
+fn richtext_link_at(tv: i64, event: i64) -> i64 with sys.Ffi {
+    let window = __raw.load64(__raw.i64_to_ptr(event), 8)
+    let kind = if window != 0 { gtk_text_view_get_window_type(tv, window) } else { 2 }
+    if kind != 2 { return 0 } // GTK_TEXT_WINDOW_TEXT
+    let coords = __raw.stack_alloc(16)
+    let p = __raw.ptr_to_i64(coords)
+    if __raw.call_c3_i32(g_gdk_event_coords, event, p, p + 8) == 0 { return 0 }
+    let x = os.f64_from_bits(__raw.load64(coords, 0)) as i64
+    let y = os.f64_from_bits(__raw.load64(coords, 8)) as i64
+    gtk_text_view_window_to_buffer_coords(tv, kind, x, y, p, p + 4)
+    let bx = __raw.load32(coords, 0)
+    let by = __raw.load32(coords, 4)
+    let iter = __raw.ptr_to_i64(__raw.stack_alloc(128))
+    if gtk_text_view_get_iter_at_location(tv, iter, bx, by) == 0 { return 0 }
+    // The nearest insertion point can already be in the next span. Resolve
+    // the actual grapheme under the pointer, including its trailing half.
+    if gtk_text_view_get_iter_at_position(tv, iter, p, bx, by) == 0 { return 0 }
+    let offset = gtk_text_iter_get_offset(iter)
+    let tags = gtk_text_iter_get_tags(iter)
+    var node = tags
+    var link: i64 = 0
+    while node != 0 {
+        let tag = view_item(node)
+        if offset >= gtk_data(tag, "nui-link-start") && offset < gtk_data(tag, "nui-link-end") {
+            link = gtk_data(tag, "nui-link")
+            break
+        }
+        node = view_next(node)
+    }
+    if tags != 0 { g_slist_free(tags) }
+    link
+}
+
+fn gtk_cb_richtext_release(tv: i64, event: i64, wid: i64) -> i64 {
+    if event == 0 || L.get_native_h(wid) != tv || ffi_load_u32(event, 52) != 1 { return 0 }
+    let link = richtext_link_at(tv, event)
+    if link <= 0 { return 0 }
+    emit_event(wid, NUI_EV_LINK, L.get_ev_id(wid), link)
+    1
+}
+
+// Update only theme-dependent properties. Keep explicit colors, selection,
+// scroll position and any pending uncommitted spans intact.
+fn gtk_cb_tag_theme(tag: i64, theme: i64) with sys.Ffi {
+    if gtk_data(tag, "nui-accent") != 0 { tag_set_str(tag, "foreground", theme_accent(theme), 0) }
+    if gtk_data(tag, "nui-code") != 0 { tag_set_str(tag, "background", theme_panel(theme), 0) }
+}
+
+fn refresh_richtext_theme(id: i64, theme: i64) with sys.Ffi {
+    if L.kind(id) == WK_RICHTEXT && L.get_native_h(id) != 0 {
+        let buf = __raw.call_c1_i64(g_gtk_tv_get_buf, L.get_native_h(id))
+        gtk_text_tag_table_foreach(gtk_text_buffer_get_tag_table(buf), __raw.ptr_to_i64(__raw.fn_ptr(gtk_cb_tag_theme)), theme)
+    }
+    var child = L.first_child(id)
+    while child != 0 {
+        refresh_richtext_theme(child, theme)
+        child = L.next_sibling(child)
+    }
+}
+
+fn tag_rgb(tag: i64, prop: str, rgb: i64) with sys.Ffi {
+    // GdkRGBA is copied by GObject, so no allocated color strings survive.
+    let rgba = __raw.stack_alloc(32)
+    __raw.store64(rgba, 0, os.f64_to_bits((((rgb >> 16) & 255) as f64) / 255.0))
+    __raw.store64(rgba, 8, os.f64_to_bits((((rgb >> 8) & 255) as f64) / 255.0))
+    __raw.store64(rgba, 16, os.f64_to_bits(((rgb & 255) as f64) / 255.0))
+    __raw.store64(rgba, 24, os.f64_to_bits(1.0))
+    tag_set(tag, prop, __raw.ptr_to_i64(rgba), 0)
+}
+
+fn richtext_tag(id: i64, idx: i64, buf: i64, start: i64, end: i64, theme: i64) with sys.Ffi {
+    let flags = L.richtext_span_flags(id, idx)
+    let link = L.richtext_span_link(id, idx)
+    let bg = L.richtext_span_bg(id, idx)
+    let fg = L.richtext_span_fg(id, idx)
+    if flags == 0 && link <= 0 && fg < 0 && bg < 0 { return }
+    let tag = gtk_text_buffer_create_tag(buf, 0, 0)
+    if (flags & NUI_RT_BOLD) != 0 { tag_set(tag, "weight", 700, 0) }
+    if (flags & NUI_RT_ITALIC) != 0 { tag_set(tag, "style", 2, 0) }
+    if (flags & NUI_RT_STRIKE) != 0 { tag_set(tag, "strikethrough", 1, 0) }
+    if (flags & (NUI_RT_MONO | NUI_RT_CODE)) != 0 {
+        tag_set_str(tag, "family", "monospace", 0)
+        if bg < 0 { gtk_set_data(tag, "nui-code", 1) }
+    }
+    if (flags & (NUI_RT_UNDERLINE | NUI_RT_LINK)) != 0 || link > 0 { tag_set(tag, "underline", 1, 0) }
+    if (flags & NUI_RT_LINK) != 0 || link > 0 {
+        if fg < 0 { gtk_set_data(tag, "nui-accent", 1) }
+        if link > 0 {
+            gtk_set_data(tag, "nui-link", link)
+            gtk_set_data(tag, "nui-link-start", start)
+            gtk_set_data(tag, "nui-link-end", end)
+        }
+    }
+    if fg >= 0 { tag_rgb(tag, "foreground-rgba", fg) }
+    if bg >= 0 { tag_rgb(tag, "background-rgba", bg) }
+    gtk_cb_tag_theme(tag, theme)
+    let first = __raw.ptr_to_i64(__raw.stack_alloc(128))
+    let last = __raw.ptr_to_i64(__raw.stack_alloc(128))
+    gtk_text_buffer_get_iter_at_offset(buf, first, start)
+    gtk_text_buffer_get_iter_at_offset(buf, last, end)
+    gtk_text_buffer_apply_tag(buf, tag, first, last)
+}
+
+pub fn commit_richtext(id: i64) with sys.Ffi {
+    if g_gtk_ready == 0 || L.kind(id) != WK_RICHTEXT { return }
+    let tv = L.get_native_h(id)
+    if tv == 0 { return }
+    let theme = L.get_dark(L.window_of(id))
+    let buf = gtk_text_buffer_new(0)
+    let plain = L.richtext_plain_text(id)
+    gtk_text_buffer_set_text(buf, plain, str.len(plain))
+    var offset: i64 = 0
+    var i: i64 = 0
+    while i < L.richtext_span_count(id) {
+        let text = L.richtext_span_text(id, i)
+        let end = offset + g_utf8_strlen(text, str.len(text))
+        if end > offset { richtext_tag(id, i, buf, offset, end, theme) }
+        offset = end
+        i += 1
+    }
+    gtk_text_view_set_buffer(tv, buf)
+    let _ = __raw.call_c1_i64(g_object_unref, buf)
+}
+
+extern "libgtk-3.so.0" {
+    fn split_cursor(display: i64, name: str) -> i64 = "gdk_cursor_new_from_name"
+    fn split_set_cursor(window: i64, cursor: i64) = "gdk_window_set_cursor"
+    fn split_translate(from: i64, dest: i64, x: i64, y: i64, dx: i64, dy: i64) -> i64 = "gtk_widget_translate_coordinates"
+    fn scrolled_overlay(sw: i64, enabled: i64) = "gtk_scrolled_window_set_overlay_scrolling"
+}
+
+fn gtk_cb_split_realize(box: i64, id: i64) -> i64 with sys.Ffi {
+    let name = if L.kind(id) == WK_HSPLIT { "col-resize" } else { "row-resize" }
+    let cursor = split_cursor(widget_display(box), name)
+    if cursor != 0 {
+        split_set_cursor(widget_window(box), cursor)
+        let _ = __raw.call_c1_i64(g_object_unref, cursor)
+    }
+    0
+}
+
+// GdkEventButton and GdkEventMotion share the local x/y fields on LP64.
+fn split_pointer(ev: i64, id: i64) -> i64 with sys.Ffi {
+    let off = if L.kind(id) == WK_HSPLIT { 24 } else { 32 }
+    os.f64_from_bits(__raw.load64(__raw.i64_to_ptr(ev), off)) as i64
+}
+
+fn gtk_cb_split_press(box: i64, ev: i64, id: i64) -> i64 {
+    if ev == 0 || L.get_aux_h(id) != box || ffi_load_u32(ev, 52) != 1 { return 0 }
+    if ffi_load_u32(ev, 0) == 5 { // GDK_2BUTTON_PRESS
+        gtk_set_data(box, "nui-grip", 0)
+        nui.split_drag_to(id, 5000)
+    } else {
+        // GTK's implicit button grab keeps delivering motion outside the grip.
+        gtk_set_data(box, "nui-grip", split_pointer(ev, id) + 1)
+    }
+    1
+}
+
+// Several motions can arrive before GTK applies the previous move. Translate
+// grip-relative events with the actual allocation, not the pending rectangle.
+fn split_origin(box: i64, id: i64) -> i64 with sys.Ffi {
+    let xy = __raw.stack_alloc(8)
+    let p = __raw.ptr_to_i64(xy)
+    if split_translate(box, L.get_native_h(id), 0, 0, p, p + 4) == 0 { return -1 }
+    __raw.load32(xy, if L.kind(id) == WK_HSPLIT { 0 } else { 4 })
+}
+
+fn gtk_cb_split_motion(box: i64, ev: i64, id: i64) -> i64 {
+    if ev == 0 || L.get_aux_h(id) != box { return 0 }
+    let grip = gtk_data(box, "nui-grip")
+    if grip == 0 { return 0 }
+    let horizontal = L.kind(id) == WK_HSPLIT
+    let extent = if horizontal { L.rect_w(id) - L.split_divider_w(id) }
+                 else { L.rect_h(id) - L.split_divider_h(id) }
+    if extent <= 0 { return 1 }
+    let origin = split_origin(box, id)
+    if origin >= 0 {
+        let pos = origin + split_pointer(ev, id) - (grip - 1)
+        let current = if horizontal { L.split_divider_x(id) } else { L.split_divider_y(id) }
+        // Layout floors pixels. Round up on the inverse conversion so a
+        // stationary grip doesn't drift left/up by one pixel per motion.
+        if pos != current {
+            let bp = if pos <= 0 { 0 } else if pos >= extent { 10000 } else { (pos * 10000 + extent - 1) / extent }
+            nui.split_drag_to(id, bp)
+        }
+    }
+    1
+}
+
+fn gtk_cb_split_release(box: i64, ev: i64, id: i64) -> i64 {
+    if ev == 0 || L.get_aux_h(id) != box || ffi_load_u32(ev, 52) != 1 { return 0 }
+    gtk_set_data(box, "nui-grip", 0)
+    1
+}
+
+pub fn update_split_config(id: i64) with sys.Ffi {
+    if g_gtk_ready == 0 || (L.kind(id) != WK_HSPLIT && L.kind(id) != WK_VSPLIT) { return }
+    let fixed = L.get_native_h(id)
+    if fixed == 0 { return }
+    var box = L.get_aux_h(id)
+    if L.split_is_resizable(id) == 0 {
+        if box != 0 {
+            L.set_aux_h(id, 0)
+            let _ = __raw.call_c1_i64(g_gtk_widget_destroy, box)
+        }
+        return
+    }
+    let x = L.split_divider_x(id)
+    let y = L.split_divider_y(id)
+    if box == 0 {
+        box = __raw.call_c0_i64(g_gtk_event_box_new)
+        L.set_aux_h(id, box)
+        add_css_class(box, "nui-divider")
+        let _ = __raw.call_c2_i64(g_gtk_widget_add_events, box, 0x304) // press, release, motion
+        connect_sig(box, "realize", __raw.fn_ptr(gtk_cb_split_realize), id)
+        connect_sig(box, "button-press-event", __raw.fn_ptr(gtk_cb_split_press), id)
+        connect_sig(box, "motion-notify-event", __raw.fn_ptr(gtk_cb_split_motion), id)
+        connect_sig(box, "button-release-event", __raw.fn_ptr(gtk_cb_split_release), id)
+        let _ = __raw.call_c4_i64(g_gtk_fixed_put, fixed, box, x, y)
+        let _ = __raw.call_c1_i64(g_gtk_widget_show, box)
+    } else {
+        let _ = __raw.call_c4_i64(g_gtk_fixed_move, fixed, box, x, y)
+    }
+    let _ = __raw.call_c3_i64(g_gtk_widget_set_sz, box, L.split_divider_w(id), L.split_divider_h(id))
+}
+
+pub fn set_widget_opacity(id: i64, permille: i64) with sys.Ffi {
+    let h = L.get_native_h(id)
+    if h != 0 && g_gtk_widget_set_op != 0 {
+        let _ = __raw.call_c2_if_i64(g_gtk_widget_set_op, h, (permille as f64) / 1000.0)
+    }
+}
+
+pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {
+    if g_gtk_ready == 0 { return }
+    let k = L.kind(id)
+    var sw: i64 = 0
+    if k == WK_TABLE || k == WK_TREE { sw = L.get_aux_h(id) }
+    else if k == WK_SCROLL || k == WK_TEXTAREA || k == WK_LIST || k == WK_GRID { sw = L.get_native_h(id) }
+    if sw == 0 { return }
+    // GTK_POLICY_ALWAYS = 0, AUTOMATIC = 1, NEVER = 2.
+    let policy = if style == NUI_SCROLL_ALWAYS { 0 } else if style == NUI_SCROLL_HIDDEN { 2 } else { 1 }
+    let _ = __raw.call_c3_i64(g_gtk_scrolled_set_pol, sw, policy, policy)
+    scrolled_overlay(sw, if style == NUI_SCROLL_ALWAYS { 0 } else { 1 })
+    if style == NUI_SCROLL_THIN { add_css_class(sw, "nui-thin") }
+    else { remove_css_class(sw, "nui-thin") }
+}
+
+static mut g_anim_source: i64 = 0
+static mut g_anim_last_ms: i64 = 0
+
+fn gtk_cb_anim_tick(data: i64) -> i64 {
+    let source = g_anim_source
+    if source == 0 { return 0 }
+    let now = time.now_ns() / 1000000
+    let elapsed = now - g_anim_last_ms
+    g_anim_last_ms = now
+    let active = nui.anim_step(elapsed)
+    // A completion callback can synchronously start a new source.
+    if source != g_anim_source { return 0 }
+    if active == 0 { g_anim_source = 0; return 0 }
+    1
+}
+
+pub fn set_anim_running(active: i64) with sys.Ffi {
+    if g_gtk_ready == 0 { return }
+    if active > 0 {
+        if g_anim_source != 0 { return }
+        g_anim_last_ms = time.now_ns() / 1000000
+        g_anim_source = __raw.call_c3_i64(g_g_timeout_add, 16, __raw.ptr_to_i64(__raw.fn_ptr(gtk_cb_anim_tick)), 0)
+    } else if g_anim_source != 0 {
+        let source = g_anim_source
+        g_anim_source = 0
+        let _ = __raw.call_c1_i64(g_g_source_remove, source)
+    }
+}
