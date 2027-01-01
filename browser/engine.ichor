@@ -318,11 +318,222 @@ fn run_live_scripts(doc: i64, base_url: str, vw: i64, vh: i64,
     ENG_LIVE_JS = 1
 }
 
+// WHATWG Declarative Shadow DOM (<template shadowrootmode="open|closed">) + <slot> Projection!
+fn dsd_find_slots(node: i64, out_slots: Vec) {
+    var ch = dom.first_child(node)
+    while ch >= 0 {
+        let nx = dom.next_sib(ch)
+        if dom.kind(ch) == NODE_ELEM {
+            let tg = dom.tag(ch)
+            if str.eq(tg, "slot") == 1 {
+                out_slots.push(ch)
+            } else if str.eq(tg, "template") == 0 {
+                dsd_find_slots(ch, out_slots)
+            }
+        }
+        ch = nx
+    }
+}
+
+fn rewrite_shadow_host_css(css_txt: str, host_attr_sel: str) -> str {
+    if str.contains(css_txt, ":host") == 0 { return css_txt }
+    let n = str.len(css_txt)
+    var sb = StringBuilder.with_capacity(n + 64)
+    var i: i64 = 0
+    while i < n {
+        if i + 5 <= n && str.byte_at(css_txt, i) == 58 && str.byte_at(css_txt, i + 1) == 104 &&
+           str.byte_at(css_txt, i + 2) == 111 && str.byte_at(css_txt, i + 3) == 115 && str.byte_at(css_txt, i + 4) == 116 {
+            let nx = if i + 5 < n { str.byte_at(css_txt, i + 5) } else { 0 }
+            if nx == 40 {
+                // :host(sel) -> [data-sh="id"]sel
+                var p = i + 6; var par: i64 = 1
+                while p < n && par > 0 {
+                    let c = str.byte_at(css_txt, p)
+                    if c == 40 { par += 1 } else if c == 41 { par -= 1; if par == 0 { break } }
+                    p += 1
+                }
+                let inner = url.trim_ws(str.slice(css_txt, i + 6, p))
+                sb.push_str(host_attr_sel)
+                sb.push_str(inner)
+                i = if p < n { p + 1 } else { n }
+                continue
+            } else if !((nx >= 97 && nx <= 122) || (nx >= 65 && nx <= 90) || (nx >= 48 && nx <= 57) || nx == 45 || nx == 95) {
+                sb.push_str(host_attr_sel)
+                i += 5
+                continue
+            }
+        }
+        sb.push_byte(str.byte_at(css_txt, i))
+        i += 1
+    }
+    sb.finish()
+}
+
+fn scope_shadow_styles(node: i64, host_attr_sel: str) {
+    var ch = dom.first_child(node)
+    while ch >= 0 {
+        let nx = dom.next_sib(ch)
+        if dom.kind(ch) == NODE_ELEM {
+            let tg = dom.tag(ch)
+            if str.eq(tg, "style") == 1 {
+                let raw = dom.text_content(ch)
+                if str.contains(raw, ":host") == 1 {
+                    dom.set_text(ch, rewrite_shadow_host_css(raw, host_attr_sel))
+                }
+            } else if str.eq(tg, "template") == 0 {
+                scope_shadow_styles(ch, host_attr_sel)
+            }
+        }
+        ch = nx
+    }
+}
+
+fn attach_declarative_shadow_dom(node: i64, depth: i64) {
+    if depth > 40 || node < 0 { return }
+    // Check if this element has a direct <template shadowrootmode="open|closed"> child
+    if dom.kind(node) == NODE_ELEM {
+        var tmpl: i64 = -1
+        var ch = dom.first_child(node)
+        while ch >= 0 {
+            if dom.kind(ch) == NODE_ELEM && str.eq(dom.tag(ch), "template") == 1 {
+                let mode = url.lower_ascii(dom.get_attr(ch, "shadowrootmode"))
+                if str.eq(mode, "open") == 1 || str.eq(mode, "closed") == 1 {
+                    tmpl = ch; break
+                }
+            }
+            ch = dom.next_sib(ch)
+        }
+        if tmpl >= 0 {
+            let sh_id = str.from_i64(node)
+            dom.set_attr_raw(node, "data-shadow-host", "1")
+            dom.set_attr_raw(node, "data-sh", sh_id)
+            let host_sel = str.concat("[data-sh=\"", str.concat(sh_id, "\"]"))
+            scope_shadow_styles(tmpl, host_sel)
+            // 1. Collect light-DOM children (all direct children other than tmpl)
+            var light_nodes = Vec.with_capacity(8)
+            var light_slots = StrVec.with_capacity(8)
+            var light_used = Vec.with_capacity(8)
+            ch = dom.first_child(node)
+            while ch >= 0 {
+                let nx = dom.next_sib(ch)
+                if ch != tmpl {
+                    let sname = if dom.kind(ch) == NODE_ELEM { dom.get_attr(ch, "slot") } else { "" }
+                    light_nodes.push(ch)
+                    light_slots.push(sname)
+                    light_used.push(0)
+                    dom.remove_child(node, ch)
+                }
+                ch = nx
+            }
+            // 2. Collect all <slot> elements inside tmpl's shadow tree
+            var slots = Vec.with_capacity(8)
+            dsd_find_slots(tmpl, slots)
+            // 3. Project matching light-DOM children into each <slot> (named or default "")
+            var si: i64 = 0
+            while si < slots.len() {
+                let sl = slots[si]
+                let want = dom.get_attr(sl, "name")
+                let sp = dom.parent(sl)
+                var matched_any: i64 = 0
+                var li: i64 = 0
+                while li < light_nodes.len() {
+                    if light_used[li] == 0 && str.eq(light_slots.get(li), want) == 1 {
+                        if sp >= 0 { dom.insert_before(sp, light_nodes[li], sl) }
+                        light_used[li] = 1
+                        matched_any = 1
+                    }
+                    li += 1
+                }
+                if matched_any == 1 {
+                    if sp >= 0 { dom.remove_child(sp, sl) }
+                } else {
+                    // Keep fallback content of <slot> in place by unwrapping <slot>
+                    if sp >= 0 {
+                        var fc = dom.first_child(sl)
+                        while fc >= 0 {
+                            let fnx = dom.next_sib(fc)
+                            dom.insert_before(sp, fc, sl)
+                            fc = fnx
+                        }
+                        dom.remove_child(sp, sl)
+                    }
+                }
+                si += 1
+            }
+            // 4. Move remaining shadow root children from tmpl directly under host, then remove tmpl!
+            var sc = dom.first_child(tmpl)
+            while sc >= 0 {
+                let snx = dom.next_sib(sc)
+                dom.insert_before(node, sc, tmpl)
+                sc = snx
+            }
+            dom.remove_child(node, tmpl)
+        }
+    }
+    // Recurse into all children (including newly attached shadow & slotted subtrees!)
+    var c = dom.first_child(node)
+    while c >= 0 {
+        let nx = dom.next_sib(c)
+        attach_declarative_shadow_dom(c, depth + 1)
+        c = nx
+    }
+}
+
+fn collect_prefetch_imgs(node: i64, base_url: str, out: StrVec, depth: i64) {
+    if depth > 40 || node < 0 || out.len() >= 12 { return }
+    if dom.kind(node) == NODE_ELEM {
+        let tg = dom.tag(node)
+        if str.eq(tg, "template") == 1 || str.eq(tg, "script") == 1 || str.eq(tg, "style") == 1 || str.eq(tg, "noscript") == 1 || str.eq(tg, "dialog") == 1 { return }
+        if dom.has_attr(node, "hidden") == 1 { return }
+        let st_a = dom.style_attr(node)
+        if str.contains(url.lower_ascii(st_a), "display: none") == 1 || str.contains(url.lower_ascii(st_a), "display:none") == 1 { return }
+        if str.eq(tg, "img") == 1 {
+            let is_lazy = if str.eq(url.lower_ascii(dom.get_attr(node, "loading")), "lazy") == 1 { 1 } else { 0 }
+            let src = dom.src_attr(node)
+            if str.len(src) > 0 && (is_lazy == 0 || out.len() < 4) {
+                let abs_u = url.resolve(base_url, src)
+                let low = url.lower_ascii(abs_u)
+                if (str.starts_with(low, "https://") == 1 || str.starts_with(low, "http://") == 1) && str.contains(low, ".ico") == 0 && str.contains(low, "/raw/") == 0 {
+                    out.push(abs_u)
+                }
+            }
+        }
+        if str.len(st_a) > 10 && str.contains(st_a, "url(") == 1 {
+            let n = str.len(st_a)
+            var p: i64 = 0
+            while p + 4 < n && out.len() < 12 {
+                if str.byte_at(st_a, p) == 117 && str.byte_at(st_a, p + 1) == 114 && str.byte_at(st_a, p + 2) == 108 && str.byte_at(st_a, p + 3) == 40 {
+                    var e = p + 4
+                    while e < n && str.byte_at(st_a, e) != 41 { e += 1 }
+                    var raw_u = url.trim_ws(str.slice(st_a, p + 4, e))
+                    if str.len(raw_u) >= 2 && ((str.byte_at(raw_u, 0) == 34 && str.byte_at(raw_u, str.len(raw_u) - 1) == 34) || (str.byte_at(raw_u, 0) == 39 && str.byte_at(raw_u, str.len(raw_u) - 1) == 39)) {
+                        raw_u = str.slice(raw_u, 1, str.len(raw_u) - 1)
+                    }
+                    let abs_u = url.resolve(base_url, raw_u)
+                    let low = url.lower_ascii(abs_u)
+                    if str.starts_with(low, "https://") == 1 || str.starts_with(low, "http://") == 1 {
+                        out.push(abs_u)
+                    }
+                    p = e + 1
+                } else {
+                    p += 1
+                }
+            }
+        }
+    }
+    var ch = dom.first_child(node)
+    while ch >= 0 && out.len() < 12 {
+        collect_prefetch_imgs(ch, base_url, out, depth + 1)
+        ch = dom.next_sib(ch)
+    }
+}
+
 pub fn load_html_and_render(raw_html: str, base_url_in: str, vw: i64, vh: i64, scroll_y: f64,
                             out_png: str, fetch_ext_css: i64, fetch_imgs: i64) -> PageReport {
     ENG_LAST_HTML = raw_html
     let t1 = time.now_ns()
     let doc = html.parse_document(raw_html)
+    attach_declarative_shadow_dom(doc, 0)
     ENG_LAST_DOC = doc
     css.reset(vw as f64, vh as f64)
     var style_entries = StrVec.with_capacity(16)
@@ -333,6 +544,34 @@ pub fn load_html_and_render(raw_html: str, base_url_in: str, vw: i64, vh: i64, s
     base_h.push(base_url_in)
     collect_styles_and_scripts(doc, style_entries, style_kinds, script_data, script_kinds, base_h)
     let base_url = url.resolve(base_url_in, base_h.get(0))
+
+    // Concurrent multi-threaded Keep-Alive prefetch of external stylesheets & scripts (up to 6 parallel workers)!
+    if fetch_ext_css == 1 {
+        var pref = StrVec.with_capacity(32)
+        var pi: i64 = 0
+        while pi < style_entries.len() && pref.len() < 48 {
+            if style_kinds[pi] == 1 {
+                let h = style_entries.get(pi)
+                if str.starts_with(url.lower_ascii(h), "data:") == 0 {
+                    let cu = url.resolve(base_url, h)
+                    if str.starts_with(cu, "https://") == 1 || str.starts_with(cu, "http://") == 1 { pref.push(cu) }
+                }
+            }
+            pi += 1
+        }
+        pi = 0
+        var js_pf: i64 = 0
+        while pi < script_data.len() && js_pf < 24 {
+            if script_kinds[pi] == 1 || script_kinds[pi] == 3 {
+                let cu = url.resolve(base_url, script_data.get(pi))
+                if str.starts_with(cu, "https://") == 1 || str.starts_with(cu, "http://") == 1 {
+                    pref.push(cu); js_pf += 1
+                }
+            }
+            pi += 1
+        }
+        if pref.len() >= 2 { http.prefetch_urls(pref, 6) }
+    }
 
     var ext_loaded: i64 = 0
     var si: i64 = 0
@@ -364,7 +603,9 @@ pub fn load_html_and_render(raw_html: str, base_url_in: str, vw: i64, vh: i64, s
     while ffi < css.font_face_count() && ffi < 8 {
         let f_fam = css.font_face_family(ffi)
         let f_src = css.font_face_src(ffi)
-        if font.find_web_font(f_fam) < 10 && str.len(f_src) > 0 && str.starts_with(url.lower_ascii(f_src), "data:") == 0 {
+        let f_low = url.lower_ascii(f_src)
+        let is_unsup_font = if str.contains(f_low, ".woff2") == 1 || str.contains(f_low, ".eot") == 1 { 1 } else { 0 }
+        if is_unsup_font == 0 && font.find_web_font(f_fam) < 10 && str.len(f_src) > 0 && str.starts_with(f_low, "data:") == 0 {
             let fu = url.resolve(base_url, f_src)
             if str.starts_with(fu, "file://") == 1 {
                 let fb = fs.read_bytes(str.slice(fu, 7, str.len(fu)))
@@ -391,6 +632,11 @@ pub fn load_html_and_render(raw_html: str, base_url_in: str, vw: i64, vh: i64, s
         let hm = web_media.take_hist_mode()
         if hm != 0 { web_media.take_hist_url() } else { base_url }
     } else { base_url }
+    if fetch_imgs == 1 {
+        var img_pref = StrVec.with_capacity(16)
+        collect_prefetch_imgs(doc, eff_url_after_js, img_pref, 0)
+        if img_pref.len() >= 2 { http.prefetch_urls(img_pref, 6) }
+    }
     let nboxes = layout.build_layout(doc, vw as f64, vh as f64, eff_url_after_js, fetch_imgs)
     let bad = layout.audit_geometry()
     let t3 = time.now_ns()

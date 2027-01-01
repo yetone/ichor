@@ -395,7 +395,7 @@ pub fn draw_borders(cv: Canvas2D, x: f64, y: f64, w: f64, h: f64,
 
 pub fn blit_bg_image(cv: Canvas2D, x: f64, y: f64, w: f64, h: f64,
                      src_rgba: Bytes, src_w: i64, src_h: i64,
-                     attach: i64, repeat: i64, bg_size: i64, pos_x: f64, pos_y: f64, opacity: f64) {
+                     attach: i64, repeat: i64, bg_size: i64, pos_x: f64, pos_y: f64, radius: f64, opacity: f64) {
     if src_w <= 0 || src_h <= 0 || w <= 0.0 || h <= 0.0 || src_rgba.len() < src_w * src_h * 4 { return }
     if bg_size == 1 || bg_size == 2 {
         let sx = w / (src_w as f64)
@@ -412,7 +412,45 @@ pub fn blit_bg_image(cv: Canvas2D, x: f64, y: f64, w: f64, h: f64,
         if ny0 > cv.clip_y0 { cv.clip_y0 = ny0 }
         if nx1 < cv.clip_x1 { cv.clip_x1 = nx1 }
         if ny1 < cv.clip_y1 { cv.clip_y1 = ny1 }
-        blit_rgba_scaled(cv, dx, dy, dw, dh, src_rgba, src_w, src_h, opacity)
+        if radius > 0.5 {
+            // Clip to the destination box's rounded corners while sampling the scaled cover/contain image!
+            var r = radius
+            let max_r = math.min(w, h) * 0.5
+            if r > max_r { r = max_r }
+            var cx0 = cv.clip_x0; var cy0 = cv.clip_y0; var cx1 = cv.clip_x1; var cy1 = cv.clip_y1
+            let sx_s = (src_w as f64) / dw; let sy_s = (src_h as f64) / dh
+            var py = cy0
+            while py < cy1 {
+                var syi = (((py as f64) - dy) * sy_s) as i64
+                if syi >= 0 && syi < src_h {
+                    let srow = syi * src_w * 4; let drow = py * cv.w * 4
+                    let fy = (py as f64) + 0.5
+                    var px = cx0
+                    while px < cx1 {
+                        var sxi = (((px as f64) - dx) * sx_s) as i64
+                        if sxi >= 0 && sxi < src_w {
+                            let fx = (px as f64) + 0.5
+                            var rdx: f64 = 0.0; var rdy: f64 = 0.0
+                            if fx < x + r { rdx = (x + r) - fx } else if fx > x + w - r { rdx = fx - (x + w - r) }
+                            if fy < y + r { rdy = (y + r) - fy } else if fy > y + h - r { rdy = fy - (y + h - r) }
+                            var cov: f64 = 1.0
+                            if rdx > 0.0 && rdy > 0.0 {
+                                let dist = math.sqrt(rdx * rdx + rdy * rdy)
+                                if dist > r + 0.5 { px += 1; continue }
+                                if dist > r - 0.5 { cov = (r + 0.5) - dist }
+                            }
+                            let si = srow + sxi * 4
+                            let a = (((src_rgba[si + 3] as f64) * opacity * cov) + 0.5) as i64
+                            if a > 0 { blend_pixel(cv.fb, drow + px * 4, src_rgba[si], src_rgba[si + 1], src_rgba[si + 2], a) }
+                        }
+                        px += 1
+                    }
+                }
+                py += 1
+            }
+        } else {
+            blit_rgba_scaled(cv, dx, dy, dw, dh, src_rgba, src_w, src_h, opacity)
+        }
         cv.clip_x0 = sv_x0; cv.clip_y0 = sv_y0; cv.clip_x1 = sv_x1; cv.clip_y1 = sv_y1
         return
     }
@@ -468,6 +506,11 @@ pub fn blit_bg_image(cv: Canvas2D, x: f64, y: f64, w: f64, h: f64,
 
 pub fn blit_rgba_scaled(cv: Canvas2D, dst_x: f64, dst_y: f64, dst_w: f64, dst_h: f64,
                         src_rgba: Bytes, src_w: i64, src_h: i64, opacity: f64) {
+    blit_rgba_scaled_rounded(cv, dst_x, dst_y, dst_w, dst_h, src_rgba, src_w, src_h, 0.0, opacity)
+}
+
+pub fn blit_rgba_scaled_rounded(cv: Canvas2D, dst_x: f64, dst_y: f64, dst_w: f64, dst_h: f64,
+                                src_rgba: Bytes, src_w: i64, src_h: i64, radius: f64, opacity: f64) {
     if src_w <= 0 || src_h <= 0 || dst_w <= 0.0 || dst_h <= 0.0 || src_rgba.len() < src_w * src_h * 4 { return }
     var x0 = (dst_x + 0.5) as i64; var y0 = (dst_y + 0.5) as i64
     var x1 = (dst_x + dst_w + 0.5) as i64; var y1 = (dst_y + dst_h + 0.5) as i64
@@ -476,6 +519,10 @@ pub fn blit_rgba_scaled(cv: Canvas2D, dst_x: f64, dst_y: f64, dst_w: f64, dst_h:
     if x1 > cv.clip_x1 { x1 = cv.clip_x1 }
     if y1 > cv.clip_y1 { y1 = cv.clip_y1 }
     if x0 >= x1 || y0 >= y1 { return }
+    var r = radius
+    let max_r = math.min(dst_w, dst_h) * 0.5
+    if r > max_r { r = max_r }
+    let use_r = if r > 0.5 { 1 } else { 0 }
     let sx_scale = (src_w as f64) / dst_w
     let sy_scale = (src_h as f64) / dst_h
     var py = y0
@@ -485,13 +532,28 @@ pub fn blit_rgba_scaled(cv: Canvas2D, dst_x: f64, dst_y: f64, dst_w: f64, dst_h:
         if sy >= src_h { sy = src_h - 1 }
         let srow = sy * src_w * 4
         let drow = py * cv.w * 4
+        let fy = (py as f64) + 0.5
         var px = x0
         while px < x1 {
+            var cov: f64 = 1.0
+            if use_r == 1 {
+                let fx = (px as f64) + 0.5
+                var dx: f64 = 0.0; var dy: f64 = 0.0
+                if fx < dst_x + r { dx = (dst_x + r) - fx }
+                else if fx > dst_x + dst_w - r { dx = fx - (dst_x + dst_w - r) }
+                if fy < dst_y + r { dy = (dst_y + r) - fy }
+                else if fy > dst_y + dst_h - r { dy = fy - (dst_y + dst_h - r) }
+                if dx > 0.0 && dy > 0.0 {
+                    let dist = math.sqrt(dx * dx + dy * dy)
+                    if dist > r + 0.5 { px += 1; continue }
+                    if dist > r - 0.5 { cov = (r + 0.5) - dist }
+                }
+            }
             var sx = (((px as f64) - dst_x) * sx_scale) as i64
             if sx < 0 { sx = 0 }
             if sx >= src_w { sx = src_w - 1 }
             let si = srow + sx * 4
-            let a = (((src_rgba[si + 3] as f64) * opacity) + 0.5) as i64
+            let a = (((src_rgba[si + 3] as f64) * opacity * cov) + 0.5) as i64
             if a > 0 {
                 blend_pixel(cv.fb, drow + px * 4, src_rgba[si], src_rgba[si + 1], src_rgba[si + 2], a)
             }

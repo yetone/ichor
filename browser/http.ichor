@@ -15,15 +15,32 @@ struct HttpResponse {
     ok: i64,
 }
 
+struct HttpBuf {
+    data: Bytes,
+}
+
 static mut HTTP_CACHE_READY: i64 = 0
 static mut HTTP_CACHE_MAP: StrMap = 0
 static mut HTTP_CACHE_CT: StrVec = 0
 static mut HTTP_CACHE_STATUS: Vec = 0
 static mut HTTP_CACHE_TLS: Vec = 0
 static mut HTTP_CACHE_URL: StrVec = 0
-static mut HTTP_CACHE_BODIES: StrVec = 0
+static mut HTTP_CACHE_BODIES: Vec[HttpBuf] = 0
 static mut HTTP_COOKIES: StrMap = 0
 static mut HTTP_COOKIE_VALS: StrVec = 0
+static mut HTTP_KA_HOST: StrVec = 0
+static mut HTTP_KA_CONN: Vec[TlsConn] = 0
+static mut HTTP_KA_ALIVE: Vec = 0
+
+// Concurrent multi-threaded subresource prefetch scratch (pre-sized on main thread; disjoint slot writes!)
+static mut PF_URLS: StrVec = 0
+static mut PF_NWORKERS: i64 = 1
+static mut PF_OK: Vec = 0
+static mut PF_STATUS: Vec = 0
+static mut PF_TLS: Vec = 0
+static mut PF_FINAL_URL: StrVec = 0
+static mut PF_CT: StrVec = 0
+static mut PF_BODY: Vec[HttpBuf] = 0
 
 fn http_init_cache() {
     if HTTP_CACHE_READY == 1 { return }
@@ -32,10 +49,55 @@ fn http_init_cache() {
     HTTP_CACHE_STATUS = Vec.with_capacity(64)
     HTTP_CACHE_TLS = Vec.with_capacity(64)
     HTTP_CACHE_URL = StrVec.with_capacity(64)
-    HTTP_CACHE_BODIES = StrVec.with_capacity(64)
+    HTTP_CACHE_BODIES = Vec.with_capacity(64)
     HTTP_COOKIES = StrMap.with_capacity(64)
     HTTP_COOKIE_VALS = StrVec.with_capacity(64)
+    HTTP_KA_HOST = StrVec.with_capacity(8)
+    HTTP_KA_CONN = Vec.with_capacity(8)
+    HTTP_KA_ALIVE = Vec.with_capacity(8)
     HTTP_CACHE_READY = 1
+}
+
+fn ka_take(host_key: str) -> TlsConn {
+    var i: i64 = 0
+    while i < HTTP_KA_ALIVE.len() {
+        if HTTP_KA_ALIVE[i] == 1 && str.eq(HTTP_KA_HOST.get(i), host_key) == 1 {
+            HTTP_KA_ALIVE[i] = 0
+            return HTTP_KA_CONN[i]
+        }
+        i += 1
+    }
+    var empty = Bytes.with_capacity(1)
+    TlsConn {
+        fd: -1, version: 0, cipher: 0, enc_active: 0, closed: 1,
+        c_key: empty, c_iv: empty, s_key: empty, s_iv: empty,
+        c_seq: 0, s_seq: 0, rx_buf: empty, rx_pos: 0
+    }
+}
+
+fn ka_put(host_key: str, conn: TlsConn) {
+    if conn.closed == 1 || conn.fd < 0 { return }
+    var i: i64 = 0
+    while i < HTTP_KA_ALIVE.len() {
+        if HTTP_KA_ALIVE[i] == 0 {
+            HTTP_KA_HOST.set(i, host_key)
+            HTTP_KA_CONN[i] = conn
+            HTTP_KA_ALIVE[i] = 1
+            return
+        }
+        i += 1
+    }
+    if HTTP_KA_ALIVE.len() < 8 {
+        HTTP_KA_HOST.push(host_key)
+        HTTP_KA_CONN.push(conn)
+        HTTP_KA_ALIVE.push(1)
+        return
+    }
+    // Evict slot 0
+    tls.close(HTTP_KA_CONN[0])
+    HTTP_KA_HOST.set(0, host_key)
+    HTTP_KA_CONN[0] = conn
+    HTTP_KA_ALIVE[0] = 1
 }
 
 pub fn clear_cache() {
@@ -187,7 +249,7 @@ fn fetch_once_full(target_url: str, method: str, post_ct: str, extra_hdrs: str, 
         req.push_str(":")
         req.push_str(str.from_i64(u.port))
     }
-    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.8.7\r\n")
+    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.9.0\r\n")
     if str.contains(url.lower_ascii(extra_hdrs), "accept:") == 0 {
         req.push_str("Accept: text/html,application/xhtml+xml,application/xml;q=0.9,application/json,text/css,application/javascript,*/*;q=0.8\r\n")
     }
@@ -212,7 +274,7 @@ fn fetch_once_full(target_url: str, method: str, post_ct: str, extra_hdrs: str, 
         req.push_str(str.from_i64(str.len(post_body)))
         req.push_str("\r\n")
     }
-    req.push_str("Connection: close\r\n\r\n")
+    req.push_str(if is_tls == 1 { "Connection: keep-alive\r\n\r\n" } else { "Connection: close\r\n\r\n" })
     if has_body == 1 && str.len(post_body) > 0 { req.push_str(post_body) }
     let req_bytes = Bytes.from_str(req.finish())
 
@@ -222,48 +284,76 @@ fn fetch_once_full(target_url: str, method: str, post_ct: str, extra_hdrs: str, 
     var content_len: i64 = -1
     var is_chunked: i64 = 0
     var headers_parsed: i64 = 0
+    var server_close: i64 = 0
 
     if is_tls == 1 {
-        var tc = tls.connect(u.host, u.port)
-        if tc.fd < 0 {
-            return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: 0, ok: 0 }
-        }
-        tls_ver = tc.version
-        if tls.write_all(tc, req_bytes) < 0 {
-            tls.close(tc)
-            return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: tls_ver, ok: 0 }
-        }
-        while raw.len() < 8388608 {
-            let chunk = tls.read_chunk(tc)
-            if chunk.len() <= 0 { break }
-            raw.append(chunk)
-            if headers_parsed == 0 {
-                hdr_end = find_header_end(raw)
-                if hdr_end >= 0 {
-                    headers_parsed = 1
-                    let htxt = url.lower_ascii(raw.slice(0, hdr_end).to_str())
-                    if str.contains(htxt, "transfer-encoding: chunked") == 1 { is_chunked = 1 }
-                    // Quick Content-Length scan
-                    let hn = str.len(htxt)
-                    var hi: i64 = 0
-                    while hi < hn {
-                        var le = hi
-                        while le < hn && str.byte_at(htxt, le) != 10 { le += 1 }
-                        let ln = url.trim_ws(str.slice(htxt, hi, le))
-                        if str.starts_with(ln, "content-length:") == 1 {
-                            content_len = str.to_i64(url.trim_ws(str.slice(ln, 15, str.len(ln))))
+        let host_key = str.concat(u.host, str.concat(":", str.from_i64(u.port)))
+        var attempt: i64 = 0
+        while attempt < 2 {
+            var reused: i64 = 0
+            var tc = if attempt == 0 { ka_take(host_key) } else {
+                var e0 = Bytes.with_capacity(1)
+                TlsConn { fd: -1, version: 0, cipher: 0, enc_active: 0, closed: 1, c_key: e0, c_iv: e0, s_key: e0, s_iv: e0, c_seq: 0, s_seq: 0, rx_buf: e0, rx_pos: 0 }
+            }
+            if tc.fd >= 0 && tc.closed == 0 {
+                reused = 1
+            } else {
+                tc = tls.connect(u.host, u.port)
+            }
+            if tc.fd < 0 {
+                return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: 0, ok: 0 }
+            }
+            tls_ver = tc.version
+            if tls.write_all(tc, req_bytes) < 0 {
+                tls.close(tc)
+                if reused == 1 && attempt == 0 { attempt += 1; continue }
+                return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: tls_ver, ok: 0 }
+            }
+            raw = Bytes.with_capacity(65536)
+            hdr_end = -1; content_len = -1; is_chunked = 0; headers_parsed = 0; server_close = 0
+            while raw.len() < 8388608 {
+                let chunk = tls.read_chunk(tc)
+                if chunk.len() <= 0 { break }
+                raw.append(chunk)
+                if headers_parsed == 0 {
+                    hdr_end = find_header_end(raw)
+                    if hdr_end >= 0 {
+                        headers_parsed = 1
+                        let htxt = url.lower_ascii(raw.slice(0, hdr_end).to_str())
+                        if str.contains(htxt, "transfer-encoding: chunked") == 1 { is_chunked = 1 }
+                        if str.contains(htxt, "connection: close") == 1 { server_close = 1 }
+                        // Quick Content-Length scan
+                        let hn = str.len(htxt)
+                        var hi: i64 = 0
+                        while hi < hn {
+                            var le = hi
+                            while le < hn && str.byte_at(htxt, le) != 10 { le += 1 }
+                            let ln = url.trim_ws(str.slice(htxt, hi, le))
+                            if str.starts_with(ln, "content-length:") == 1 {
+                                content_len = str.to_i64(url.trim_ws(str.slice(ln, 15, str.len(ln))))
+                            }
+                            hi = le + 1
                         }
-                        hi = le + 1
                     }
                 }
+                if headers_parsed == 1 {
+                    let body_got = raw.len() - (hdr_end + 4)
+                    if content_len >= 0 && body_got >= content_len { break }
+                    if is_chunked == 1 && is_chunked_done(raw, hdr_end + 4) == 1 { break }
+                }
             }
-            if headers_parsed == 1 {
-                let body_got = raw.len() - (hdr_end + 4)
-                if content_len >= 0 && body_got >= content_len { break }
-                if is_chunked == 1 && is_chunked_done(raw, hdr_end + 4) == 1 { break }
+            if raw.len() == 0 && reused == 1 && attempt == 0 {
+                tls.close(tc)
+                attempt += 1
+                continue
             }
+            if tc.closed == 0 && server_close == 0 && headers_parsed == 1 && (content_len >= 0 || is_chunked == 1) {
+                ka_put(host_key, tc)
+            } else {
+                tls.close(tc)
+            }
+            break
         }
-        tls.close(tc)
     } else {
         let fd = net.tcp_connect(u.host, u.port)
         if fd < 0 {
@@ -422,7 +512,7 @@ pub fn fetch(target_url: str) -> HttpResponse {
             status: HTTP_CACHE_STATUS[idx],
             final_url: HTTP_CACHE_URL.get(idx),
             content_type: HTTP_CACHE_CT.get(idx),
-            body: enc.base64_decode(HTTP_CACHE_BODIES.get(idx)),
+            body: HTTP_CACHE_BODIES[idx].data,
             fetch_ms: 0.0, tls_ver: HTTP_CACHE_TLS[idx], ok: 1
         }
     }
@@ -443,7 +533,7 @@ pub fn fetch(target_url: str) -> HttpResponse {
         HTTP_CACHE_TLS.push(resp.tls_ver)
         HTTP_CACHE_URL.push(resp.final_url)
         HTTP_CACHE_CT.push(resp.content_type)
-        HTTP_CACHE_BODIES.push(enc.base64_encode_bytes(resp.body))
+        HTTP_CACHE_BODIES.push(HttpBuf { data: resp.body })
         HTTP_CACHE_MAP.insert(target_url, idx)
         return HttpResponse {
             status: resp.status, final_url: resp.final_url, content_type: resp.content_type,
@@ -451,4 +541,295 @@ pub fn fetch(target_url: str) -> HttpResponse {
         }
     }
     HttpResponse { status: 0, final_url: cur, content_type: "", body: Bytes.with_capacity(16), fetch_ms: total_ms, tls_ver: 0, ok: 0 }
+}
+
+// Pure thread-safe stateless HTTP/1.1 GET (per-worker local Keep-Alive pool, zero shared mutable globals!)
+fn fetch_once_worker(target_url: str, ka_host: StrVec, ka_conn: Vec[TlsConn], ka_alive: Vec) -> HttpResponse {
+    let u = url.parse(target_url)
+    let empty = Bytes.with_capacity(4)
+    let is_tls = if str.eq(u.scheme, "https") == 1 { 1 } else { 0 }
+    if is_tls == 0 && str.eq(u.scheme, "http") == 0 {
+        return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: 0, ok: 0 }
+    }
+    var req = StringBuilder.with_capacity(384)
+    req.push_str("GET ")
+    req.push_str(url.request_target(u))
+    req.push_str(" HTTP/1.1\r\nHost: ")
+    req.push_str(u.host)
+    let def_p = if is_tls == 1 { 443 } else { 80 }
+    if u.port != def_p { req.push_str(":"); req.push_str(str.from_i64(u.port)) }
+    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.9.0\r\n")
+    req.push_str("Accept: text/css,application/javascript,image/png,image/jpeg,image/webp,image/*,*/*;q=0.8\r\n")
+    req.push_str("Accept-Encoding: gzip, deflate, identity\r\n")
+    req.push_str(if is_tls == 1 { "Connection: keep-alive\r\n\r\n" } else { "Connection: close\r\n\r\n" })
+    let req_bytes = Bytes.from_str(req.finish())
+
+    var raw = Bytes.with_capacity(32768)
+    var tls_ver: i64 = 0
+    var hdr_end: i64 = -1
+    var content_len: i64 = -1
+    var is_chunked: i64 = 0
+    var headers_parsed: i64 = 0
+    var server_close: i64 = 0
+
+    if is_tls == 1 {
+        let host_key = str.concat(u.host, str.concat(":", str.from_i64(u.port)))
+        var attempt: i64 = 0
+        while attempt < 2 {
+            var reused: i64 = 0
+            var e0 = Bytes.with_capacity(1)
+            var tc = TlsConn { fd: -1, version: 0, cipher: 0, enc_active: 0, closed: 1, c_key: e0, c_iv: e0, s_key: e0, s_iv: e0, c_seq: 0, s_seq: 0, rx_buf: e0, rx_pos: 0 }
+            if attempt == 0 {
+                var ki: i64 = 0
+                while ki < ka_alive.len() {
+                    if ka_alive[ki] == 1 && str.eq(ka_host.get(ki), host_key) == 1 {
+                        ka_alive[ki] = 0; tc = ka_conn[ki]; reused = 1; break
+                    }
+                    ki += 1
+                }
+            }
+            if reused == 0 {
+                tc = tls.connect(u.host, u.port)
+            }
+            if tc.fd < 0 {
+                return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: 0, ok: 0 }
+            }
+            tls_ver = tc.version
+            if tls.write_all(tc, req_bytes) < 0 {
+                tls.close(tc)
+                if reused == 1 && attempt == 0 { attempt += 1; continue }
+                return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: tls_ver, ok: 0 }
+            }
+            raw = Bytes.with_capacity(32768)
+            hdr_end = -1; content_len = -1; is_chunked = 0; headers_parsed = 0; server_close = 0
+            while raw.len() < 4194304 {
+                let chunk = tls.read_chunk(tc)
+                if chunk.len() <= 0 { break }
+                raw.append(chunk)
+                if headers_parsed == 0 {
+                    hdr_end = find_header_end(raw)
+                    if hdr_end >= 0 {
+                        headers_parsed = 1
+                        let htxt = url.lower_ascii(raw.slice(0, hdr_end).to_str())
+                        if str.contains(htxt, "transfer-encoding: chunked") == 1 { is_chunked = 1 }
+                        if str.contains(htxt, "connection: close") == 1 { server_close = 1 }
+                        let hn = str.len(htxt); var hi: i64 = 0
+                        while hi < hn {
+                            var le = hi
+                            while le < hn && str.byte_at(htxt, le) != 10 { le += 1 }
+                            let ln = url.trim_ws(str.slice(htxt, hi, le))
+                            if str.starts_with(ln, "content-length:") == 1 {
+                                content_len = str.to_i64(url.trim_ws(str.slice(ln, 15, str.len(ln))))
+                            }
+                            hi = le + 1
+                        }
+                    }
+                }
+                if headers_parsed == 1 {
+                    let body_got = raw.len() - (hdr_end + 4)
+                    if content_len >= 0 && body_got >= content_len { break }
+                    if is_chunked == 1 && is_chunked_done(raw, hdr_end + 4) == 1 { break }
+                }
+            }
+            if raw.len() == 0 && reused == 1 && attempt == 0 {
+                tls.close(tc); attempt += 1; continue
+            }
+            if tc.closed == 0 && server_close == 0 && headers_parsed == 1 && (content_len >= 0 || is_chunked == 1) {
+                var placed: i64 = 0; var ki: i64 = 0
+                while ki < ka_alive.len() {
+                    if ka_alive[ki] == 0 { ka_host.set(ki, host_key); ka_conn[ki] = tc; ka_alive[ki] = 1; placed = 1; break }
+                    ki += 1
+                }
+                if placed == 0 && ka_alive.len() < 4 {
+                    ka_host.push(host_key); ka_conn.push(tc); ka_alive.push(1)
+                } else if placed == 0 {
+                    tls.close(tc)
+                }
+            } else {
+                tls.close(tc)
+            }
+            break
+        }
+    } else {
+        let fd = net.tcp_connect(u.host, u.port)
+        if fd < 0 { return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: 0, ok: 0 } }
+        if net.tcp_send(fd, req_bytes) < 0 { let _ = net.tcp_close(fd); return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: 0, ok: 0 } }
+        while raw.len() < 4194304 {
+            let chunk = net.tcp_recv(fd, 32768)
+            if chunk.len() <= 0 { break }
+            raw.append(chunk)
+            if headers_parsed == 0 {
+                hdr_end = find_header_end(raw)
+                if hdr_end >= 0 {
+                    headers_parsed = 1
+                    let htxt = url.lower_ascii(raw.slice(0, hdr_end).to_str())
+                    if str.contains(htxt, "transfer-encoding: chunked") == 1 { is_chunked = 1 }
+                    let hn = str.len(htxt); var hi: i64 = 0
+                    while hi < hn {
+                        var le = hi; while le < hn && str.byte_at(htxt, le) != 10 { le += 1 }
+                        let ln = url.trim_ws(str.slice(htxt, hi, le))
+                        if str.starts_with(ln, "content-length:") == 1 { content_len = str.to_i64(url.trim_ws(str.slice(ln, 15, str.len(ln)))) }
+                        hi = le + 1
+                    }
+                }
+            }
+            if headers_parsed == 1 {
+                let body_got = raw.len() - (hdr_end + 4)
+                if content_len >= 0 && body_got >= content_len { break }
+                if is_chunked == 1 && is_chunked_done(raw, hdr_end + 4) == 1 { break }
+            }
+        }
+        let _ = net.tcp_close(fd)
+    }
+
+    if hdr_end < 0 {
+        return HttpResponse { status: 0, final_url: target_url, content_type: "", body: empty, fetch_ms: 0.0, tls_ver: tls_ver, ok: 0 }
+    }
+    let header_str = raw.slice(0, hdr_end).to_str()
+    let hn = str.len(header_str)
+    var first_nl: i64 = 0
+    while first_nl < hn && str.byte_at(header_str, first_nl) != 10 { first_nl += 1 }
+    let status_line = str.slice(header_str, 0, first_nl)
+    var sp: i64 = 0
+    while sp < str.len(status_line) && str.byte_at(status_line, sp) != 32 { sp += 1 }
+    while sp < str.len(status_line) && str.byte_at(status_line, sp) == 32 { sp += 1 }
+    let status = str.to_i64(str.slice(status_line, sp, str.len(status_line)))
+    var ct = "application/octet-stream"; var ce = ""; var te = ""; var loc = ""
+    var pos = first_nl + 1
+    while pos < hn {
+        var nl = pos; while nl < hn && str.byte_at(header_str, nl) != 10 { nl += 1 }
+        let line = url.trim_ws(str.slice(header_str, pos, nl))
+        let ln = str.len(line); var col: i64 = -1; var ci: i64 = 0
+        while ci < ln { if str.byte_at(line, ci) == 58 { col = ci; break }; ci += 1 }
+        if col > 0 {
+            let k = url.lower_ascii(url.trim_ws(str.slice(line, 0, col)))
+            let v = url.trim_ws(str.slice(line, col + 1, ln))
+            if str.eq(k, "content-type") == 1 { ct = v }
+            else if str.eq(k, "content-encoding") == 1 { ce = url.lower_ascii(v) }
+            else if str.eq(k, "transfer-encoding") == 1 { te = url.lower_ascii(v) }
+            else if str.eq(k, "location") == 1 { loc = v }
+        }
+        pos = nl + 1
+    }
+    var body = raw.slice(hdr_end + 4, raw.len())
+    if str.contains(te, "chunked") == 1 { body = decode_chunked(body) }
+    else if content_len >= 0 && body.len() > content_len { body = body.slice(0, content_len) }
+    if str.contains(ce, "gzip") == 1 {
+        let dec = inflate.gzip_decompress(body)
+        if dec.len() > 0 { body = dec }
+    } else if str.contains(ce, "deflate") == 1 {
+        let dec = inflate.zlib_decompress(body)
+        if dec.len() > 0 { body = dec }
+        else { let dec2 = inflate.inflate_raw(body, 0, body.len()); if dec2.len() > 0 { body = dec2 } }
+    }
+    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && str.len(loc) > 0 {
+        return HttpResponse { status: status, final_url: url.resolve(target_url, loc), content_type: ct, body: body, fetch_ms: 0.0, tls_ver: tls_ver, ok: 1 }
+    }
+    HttpResponse { status: status, final_url: target_url, content_type: ct, body: body, fetch_ms: 0.0, tls_ver: tls_ver, ok: if status > 0 { 1 } else { 0 } }
+}
+
+fn pf_worker(tid: i64) -> i64 {
+    var ka_host = StrVec.with_capacity(4)
+    var ka_conn: Vec[TlsConn] = Vec.with_capacity(4)
+    var ka_alive = Vec.with_capacity(4)
+    let n = PF_URLS.len()
+    let stride = PF_NWORKERS
+    var i = tid
+    while i < n {
+        var cur = PF_URLS.get(i)
+        var hops: i64 = 0
+        while hops < 6 {
+            let resp = fetch_once_worker(cur, ka_host, ka_conn, ka_alive)
+            if resp.ok == 0 { break }
+            if (resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308) && str.eq(resp.final_url, cur) == 0 {
+                cur = resp.final_url
+                hops += 1
+                continue
+            }
+            PF_OK[i] = 1
+            PF_STATUS[i] = resp.status
+            PF_TLS[i] = resp.tls_ver
+            PF_FINAL_URL.set(i, resp.final_url)
+            PF_CT.set(i, resp.content_type)
+            PF_BODY[i] = HttpBuf { data: resp.body }
+            break
+        }
+        i += stride
+    }
+    var ki: i64 = 0
+    while ki < ka_alive.len() {
+        if ka_alive[ki] == 1 { tls.close(ka_conn[ki]) }
+        ki += 1
+    }
+    0
+}
+
+// Concurrent multi-threaded Keep-Alive subresource prefetcher (up to 6 parallel connections like Chrome!)
+pub fn prefetch_urls(urls: StrVec, max_workers: i64) {
+    http_init_cache()
+    tls.init_tables()
+    var uniq = StrVec.with_capacity(urls.len())
+    var seen = StrMap.with_capacity(urls.len() * 2 + 8)
+    var i: i64 = 0
+    while i < urls.len() {
+        let u = urls.get(i)
+        let low = url.lower_ascii(u)
+        if (str.starts_with(low, "https://") == 1 || str.starts_with(low, "http://") == 1) &&
+           HTTP_CACHE_MAP.contains(u) == 0 && seen.contains(u) == 0 {
+            seen.insert(u, 1)
+            uniq.push(u)
+        }
+        i += 1
+    }
+    let n = uniq.len()
+    if n < 2 { return }
+    var nw = max_workers
+    if nw > 6 { nw = 6 }
+    if nw > n { nw = n }
+    if nw < 2 { return }
+
+    PF_URLS = uniq
+    PF_NWORKERS = nw
+    PF_OK = Vec.with_capacity(n)
+    PF_STATUS = Vec.with_capacity(n)
+    PF_TLS = Vec.with_capacity(n)
+    PF_FINAL_URL = StrVec.with_capacity(n)
+    PF_CT = StrVec.with_capacity(n)
+    PF_BODY = Vec.with_capacity(n)
+    let ebuf = Bytes.with_capacity(1)
+    i = 0
+    while i < n {
+        PF_OK.push(0); PF_STATUS.push(0); PF_TLS.push(0)
+        PF_FINAL_URL.push(""); PF_CT.push("")
+        PF_BODY.push(HttpBuf { data: ebuf })
+        i += 1
+    }
+    var handles = Vec.with_capacity(nw)
+    var w: i64 = 0
+    while w < nw {
+        handles.push(thread.spawn(pf_worker, w))
+        w += 1
+    }
+    w = 0
+    while w < nw {
+        let _ = thread.join(handles[w])
+        w += 1
+    }
+    // Single-threaded merge into HTTP_CACHE_*
+    i = 0
+    while i < n {
+        if PF_OK[i] == 1 {
+            let key = PF_URLS.get(i)
+            if HTTP_CACHE_MAP.contains(key) == 0 {
+                let idx = HTTP_CACHE_STATUS.len()
+                HTTP_CACHE_STATUS.push(PF_STATUS[i])
+                HTTP_CACHE_TLS.push(PF_TLS[i])
+                HTTP_CACHE_URL.push(PF_FINAL_URL.get(i))
+                HTTP_CACHE_CT.push(PF_CT.get(i))
+                HTTP_CACHE_BODIES.push(PF_BODY[i])
+                HTTP_CACHE_MAP.insert(key, idx)
+            }
+        }
+        i += 1
+    }
 }

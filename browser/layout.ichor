@@ -109,6 +109,10 @@ static mut LAY_LAST_EMPTY: i64 = 0
 // CSS 2.1 §9.5 BFC Float Shelf Context (supports multi-float horizontal packing & clear!)
 static mut LAY_FL_BASE: i64 = 0
 static mut LAY_FL_SIDE: Vec = 0      // 1=left, 2=right
+static mut LAY_MIW_CUR_GEN: i64 = 1
+static mut LAY_MIW_GEN: Vec = 0
+static mut LAY_MIW_MAXW: Vec[f64] = 0
+static mut LAY_MIW_VAL: Vec[f64] = 0
 static mut LAY_FL_X0: Vec[f64] = 0
 static mut LAY_FL_X1: Vec[f64] = 0
 static mut LAY_FL_Y0: Vec[f64] = 0
@@ -118,7 +122,11 @@ static mut LAY_FL_Y1: Vec[f64] = 0
 static mut LAY_IMGC_MAP: StrMap = 0
 static mut LAY_IMGC_W: Vec = 0
 static mut LAY_IMGC_H: Vec = 0
-static mut LAY_IMGC_B64: StrVec = 0
+struct ImgBuf {
+    rgba: Bytes,
+}
+
+static mut LAY_IMGC_PIX: Vec[ImgBuf] = 0
 
 // Interactive UI state (focused input caret, find-in-page matches, drag text selection)
 static mut LAY_FOCUS_NODE: i64 = -1
@@ -300,7 +308,7 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
         LAY_IMGC_MAP = StrMap.with_capacity(64)
         LAY_IMGC_W = Vec.with_capacity(64)
         LAY_IMGC_H = Vec.with_capacity(64)
-        LAY_IMGC_B64 = StrVec.with_capacity(64)
+        LAY_IMGC_PIX = Vec.with_capacity(64)
         LAY_FL_SIDE = Vec.with_capacity(64)
         LAY_FL_X0 = Vec.with_capacity(64)
         LAY_FL_X1 = Vec.with_capacity(64)
@@ -309,8 +317,12 @@ pub fn reset(base_url: str, fetch_imgs: i64) {
         LAY_FIND_BOXES = Vec.with_capacity(64)
         LAY_FIND_STARTS = Vec.with_capacity(64)
         LAY_FIND_ENDS = Vec.with_capacity(64)
+        LAY_MIW_GEN = Vec.with_capacity(4096)
+        LAY_MIW_MAXW = Vec.with_capacity(4096)
+        LAY_MIW_VAL = Vec.with_capacity(4096)
         LAY_READY = 1
     } else {
+        LAY_MIW_CUR_GEN += 1
         LAY_FIND_BOXES.clear(); LAY_FIND_STARTS.clear(); LAY_FIND_ENDS.clear()
         LAY_FL_SIDE.clear(); LAY_FL_X0.clear(); LAY_FL_X1.clear(); LAY_FL_Y0.clear(); LAY_FL_Y1.clear()
         LAY_KIND.clear(); LAY_NODE.clear(); LAY_PARENT.clear()
@@ -395,16 +407,21 @@ fn push_box(kind: i64, node: i64, parent_box: i64, x: f64, y: f64, w: f64, h: f6
     var bgi = ""
     var eff_bg_size = st.bg_size
     var eff_bg_rep = st.bg_repeat
+    let near_vp = if st.position == POS_FIXED || y <= CSS_VH + 450.0 { 1 } else { 0 }
     if str.len(st.mask_img) > 0 && (st.bg_color & 255) > 0 {
         let abs_m = url.resolve(LAY_BASE_URL, st.mask_img)
-        let mkey = fetch_or_get_masked_svg(abs_m, st.bg_color)
-        if str.len(mkey) > 0 {
-            bgi = mkey; eff_bg_size = 1; eff_bg_rep = 1
-            LAY_BG[idx] = 0
+        if near_vp == 1 || str.starts_with(url.lower_ascii(abs_m), "data:") == 1 || str.starts_with(url.lower_ascii(abs_m), "file://") == 1 {
+            let mkey = fetch_or_get_masked_svg(abs_m, st.bg_color)
+            if str.len(mkey) > 0 {
+                bgi = mkey; eff_bg_size = 1; eff_bg_rep = 1
+                LAY_BG[idx] = 0
+            }
         }
     } else if str.len(st.bg_img) > 0 {
         bgi = url.resolve(LAY_BASE_URL, st.bg_img)
-        let _ = fetch_or_get_img(bgi)
+        if near_vp == 1 || LAY_IMGC_MAP.contains(bgi) == 1 || str.starts_with(url.lower_ascii(bgi), "data:") == 1 || str.starts_with(url.lower_ascii(bgi), "file://") == 1 {
+            let _ = fetch_or_get_img(bgi)
+        }
     }
     LAY_BG_IMG.push(bgi)
     LAY_BG_ATTACH.push(st.bg_attach | (st.bg_pos_xu << 1) | (st.bg_pos_yu << 2))
@@ -579,7 +596,7 @@ fn rasterize_svg_to_cache(cache_key: str, svg_str: str, default_col: i64, force_
     let idx = LAY_IMGC_W.len()
     LAY_IMGC_W.push(sw)
     LAY_IMGC_H.push(sh)
-    LAY_IMGC_B64.push(enc.base64_encode_bytes(scv.fb))
+    LAY_IMGC_PIX.push(ImgBuf { rgba: scv.fb })
     LAY_IMGC_MAP.insert(cache_key, idx)
     idx
 }
@@ -632,7 +649,7 @@ fn fetch_or_get_img(abs_url: str) -> i64 {
         let idx = LAY_IMGC_W.len()
         LAY_IMGC_W.push(img.w)
         LAY_IMGC_H.push(img.h)
-        LAY_IMGC_B64.push(enc.base64_encode_bytes(img.rgba))
+        LAY_IMGC_PIX.push(ImgBuf { rgba: img.rgba })
         LAY_IMGC_MAP.insert(abs_url, idx)
         return idx
     }
@@ -665,7 +682,7 @@ fn fetch_or_get_img(abs_url: str) -> i64 {
     let idx = LAY_IMGC_W.len()
     LAY_IMGC_W.push(img.w)
     LAY_IMGC_H.push(img.h)
-    LAY_IMGC_B64.push(enc.base64_encode_bytes(img.rgba))
+    LAY_IMGC_PIX.push(ImgBuf { rgba: img.rgba })
     LAY_IMGC_MAP.insert(abs_url, idx)
     return idx
 }
@@ -731,11 +748,27 @@ fn resolve_track_cue(node: i64) -> str {
     ""
 }
 
+fn resolve_pct_box(st: Style, cb_w: f64) {
+    let w = math.max(0.0, cb_w)
+    if st.mt_u == UNIT_PCT { st.mt = w * st.mt / 100.0; st.mt_u = 0 }
+    if st.mr_u == UNIT_PCT { st.mr = w * st.mr / 100.0; st.mr_u = 0 }
+    if st.mb_u == UNIT_PCT { st.mb = w * st.mb / 100.0; st.mb_u = 0 }
+    if st.ml_u == UNIT_PCT { st.ml = w * st.ml / 100.0; st.ml_u = 0 }
+    if st.pt_u == UNIT_PCT { st.pt = w * st.pt / 100.0; st.pt_u = 0 }
+    if st.pr_u == UNIT_PCT { st.pr = w * st.pr / 100.0; st.pr_u = 0 }
+    if st.pb_u == UNIT_PCT { st.pb = w * st.pb / 100.0; st.pb_u = 0 }
+    if st.pl_u == UNIT_PCT { st.pl = w * st.pl / 100.0; st.pl_u = 0 }
+}
+
 // Compute effective outer width of a block/flex/grid element given containing width
 fn compute_box_width(st: Style, avail_w: f64, is_shrink: i64) -> f64 {
+    resolve_pct_box(st, avail_w)
     let hpad = st.pl + st.pr + st.bl + st.br
     var w: f64 = avail_w - st.ml - st.mr
-    if st.width_u != UNIT_AUTO && st.width_u != UNIT_MAX_CONTENT {
+    if st.width_u == UNIT_CALC {
+        let raw_w = math.max(0.0, avail_w * st.width_pct / 100.0 + st.width)
+        w = if st.box_sizing == 1 { raw_w } else { raw_w + hpad }
+    } else if st.width_u != UNIT_AUTO && st.width_u != UNIT_MAX_CONTENT {
         let raw_w = resolve_dim(st.width, st.width_u, avail_w)
         w = if st.box_sizing == 1 { raw_w } else { raw_w + hpad }
     } else if is_shrink == 1 {
@@ -966,6 +999,8 @@ fn iflow_finish_line(fl: InlineFlow) {
             let dx = if fl.text_align == 1 { free_w * 0.5 } else { free_w }
             shift_subtree(fl.line_start_box, end_b, dx, 0.0)
         }
+        fl.cur_y += fl.line_h
+    } else if fl.line_h > 0.0 {
         fl.cur_y += fl.line_h
     }
     iflow_apply_floats(fl)
@@ -1260,7 +1295,7 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
             var iw: f64 = LAY_IMGC_W[img_i] as f64
             var ih: f64 = LAY_IMGC_H[img_i] as f64
             if st.width_u != UNIT_AUTO { iw = resolve_dim(st.width, st.width_u, fl.max_w) }
-            if st.height_u != UNIT_AUTO { ih = resolve_dim(st.height, st.height_u, 600.0) }
+            if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || fl.avail_h >= 0.0) { ih = resolve_dim(st.height, st.height_u, math.max(0.0, fl.avail_h)) }
             let outer_w = iw + st.bl + st.br + st.pl + st.pr
             let outer_h = ih + st.bt + st.bb + st.pt + st.pb
             if fl.cur_x > fl.base_x + 0.1 && (fl.cur_x - fl.base_x) + outer_w > fl.max_w + 0.5 { iflow_finish_line(fl) }
@@ -1283,11 +1318,25 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
     if str.eq(tg, "img") == 1 {
         let raw_src = dom.src_attr(node)
         let abs_u = if str.len(raw_src) > 0 { url.resolve(LAY_BASE_URL, raw_src) } else { "" }
-        let img_i = fetch_or_get_img(abs_u)
-        var iw: f64 = if img_i >= 0 { LAY_IMGC_W[img_i] as f64 } else { 0.0 }
-        var ih: f64 = if img_i >= 0 { LAY_IMGC_H[img_i] as f64 } else { 0.0 }
-        if st.width_u != UNIT_AUTO { iw = resolve_dim(st.width, st.width_u, fl.max_w) }
-        if st.height_u != UNIT_AUTO { ih = resolve_dim(st.height, st.height_u, 600.0) }
+        let attr_w = str.to_f64(dom.get_attr(node, "width"))
+        let attr_h = str.to_f64(dom.get_attr(node, "height"))
+        let has_ew = if st.width_u != UNIT_AUTO { 1 } else { 0 }
+        let has_eh = if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || fl.avail_h >= 0.0) { 1 } else { 0 }
+        let is_lazy = if str.eq(url.lower_ascii(dom.get_attr(node, "loading")), "lazy") == 1 { 1 } else { 0 }
+        let is_remote = if str.starts_with(url.lower_ascii(abs_u), "http://") == 1 || str.starts_with(url.lower_ascii(abs_u), "https://") == 1 { 1 } else { 0 }
+        let defer_img = if is_remote == 1 && LAY_IMGC_MAP.contains(abs_u) == 0 &&
+                           ((is_lazy == 1 && fl.cur_y > CSS_VH + 300.0) ||
+                            (fl.cur_y > CSS_VH + 500.0 && (has_ew == 1 || attr_w > 0.0) && (has_eh == 1 || attr_h > 0.0))) { 1 } else { 0 }
+        let img_i = if defer_img == 1 { -1 } else { fetch_or_get_img(abs_u) }
+        var iw: f64 = if img_i >= 0 { LAY_IMGC_W[img_i] as f64 } else { attr_w }
+        var ih: f64 = if img_i >= 0 { LAY_IMGC_H[img_i] as f64 } else { attr_h }
+        if has_ew == 1 { iw = compute_box_width(st, fl.max_w, 1) - st.bl - st.br - st.pl - st.pr; if iw < 0.0 { iw = 0.0 } }
+        if has_eh == 1 { ih = resolve_dim(st.height, st.height_u, math.max(0.0, fl.avail_h)) }
+        if has_ew == 1 && has_eh == 0 && img_i >= 0 && LAY_IMGC_W[img_i] > 0 {
+            ih = iw * (LAY_IMGC_H[img_i] as f64) / (LAY_IMGC_W[img_i] as f64)
+        } else if has_eh == 1 && has_ew == 0 && img_i >= 0 && LAY_IMGC_H[img_i] > 0 {
+            iw = ih * (LAY_IMGC_W[img_i] as f64) / (LAY_IMGC_H[img_i] as f64)
+        }
         if iw <= 0.0 && ih <= 0.0 {
             let alt = dom.get_attr(node, "alt")
             if str.len(alt) > 0 {
@@ -1332,7 +1381,7 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
                         if LAY_IMGC_MAP.contains(frame_key) == 0 {
                             let idx = LAY_IMGC_W.len()
                             LAY_IMGC_W.push(ma.frame_w); LAY_IMGC_H.push(ma.frame_h)
-                            LAY_IMGC_B64.push(enc.base64_encode_bytes(ma.frame_rgba))
+                            LAY_IMGC_PIX.push(ImgBuf { rgba: ma.frame_rgba })
                             LAY_IMGC_MAP.insert(frame_key, idx)
                         }
                     }
@@ -1398,11 +1447,26 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
     if str.eq(tg, "svg") == 1 {
         let aw_a = str.to_f64(dom.get_attr(node, "width"))
         let ah_a = str.to_f64(dom.get_attr(node, "height"))
-        var sw: f64 = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, fl.max_w) } else if aw_a > 0.0 { aw_a } else { 24.0 }
-        var sh: f64 = if st.height_u != UNIT_AUTO { resolve_dim(st.height, st.height_u, 400.0) } else if ah_a > 0.0 { ah_a } else { 24.0 }
+        var vb_ar: f64 = 1.0
+        let vb = dom.get_attr(node, "viewbox")
+        if str.len(vb) > 0 {
+            var vbs: Vec[f64] = Vec.with_capacity(4)
+            var vi: i64 = 0; let vn = str.len(vb)
+            while vi < vn && vbs.len() < 4 {
+                while vi < vn && (str.byte_at(vb, vi) <= 32 || str.byte_at(vb, vi) == 44) { vi += 1 }
+                let vst = vi
+                while vi < vn && str.byte_at(vb, vi) > 32 && str.byte_at(vb, vi) != 44 { vi += 1 }
+                if vi > vst { vbs.push(str.to_f64(str.slice(vb, vst, vi))) }
+            }
+            if vbs.len() >= 4 && vbs[2] > 0.0 && vbs[3] > 0.0 { vb_ar = vbs[3] / vbs[2] }
+        }
+        var sw: f64 = if st.width_u != UNIT_AUTO { compute_box_width(st, fl.max_w, 1) } else if aw_a > 0.0 { aw_a } else { 0.0 }
+        var sh: f64 = if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || fl.avail_h >= 0.0) { resolve_dim(st.height, st.height_u, math.max(0.0, fl.avail_h)) } else if ah_a > 0.0 { ah_a } else { 0.0 }
+        if sw > 0.0 && sh <= 0.0 { sh = sw * vb_ar }
+        else if sh > 0.0 && sw <= 0.0 { sw = sh / math.max(0.01, vb_ar) }
         if sw <= 0.0 { sw = 24.0 }
         if sh <= 0.0 { sh = 24.0 }
-        if sw > fl.max_w { sw = fl.max_w }
+        if sw > fl.max_w { let sc = fl.max_w / sw; sw = fl.max_w; sh = sh * sc }
         if fl.cur_x > fl.base_x + 0.1 && (fl.cur_x - fl.base_x) + sw > fl.max_w { iflow_finish_line(fl) }
         let _ = push_box(BOX_SVG, node, fl.parent_box, fl.cur_x, fl.cur_y, sw, sh, "", st, href, "")
         fl.cur_x += sw + 4.0
@@ -1444,7 +1508,10 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
         if str.len(lbl) == 0 && (str.eq(tg, "button") == 1 || str.eq(tg, "textarea") == 1) { lbl = url.trim_ws(dom.text_content(node)) }
         let tw = font.measure_text(st.font_family, st.font_size, st.letter_spacing, lbl)
         let sz_attr = str.to_f64(dom.get_attr(node, "size"))
-        var bw = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, fl.max_w) }
+        let is_plain_inline_btn = if str.eq(tg, "button") == 1 && st.display == DISP_INLINE &&
+                                     st.bt == 0.0 && st.bb == 0.0 && st.bl == 0.0 && st.br == 0.0 && (st.bg_color & 255) == 0 { 1 } else { 0 }
+        var bw = if st.width_u != UNIT_AUTO { compute_box_width(st, fl.max_w, 1) }
+                 else if is_plain_inline_btn == 1 { tw + st.pl + st.pr + 2.0 }
                  else if str.eq(tg, "select") == 1 { math.max(90.0, tw + 28.0) }
                  else if str.eq(tg, "textarea") == 1 { math.max(180.0, tw + 16.0) }
                  else if str.eq(tg, "input") == 1 && str.eq(tp, "submit") == 0 && str.eq(tp, "button") == 0 {
@@ -1456,6 +1523,12 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
                  else { st.font_size * 1.4 + st.pt + st.pb + st.bt + st.bb }
         if bw > fl.max_w { bw = fl.max_w }
         if fl.cur_x > fl.base_x + 0.1 && (fl.cur_x - fl.base_x) + bw > fl.max_w { iflow_finish_line(fl) }
+        if is_plain_inline_btn == 1 {
+            let _ = push_box(BOX_TEXT, node, fl.parent_box, fl.cur_x + st.ml + st.pl, fl.cur_y + st.pt, tw, line_h_px(st), lbl, st, href, "")
+            fl.cur_x += bw + st.ml + st.mr
+            if fl.line_h < line_h_px(st) { fl.line_h = line_h_px(st) }
+            return
+        }
         let _ = push_box(BOX_INPUT, node, fl.parent_box, fl.cur_x, fl.cur_y, bw, bh, lbl, st, href, "")
         fl.cur_x += bw + st.mr + 6.0
         if fl.line_h < bh + 2.0 { fl.line_h = bh + 2.0 }
@@ -1532,6 +1605,22 @@ fn layout_inline_node(fl: InlineFlow, node: i64, parent_st: Style, cur_href: str
 
 fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
     if st.width_u != UNIT_AUTO && st.width_u != UNIT_MAX_CONTENT { return compute_box_width(st, max_w, 1) }
+    if node >= 0 && node < LAY_MIW_GEN.len() && LAY_MIW_GEN[node] == LAY_MIW_CUR_GEN && math.abs(LAY_MIW_MAXW[node] - max_w) < 1.0 {
+        return LAY_MIW_VAL[node]
+    }
+    let res = measure_intrinsic_width_inner(node, st, max_w)
+    if node >= 0 {
+        while LAY_MIW_GEN.len() <= node {
+            LAY_MIW_GEN.push(0); LAY_MIW_MAXW.push(0.0); LAY_MIW_VAL.push(0.0)
+        }
+        LAY_MIW_GEN[node] = LAY_MIW_CUR_GEN
+        LAY_MIW_MAXW[node] = max_w
+        LAY_MIW_VAL[node] = res
+    }
+    res
+}
+
+fn measure_intrinsic_width_inner(node: i64, st: Style, max_w: f64) -> f64 {
     let hpad = st.pl + st.pr + st.bl + st.br
     let tg = dom.tag(node)
     if str.eq(tg, "svg") == 1 {
@@ -1569,8 +1658,14 @@ fn measure_intrinsic_width(node: i64, st: Style, max_w: f64) -> f64 {
         return math.min(max_w, math.max(54.0, tw + hpad + extra))
     }
     if str.eq(tg, "img") == 1 {
+        let attr_w = str.to_f64(dom.get_attr(node, "width"))
+        if attr_w > 0.0 { return math.min(max_w, attr_w + hpad) }
         let raw_src = dom.src_attr(node)
         let abs_u = if str.len(raw_src) > 0 { url.resolve(LAY_BASE_URL, raw_src) } else { "" }
+        let is_lazy = if str.eq(url.lower_ascii(dom.get_attr(node, "loading")), "lazy") == 1 { 1 } else { 0 }
+        if is_lazy == 1 && LAY_IMGC_MAP.contains(abs_u) == 0 && (str.starts_with(url.lower_ascii(abs_u), "https://") == 1 || str.starts_with(url.lower_ascii(abs_u), "http://") == 1) {
+            return math.min(max_w, 24.0 + hpad)
+        }
         let img_i = fetch_or_get_img(abs_u)
         if img_i >= 0 { return math.min(max_w, (LAY_IMGC_W[img_i] as f64) + hpad) }
     }
@@ -1687,24 +1782,16 @@ fn collect_flex_items(parent: i64, st: Style, items: Vec, orders: Vec, abs_items
     }
 }
 
-// Layout CSS Flexbox container (supports element AND anonymous text flex items!)
-fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_in: f64, href: str, depth: i64) -> f64 {
-    let is_col = if st.flex_dir == 1 || st.flex_dir == 3 { 1 } else { 0 }
-    let is_rev = if st.flex_dir == 2 || st.flex_dir == 3 { 1 } else { 0 }
-    // Collect visible flex items (and lay out out-of-flow abspos children separately!)
-    var items = Vec.with_capacity(16)
-    var orders = Vec.with_capacity(16)
-    var abs_items = Vec.with_capacity(4)
-    collect_flex_items(node, st, items, orders, abs_items, 0)
-    // Lay out abspos children of flex container without affecting flex flow!
+fn layout_flex_abs(abs_items: Vec, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, eff_h: f64, href: str, depth: i64) {
     var ai: i64 = 0
     while ai < abs_items.len() {
         let ach = abs_items[ai]
         var ast = css.compute_style_for_node(ach, st)
-        let ref_x = if ast.position == POS_FIXED { 0.0 } else { cx }
-        let ref_y = if ast.position == POS_FIXED { 0.0 } else { cy }
-        let ref_w = if ast.position == POS_FIXED { CSS_VW } else { cw }
-        let ref_h = if ast.position == POS_FIXED { CSS_VH } else { ch_in }
+        let ref_x = if ast.position == POS_FIXED { 0.0 } else if st.position != POS_STATIC { cx - st.pl } else { LAY_CB_X }
+        let ref_y = if ast.position == POS_FIXED { 0.0 } else if st.position != POS_STATIC { cy - st.pt } else { LAY_CB_Y }
+        let ref_w = if ast.position == POS_FIXED { CSS_VW } else if st.position != POS_STATIC { cw + st.pl + st.pr } else { LAY_CB_W }
+        let pad_h = if eff_h >= 0.0 { eff_h + st.pt + st.pb } else { -1.0 }
+        let ref_h = if ast.position == POS_FIXED { CSS_VH } else if st.position != POS_STATIC { pad_h } else if LAY_CB_H >= 0.0 { LAY_CB_H } else { pad_h }
         var aw: f64 = 0.0
         if ast.width_u != UNIT_AUTO { aw = compute_box_width(ast, ref_w, 1) }
         else if ast.left_u != UNIT_AUTO && ast.right_u != UNIT_AUTO {
@@ -1729,8 +1816,20 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
         }
         ai += 1
     }
+}
+
+// Layout CSS Flexbox container (supports element AND anonymous text flex items!)
+fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_in: f64, href: str, depth: i64) -> f64 {
+    let is_col = if st.flex_dir == 1 || st.flex_dir == 3 { 1 } else { 0 }
+    let is_rev = if st.flex_dir == 2 || st.flex_dir == 3 { 1 } else { 0 }
+    // Collect visible flex items (and defer out-of-flow abspos children until container height is known!)
+    var items = Vec.with_capacity(16)
+    var orders = Vec.with_capacity(16)
+    var abs_items = Vec.with_capacity(4)
+    collect_flex_items(node, st, items, orders, abs_items, 0)
     let ni = items.len()
     if ni == 0 {
+        var empty_h: f64 = 0.0
         // Support in-flow ::before pseudo-element inside empty/font-size:0 flex containers (e.g. TodoMVC .toggle-all+label:before)!
         let ps_fb = css.compute_pseudo_style(node, st, 0)
         if ps_fb.has_content == 1 && ps_fb.display != DISP_NONE && ps_fb.position != POS_ABSOLUTE && ps_fb.position != POS_FIXED && str.len(ps_fb.content) > 0 && ps_fb.font_size > 0.1 {
@@ -1761,9 +1860,13 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
                 let ty = py + ps_draw.bt + ps_draw.pt
                 let _ = push_box(BOX_TEXT, node, pb, tx, ty, eff_w, eff_h, ps_draw.content, ps_draw, href, "")
             }
-            return math.max(bh, if ch_in >= 0.0 { ch_in } else { 0.0 })
+            empty_h = math.max(bh, if ch_in >= 0.0 { ch_in } else { 0.0 })
         }
-        return 0.0
+        if abs_items.len() > 0 {
+            let eff_ah = if ch_in >= 0.0 { ch_in } else { empty_h }
+            layout_flex_abs(abs_items, st, box_id, cx, cy, cw, eff_ah, href, depth)
+        }
+        return empty_h
     }
     // Sort by CSS `order`
     var i: i64 = 1
@@ -1785,7 +1888,9 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
     if is_col == 1 {
         // Flex column layout (flex-basis, flex-grow, flex-shrink, margin:auto, justify-content, align-items/self, flex-wrap!)
         var col_limit: f64 = -1.0
-        if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || ch_in >= 0.0) {
+        if st.height_u == UNIT_CALC && ch_in >= 0.0 {
+            col_limit = ch_in
+        } else if st.height_u != UNIT_AUTO && st.height_u != UNIT_CALC && (st.height_u != UNIT_PCT || ch_in >= 0.0) {
             let eh = resolve_dim(st.height, st.height_u, math.max(0.0, ch_in))
             col_limit = math.max(0.0, if st.box_sizing == 1 { eh - st.bt - st.bb - st.pt - st.pb } else { eh })
         }
@@ -1819,33 +1924,44 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
             var c_mbs: Vec[f64] = Vec.with_capacity(ni - col_start)
             var c_mt_auto = Vec.with_capacity(ni - col_start)
             var c_mb_auto = Vec.with_capacity(ni - col_start)
+            var p1_done = Vec.with_capacity(ni - col_start)
+            var p1_sb = Vec.with_capacity(ni - col_start)
+            var p1_eb = Vec.with_capacity(ni - col_start)
+            var p1_pw: Vec[f64] = Vec.with_capacity(ni - col_start)
             var col_end = col_start
             var used_h: f64 = 0.0
             while col_end < ni {
                 let it = items[col_end]
                 var bh: f64 = 0.0; var mnh: f64 = 0.0; var mxh: f64 = 1000000.0
                 var gr: f64 = 0.0; var sh: f64 = 1.0; var imt: f64 = 0.0; var imb: f64 = 0.0; var mta: i64 = 0; var mba: i64 = 0
+                var did_p1: i64 = 0; var sb1: i64 = 0; var eb1: i64 = 0; var pw1: f64 = 0.0
                 if dom.kind(it) == NODE_TEXT {
                     bh = line_h_px(st); sh = 0.0
                 } else {
-                    let ist = css.compute_style_for_node(it, st)
+                    var ist = css.compute_style_for_node(it, st)
+                    resolve_pct_box(ist, cw)
                     imt = ist.mt; imb = ist.mb; mta = ist.mt_auto; mba = ist.mb_auto
                     gr = ist.flex_grow; sh = ist.flex_shrink
                     let ref_h = math.max(0.0, col_limit)
                     if ist.flex_basis_u != UNIT_AUTO && (ist.flex_basis_u != UNIT_PCT || col_limit >= 0.0) {
                         let fb = resolve_dim(ist.flex_basis, ist.flex_basis_u, ref_h)
                         bh = if ist.box_sizing == 1 { fb } else { fb + ist.bt + ist.bb + ist.pt + ist.pb }
-                    } else if ist.height_u != UNIT_AUTO && (ist.height_u != UNIT_PCT || col_limit >= 0.0) {
+                    } else if ist.height_u == UNIT_CALC && col_limit >= 0.0 {
+                        let eh = math.max(0.0, col_limit * ist.height_pct / 100.0 + ist.height)
+                        bh = if ist.box_sizing == 1 { eh } else { eh + ist.bt + ist.bb + ist.pt + ist.pb }
+                    } else if ist.height_u != UNIT_AUTO && ist.height_u != UNIT_CALC && (ist.height_u != UNIT_PCT || col_limit >= 0.0) {
                         let eh = resolve_dim(ist.height, ist.height_u, ref_h)
                         bh = if ist.box_sizing == 1 { eh } else { eh + ist.bt + ist.bb + ist.pt + ist.pb }
                     } else {
-                        // Measure intrinsic content height via probe layout (popped cleanly after!)
-                        let psb = LAY_KIND.len()
-                        let pw = if ist.width_u != UNIT_AUTO { compute_box_width(ist, cw, 0) }
-                                 else if (if ist.align_self >= 0 { ist.align_self } else { st.align_items }) == 0 && st.flex_wrap == 0 { math.max(0.0, cw - ist.ml - ist.mr) }
-                                 else { measure_intrinsic_width(it, ist, cw) }
-                        bh = layout_element_styled(it, ist, box_id, col_x, cy, pw, col_limit, href, depth + 1, 1)
-                        while LAY_KIND.len() > psb { pop_box() }
+                        // Lay out ONCE in Pass 1 and reuse directly in Pass 2 via shift_subtree (O(N), ZERO O(2^D) recursion!)
+                        let eff_al1 = if ist.align_self >= 0 { ist.align_self } else { st.align_items }
+                        pw1 = if ist.width_u != UNIT_AUTO { compute_box_width(ist, cw, 0) }
+                              else if eff_al1 == 0 && st.flex_wrap == 0 && ist.ml_auto == 0 && ist.mr_auto == 0 { math.max(0.0, cw - ist.ml - ist.mr) }
+                              else { measure_intrinsic_width(it, ist, cw) }
+                        sb1 = LAY_KIND.len()
+                        bh = layout_element_styled(it, ist, box_id, col_x + ist.ml, cy, pw1, col_limit, href, depth + 1, 1)
+                        eb1 = LAY_KIND.len()
+                        did_p1 = 1
                     }
                     if ist.min_height_u != UNIT_AUTO && ist.min_height_u != UNIT_NONE && (ist.min_height_u != UNIT_PCT || col_limit >= 0.0) {
                         let rmn = resolve_dim(ist.min_height, ist.min_height_u, ref_h)
@@ -1860,11 +1976,15 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
                     if bh < mnh { bh = mnh }
                 }
                 let add = (if col_end > col_start { st.row_gap } else { 0.0 }) + imt + bh + imb
-                if st.flex_wrap != 0 && col_limit > 0.0 && col_end > col_start && used_h + add > col_limit + 0.5 { break }
+                if st.flex_wrap != 0 && col_limit > 0.0 && col_end > col_start && used_h + add > col_limit + 0.5 {
+                    if did_p1 == 1 { while LAY_KIND.len() > sb1 { pop_box() } }
+                    break
+                }
                 used_h += add
                 base_hs.push(bh); min_hs.push(mnh); max_hs.push(mxh)
                 c_grows.push(gr); c_shrinks.push(sh); c_mts.push(imt); c_mbs.push(imb)
                 c_mt_auto.push(mta); c_mb_auto.push(mba)
+                p1_done.push(did_p1); p1_sb.push(sb1); p1_eb.push(eb1); p1_pw.push(pw1)
                 col_end += 1
             }
             let cnt = col_end - col_start
@@ -1905,7 +2025,7 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
             else if st.justify == 4 && cnt > 0 { extra_gap = eff_free / (cnt as f64); cur_y = cy + extra_gap * 0.5 }
             else if st.justify == 5 && cnt > 0 { extra_gap = eff_free / ((cnt + 1) as f64); cur_y = cy + extra_gap }
 
-            let lsb = LAY_KIND.len()
+            let lsb = if cnt > 0 && p1_done[0] == 1 { p1_sb[0] } else { LAY_KIND.len() }
             var col_w: f64 = 0.0
             var sub_s = Vec.with_capacity(cnt); var sub_e = Vec.with_capacity(cnt)
             var sub_ws: Vec[f64] = Vec.with_capacity(cnt); var sub_als = Vec.with_capacity(cnt)
@@ -1915,26 +2035,37 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
                 let it = items[col_start + m]
                 let fh = fin_hs[m]
                 if c_mt_auto[m] == 1 { cur_y += auto_m_each }
-                let sb = LAY_KIND.len()
+                var sb: i64 = LAY_KIND.len()
+                var eb: i64 = sb
                 var iw: f64 = 0.0; var eff_al: i64 = st.align_items; var can_str: i64 = 0; var mla: i64 = 0; var mra: i64 = 0
                 if dom.kind(it) == NODE_TEXT {
                     let txt = transform_text(collapse_ws(url.trim_ws(dom.text(it)), 0), st.text_transform)
                     iw = font.measure_text(st.font_family, st.font_size, st.letter_spacing, txt)
                     let _ = push_box(BOX_TEXT, it, box_id, col_x, cur_y, iw, fh, txt, st, href, "")
+                    eb = LAY_KIND.len()
                 } else {
                     var ist = css.compute_style_for_node(it, st)
+                    resolve_pct_box(ist, cw)
                     eff_al = if ist.align_self >= 0 { ist.align_self } else { st.align_items }
                     mla = ist.ml_auto; mra = ist.mr_auto
                     can_str = if ist.width_u == UNIT_AUTO && mla == 0 && mra == 0 { 1 } else { 0 }
-                    iw = if ist.width_u != UNIT_AUTO { compute_box_width(ist, cw, 0) }
-                         else if eff_al == 0 && st.flex_wrap == 0 && mla == 0 && mra == 0 { math.max(0.0, cw - ist.ml - ist.mr) }
-                         else { measure_intrinsic_width(it, ist, cw) }
-                    // Lock flex main height
-                    ist.height = fh; ist.height_u = UNIT_PX; ist.box_sizing = 1
-                    let _ = layout_element_styled(it, ist, box_id, col_x + ist.ml, cur_y + ist.mt, iw, col_limit, href, depth + 1, 1)
-                    iw = iw + ist.ml + ist.mr
+                    if p1_done[m] == 1 {
+                        sb = p1_sb[m]; eb = p1_eb[m]
+                        let dy = (cur_y + ist.mt) - cy
+                        if math.abs(dy) > 0.01 && eb > sb { shift_subtree(sb, eb, 0.0, dy) }
+                        if math.abs(fh - base_hs[m]) > 0.5 && sb < eb { LAY_H[sb] = fh }
+                        iw = p1_pw[m] + ist.ml + ist.mr
+                    } else {
+                        iw = if ist.width_u != UNIT_AUTO { compute_box_width(ist, cw, 0) }
+                             else if eff_al == 0 && st.flex_wrap == 0 && mla == 0 && mra == 0 { math.max(0.0, cw - ist.ml - ist.mr) }
+                             else { measure_intrinsic_width(it, ist, cw) }
+                        // Lock flex main height
+                        ist.height = fh; ist.height_u = UNIT_PX; ist.box_sizing = 1
+                        let _ = layout_element_styled(it, ist, box_id, col_x + ist.ml, cur_y + ist.mt, iw, col_limit, href, depth + 1, 1)
+                        eb = LAY_KIND.len()
+                        iw = iw + ist.ml + ist.mr
+                    }
                 }
-                let eb = LAY_KIND.len()
                 sub_s.push(sb); sub_e.push(eb); sub_ws.push(iw); sub_als.push(eff_al)
                 sub_str.push(can_str); sub_mla.push(mla); sub_mra.push(mra)
                 if iw > col_w { col_w = iw }
@@ -1978,7 +2109,12 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
                 li += 1
             }
         }
-        return if min_main > max_col_h { min_main } else { max_col_h }
+        let col_res_h = if min_main > max_col_h { min_main } else { max_col_h }
+        if abs_items.len() > 0 {
+            let eff_ah = if ch_in >= 0.0 { ch_in } else { col_res_h }
+            layout_flex_abs(abs_items, st, box_id, cx, cy, cw, eff_ah, href, depth)
+        }
+        return col_res_h
     }
 
     // Flex row layout (NOTE: items are ALREADY sorted by `order` and reversed for `row-reverse` above!)
@@ -2001,7 +2137,8 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
             mls.push(0.0); mrs.push(0.0); ml_autos.push(0); mr_autos.push(0)
             i += 1; continue
         }
-        let ist = css.compute_style_for_node(it, st)
+        var ist = css.compute_style_for_node(it, st)
+        resolve_pct_box(ist, cw)
         var bw: f64 = 0.0
         if ist.flex_basis_u != UNIT_AUTO {
             let fb = resolve_dim(ist.flex_basis, ist.flex_basis_u, cw)
@@ -2122,7 +2259,8 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
                 ih = line_h_px(st)
                 let _ = push_box(BOX_TEXT, it, box_id, cur_x, cur_y, fw, ih, txt, st, href, "")
             } else {
-                let ist = css.compute_style_for_node(it, st)
+                var ist = css.compute_style_for_node(it, st)
+                resolve_pct_box(ist, cw)
                 it_mt = ist.mt; it_mb = ist.mb; mta = ist.mt_auto; mba = ist.mb_auto
                 it_al = if ist.align_self >= 0 { ist.align_self } else { st.align_items }
                 can_str = if ist.height_u == UNIT_AUTO && mta == 0 && mba == 0 { 1 } else { 0 }
@@ -2197,6 +2335,10 @@ fn layout_flex(node: i64, st: Style, box_id: i64, cx: f64, cy: f64, cw: f64, ch_
             ry -= st.row_gap
             li += 1
         }
+    }
+    if abs_items.len() > 0 {
+        let eff_ah = if ch_in >= 0.0 { ch_in } else { used_cross }
+        layout_flex_abs(abs_items, st, box_id, cx, cy, cw, eff_ah, href, depth)
     }
     used_cross
 }
@@ -3018,6 +3160,7 @@ fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64,
     LAY_LAST_CM_POS = 0.0; LAY_LAST_CM_NEG = 0.0; LAY_LAST_EMPTY = 0
     if depth > 48 || node < 0 || dom.kind(node) != NODE_ELEM { return 0.0 }
     if st.display == DISP_NONE { return 0.0 }
+    resolve_pct_box(st, avail_w)
     let tg = dom.tag(node)
     if str.eq(tg, "noscript") == 1 { return 0.0 }
     var href = cur_href
@@ -3053,15 +3196,6 @@ fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64,
         else if st.bottom_u != UNIT_AUTO { box_y -= resolve_dim(st.bottom, st.bottom_u, math.max(0.0, avail_h)) }
     }
 
-    let sv_pl = LAY_CUR_PL
-    if st.float_mode != 0 && LAY_CUR_PL < 1 { LAY_CUR_PL = 1 }
-
-    let box_id = push_box(BOX_BLOCK, node, parent_box, box_x, box_y, box_w, 0.0, "", st, href, "")
-    let sv_op = LAY_CUR_OPACITY
-    LAY_CUR_OPACITY = sv_op * st.opacity
-    let content_x = box_x + st.bl + st.pl
-    let content_y = box_y + st.bt + st.pt
-    let content_w = math.max(0.0, box_w - st.bl - st.br - st.pl - st.pr)
     // CSS 2.1 §10.5: containing block height for percentage children is definite ONLY if this box has a definite height!
     var child_avail_h: f64 = -1.0
     if st.height_u == UNIT_CALC && avail_h >= 0.0 {
@@ -3085,6 +3219,31 @@ fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64,
             if child_avail_h < mnh_inner { child_avail_h = mnh_inner }
         }
     }
+
+    // Apply CSS Transforms translate(tx, ty) UP FRONT when dimensions are known so overflow:hidden clip rects intersect accurately!
+    var applied_ty: i64 = 0
+    if st.tx != 0.0 {
+        let tdx = if st.tx_u == UNIT_PCT { box_w * st.tx / 100.0 } else { st.tx }
+        box_x += tdx
+    }
+    if st.ty != 0.0 {
+        if st.ty_u != UNIT_PCT {
+            box_y += st.ty; applied_ty = 1
+        } else if child_avail_h >= 0.0 {
+            let known_h = child_avail_h + st.bt + st.bb + st.pt + st.pb
+            box_y += known_h * st.ty / 100.0; applied_ty = 1
+        }
+    }
+
+    let sv_pl = LAY_CUR_PL
+    if st.float_mode != 0 && LAY_CUR_PL < 1 { LAY_CUR_PL = 1 }
+
+    let box_id = push_box(BOX_BLOCK, node, parent_box, box_x, box_y, box_w, 0.0, "", st, href, "")
+    let sv_op = LAY_CUR_OPACITY
+    LAY_CUR_OPACITY = sv_op * st.opacity
+    let content_x = box_x + st.bl + st.pl
+    let content_y = box_y + st.bt + st.pt
+    let content_w = math.max(0.0, box_w - st.bl - st.br - st.pl - st.pr)
 
     // Save/set abspos containing block if this box is positioned (padding box per CSS2.1 §10.1!)
     let sv_cb_x = LAY_CB_X; let sv_cb_y = LAY_CB_Y; let sv_cb_w = LAY_CB_W; let sv_cb_h = LAY_CB_H
@@ -3197,11 +3356,26 @@ fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64,
         LAY_CUR_CLIP = sv_clip; LAY_CUR_CLIP_OWNER = sv_cown; LAY_CUR_CX0 = sv_cx0; LAY_CUR_CY0 = sv_cy0; LAY_CUR_CX1 = sv_cx1; LAY_CUR_CY1 = sv_cy1
         return ih
     } else if str.eq(tg, "svg") == 1 {
-        var sw: f64 = if st.width_u != UNIT_AUTO { resolve_dim(st.width, st.width_u, avail_w) } else { str.to_f64(dom.get_attr(node, "width")) }
-        var sh: f64 = if st.height_u != UNIT_AUTO { resolve_dim(st.height, st.height_u, math.max(0.0, avail_h)) } else { str.to_f64(dom.get_attr(node, "height")) }
+        var vb_ar: f64 = 1.0
+        let vb = dom.get_attr(node, "viewbox")
+        if str.len(vb) > 0 {
+            var vbs: Vec[f64] = Vec.with_capacity(4)
+            var vi: i64 = 0; let vn = str.len(vb)
+            while vi < vn && vbs.len() < 4 {
+                while vi < vn && (str.byte_at(vb, vi) <= 32 || str.byte_at(vb, vi) == 44) { vi += 1 }
+                let vst = vi
+                while vi < vn && str.byte_at(vb, vi) > 32 && str.byte_at(vb, vi) != 44 { vi += 1 }
+                if vi > vst { vbs.push(str.to_f64(str.slice(vb, vst, vi))) }
+            }
+            if vbs.len() >= 4 && vbs[2] > 0.0 && vbs[3] > 0.0 { vb_ar = vbs[3] / vbs[2] }
+        }
+        var sw: f64 = if st.width_u != UNIT_AUTO { compute_box_width(st, avail_w, 1) } else { str.to_f64(dom.get_attr(node, "width")) }
+        var sh: f64 = if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || avail_h >= 0.0) { resolve_dim(st.height, st.height_u, math.max(0.0, avail_h)) } else { str.to_f64(dom.get_attr(node, "height")) }
+        if sw > 0.0 && sh <= 0.0 { sh = sw * vb_ar }
+        else if sh > 0.0 && sw <= 0.0 { sw = sh / math.max(0.01, vb_ar) }
         if sw <= 0.0 { sw = 20.0 }
         if sh <= 0.0 { sh = 20.0 }
-        if sw > content_w && content_w > 10.0 { sw = content_w }
+        if sw > content_w && content_w > 10.0 { let sc = content_w / sw; sw = content_w; sh = sh * sc }
         LAY_KIND[box_id] = BOX_SVG
         LAY_W[box_id] = sw; LAY_H[box_id] = sh
         LAY_CUR_PL = sv_pl; LAY_CUR_OPACITY = sv_op; LAY_CB_X = sv_cb_x; LAY_CB_Y = sv_cb_y; LAY_CB_W = sv_cb_w; LAY_CB_H = sv_cb_h
@@ -3225,7 +3399,7 @@ fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64,
                         if LAY_IMGC_MAP.contains(frame_key) == 0 {
                             let idx = LAY_IMGC_W.len()
                             LAY_IMGC_W.push(ma.frame_w); LAY_IMGC_H.push(ma.frame_h)
-                            LAY_IMGC_B64.push(enc.base64_encode_bytes(ma.frame_rgba))
+                            LAY_IMGC_PIX.push(ImgBuf { rgba: ma.frame_rgba })
                             LAY_IMGC_MAP.insert(frame_key, idx)
                         }
                     }
@@ -3289,11 +3463,25 @@ fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64,
     } else if str.eq(tg, "img") == 1 {
         let raw_src = dom.src_attr(node)
         let abs_u = if str.len(raw_src) > 0 { url.resolve(LAY_BASE_URL, raw_src) } else { "" }
-        let img_i = fetch_or_get_img(abs_u)
-        var iw: f64 = if img_i >= 0 { LAY_IMGC_W[img_i] as f64 } else { str.to_i64(dom.get_attr(node, "width")) as f64 }
-        var ih: f64 = if img_i >= 0 { LAY_IMGC_H[img_i] as f64 } else { str.to_i64(dom.get_attr(node, "height")) as f64 }
-        if st.width_u != UNIT_AUTO { iw = resolve_dim(st.width, st.width_u, avail_w) }
-        if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || avail_h >= 0.0) { ih = resolve_dim(st.height, st.height_u, math.max(0.0, avail_h)) }
+        let attr_w = str.to_f64(dom.get_attr(node, "width"))
+        let attr_h = str.to_f64(dom.get_attr(node, "height"))
+        let has_ew = if st.width_u != UNIT_AUTO { 1 } else { 0 }
+        let has_eh = if st.height_u != UNIT_AUTO && (st.height_u != UNIT_PCT || avail_h >= 0.0) { 1 } else { 0 }
+        let is_lazy = if str.eq(url.lower_ascii(dom.get_attr(node, "loading")), "lazy") == 1 { 1 } else { 0 }
+        let is_remote = if str.starts_with(url.lower_ascii(abs_u), "http://") == 1 || str.starts_with(url.lower_ascii(abs_u), "https://") == 1 { 1 } else { 0 }
+        let defer_img = if is_remote == 1 && LAY_IMGC_MAP.contains(abs_u) == 0 &&
+                           ((is_lazy == 1 && box_y > CSS_VH + 300.0) ||
+                            (box_y > CSS_VH + 500.0 && (has_ew == 1 || attr_w > 0.0) && (has_eh == 1 || attr_h > 0.0))) { 1 } else { 0 }
+        let img_i = if defer_img == 1 { -1 } else { fetch_or_get_img(abs_u) }
+        var iw: f64 = if img_i >= 0 { LAY_IMGC_W[img_i] as f64 } else { attr_w }
+        var ih: f64 = if img_i >= 0 { LAY_IMGC_H[img_i] as f64 } else { attr_h }
+        if has_ew == 1 { iw = compute_box_width(st, avail_w, 1) - st.bl - st.br - st.pl - st.pr; if iw < 0.0 { iw = 0.0 } }
+        if has_eh == 1 { ih = resolve_dim(st.height, st.height_u, math.max(0.0, avail_h)) }
+        if has_ew == 1 && has_eh == 0 && img_i >= 0 && LAY_IMGC_W[img_i] > 0 {
+            ih = iw * (LAY_IMGC_H[img_i] as f64) / (LAY_IMGC_W[img_i] as f64)
+        } else if has_eh == 1 && has_ew == 0 && img_i >= 0 && LAY_IMGC_H[img_i] > 0 {
+            iw = ih * (LAY_IMGC_W[img_i] as f64) / (LAY_IMGC_H[img_i] as f64)
+        }
         if iw > content_w && content_w > 10.0 { let sc = content_w / iw; iw = content_w; ih = ih * sc }
         LAY_KIND[box_id] = BOX_IMG
         LAY_IMG_URL.set(box_id, abs_u)
@@ -3363,8 +3551,9 @@ fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64,
                     layout_inline_text(fl, ch, st, txt, href)
                 }
             } else if ck == NODE_ELEM {
-                let cst = css.compute_style_for_node(ch, st)
+                var cst = css.compute_style_for_node(ch, st)
                 if cst.display != DISP_NONE {
+                    resolve_pct_box(cst, content_w)
                     if cst.position == POS_ABSOLUTE || cst.position == POS_FIXED {
                         // Out-of-flow positioned element (CSS2.1 §10.1: padding box of nearest positioned ancestor or viewport!)
                         let ref_x = if cst.position == POS_FIXED { 0.0 } else { LAY_CB_X }
@@ -3621,8 +3810,15 @@ fn layout_element_styled_inner(node: i64, st: Style, parent_box: i64, x_in: f64,
             }
         }
     }
+    // Apply deferred CSS Transforms translateY(%) if height was auto
+    if st.ty != 0.0 && applied_ty == 0 {
+        let tdy = LAY_H[box_id] * st.ty / 100.0
+        if math.abs(tdy) > 0.01 {
+            shift_subtree(box_id, LAY_KIND.len(), 0.0, tdy)
+        }
+    }
     if st.position != POS_FIXED {
-        let bot = box_y + LAY_H[box_id]
+        let bot = LAY_Y[box_id] + LAY_H[box_id]
         if bot > LAY_DOC_H { LAY_DOC_H = bot }
     }
     LAY_LAST_CM_POS = prop_cm_pos; LAY_LAST_CM_NEG = prop_cm_neg; LAY_LAST_EMPTY = is_self_empty
@@ -3844,7 +4040,44 @@ fn svg_parse_path_edges(d: str, bx: f64, by: f64, sx: f64, sy: f64,
     }
 }
 
-fn paint_svg_children(cv: Canvas2D, parent: i64, bx: f64, by: f64, sx: f64, sy: f64, inh_color: i64, opacity: f64) -> i64 {
+fn svg_resolve_grad_color(svg_root: i64, fill_s: str, inh_color: i64) -> i64 {
+    let low = url.lower_ascii(url.trim_ws(fill_s))
+    if str.starts_with(low, "url(#") == 0 { return -1 }
+    var e = 5
+    let n = str.len(fill_s)
+    while e < n && str.byte_at(fill_s, e) != 41 && str.byte_at(fill_s, e) != 34 && str.byte_at(fill_s, e) != 39 { e += 1 }
+    let gid = str.slice(fill_s, 5, e)
+    if str.len(gid) == 0 { return -1 }
+    let gnode = svg_find_by_id(svg_root, gid)
+    if gnode < 0 { return -1 }
+    var st = dom.first_child(gnode)
+    while st >= 0 {
+        if dom.kind(st) == NODE_ELEM && str.eq(dom.tag(st), "stop") == 1 {
+            let sc = dom.get_attr(st, "stop-color")
+            if str.len(sc) > 0 {
+                let c = css.parse_color(sc, inh_color)
+                if c >= 0 { return c }
+            }
+        }
+        st = dom.next_sib(st)
+    }
+    return -1
+}
+
+fn svg_find_by_id(node: i64, gid: str) -> i64 {
+    var ch = dom.first_child(node)
+    while ch >= 0 {
+        if dom.kind(ch) == NODE_ELEM {
+            if str.eq(dom.id_attr(ch), gid) == 1 { return ch }
+            let sub = svg_find_by_id(ch, gid)
+            if sub >= 0 { return sub }
+        }
+        ch = dom.next_sib(ch)
+    }
+    return -1
+}
+
+fn paint_svg_children(cv: Canvas2D, svg_root: i64, parent: i64, bx: f64, by: f64, sx: f64, sy: f64, inh_color: i64, opacity: f64) -> i64 {
     var drew: i64 = 0
     var ch = dom.first_child(parent)
     while ch >= 0 {
@@ -3857,9 +4090,12 @@ fn paint_svg_children(cv: Canvas2D, parent: i64, bx: f64, by: f64, sx: f64, sy: 
             let fill_s = dom.get_attr(ch, "fill")
             var fc = if str.len(fill_s) > 0 { css.parse_color(fill_s, inh_color) } else { inh_color }
             if str.eq(url.lower_ascii(fill_s), "none") == 1 { fc = -1 }
-            else if fc < 0 { fc = inh_color }
+            else if fc < 0 && str.len(fill_s) > 0 {
+                let gc = svg_resolve_grad_color(svg_root, fill_s, inh_color)
+                fc = if gc >= 0 { gc } else { inh_color }
+            }
             if str.eq(tg, "g") == 1 {
-                if paint_svg_children(cv, ch, bx, by, sx, sy, if fc >= 0 { fc } else { inh_color }, opacity) == 1 { drew = 1 }
+                if paint_svg_children(cv, svg_root, ch, bx, by, sx, sy, if fc >= 0 { fc } else { inh_color }, opacity) == 1 { drew = 1 }
             } else if str.eq(tg, "rect") == 1 {
                 let rx = str.to_f64(dom.get_attr(ch, "x")) * sx
                 let ry = str.to_f64(dom.get_attr(ch, "y")) * sy
@@ -3988,7 +4224,7 @@ fn paint_inline_svg(cv: Canvas2D, node: i64, bx: f64, by: f64, bw: f64, bh: f64,
     if nx1 < cv.clip_x1 { cv.clip_x1 = nx1 }
     if ny1 < cv.clip_y1 { cv.clip_y1 = ny1 }
     if cv.clip_x0 < cv.clip_x1 && cv.clip_y0 < cv.clip_y1 {
-        let drew = paint_svg_children(cv, node, ox - vb_x * sx, oy - vb_y * sy, sx, sy, root_c, opacity)
+        let drew = paint_svg_children(cv, node, node, ox - vb_x * sx, oy - vb_y * sy, sx, sy, root_c, opacity)
         if drew == 0 && dom.first_child(node) >= 0 {
             paint.fill_rounded_rect(cv, bx + 2.0, by + 2.0, math.max(4.0, bw - 4.0), math.max(4.0, bh - 4.0), 3.0, color, opacity * 0.25)
         }
@@ -4010,8 +4246,10 @@ fn sort_sc_by_z(scs: Vec) {
 fn collect_sc_subtree(b: i64, head: Vec, next: Vec, neg_sc: Vec, norm_pl0: Vec, norm_pl1: Vec, norm_pl2: Vec, pos_z0: Vec, pos_sc: Vec) {
     var ch = head[b]
     while ch >= 0 {
-        if LAY_POS[ch] != POS_STATIC && LAY_Z[ch] != 0 {
-            if LAY_Z[ch] < 0 { neg_sc.push(ch) } else { pos_sc.push(ch) }
+        if LAY_POS[ch] != POS_STATIC && LAY_Z[ch] != Z_AUTO {
+            if LAY_Z[ch] < 0 { neg_sc.push(ch) }
+            else if LAY_Z[ch] == 0 { pos_z0.push(ch) }
+            else { pos_sc.push(ch) }
         } else if LAY_POS[ch] != POS_STATIC {
             pos_z0.push(ch)
         } else {
@@ -4039,7 +4277,12 @@ fn collect_pseudo_sc(b: i64, head: Vec, next: Vec, parent_neg_sc: Vec, parent_po
     i = 0
     while i < norm_pl2.len() { out.push(norm_pl2[i]); i += 1 }
     i = 0
-    while i < pos_z0.len() { collect_pseudo_sc(pos_z0[i], head, next, parent_neg_sc, parent_pos_sc, out); i += 1 }
+    while i < pos_z0.len() {
+        let pb = pos_z0[i]
+        if LAY_Z[pb] == 0 { collect_stacking_ctx(pb, head, next, out) }
+        else { collect_pseudo_sc(pb, head, next, parent_neg_sc, parent_pos_sc, out) }
+        i += 1
+    }
 }
 
 fn collect_stacking_ctx(root_b: i64, head: Vec, next: Vec, out: Vec) {
@@ -4063,7 +4306,12 @@ fn collect_stacking_ctx(root_b: i64, head: Vec, next: Vec, out: Vec) {
     var ps_neg = Vec.with_capacity(4)
     var ps_pos = Vec.with_capacity(4)
     i = 0
-    while i < pos_z0.len() { collect_pseudo_sc(pos_z0[i], head, next, ps_neg, ps_pos, out); i += 1 }
+    while i < pos_z0.len() {
+        let pb = pos_z0[i]
+        if LAY_Z[pb] == 0 { collect_stacking_ctx(pb, head, next, out) }
+        else { collect_pseudo_sc(pb, head, next, ps_neg, ps_pos, out) }
+        i += 1
+    }
     i = 0
     while i < ps_neg.len() { collect_stacking_ctx(ps_neg[i], head, next, out); i += 1 }
     i = 0
@@ -4232,15 +4480,39 @@ pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
         if LAY_BG_GRAD[idx] != 0 {
             paint.fill_gradient_rect(cv, x, y, w, h, LAY_BG_GRAD[idx], LAY_BG_ANG[idx], LAY_BG_C1[idx], LAY_BG_C2[idx], op)
         } else if (LAY_BG[idx] & 255) > 0 {
-            paint.fill_rounded_rect(cv, x, y, w, h, LAY_RADIUS[idx], LAY_BG[idx], op)
+            var bg_rad = LAY_RADIUS[idx]
+            if bg_rad <= 0.5 {
+                var anc = LAY_PARENT[idx]
+                var ad: i64 = 0
+                while anc >= 0 && ad < 2 {
+                    if LAY_RADIUS[anc] > 0.5 && LAY_CLIP[anc] != 0 &&
+                       math.abs(LAY_W[anc] - w) <= 4.0 && math.abs(LAY_H[anc] - h) <= 4.0 {
+                        bg_rad = LAY_RADIUS[anc]; break
+                    }
+                    anc = LAY_PARENT[anc]; ad += 1
+                }
+            }
+            paint.fill_rounded_rect(cv, x, y, w, h, bg_rad, LAY_BG[idx], op)
         }
         let bgi = LAY_BG_IMG.get(idx)
+        if str.len(bgi) > 0 && LAY_IMGC_MAP.contains(bgi) == 0 && LAY_FETCH_IMGS == 1 {
+            let _ = fetch_or_get_img(bgi)
+        }
         if str.len(bgi) > 0 && LAY_IMGC_MAP.contains(bgi) == 1 {
             let bi = LAY_IMGC_MAP.get_or(bgi, -1)
             if bi >= 0 {
-                let pix = enc.base64_decode(LAY_IMGC_B64.get(bi))
+                let pix = LAY_IMGC_PIX[bi].rgba
+                var brad = LAY_RADIUS[idx]
+                if brad <= 0.5 {
+                    var anc = LAY_PARENT[idx]
+                    var ad: i64 = 0
+                    while anc >= 0 && ad < 4 {
+                        if LAY_RADIUS[anc] > 0.5 && LAY_CLIP[anc] != 0 { brad = LAY_RADIUS[anc]; break }
+                        anc = LAY_PARENT[anc]; ad += 1
+                    }
+                }
                 paint.blit_bg_image(cv, x, y, w, h, pix, LAY_IMGC_W[bi], LAY_IMGC_H[bi],
-                                    LAY_BG_ATTACH[idx], LAY_BG_REPEAT[idx], LAY_BG_SIZE[idx], LAY_BG_PX[idx], LAY_BG_PY[idx], op)
+                                    LAY_BG_ATTACH[idx], LAY_BG_REPEAT[idx], LAY_BG_SIZE[idx], LAY_BG_PX[idx], LAY_BG_PY[idx], brad, op)
             }
         }
         if LAY_RADIUS[idx] > 0.5 && LAY_BT[idx] > 0.0 &&
@@ -4264,11 +4536,23 @@ pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
             let iw = math.max(0.0, w - LAY_BL[idx] - LAY_BR[idx] - LAY_PL_PAD[idx] - LAY_PR_PAD[idx])
             let ih = math.max(0.0, h - LAY_BT[idx] - LAY_BB[idx] - LAY_PT_PAD[idx] - LAY_PB_PAD[idx])
             let iu = LAY_IMG_URL.get(idx)
+            if str.len(iu) > 0 && LAY_IMGC_MAP.contains(iu) == 0 && LAY_FETCH_IMGS == 1 {
+                let _ = fetch_or_get_img(iu)
+            }
             if str.len(iu) > 0 && LAY_IMGC_MAP.contains(iu) == 1 {
                 let ii = LAY_IMGC_MAP.get_or(iu, -1)
                 if ii >= 0 {
-                    let pix = enc.base64_decode(LAY_IMGC_B64.get(ii))
-                    paint.blit_rgba_scaled(cv, ix, iy, iw, ih, pix, LAY_IMGC_W[ii], LAY_IMGC_H[ii], op)
+                    let pix = LAY_IMGC_PIX[ii].rgba
+                    var irad = LAY_RADIUS[idx]
+                    if irad <= 0.5 {
+                        var anc = LAY_PARENT[idx]
+                        var ad: i64 = 0
+                        while anc >= 0 && ad < 4 {
+                            if LAY_RADIUS[anc] > 0.5 && LAY_CLIP[anc] != 0 { irad = LAY_RADIUS[anc]; break }
+                            anc = LAY_PARENT[anc]; ad += 1
+                        }
+                    }
+                    paint.blit_rgba_scaled_rounded(cv, ix, iy, iw, ih, pix, LAY_IMGC_W[ii], LAY_IMGC_H[ii], irad, op)
                 }
             } else if w > 12.0 && h > 12.0 {
                 paint.fill_rect(cv, x, y, w, h, css.rgba(235, 238, 242, 255), op)
@@ -4284,7 +4568,7 @@ pub fn paint_page(cv: Canvas2D, scroll_y: f64) {
             if str.len(fk) > 0 && LAY_IMGC_MAP.contains(fk) == 1 {
                 let fi = LAY_IMGC_MAP.get_or(fk, -1)
                 if fi >= 0 {
-                    let pix = enc.base64_decode(LAY_IMGC_B64.get(fi))
+                    let pix = LAY_IMGC_PIX[fi].rgba
                     paint.blit_rgba_scaled(cv, x, y, w, h, pix, LAY_IMGC_W[fi], LAY_IMGC_H[fi], op)
                 }
             }

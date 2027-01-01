@@ -236,7 +236,7 @@ pub fn main() -> i64 {
     }
     let cmd = sys.arg(1)
     if str.eq(cmd, "--help") == 1 || str.eq(cmd, "-h") == 1 || str.eq(cmd, "help") == 1 {
-        println("Ichor Browser 0.8.9 — 100% Pure-Ichor Web Browser Engine (0% C, 0% Go, 0% JS, 0% Rust)")
+        println("Ichor Browser 0.9.0 — 100% Pure-Ichor Web Browser Engine (0% C, 0% Go, 0% JS, 0% Rust)")
         println("  ichor-browser open [url]                       Interactive macOS GUI (default: about:ichor)")
         println("  ichor-browser render <url> <out.png> [w] [h]   Render live webpage to PNG")
         println("  ichor-browser preview-ui <url> <out.png> [dark|light] [inspector]  Full UI Chrome PNG")
@@ -312,10 +312,19 @@ pub fn main() -> i64 {
         let w = if argc >= 5 { str.to_i64(sys.arg(4)) } else { 1280 }
         let h = if argc >= 6 { str.to_i64(sys.arg(5)) } else { 800 }
         let rep = engine.load_url_and_render(u, w, h, 0.0, out_p, 1, 1)
-        println(str.concat("Rendered ", str.concat(u, str.concat(" -> ", str.concat(out_p,
-            str.concat(" (HTTP ", str.concat(str.from_i64(rep.status), str.concat(", DOM=", str.concat(str.from_i64(rep.dom_nodes),
-            str.concat(", CSS=", str.concat(str.from_i64(rep.css_rules), str.concat(", Boxes=", str.concat(str.from_i64(rep.layout_boxes),
-            str.concat(", Colors=", str.concat(str.from_i64(rep.visual_colors), str.concat(", bad=", str.concat(str.from_i64(rep.bad_boxes), ")")))))))))))))))))
+        var sb = StringBuilder.with_capacity(256)
+        sb.push_str("Rendered "); sb.push_str(u); sb.push_str(" -> "); sb.push_str(out_p)
+        sb.push_str(" (HTTP "); sb.push_i64(rep.status)
+        sb.push_str(", DOM="); sb.push_i64(rep.dom_nodes)
+        sb.push_str(", CSS="); sb.push_i64(rep.css_rules)
+        sb.push_str(", Boxes="); sb.push_i64(rep.layout_boxes)
+        sb.push_str(", Colors="); sb.push_i64(rep.visual_colors)
+        sb.push_str(", bad="); sb.push_i64(rep.bad_boxes)
+        sb.push_str(" | fetch="); sb.push_i64(rep.fetch_ms as i64)
+        sb.push_str("ms parse="); sb.push_i64(rep.parse_ms as i64)
+        sb.push_str("ms layout="); sb.push_i64(rep.layout_ms as i64)
+        sb.push_str("ms paint="); sb.push_i64(rep.paint_ms as i64); sb.push_str("ms)")
+        println(sb.finish())
         return if rep.ok == 1 && rep.bad_boxes == 0 { 0 } else { 1 }
     }
     if str.eq(cmd, "run-spa") == 1 && argc >= 3 {
