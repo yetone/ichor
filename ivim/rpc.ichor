@@ -46,6 +46,26 @@ fn listen_stop_str(addr: str) -> i64 {
     0
 }
 
+fn rpc_send_ui_event(cid: i64, ev_name: str, arg_s: str) -> i64 {
+    if ST.chan_is_valid(cid) == 0 { return 0 }
+    let out_fd = if cid == g_stdio_cid { 1 } else { ST.chan_fd_out(cid) }
+    if out_fd < 0 { return 0 }
+    let args_v = V.mk_list()
+    if str.eq(ev_name, "error_exit") == 1 {
+        V.tbl_push(args_v, V.mk_int(str.to_i64(arg_s)))
+    } else {
+        V.tbl_push(args_v, V.mk_str(arg_s))
+    }
+    let ev = V.mk_list()
+    V.tbl_push(ev, V.mk_str(ev_name))
+    V.tbl_push(ev, args_v)
+    let evs = V.mk_list()
+    V.tbl_push(evs, ev)
+    let pkt = MP.encode_rpc_notify("redraw", evs)
+    let _ = pos.write_fd(out_fd, pkt)
+    1
+}
+
 pub fn init() {
     if g_rpc_init == 1 { return }
     g_rpc_init = 1
@@ -53,6 +73,7 @@ pub fn init() {
     g_cli_fds = Vec.with_capacity(16)
     g_rx_blobs = Vec.with_capacity(16)
     ST.register_server_cbs(listen_start_str, listen_stop_str)
+    ST.set_ui_send_ev_cb(rpc_send_ui_event)
 }
 
 pub fn listen_fd() -> i64 { g_listen_fd }
@@ -126,7 +147,7 @@ fn should_push_redraw(chan_id: i64, method: str) -> i64 {
        str.eq(method, "nvim_paste") == 1 || str.eq(method, "nvim_open_win") == 1 ||
        str.eq(method, "nvim_open_tabpage") == 1 ||
        str.eq(method, "nvim_win_close") == 1 || str.eq(method, "nvim_win_hide") == 1 ||
-       str.eq(method, "nvim_chan_send") == 1 ||
+       str.eq(method, "nvim_chan_send") == 1 || str.eq(method, "nvim_open_term") == 1 ||
        str.eq(method, "nvim_buf_clear_namespace") == 1 || str.eq(method, "nvim_buf_del_extmark") == 1 ||
        str.eq(method, "nvim_buf_add_highlight") == 1 || str.eq(method, "nvim_buf_clear_highlight") == 1 ||
        str.eq(method, "nvim_buf_delete") == 1 || str.eq(method, "nvim_win_resize") == 1 ||
@@ -146,11 +167,12 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
         let msgid = V.as_int(V.tbl_get_i(msg, 2))
         let method = V.as_str(V.tbl_get_i(msg, 3))
         let params = V.tbl_get_i(msg, 4)
-        if str.eq(method, "nvim_get_mode") == 1 {
+        if str.eq(method, "nvim_get_mode") == 1 || str.eq(method, "nvim__stats") == 1 {
             let _ = ENG.poll_timers_and_procs()
             let _ = ENG.flush_scheduled_one_wave()
         }
         if str.eq(method, "nvim_input") == 1 {
+            ST.set_useractive(1)
             let orig_len = str.len(V.as_str(V.tbl_get_i(params, 1)))
             let raw = ENG.prep_nvim_input(params)
             let pkt = MP.encode_rpc_response(msgid, VID_NIL, V.mk_int(orig_len))
@@ -170,7 +192,25 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
                 }
                 return
             }
-            ENG.feed_keys_ex(raw, 1, 0)
+            var cr_split: i64 = -1
+            if ST.chan_has_ui(chan_id) == 1 && str.len(raw) > 2 {
+                var ci_r: i64 = 0
+                while ci_r + 1 < str.len(raw) {
+                    if str.byte_at(raw, ci_r) == 13 { cr_split = ci_r; break }
+                    ci_r += 1
+                }
+            }
+            if cr_split >= 0 {
+                ENG.feed_keys_ex(str.slice(raw, 0, cr_split + 1), 1, 0)
+                if ST.is_running() == 0 { return }
+                ENG.post_feed_keys_flush()
+                if ST.is_running() == 0 { return }
+                flush_rpc_notifications(chan_id, out_fd)
+                send_ui_redraw(chan_id, out_fd)
+                ENG.feed_keys_ex(str.slice(raw, cr_split + 1, str.len(raw)), 1, 0)
+            } else {
+                ENG.feed_keys_ex(raw, 1, 0)
+            }
             if ST.is_running() == 0 { return }
             ENG.post_feed_keys_flush()
             if ST.is_running() == 0 { return }
@@ -298,6 +338,7 @@ pub fn listen_start(addr_in: str) -> i64 {
         g_listen_path = addr
     }
     if fd >= 0 {
+        ST.set_cloexec(fd)
         g_listen_fd = fd
         ST.set_servername(addr)
         let _ = pos.setenv("NVIM", addr)
@@ -321,10 +362,17 @@ fn accept_new_client() {
     if g_listen_fd < 0 { return }
     let cfd = if g_listen_is_tcp == 1 { net.tcp_accept(g_listen_fd) } else { pos.unix_accept(g_listen_fd) }
     if cfd >= 0 {
+        ST.set_cloexec(cfd)
         let cid = ST.chan_create("socket", "rpc", cfd, cfd, -1, 0)
         g_cli_chans.push(cid)
         g_cli_fds.push(cfd)
         g_rx_blobs.push(V.mk_blob(Bytes.with_capacity(256)))
+        let evd = V.mk_empty_dict()
+        V.tbl_set_s(evd, "info", ST.chan_info_dict(cid))
+        let prev_ev = V.tbl_get_s(ST.vars_v(), "event")
+        V.tbl_set_s(ST.vars_v(), "event", evd)
+        ENG.exec_autocmds(V.mk_str("ChanOpen"), V.mk_empty_dict())
+        V.tbl_set_s(ST.vars_v(), "event", if prev_ev > 0 { prev_ev } else { V.mk_empty_dict() })
     }
 }
 
@@ -377,6 +425,8 @@ pub fn poll_and_service(timeout_ms: i64, include_stdin: i64) -> i64 {
 
 static mut g_stdio_cid: i64 = 0
 static mut g_stdio_rx_vid: i64 = 0
+static mut g_stdio_ever_rx: i64 = 0
+static mut g_stdio_closed: i64 = 0
 
 fn process_stdio_rx_reentrant() -> i64 {
     if g_stdio_rx_vid == 0 { return 0 }
@@ -389,7 +439,7 @@ fn process_stdio_rx_reentrant() -> i64 {
         let msg = MP.decode_at(cur, 0, meta)
         if meta[1] == 0 { break }
         if ST.defer_input() == 1 && ST.input_has() == 1 { break }
-        if ST.in_global() == 1 && ST.in_sleep() == 0 && V.kind(msg) == VK_TABLE {
+        if ((ST.in_global() == 1 && ST.in_sleep() == 0) || ST.in_wait_fast() == 1) && V.kind(msg) == VK_TABLE {
             let mt_g = V.as_int(V.tbl_get_i(msg, 1))
             let mn_g = if mt_g == 0 { V.as_str(V.tbl_get_i(msg, 3)) } else if mt_g == 2 { V.as_str(V.tbl_get_i(msg, 2)) } else { "" }
             if str.eq(mn_g, "nvim_input") == 0 && str.eq(mn_g, "nvim_get_mode") == 0 {
@@ -416,17 +466,22 @@ fn embed_poll_nonblock() -> i64 {
         send_ui_redraw(g_stdio_cid, 1)
     }
     var work: i64 = 0
-    if poll_and_service(0, 1) == 1 {
+    if poll_and_service(0, if g_stdio_closed == 1 { 0 } else { 1 }) == 1 && g_stdio_closed == 0 {
         let chunk = pos.read_fd(0, 65536)
         if chunk.len() > 0 {
+            g_stdio_ever_rx = 1
             var cur = V.blob_bytes(g_stdio_rx_vid)
             cur.append(chunk)
             g_stdio_rx_vid = V.mk_blob(cur)
             work += process_stdio_rx_reentrant()
         } else if pos.last_read_rc() <= 0 {
-            // EOF/error on stdin in --embed mode: stop immediately so wait()/uv.run() never spins!
-            ST.set_running(0)
-            return 0
+            if ST.is_headless() == 0 && ST.explicit_listen() == 1 && g_stdio_ever_rx == 0 && g_listen_fd >= 0 {
+                g_stdio_closed = 1
+            } else {
+                // EOF/error on stdin in --embed mode: stop immediately so wait()/uv.run() never spins!
+                ST.set_running(0)
+                return 0
+            }
         }
     }
     if g_stdio_rx_vid != 0 && V.blob_bytes(g_stdio_rx_vid).len() > 0 {
@@ -455,10 +510,14 @@ fn embed_flush_ui_only() -> i64 {
 pub fn run_embed_loop() {
     init()
     let stdio_cid = ST.chan_create("stdio", "rpc", 0, 1, -1, 0)
+    ST.chan_set_detach(stdio_cid, 0)
+    let _ = ST.chan_create("stderr", "bytes", -1, 2, -1, 0)
     g_stdio_cid = stdio_cid
     g_stdio_rx_vid = V.mk_blob(Bytes.with_capacity(1024))
     ST.set_embed_poll_cb(embed_poll_nonblock)
     ST.set_ui_flush_cb(embed_flush_ui_only)
+    g_stdio_ever_rx = 0
+    g_stdio_closed = 0
     while ST.is_running() == 1 {
         if V.blob_bytes(g_stdio_rx_vid).len() > 0 {
             let _ = process_stdio_rx_reentrant()
@@ -476,21 +535,33 @@ pub fn run_embed_loop() {
                 if ch_rem < pms { pms = ch_rem }
             }
         }
-        let stdin_rdy = poll_and_service(pms, 1)
-        if stdin_rdy == 1 {
+        let stdin_rdy = poll_and_service(pms, if g_stdio_closed == 1 { 0 } else { 1 })
+        if stdin_rdy == 1 && g_stdio_closed == 0 {
             let chunk = pos.read_fd(0, 65536)
             if chunk.len() <= 0 {
-                // EOF on stdin terminates --embed cleanly!
-                ST.set_running(0)
-                break
+                // --embed --listen (non-headless) with closed/null stdin stays alive serving --listen clients
+                if ST.is_headless() == 0 && ST.explicit_listen() == 1 && g_stdio_ever_rx == 0 && g_listen_fd >= 0 {
+                    g_stdio_closed = 1
+                } else {
+                    // Check if SIGTERM arrived concurrently with stdin EOF (e.g. jobstop)
+                    if ENG.process_pending_signals() == 0 {
+                        sys.sleep_ms(15)
+                        let _ = ENG.process_pending_signals()
+                    }
+                    // EOF on stdin terminates --embed cleanly!
+                    ST.set_running(0)
+                    break
+                }
+            } else {
+                g_stdio_ever_rx = 1
+                var cur = V.blob_bytes(g_stdio_rx_vid)
+                cur.append(chunk)
+                g_stdio_rx_vid = V.mk_blob(cur)
+                let _ = process_stdio_rx_reentrant()
+                let tw_rx = ENG.poll_timers_and_procs()
+                if tw_rx > 0 { UI.mark_dirty() }
+                if ST.chan_has_ui(stdio_cid) == 1 && UI.is_dirty() == 0 && ST.sched_count() == 0 { continue }
             }
-            var cur = V.blob_bytes(g_stdio_rx_vid)
-            cur.append(chunk)
-            g_stdio_rx_vid = V.mk_blob(cur)
-            let _ = process_stdio_rx_reentrant()
-            let tw_rx = ENG.poll_timers_and_procs()
-            if tw_rx > 0 { UI.mark_dirty() }
-            if ST.chan_has_ui(stdio_cid) == 1 && UI.is_dirty() == 0 && ST.sched_count() == 0 { continue }
         }
         if ENG.has_pending_map() == 1 && V.as_bool_i64(ST.get_option_val("timeout", 0, 0)) == 1 {
             let tlen = V.as_int(ST.get_option_val("timeoutlen", 0, 0))

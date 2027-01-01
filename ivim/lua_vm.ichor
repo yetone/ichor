@@ -198,6 +198,8 @@ const BI_IO_FSEEK: i64    = 217
 const BI_IO_FLINES_ITER: i64 = 218
 const BI_IO_LINES: i64    = 219
 const BI_IO_POPEN: i64    = 220
+const BI_IO_TMPFILE: i64  = 221
+const BI_IO_FLUSH: i64    = 222
 
 // coroutine.* 230..239
 const BI_CO_CREATE: i64   = 230
@@ -217,6 +219,8 @@ const BI_DBG_GETINFO: i64 = 243
 const BI_DBG_GETUPV: i64  = 244
 const BI_DBG_NOOP: i64    = 245
 const BI_DBG_SETUPV: i64  = 246
+const BI_DBG_DEBUG: i64   = 247
+const HB_LUA_DEBUG_ID: i64 = 1199
 const BI_PKG_LOAD_PRE: i64 = 250
 const BI_PKG_LOAD_LUA: i64 = 251
 const BI_PKG_LOADLIB: i64  = 252
@@ -317,6 +321,8 @@ static mut g_bc_p_maxregs: Vec[i64] = 0
 static mut g_bc_p_uvstart: Vec[i64] = 0
 static mut g_bc_p_uvcnt: Vec[i64] = 0
 static mut g_bc_p_linedef: Vec[i64] = 0
+static mut g_bc_p_name: StrVec = 0
+static mut g_bc_p_p0name: StrVec = 0
 static mut g_bc_uv_isloc: Vec[i64] = 0
 static mut g_bc_uv_idx: Vec[i64] = 0
 static mut g_bc_uv_name: StrVec = 0
@@ -380,6 +386,15 @@ static mut g_co_yield_epoch: i64 = 0   // incremented on any yield to protect li
 static mut g_co_alive: i64 = 0         // count of non-dead coroutines (prevents premature env reclamation)
 static mut g_co_cap_done: i64 = 0
 static mut g_co_cap_vals: Vec[i64] = 0
+static mut g_co_r_pool: Vec[i64] = 0
+static mut g_co_r_off: Vec[i64] = 0
+static mut g_co_r_cap: Vec[i64] = 0
+static mut g_co_r_len: Vec[i64] = 0
+static mut g_active_r_slot: i64 = 0
+static mut g_co_tb_pool: StrVec = 0
+static mut g_co_tb_off: Vec[i64] = 0
+static mut g_co_tb_len: Vec[i64] = 0
+static mut g_tmp_seq: i64 = 0
 
 // Execution control flags
 static mut g_ret_flag: i64 = 0
@@ -401,6 +416,8 @@ static mut g_fh_mode: StrVec = 0
 static mut g_fh_buf: StrVec = 0
 static mut g_fh_pos: Vec[i64] = 0
 static mut g_fh_open: Vec[i64] = 0
+static mut g_stdin_buf: str = ""
+static mut g_stdin_eof: i64 = 0
 static mut g_fh_mt: i64 = 0
 
 // gmatch iterator state
@@ -430,24 +447,70 @@ pub fn err_str_vim(chunk_lbl: str, host: fn(i64, i64) -> i64) -> str {
     }
     if k == VK_STR {
         let s = V.raw_str(ev)
-        if str.starts_with(s, "[string ") == 1 { return s }
+        if str.starts_with(s, "[string ") == 1 || str.starts_with(s, "E5114:") == 1 || str.starts_with(s, "E51") == 1 { return s }
+        // If error already has `<source>:<line>: ` prefix from error(), keep as-is
+        var ci_e: i64 = 0
+        let sn_e = str.len(s)
+        while ci_e + 2 < sn_e {
+            if str.byte_at(s, ci_e) == 58 {
+                var di_e = ci_e + 1
+                while di_e < sn_e && str.byte_at(s, di_e) >= 48 && str.byte_at(s, di_e) <= 57 { di_e += 1 }
+                if di_e > ci_e + 1 && di_e + 1 < sn_e && str.byte_at(s, di_e) == 58 && str.byte_at(s, di_e + 1) == 32 {
+                    return s
+                }
+            }
+            ci_e += 1
+        }
         return str.concat("[string \"", str.concat(chunk_lbl, str.concat("\"]:0: ", s)))
     }
     if k == VK_TABLE {
         let mm = get_mm(ev, "__tostring")
-        if V.kind(mm) == VK_FUNC {
+        if V.kind(mm) != VK_NIL {
+            if V.kind(mm) != VK_FUNC { return "[UNPRINTABLE ERROR]" }
             let saved_f = g_err_flag; let saved_v = g_err_val; let saved_sy = g_err_is_syntax
             clear_err()
             let ca = V.mk_list(); V.tbl_set_i(ca, 1, ev); V.tbl_set_argn(ca, 1)
             let rv = call_val(mm, ca, host)
             let failed = g_err_flag
             g_err_flag = saved_f; g_err_val = saved_v; g_err_is_syntax = saved_sy
-            if failed == 1 || V.kind(rv) != VK_STR { return "[UNPRINTABLE ERROR]" }
-            return V.raw_str(rv)
+            if failed == 1 || (V.kind(rv) != VK_STR && V.kind(rv) != VK_INT && V.kind(rv) != VK_FLOAT) { return "[UNPRINTABLE ERROR]" }
+            return V.as_str(rv)
         }
         return str.concat("table: 0x", str.from_i64(V.tbl_id(ev) + 100000))
     }
     V.as_str(ev)
+}
+
+pub fn apply_debug_traceback(host: fn(i64, i64) -> i64) {
+    if g_err_flag == 0 { return }
+    let ev = g_err_val
+    let base_s = err_str_vim("<nvim>", host)
+    let dbg_t = V.tbl_get_s(g_G, "debug")
+    if V.kind(dbg_t) != VK_TABLE {
+        g_err_val = V.mk_str(str.concat(base_s, "\nNo traceback: debug.traceback is not a function"))
+        return
+    }
+    let tb_fn = V.tbl_get_s(dbg_t, "traceback")
+    if V.kind(tb_fn) != VK_FUNC {
+        g_err_val = V.mk_str(str.concat(base_s, "\nNo traceback: debug.traceback is not a function"))
+        return
+    }
+    if V.func_id(tb_fn) == BI_DBG_TB {
+        g_err_val = V.mk_str(err_with_traceback())
+        return
+    }
+    // User overrode debug.traceback with a custom Lua function!
+    let saved_f = g_err_flag; let saved_sy = g_err_is_syntax
+    clear_err()
+    let ca = V.mk_list(); V.tbl_set_i(ca, 1, ev); V.tbl_set_argn(ca, 1)
+    let rv = call_val(tb_fn, ca, host)
+    let failed = g_err_flag
+    g_err_flag = saved_f; g_err_is_syntax = saved_sy
+    if failed == 0 && V.kind(rv) != VK_NIL {
+        g_err_val = rv
+    } else {
+        g_err_val = ev
+    }
 }
 fn fmt_stack_src(raw_s: str) -> str {
     if str.len(raw_s) > 1 && (str.byte_at(raw_s, 0) == 64 || str.byte_at(raw_s, 0) == 61) {
@@ -474,6 +537,62 @@ fn fmt_stack_src(raw_s: str) -> str {
     raw_s
 }
 
+fn fmt_one_stack_frame(s: str, ln: i64, fv: i64) -> str {
+    if str.eq(s, "[C]") == 1 || ln < 0 {
+        let fnm = if V.kind(fv) == VK_FUNC { V.func_name(fv) } else { "" }
+        if str.len(fnm) > 0 {
+            return str.concat("[C]: in function '", str.concat(fnm, "'"))
+        }
+        return "[C]: ?"
+    }
+    let ds = fmt_stack_src(s)
+    var def_ln: i64 = 0
+    var p_fn_nm = ""
+    if V.kind(fv) == VK_FUNC && V.func_id(fv) < 0 {
+        let cid = (0 - V.func_id(fv)) - 1
+        if cid >= 0 && cid < g_cl_proto.len() {
+            let pid = g_cl_proto[cid]
+            if pid >= 0 && pid < g_bc_p_linedef.len() { def_ln = g_bc_p_linedef[pid] }
+            else if cid < g_cl_ast.len() && g_cl_ast[cid] >= 0 { def_ln = LP.nline(g_cl_ast[cid]) }
+            if pid >= 0 && pid < g_bc_p_name.len() { p_fn_nm = g_bc_p_name.get(pid) }
+        }
+    }
+    if str.len(p_fn_nm) == 0 && V.kind(fv) == VK_FUNC && V.func_id(fv) < 0 && g_G > 0 {
+        var ge = V.tbl_first_ent(g_G)
+        while ge >= 0 {
+            if V.ent_val(ge) == fv && V.kind(V.ent_key(ge)) == VK_STR {
+                p_fn_nm = V.raw_str(V.ent_key(ge))
+                break
+            }
+            ge = V.tbl_next_ent(ge)
+        }
+    }
+    if str.len(p_fn_nm) > 0 {
+        return str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), str.concat(": in function '", str.concat(p_fn_nm, "'")))))
+    }
+    if def_ln > 0 {
+        return str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), str.concat(": in function <", str.concat(ds, str.concat(":", str.concat(str.from_i64(def_ln), ">")))))))
+    }
+    str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), ": in main chunk")))
+}
+
+pub fn func_lua_desc(vid: i64) -> str {
+    if V.kind(vid) != VK_FUNC { return V.as_str(vid) }
+    let fn_id = V.func_id(vid)
+    if fn_id < 0 {
+        let cid = (0 - fn_id) - 1
+        let src = if cid >= 0 && cid < g_cl_src.len() { fmt_stack_src(g_cl_src.get(cid)) } else { "[string]" }
+        var def_ln: i64 = 0
+        if cid >= 0 && cid < g_cl_proto.len() {
+            let pid = g_cl_proto[cid]
+            if pid >= 0 && pid < g_bc_p_linedef.len() { def_ln = g_bc_p_linedef[pid] }
+            else if cid < g_cl_ast.len() && g_cl_ast[cid] >= 0 { def_ln = LP.nline(g_cl_ast[cid]) }
+        }
+        return str.concat("<Lua ", str.concat(src, str.concat(":", str.concat(str.from_i64(def_ln), ">"))))
+    }
+    "<Lua [C]:-1>"
+}
+
 fn snap_err_stack() {
     g_err_stack.clear()
     var i = g_stack_src.len() - 1
@@ -483,45 +602,86 @@ fn snap_err_stack() {
         let s = g_stack_src.get(i)
         let ln = if i < g_stack_line.len() { g_stack_line[i] } else { 0 }
         let fv = if i < g_stack_fn.len() { g_stack_fn[i] } else { VID_NIL }
-        if str.eq(s, "[C]") == 1 || ln < 0 {
-            let fnm = if V.kind(fv) == VK_FUNC { V.func_name(fv) } else { "" }
-            if str.len(fnm) > 0 {
-                g_err_stack.push(str.concat("[C]: in function '", str.concat(fnm, "'")))
-            } else {
-                g_err_stack.push("[C]: ?")
-            }
-        } else {
-            let ds = fmt_stack_src(s)
-            var def_ln: i64 = 0
-            if V.kind(fv) == VK_FUNC && V.func_id(fv) < 0 {
-                let cid = (0 - V.func_id(fv)) - 1
-                if cid >= 0 && cid < g_cl_proto.len() {
-                    let pid = g_cl_proto[cid]
-                    if pid >= 0 && pid < g_bc_p_linedef.len() { def_ln = g_bc_p_linedef[pid] }
-                    else if cid < g_cl_ast.len() && g_cl_ast[cid] >= 0 { def_ln = LP.nline(g_cl_ast[cid]) }
-                }
-            }
-            var g_fn_nm = ""
-            if V.kind(fv) == VK_FUNC && V.func_id(fv) < 0 && g_G > 0 {
-                var ge = V.tbl_first_ent(g_G)
-                while ge >= 0 {
-                    if V.ent_val(ge) == fv && V.kind(V.ent_key(ge)) == VK_STR {
-                        g_fn_nm = V.raw_str(V.ent_key(ge))
-                        break
-                    }
-                    ge = V.tbl_next_ent(ge)
-                }
-            }
-            if str.len(g_fn_nm) > 0 {
-                g_err_stack.push(str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), str.concat(": in function '", str.concat(g_fn_nm, "'"))))))
-            } else if def_ln > 0 {
-                g_err_stack.push(str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), str.concat(": in function <", str.concat(ds, str.concat(":", str.concat(str.from_i64(def_ln), ">"))))))))
-            } else {
-                g_err_stack.push(str.concat(ds, str.concat(":", str.concat(str.from_i64(ln), ": in main chunk"))))
-            }
-        }
+        g_err_stack.push(fmt_one_stack_frame(s, ln, fv))
         i -= 1; cnt += 1
     }
+}
+
+fn co_snap_cur_tb(cid: i64) {
+    let off = g_co_tb_pool.len()
+    var i = g_stack_src.len() - 1
+    var cnt: i64 = 0
+    while i >= 0 && cnt < 32 {
+        let s = g_stack_src.get(i)
+        let ln = if i < g_stack_line.len() { g_stack_line[i] } else { 0 }
+        let fv = if i < g_stack_fn.len() { g_stack_fn[i] } else { VID_NIL }
+        g_co_tb_pool.push(fmt_one_stack_frame(s, ln, fv))
+        i -= 1; cnt += 1
+    }
+    g_co_tb_off[cid] = off
+    g_co_tb_len[cid] = cnt
+}
+
+fn co_snap_err_tb(cid: i64) {
+    let off = g_co_tb_pool.len()
+    var i: i64 = 0
+    while i < g_err_stack.len() {
+        g_co_tb_pool.push(g_err_stack.get(i))
+        i += 1
+    }
+    g_co_tb_off[cid] = off
+    g_co_tb_len[cid] = g_err_stack.len()
+}
+
+fn co_ensure_r_slot(slot: i64) {
+    while g_co_r_off.len() <= slot {
+        g_co_r_off.push(0)
+        g_co_r_cap.push(0)
+        g_co_r_len.push(0)
+    }
+}
+
+fn co_save_regs(slot: i64) {
+    co_ensure_r_slot(slot)
+    let n = g_bc_sp
+    if n <= 0 { g_co_r_len[slot] = 0; return }
+    var off = g_co_r_off[slot]
+    var cap = g_co_r_cap[slot]
+    if n > cap {
+        var ncap = if cap > 0 { cap * 2 } else { 64 }
+        while ncap < n { ncap = ncap * 2 }
+        off = g_co_r_pool.len()
+        var ci: i64 = 0
+        while ci < ncap { g_co_r_pool.push(VID_NIL); ci += 1 }
+        g_co_r_off[slot] = off
+        g_co_r_cap[slot] = ncap
+    }
+    var i: i64 = 0
+    while i < n {
+        g_co_r_pool[off + i] = if i < g_bc_regs.len() { g_bc_regs[i] } else { VID_NIL }
+        i += 1
+    }
+    g_co_r_len[slot] = n
+}
+
+fn co_load_regs(slot: i64) {
+    co_ensure_r_slot(slot)
+    let n = g_co_r_len[slot]
+    let off = g_co_r_off[slot]
+    let prev_sp = g_bc_sp
+    while g_bc_regs.len() < n { g_bc_regs.push(VID_NIL) }
+    var i: i64 = 0
+    while i < n {
+        g_bc_regs[i] = g_co_r_pool[off + i]
+        g_co_r_pool[off + i] = VID_NIL
+        i += 1
+    }
+    while i < prev_sp && i < g_bc_regs.len() {
+        g_bc_regs[i] = VID_NIL
+        i += 1
+    }
+    g_bc_sp = n
+    g_co_r_len[slot] = 0
 }
 
 pub fn err_with_traceback() -> str {
@@ -713,6 +873,8 @@ pub fn init() {
     g_bc_p_uvstart = Vec.with_capacity(256)
     g_bc_p_uvcnt = Vec.with_capacity(256)
     g_bc_p_linedef = Vec.with_capacity(256)
+    g_bc_p_name = StrVec.with_capacity(256)
+    g_bc_p_p0name = StrVec.with_capacity(256)
     g_bc_uv_isloc = Vec.with_capacity(512)
     g_bc_uv_idx = Vec.with_capacity(512)
     g_bc_uv_name = StrVec.with_capacity(512)
@@ -766,6 +928,16 @@ pub fn init() {
     g_co_alive = 0
     g_co_cap_done = 0
     g_co_cap_vals = Vec.with_capacity(16)
+    g_co_r_pool = Vec.with_capacity(512)
+    g_co_r_off = Vec.with_capacity(32)
+    g_co_r_cap = Vec.with_capacity(32)
+    g_co_r_len = Vec.with_capacity(32)
+    g_co_r_off.push(0); g_co_r_cap.push(0); g_co_r_len.push(0)
+    g_active_r_slot = 0
+    g_co_tb_pool = StrVec.with_capacity(128)
+    g_co_tb_off = Vec.with_capacity(32)
+    g_co_tb_len = Vec.with_capacity(32)
+    g_tmp_seq = 0
     g_mret = Vec.with_capacity(16)
     g_fh_path = StrVec.with_capacity(16)
     g_fh_mode = StrVec.with_capacity(16)
@@ -888,13 +1060,15 @@ pub fn init() {
     reg_bi(itbl, "write", BI_IO_WRITE); reg_bi(itbl, "close", BI_IO_FCLOSE)
     reg_bi(itbl, "lines", BI_IO_LINES)
     reg_bi(itbl, "popen", BI_IO_POPEN)
-    reg_bi(itbl, "flush", BI_COLLECT)
+    reg_bi(itbl, "tmpfile", BI_IO_TMPFILE)
+    reg_bi(itbl, "flush", BI_IO_FLUSH)
     g_fh_mt = V.mk_table()
     let fh_idx = V.mk_table()
     reg_bi(fh_idx, "read", BI_IO_FREAD); reg_bi(fh_idx, "write", BI_IO_FWRITE)
     reg_bi(fh_idx, "close", BI_IO_FCLOSE); reg_bi(fh_idx, "lines", BI_IO_FLINES)
     reg_bi(fh_idx, "seek", BI_IO_FSEEK)
-    reg_bi(fh_idx, "flush", BI_COLLECT)
+    reg_bi(fh_idx, "flush", BI_IO_FLUSH)
+    reg_bi(fh_idx, "setvbuf", BI_IO_FLUSH)
     V.tbl_set_s(g_fh_mt, "__index", fh_idx)
     let f_stdin = V.mk_table(); V.tbl_set_s(f_stdin, "__fh", V.mk_int(-1)); V.tbl_set_mt(f_stdin, g_fh_mt)
     let f_stdout = V.mk_table(); V.tbl_set_s(f_stdout, "__fh", V.mk_int(-2)); V.tbl_set_mt(f_stdout, g_fh_mt)
@@ -920,6 +1094,7 @@ pub fn init() {
     reg_bi(dtbl, "setupvalue", BI_DBG_SETUPV)
     reg_bi(dtbl, "getlocal", BI_DBG_NOOP)
     reg_bi(dtbl, "sethook", BI_DBG_NOOP)
+    reg_bi(dtbl, "debug", BI_DBG_DEBUG)
     V.tbl_set_s(g_G, "debug", dtbl)
 
     // package
@@ -2022,12 +2197,73 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         var sb = StringBuilder.with_capacity(64)
         var i: i64 = 1
         while i <= n {
-            if i > 1 { sb.push_byte(9) }
-            sb.push_str(lua_tostring(V.tbl_get_i(args, i), host))
+            if i > 1 { sb.push_byte(32) } // Neovim print() uses space separator!
+            let av_p = V.tbl_get_i(args, i)
+            var piece = ""
+            if V.kind(av_p) == VK_TABLE {
+                let mm = get_mm(av_p, "__tostring")
+                if V.kind(mm) != VK_NIL {
+                    if V.kind(mm) != VK_FUNC {
+                        raise_err(str.concat("E5114: Converting print argument #", str.concat(str.from_i64(i), ": attempt to call a non-function")))
+                        return VID_NIL
+                    }
+                    let prev_ef = g_err_flag; let prev_ev = g_err_val
+                    g_err_flag = 0; g_err_val = VID_NIL
+                    let ca = V.mk_list(); V.tbl_set_i(ca, 1, av_p); V.tbl_set_argn(ca, 1)
+                    let rv = call_val(mm, ca, host)
+                    if g_err_flag == 1 {
+                        let em_p = err_str_vim("<nvim>", host)
+                        g_err_flag = prev_ef; g_err_val = prev_ev
+                        raise_err(str.concat("E5114: Converting print argument #", str.concat(str.from_i64(i), str.concat(": ", em_p))))
+                        return VID_NIL
+                    }
+                    g_err_flag = prev_ef; g_err_val = prev_ev
+                    if V.kind(rv) != VK_STR && V.kind(rv) != VK_INT && V.kind(rv) != VK_FLOAT {
+                        let bad_s = if V.kind(rv) == VK_TABLE { str.concat("table: 0x", str.from_i64(V.tbl_id(rv) + 100000)) }
+                                    else { lua_tostring(rv, host) }
+                        raise_err(str.concat("E5114: Converting print argument #", str.concat(str.from_i64(i), str.concat(": ", bad_s))))
+                        return VID_NIL
+                    }
+                    piece = V.as_str(rv)
+                } else {
+                    piece = lua_tostring(av_p, host)
+                }
+            } else {
+                piece = lua_tostring(av_p, host)
+            }
+            // Render embedded NUL bytes as ^@ (matching Neovim nlua_print!)
+            var pi_p: i64 = 0
+            let pl_p = str.len(piece)
+            while pi_p < pl_p {
+                let pb_p = str.byte_at(piece, pi_p)
+                if pb_p == 0 { sb.push_str("^@") } else { sb.push_byte(pb_p) }
+                pi_p += 1
+            }
             i += 1
         }
-        ST.emit_msg(sb.finish(), 0)
-        set_mret1(VID_NIL); return VID_NIL
+        let msg_p = sb.finish()
+        let vim_t = V.tbl_get_s(g_G, "vim")
+        let in_fe = if V.kind(vim_t) == VK_TABLE { V.is_truthy_lua(V.tbl_get_s(vim_t, "_in_fast_event")) } else { 0 }
+        if in_fe == 1 {
+            // Defer printing in libuv fast event handlers via vim.schedule!
+            let sched_fn = V.tbl_get_s(vim_t, "schedule")
+            let print_fn = V.tbl_get_s(g_G, "print")
+            if V.kind(sched_fn) == VK_FUNC && V.kind(print_fn) == VK_FUNC {
+                let def_blk = LP.parse_chunk("local m = ...; return function() print(m) end")
+                if def_blk >= 0 {
+                    let def_cl = make_chunk_closure_named(def_blk, "=[print_defer]")
+                    let da = V.mk_list(); V.tbl_set_i(da, 1, V.mk_str(msg_p)); V.tbl_set_argn(da, 1)
+                    let cb_p = call_val(def_cl, da, host)
+                    if V.kind(cb_p) == VK_FUNC { ST.sched_push(cb_p) }
+                }
+            }
+            g_mret.clear(); return VID_NIL
+        }
+        ST.emit_msg(msg_p, 0)
+        if str.contains(msg_p, "\n") == 1 && ST.lua_dbg_active() == 0 && ST.has_any_ui() == 1 {
+            ST.set_more_prompt(1)
+        }
+        g_mret.clear(); return VID_NIL
     }
     if fid == BI_NEXT {
         let ent = V.tbl_lua_next(a1, a2)
@@ -2107,7 +2343,7 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         if n >= 1 {
             ev_e = a1
             let lvl = if n >= 2 && V.kind(a2) == VK_INT { V.as_int(a2) } else { 1 }
-            if lvl > 0 && V.kind(a1) == VK_STR {
+            if lvl > 0 && (V.kind(a1) == VK_STR || V.kind(a1) == VK_INT || V.kind(a1) == VK_FLOAT) {
                 var idx = g_stack_src.len() - 1
                 var rem = lvl
                 while idx >= 0 {
@@ -2118,12 +2354,14 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
                     idx -= 1
                 }
                 if idx >= 0 && idx < g_stack_src.len() {
-                    let raw_s = g_stack_src.get(idx)
-                    let disp_s = if str.len(raw_s) > 1 && str.byte_at(raw_s, 0) == 64 { str.slice(raw_s, 1, str.len(raw_s)) }
-                                 else if str.len(raw_s) > 1 && str.byte_at(raw_s, 0) == 61 { str.slice(raw_s, 1, str.len(raw_s)) }
-                                 else { raw_s }
                     let ln = if idx < g_stack_line.len() { g_stack_line[idx] } else { 1 }
-                    ev_e = V.mk_str(str.concat(disp_s, str.concat(":", str.concat(str.from_i64(ln), str.concat(": ", V.raw_str(a1))))))
+                    if ln > 0 {
+                        let raw_s = g_stack_src.get(idx)
+                        let disp_s = if str.len(raw_s) > 1 && str.byte_at(raw_s, 0) == 64 { str.slice(raw_s, 1, str.len(raw_s)) }
+                                     else if str.len(raw_s) > 1 && str.byte_at(raw_s, 0) == 61 { str.slice(raw_s, 1, str.len(raw_s)) }
+                                     else { raw_s }
+                        ev_e = V.mk_str(str.concat(disp_s, str.concat(":", str.concat(str.from_i64(ln), str.concat(": ", V.as_str(a1))))))
+                    }
                 }
             }
         }
@@ -2162,7 +2400,9 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         V.tbl_set_s(ca, "$n", V.mk_int(ci - 1))
         let prev_ef = g_err_flag; let prev_ev = g_err_val
         g_err_flag = 0; g_err_val = VID_NIL
+        g_stack_src.push("[C]"); g_stack_line.push(-1); g_stack_fn.push(V.mk_func(fid, if fid == BI_XPCALL { "xpcall" } else { "pcall" })); g_stack_tail.push(0)
         let _ = call_val(fn_v, ca, host)
+        let _ = g_stack_src.pop(); let _ = g_stack_line.pop(); let _ = g_stack_fn.pop(); let _ = g_stack_tail.pop()
         if g_err_flag == 1 {
             var ev = g_err_val
             g_err_flag = prev_ef; g_err_val = prev_ev
@@ -2170,6 +2410,7 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
                 let ha = V.mk_list(); V.tbl_set_i(ha, 1, ev)
                 ev = call_val(msgh, ha, host)
             }
+            g_err_stack.clear()
             g_mret.clear(); g_mret.push(VID_FALSE); g_mret.push(ev)
             return VID_FALSE
         }
@@ -2206,7 +2447,10 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             g_mret.push(fn_bc); return fn_bc
         }
         let blk = LP.parse_chunk(code)
-        if blk < 0 { g_mret.push(VID_NIL); g_mret.push(V.mk_str(LP.parse_err())); return VID_NIL }
+        if blk < 0 {
+            let pmsg = str.concat(fmt_stack_src(cname), str.concat(":", str.concat(str.from_i64(LP.parse_err_line()), str.concat(": ", LP.parse_err()))))
+            g_mret.push(VID_NIL); g_mret.push(V.mk_str(pmsg)); return VID_NIL
+        }
         let fn_n = make_chunk_closure_named(blk, cname)
         g_mret.push(fn_n); return fn_n
     }
@@ -2219,8 +2463,9 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         let code = fs.read_text(p)
         let blk = LP.parse_chunk(code)
         if blk < 0 {
-            if fid == BI_DOFILE { raise_err(LP.parse_err()); return VID_NIL }
-            g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str(LP.parse_err())); return VID_NIL
+            let pmsg = str.concat(p, str.concat(":", str.concat(str.from_i64(LP.parse_err_line()), str.concat(": ", LP.parse_err()))))
+            if fid == BI_DOFILE { raise_err(pmsg); return VID_NIL }
+            g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str(pmsg)); return VID_NIL
         }
         let cl = make_chunk_closure_named(blk, str.concat("@", p))
         if fid == BI_DOFILE { return call_val(cl, V.mk_list(), host) }
@@ -2241,7 +2486,10 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         if str.len(found) > 0 {
             let code = fs.read_text(found)
             let blk = LP.parse_chunk(code)
-            if blk < 0 { raise_err(str.concat(found, str.concat(": ", LP.parse_err()))); return VID_NIL }
+            if blk < 0 {
+                let pmsg = str.concat("error loading module '", str.concat(mod, str.concat("' from file '", str.concat(found, str.concat("':\n\t", str.concat(found, str.concat(":", str.concat(str.from_i64(LP.parse_err_line()), str.concat(": ", LP.parse_err())))))))))
+                raise_err(pmsg); return VID_NIL
+            }
             let cl = make_chunk_closure_named(blk, str.concat("@", found))
             g_mret.clear(); g_mret.push(cl); g_mret.push(V.mk_str(found))
             return cl
@@ -2341,7 +2589,7 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         if str.eq(opt, "restart") == 1 { g_gc_stopped = 0; set_mret1(V.mk_int(0)); return V.mk_int(0) }
         if str.eq(opt, "collect") == 1 || str.eq(opt, "step") == 1 {
             g_mret.clear()
-            gc_sweep_weak_tables()
+            gc_sweep_weak_tables(host)
         }
         set_mret1(V.mk_int(0)); return V.mk_int(0)
     }
@@ -2367,13 +2615,20 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             if fn_id < 0 {
                 let cid = (0 - fn_id) - 1
                 let src = g_cl_src.get(cid)
+                var def_ln: i64 = 0
+                var nups_c: i64 = 0
+                if cid >= 0 && cid < g_cl_proto.len() {
+                    let pid = g_cl_proto[cid]
+                    if pid >= 0 && pid < g_bc_p_linedef.len() { def_ln = g_bc_p_linedef[pid]; nups_c = g_bc_p_uvcnt[pid] }
+                    else if cid < g_cl_ast.len() && g_cl_ast[cid] >= 0 { def_ln = LP.nline(g_cl_ast[cid]) }
+                }
                 V.tbl_set_s(info, "source", V.mk_str(src))
-                V.tbl_set_s(info, "short_src", V.mk_str(src))
-                V.tbl_set_s(info, "what", V.mk_str("Lua"))
-                V.tbl_set_s(info, "linedefined", V.mk_int(1))
-                V.tbl_set_s(info, "lastlinedefined", V.mk_int(1))
-                V.tbl_set_s(info, "currentline", V.mk_int(1))
-                V.tbl_set_s(info, "nups", V.mk_int(0))
+                V.tbl_set_s(info, "short_src", V.mk_str(fmt_stack_src(src)))
+                V.tbl_set_s(info, "what", V.mk_str(if def_ln == 0 { "main" } else { "Lua" }))
+                V.tbl_set_s(info, "linedefined", V.mk_int(def_ln))
+                V.tbl_set_s(info, "lastlinedefined", V.mk_int(def_ln))
+                V.tbl_set_s(info, "currentline", V.mk_int(-1))
+                V.tbl_set_s(info, "nups", V.mk_int(nups_c))
                 V.tbl_set_s(info, "func", a1)
             } else {
                 V.tbl_set_s(info, "source", V.mk_str("=[C]"))
@@ -2410,14 +2665,38 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         if idx < 0 || idx >= g_stack_src.len() { set_mret1(VID_NIL); return VID_NIL }
         let src = g_stack_src.get(idx)
         let cur_ln = if idx < g_stack_line.len() { g_stack_line[idx] } else { 1 }
+        let fv = if idx < g_stack_fn.len() { g_stack_fn[idx] } else { VID_NIL }
+        if str.eq(src, "[C]") == 1 || cur_ln < 0 {
+            V.tbl_set_s(info, "source", V.mk_str("=[C]"))
+            V.tbl_set_s(info, "short_src", V.mk_str("[C]"))
+            V.tbl_set_s(info, "what", V.mk_str("C"))
+            if V.kind(fv) == VK_FUNC { V.tbl_set_s(info, "name", V.mk_str(V.func_name(fv))); V.tbl_set_s(info, "func", fv) }
+            V.tbl_set_s(info, "linedefined", V.mk_int(-1))
+            V.tbl_set_s(info, "lastlinedefined", V.mk_int(-1))
+            V.tbl_set_s(info, "currentline", V.mk_int(-1))
+            V.tbl_set_s(info, "nups", V.mk_int(0))
+            set_mret1(info); return info
+        }
+        var def_ln: i64 = 0
+        var nups_c: i64 = 0
+        var fn_nm = ""
+        if V.kind(fv) == VK_FUNC && V.func_id(fv) < 0 {
+            let cid = (0 - V.func_id(fv)) - 1
+            if cid >= 0 && cid < g_cl_proto.len() {
+                let pid = g_cl_proto[cid]
+                if pid >= 0 && pid < g_bc_p_linedef.len() { def_ln = g_bc_p_linedef[pid]; nups_c = g_bc_p_uvcnt[pid] }
+                if pid >= 0 && pid < g_bc_p_name.len() { fn_nm = g_bc_p_name.get(pid) }
+            }
+        }
         V.tbl_set_s(info, "source", V.mk_str(src))
-        V.tbl_set_s(info, "short_src", V.mk_str(src))
-        V.tbl_set_s(info, "what", V.mk_str("Lua"))
-        V.tbl_set_s(info, "linedefined", V.mk_int(1))
-        V.tbl_set_s(info, "lastlinedefined", V.mk_int(1))
+        V.tbl_set_s(info, "short_src", V.mk_str(fmt_stack_src(src)))
+        V.tbl_set_s(info, "what", V.mk_str(if def_ln == 0 { "main" } else { "Lua" }))
+        if str.len(fn_nm) > 0 { V.tbl_set_s(info, "name", V.mk_str(fn_nm)) }
+        V.tbl_set_s(info, "linedefined", V.mk_int(def_ln))
+        V.tbl_set_s(info, "lastlinedefined", V.mk_int(def_ln))
         V.tbl_set_s(info, "currentline", V.mk_int(cur_ln))
-        V.tbl_set_s(info, "nups", V.mk_int(0))
-        if V.kind(g_stack_fn[idx]) == VK_FUNC { V.tbl_set_s(info, "func", g_stack_fn[idx]) }
+        V.tbl_set_s(info, "nups", V.mk_int(nups_c))
+        if V.kind(fv) == VK_FUNC { V.tbl_set_s(info, "func", fv) }
         set_mret1(info); return info
     }
     if fid == BI_DBG_GETUPV {
@@ -2460,9 +2739,32 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         g_mret.push(VID_NIL); return VID_NIL
     }
     if fid == BI_DBG_NOOP { set_mret1(VID_NIL); return VID_NIL }
+    if fid == BI_DBG_DEBUG {
+        let _ = host(HB_LUA_DEBUG_ID, V.mk_list())
+        g_mret.clear(); return VID_NIL
+    }
     if fid == BI_DBG_TB {
         var sb = StringBuilder.with_capacity(128)
-        let msg_v = if n >= 1 && V.kind(a1) == VK_THREAD { if n >= 2 { a2 } else { VID_NIL } } else { a1 }
+        if n >= 1 && V.kind(a1) == VK_THREAD {
+            let co_cid = V.thread_id(a1)
+            let msg_v = if n >= 2 { a2 } else { VID_NIL }
+            let lvl = if n >= 3 && (V.kind(a3) == VK_INT || V.kind(a3) == VK_FLOAT) { V.as_int(a3) } else { 0 }
+            if V.kind(msg_v) != VK_NIL { sb.push_str(V.as_str(msg_v)); sb.push_byte(10) }
+            sb.push_str("stack traceback:")
+            if co_cid >= 0 && co_cid < g_co_tb_len.len() {
+                let off = g_co_tb_off[co_cid]
+                let tlen = g_co_tb_len[co_cid]
+                var ti = if lvl > 0 { lvl } else { 0 }
+                while ti < tlen {
+                    sb.push_str("\n\t"); sb.push_str(g_co_tb_pool.get(off + ti))
+                    ti += 1
+                }
+            }
+            let r = V.mk_str(sb.finish())
+            set_mret1(r); return r
+        }
+        let msg_v = if n >= 1 { a1 } else { VID_NIL }
+        let lvl = if n >= 2 && (V.kind(a2) == VK_INT || V.kind(a2) == VK_FLOAT) { V.as_int(a2) } else { 1 }
         if V.kind(msg_v) != VK_NIL { sb.push_str(V.as_str(msg_v)); sb.push_byte(10) }
         sb.push_str("stack traceback:")
         if g_err_stack.len() > 0 {
@@ -2473,10 +2775,18 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             }
         } else {
             var si = g_stack_src.len() - 1
+            var skip = if lvl > 1 { lvl - 1 } else { 0 }
             var cnt: i64 = 0
-            while si >= 0 && cnt < 16 {
-                sb.push_str("\n\t"); sb.push_str(g_stack_src.get(si))
-                si -= 1; cnt += 1
+            while si >= 0 && cnt < 24 {
+                if skip > 0 { skip -= 1 }
+                else {
+                    let s = g_stack_src.get(si)
+                    let ln = if si < g_stack_line.len() { g_stack_line[si] } else { 0 }
+                    let fv = if si < g_stack_fn.len() { g_stack_fn[si] } else { VID_NIL }
+                    sb.push_str("\n\t"); sb.push_str(fmt_one_stack_frame(s, ln, fv))
+                    cnt += 1
+                }
+                si -= 1
             }
         }
         let r = V.mk_str(sb.finish())
@@ -2634,6 +2944,20 @@ fn call_str_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             }
             g_mret.push(VID_NIL); return VID_NIL
         }
+        // Match Lua 5.1 lazy pattern evaluation: anchored literal mismatch fails before parsing later captures
+        if str.len(pat) >= 2 && str.byte_at(pat, 0) == 94 {
+            let p1 = str.byte_at(pat, 1)
+            if p1 != 37 && p1 != 91 && p1 != 40 && p1 != 41 && p1 != 46 && p1 != 36 && p1 != 94 {
+                let p2 = if str.len(pat) >= 3 { str.byte_at(pat, 2) } else { 0 }
+                if p2 != 42 && p2 != 63 && p2 != 45 {
+                    if init_1 - 1 >= sl || str.byte_at(s, init_1 - 1) != p1 {
+                        g_mret.push(VID_NIL); return VID_NIL
+                    }
+                }
+            }
+        }
+        let pat_err = lua_pat_validate(pat)
+        if str.len(pat_err) > 0 { raise_err(pat_err); return VID_NIL }
         var mo = Vec.with_capacity(2); mo.push(0); mo.push(0)
         if RX.lua_pat_find(s, pat, init_1 - 1, mo) == 0 {
             g_mret.push(VID_NIL); return VID_NIL
@@ -2659,6 +2983,8 @@ fn call_str_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     }
     if fid == BI_STR_GMATCH {
         let pat = V.as_str(V.tbl_get_i(args, 2))
+        let pat_err = lua_pat_validate(pat)
+        if str.len(pat_err) > 0 { raise_err(pat_err); return VID_NIL }
         let slot = g_gm_pos.len()
         g_gm_str.push(s)
         g_gm_pat.push(pat)
@@ -2688,6 +3014,8 @@ fn call_str_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     }
     if fid == BI_STR_GSUB {
         let pat = V.as_str(V.tbl_get_i(args, 2))
+        let pat_err = lua_pat_validate(pat)
+        if str.len(pat_err) > 0 { raise_err(pat_err); return VID_NIL }
         let repl = V.tbl_get_i(args, 3)
         let max_n = if n >= 4 && V.kind(V.tbl_get_i(args, 4)) != VK_NIL { V.as_int(V.tbl_get_i(args, 4)) } else { 1000000 }
         var sb = StringBuilder.with_capacity(sl + 16)
@@ -2827,6 +3155,202 @@ fn format_fixed_f64(fv: f64, prec: i64) -> str {
     sb.finish()
 }
 
+fn bi_from_u64(v_in: i64) -> Vec[i64] {
+    var out = Vec.with_capacity(4)
+    let base: i64 = 1000000000
+    var v = v_in
+    if v == 0 { out.push(0); return out }
+    while v > 0 { out.push(v % base); v = v / base }
+    out
+}
+
+fn bi_mul_small(a: Vec[i64], m: i64) {
+    let base: i64 = 1000000000
+    var carry: i64 = 0
+    var i: i64 = 0
+    while i < a.len() {
+        let cur = a[i] * m + carry
+        a[i] = cur % base
+        carry = cur / base
+        i += 1
+    }
+    while carry > 0 {
+        a.push(carry % base)
+        carry = carry / base
+    }
+}
+
+fn bi_mul_pow2(a: Vec[i64], k_in: i64) {
+    var k = k_in
+    while k >= 20 { bi_mul_small(a, 1048576); k -= 20 }
+    if k > 0 { bi_mul_small(a, 1 << k) }
+}
+
+fn bi_mul_pow5(a: Vec[i64], k_in: i64) {
+    var k = k_in
+    while k >= 9 { bi_mul_small(a, 1953125); k -= 9 }
+    while k > 0 { bi_mul_small(a, 5); k -= 1 }
+}
+
+fn bi_cmp(a: Vec[i64], b: Vec[i64]) -> i64 {
+    var al = a.len()
+    while al > 1 && a[al - 1] == 0 { al -= 1 }
+    var bl = b.len()
+    while bl > 1 && b[bl - 1] == 0 { bl -= 1 }
+    if al != bl { return if al > bl { 1 } else { -1 } }
+    var i = al - 1
+    while i >= 0 {
+        if a[i] != b[i] { return if a[i] > b[i] { 1 } else { -1 } }
+        i -= 1
+    }
+    0
+}
+
+fn bi_sub_inplace(a: Vec[i64], b: Vec[i64]) {
+    let base: i64 = 1000000000
+    var borrow: i64 = 0
+    var i: i64 = 0
+    let bl = b.len()
+    while i < a.len() {
+        let bv = if i < bl { b[i] } else { 0 }
+        var cur = a[i] - bv - borrow
+        if cur < 0 { cur += base; borrow = 1 } else { borrow = 0 }
+        a[i] = cur
+        i += 1
+    }
+    while a.len() > 1 && a[a.len() - 1] == 0 { let _ = a.pop() }
+}
+
+fn format_ge_f64(fv: f64, sp: i64, prec_in: i64) -> str {
+    let bits = pos.f64_to_bits(fv)
+    let sign = (bits >> 63) & 1
+    let exp_raw = (bits >> 52) & 2047
+    let frac = bits & 4503599627370495
+    let is_e = if sp == 101 || sp == 69 { 1 } else { 0 }
+    let is_up = if sp == 71 || sp == 69 { 1 } else { 0 }
+    if exp_raw == 2047 {
+        if frac != 0 { return if is_up == 1 { "NAN" } else { "nan" } }
+        let inf_s = if is_up == 1 { "INF" } else { "inf" }
+        return if sign == 1 { str.concat("-", inf_s) } else { inf_s }
+    }
+    let prec = if prec_in >= 0 { prec_in } else { 6 }
+    var d_cnt = if is_e == 1 { prec + 1 } else if prec == 0 { 1 } else { prec }
+    if d_cnt > 40 { d_cnt = 40 }
+    if exp_raw == 0 && frac == 0 {
+        var sb0 = StringBuilder.with_capacity(16)
+        if sign == 1 { sb0.push_byte(45) }
+        sb0.push_byte(48)
+        if is_e == 1 {
+            if prec > 0 {
+                sb0.push_byte(46)
+                var zi: i64 = 0; while zi < prec { sb0.push_byte(48); zi += 1 }
+            }
+            sb0.push_byte(if is_up == 1 { 69 } else { 101 })
+            sb0.push_str("+00")
+        }
+        return sb0.finish()
+    }
+    let m = if exp_raw > 0 { 4503599627370496 | frac } else { frac }
+    let e2 = if exp_raw > 0 { exp_raw - 1075 } else { -1074 }
+    var av = if fv < 0.0 { 0.0 - fv } else { fv }
+    var e10: i64 = 0
+    while av >= 1.0e100 { av = av / 1.0e100; e10 += 100 }
+    while av >= 1.0e10 { av = av / 1.0e10; e10 += 10 }
+    while av >= 10.0 { av = av / 10.0; e10 += 1 }
+    while av < 1.0e-100 { av = av * 1.0e100; e10 -= 100 }
+    while av < 1.0e-10 { av = av * 1.0e10; e10 -= 10 }
+    while av < 1.0 { av = av * 10.0; e10 -= 1 }
+
+    var num = bi_from_u64(m)
+    var den = bi_from_u64(1)
+    let p2 = e2 - e10
+    let p5 = 0 - e10
+    if p2 > 0 { bi_mul_pow2(num, p2) } else if p2 < 0 { bi_mul_pow2(den, 0 - p2) }
+    if p5 > 0 { bi_mul_pow5(num, p5) } else if p5 < 0 { bi_mul_pow5(den, 0 - p5) }
+
+    while bi_cmp(num, den) < 0 { bi_mul_small(num, 10); e10 -= 1 }
+    var den10 = Vec.with_capacity(den.len() + 2)
+    var ci: i64 = 0; while ci < den.len() { den10.push(den[ci]); ci += 1 }
+    bi_mul_small(den10, 10)
+    while bi_cmp(num, den10) >= 0 {
+        bi_mul_small(den, 10)
+        bi_mul_small(den10, 10)
+        e10 += 1
+    }
+
+    var digs = Vec.with_capacity(d_cnt + 2)
+    var di: i64 = 0
+    while di < d_cnt {
+        var d: i64 = 0
+        while bi_cmp(num, den) >= 0 { bi_sub_inplace(num, den); d += 1 }
+        digs.push(d)
+        if di + 1 < d_cnt { bi_mul_small(num, 10) }
+        di += 1
+    }
+    bi_mul_small(num, 2)
+    let cmp = bi_cmp(num, den)
+    if cmp > 0 || (cmp == 0 && (digs[d_cnt - 1] & 1) == 1) {
+        var ri = d_cnt - 1
+        var carry: i64 = 1
+        while ri >= 0 && carry == 1 {
+            let nv = digs[ri] + 1
+            if nv >= 10 { digs[ri] = 0 } else { digs[ri] = nv; carry = 0 }
+            ri -= 1
+        }
+        if carry == 1 {
+            var si = d_cnt - 1
+            while si > 0 { digs[si] = 0; si -= 1 }
+            digs[0] = 1
+            e10 += 1
+        }
+    }
+
+    let use_exp = if is_e == 1 || e10 < -4 || e10 >= d_cnt { 1 } else { 0 }
+    var sig = d_cnt
+    if is_e == 0 {
+        while sig > 1 && digs[sig - 1] == 0 { sig -= 1 }
+    }
+    var sb = StringBuilder.with_capacity(d_cnt + 16)
+    if sign == 1 { sb.push_byte(45) }
+    if use_exp == 1 {
+        sb.push_byte(48 + digs[0])
+        if sig > 1 {
+            sb.push_byte(46)
+            var k: i64 = 1; while k < sig { sb.push_byte(48 + digs[k]); k += 1 }
+        }
+        sb.push_byte(if is_up == 1 { 69 } else { 101 })
+        if e10 >= 0 {
+            sb.push_byte(43)
+            if e10 < 10 { sb.push_byte(48) }
+            sb.push_i64(e10)
+        } else {
+            sb.push_byte(45)
+            let ae = 0 - e10
+            if ae < 10 { sb.push_byte(48) }
+            sb.push_i64(ae)
+        }
+    } else if e10 >= 0 {
+        var k: i64 = 0
+        while k <= e10 {
+            sb.push_byte(48 + (if k < sig { digs[k] } else { 0 }))
+            k += 1
+        }
+        if sig > e10 + 1 {
+            sb.push_byte(46)
+            k = e10 + 1
+            while k < sig { sb.push_byte(48 + digs[k]); k += 1 }
+        }
+    } else {
+        sb.push_str("0.")
+        var zi: i64 = 0
+        let nzeros = 0 - e10 - 1
+        while zi < nzeros { sb.push_byte(48); zi += 1 }
+        var k: i64 = 0
+        while k < sig { sb.push_byte(48 + digs[k]); k += 1 }
+    }
+    sb.finish()
+}
+
 pub fn lua_str_format(fmt: str, args: i64, start_arg: i64, host: fn(i64, i64) -> i64) -> str {
     let n = str.len(fmt)
     var sb = StringBuilder.with_capacity(n + 32)
@@ -2922,7 +3446,7 @@ pub fn lua_str_format(fmt: str, args: i64, start_arg: i64, host: fn(i64, i64) ->
             let p = if prec >= 0 { prec } else { 6 }
             piece = format_fixed_f64(fv, p)
         } else if sp == 103 || sp == 101 || sp == 71 || sp == 69 {
-            piece = pos.str_from_f64(V.as_float(av))
+            piece = format_ge_f64(V.as_float(av), sp, prec)
         } else {
             piece = V.as_str(av)
         }
@@ -3282,23 +3806,166 @@ fn call_os_lib(fid: i64, args: i64) -> i64 {
         ST.set_running(0)
         sys.exit_now(ST.exit_code())
     } else if fid == BI_OS_REM {
-        let rc = pos.unlink(V.as_str(a1))
+        let p_rem = V.as_str(a1)
+        let rc = if pos.stat_kind(p_rem) == 2 { pos.rmdir(p_rem) } else { pos.unlink(p_rem) }
         r = if rc == 0 { VID_TRUE } else { VID_NIL }
     } else if fid == BI_OS_REN {
         let rc = pos.rename(V.as_str(a1), V.as_str(a2))
         r = if rc == 0 { VID_TRUE } else { VID_NIL }
     } else if fid == BI_OS_TMP {
-        r = V.mk_str(str.concat("/tmp/ichor_nvim_", str.concat(str.from_i64(pos.getpid()), str.concat("_", str.from_i64(pos.epoch_ms() & 65535)))))
+        g_tmp_seq += 1
+        r = V.mk_str(str.concat("/tmp/ichor_nvim_", str.concat(str.from_i64(pos.getpid()), str.concat("_", str.concat(str.from_i64(pos.epoch_ms() & 65535), str.concat("_", str.from_i64(g_tmp_seq)))))))
     } else if fid == BI_OS_SETLOCALE {
         r = V.mk_str("C")
     }
     set_mret1(r); r
 }
 
+fn lua_pat_validate(pat: str) -> str {
+    let pn = str.len(pat)
+    var i: i64 = 0
+    var cap_depth: i64 = 0
+    while i < pn {
+        let c = str.byte_at(pat, i)
+        if c == 37 { // %
+            if i + 1 >= pn { return "malformed pattern (ends with '%')" }
+            let nx = str.byte_at(pat, i + 1)
+            if nx == 98 { // %bxy
+                if i + 3 >= pn { return "malformed pattern (missing arguments to '%b')" }
+                i += 4
+                continue
+            }
+            if nx == 102 { // %f[...]
+                if i + 2 >= pn || str.byte_at(pat, i + 2) != 91 { return "missing '[' after '%f' in pattern" }
+                i += 2
+                continue
+            }
+            i += 2
+            continue
+        }
+        if c == 91 { // [
+            i += 1
+            if i < pn && str.byte_at(pat, i) == 94 { i += 1 }
+            if i < pn && str.byte_at(pat, i) == 93 { i += 1 }
+            var closed: i64 = 0
+            while i < pn {
+                let cc = str.byte_at(pat, i)
+                if cc == 37 {
+                    if i + 1 >= pn { return "malformed pattern (missing ']')" }
+                    i += 2
+                } else if cc == 93 {
+                    closed = 1; i += 1; break
+                } else {
+                    i += 1
+                }
+            }
+            if closed == 0 { return "malformed pattern (missing ']')" }
+            continue
+        }
+        if c == 40 { cap_depth += 1; i += 1; continue }
+        if c == 41 {
+            if cap_depth <= 0 { return "invalid pattern capture" }
+            cap_depth -= 1; i += 1; continue
+        }
+        i += 1
+    }
+    if cap_depth > 0 { return "unfinished capture" }
+    ""
+}
+
+fn lua_stdin_read_all() -> i64 {
+    if g_stdin_eof == 0 {
+        var sb = StringBuilder.with_capacity(str.len(g_stdin_buf) + 256)
+        sb.push_str(g_stdin_buf)
+        while true {
+            let ch = pos.read_fd(0, 65536)
+            if ch.len() <= 0 { g_stdin_eof = 1; break }
+            sb.push_str(ch.to_str())
+        }
+        g_stdin_buf = ""
+        return V.mk_str(sb.finish())
+    }
+    let out = g_stdin_buf
+    g_stdin_buf = ""
+    V.mk_str(out)
+}
+
+fn lua_stdin_read_n(want: i64) -> i64 {
+    if want == 0 {
+        if str.len(g_stdin_buf) > 0 { return V.mk_str("") }
+        if g_stdin_eof == 1 { return VID_NIL }
+        let ch = pos.read_fd(0, 4096)
+        if ch.len() <= 0 { g_stdin_eof = 1; return VID_NIL }
+        g_stdin_buf = ch.to_str()
+        return V.mk_str("")
+    }
+    while str.len(g_stdin_buf) < want && g_stdin_eof == 0 {
+        let need = want - str.len(g_stdin_buf)
+        let ch = pos.read_fd(0, if need > 65536 { 65536 } else { need })
+        if ch.len() <= 0 { g_stdin_eof = 1; break }
+        g_stdin_buf = str.concat(g_stdin_buf, ch.to_str())
+    }
+    let bl = str.len(g_stdin_buf)
+    if bl == 0 { return VID_NIL }
+    let tk = if want < bl { want } else { bl }
+    let res = str.slice(g_stdin_buf, 0, tk)
+    g_stdin_buf = str.slice(g_stdin_buf, tk, bl)
+    V.mk_str(res)
+}
+
+fn lua_stdin_read_line(keep_nl: i64, strip_cr: i64) -> i64 {
+    while g_stdin_eof == 0 {
+        var fi: i64 = 0
+        let bl0 = str.len(g_stdin_buf)
+        var found: i64 = -1
+        while fi < bl0 {
+            if str.byte_at(g_stdin_buf, fi) == 10 { found = fi; break }
+            fi += 1
+        }
+        if found >= 0 {
+            var e_trim = found
+            if keep_nl == 1 { e_trim = found + 1 }
+            else if strip_cr == 1 && e_trim > 0 && str.byte_at(g_stdin_buf, e_trim - 1) == 13 { e_trim -= 1 }
+            let ln = str.slice(g_stdin_buf, 0, e_trim)
+            g_stdin_buf = str.slice(g_stdin_buf, found + 1, bl0)
+            return V.mk_str(ln)
+        }
+        let ch = pos.read_fd(0, 4096)
+        if ch.len() <= 0 { g_stdin_eof = 1; break }
+        g_stdin_buf = str.concat(g_stdin_buf, ch.to_str())
+    }
+    let bl = str.len(g_stdin_buf)
+    if bl == 0 { return VID_NIL }
+    var fi: i64 = 0
+    while fi < bl && str.byte_at(g_stdin_buf, fi) != 10 { fi += 1 }
+    var e_trim = fi
+    if keep_nl == 1 && fi < bl { e_trim = fi + 1 }
+    else if strip_cr == 1 && e_trim > 0 && str.byte_at(g_stdin_buf, e_trim - 1) == 13 { e_trim -= 1 }
+    let ln = str.slice(g_stdin_buf, 0, e_trim)
+    g_stdin_buf = if fi < bl { str.slice(g_stdin_buf, fi + 1, bl) } else { "" }
+    V.mk_str(ln)
+}
+
 fn call_io_lib(fid: i64, args: i64) -> i64 {
     let n = V.tbl_len(args)
     let a1 = V.tbl_get_i(args, 1)
     let a2 = V.tbl_get_i(args, 2)
+    if fid == BI_IO_FLUSH {
+        set_mret1(VID_TRUE); return VID_TRUE
+    }
+    if fid == BI_IO_TMPFILE {
+        g_tmp_seq += 1
+        let p = str.concat("/tmp/ichor_tmpfile_", str.concat(str.from_i64(pos.getpid()), str.concat("_", str.from_i64(g_tmp_seq))))
+        let _ = fs.write_text(p, "")
+        let id = g_fh_path.len()
+        g_fh_path.push(p); g_fh_mode.push("w+t")
+        g_fh_buf.push("")
+        g_fh_pos.push(0); g_fh_open.push(1)
+        let fh = V.mk_table()
+        V.tbl_set_s(fh, "__fh", V.mk_int(id))
+        V.tbl_set_mt(fh, g_fh_mt)
+        set_mret1(fh); return fh
+    }
     if fid == BI_IO_WRITE {
         var i: i64 = 1
         while i <= n { ST.emit_raw_out(V.as_str(V.tbl_get_i(args, i))); i += 1 }
@@ -3324,7 +3991,8 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
         let is_w = if str.len(m) > 0 && str.byte_at(m, 0) == 119 { 1 } else { 0 }
         let is_a = if str.len(m) > 0 && str.byte_at(m, 0) == 97 { 1 } else { 0 }
         let sk_p = pos.stat_kind(p)
-        if is_r == 1 && sk_p != 1 {
+        let is_fifo_p = if sk_p != 1 && sk_p != 2 && pos.access(p, 0) == 1 { 1 } else { 0 }
+        if is_r == 1 && sk_p != 1 && is_fifo_p == 0 {
             g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str("No such file")); return VID_NIL
         }
         if (is_w == 1 || is_a == 1) && (sk_p == 2 || (sk_p == 1 && pos.access(p, 2) == 0)) {
@@ -3341,7 +4009,7 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
         }
         let id = g_fh_path.len()
         g_fh_path.push(p); g_fh_mode.push(m)
-        g_fh_buf.push(if is_r == 1 { fs.read_text(p) } else { "" })
+        g_fh_buf.push(if is_r == 1 { if is_fifo_p == 1 { ST.read_fifo(p) } else { fs.read_text(p) } } else { "" })
         g_fh_pos.push(0); g_fh_open.push(1)
         if is_w == 1 {
             let _ = fs.write_text(p, "")
@@ -3356,7 +4024,9 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
     if fid == BI_IO_TYPE {
         let r = if V.kind(a1) == VK_TABLE && V.tbl_has_s(a1, "__fh") == 1 {
             let id = V.as_int(V.tbl_get_s(a1, "__fh"))
-            if g_fh_open[id] == 1 { V.mk_str("file") } else { V.mk_str("closed file") }
+            if id < 0 { V.mk_str("file") }
+            else if id < g_fh_open.len() && g_fh_open[id] == 1 { V.mk_str("file") }
+            else { V.mk_str("closed file") }
         } else { VID_NIL }
         set_mret1(r); return r
     }
@@ -3381,6 +4051,10 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
             return itf
         }
         if fid == BI_IO_FLINES_ITER {
+            if id == -1 {
+                let r = lua_stdin_read_line(0, 1); set_mret1(r); return r
+            }
+            if id < 0 || id >= g_fh_pos.len() { set_mret1(VID_NIL); return VID_NIL }
             let buf = g_fh_buf.get(id)
             let p = g_fh_pos[id]
             let bl = str.len(buf)
@@ -3394,6 +4068,18 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
             let r = V.mk_str(ln); set_mret1(r); return r
         }
         if fid == BI_IO_FREAD {
+            if id == -1 {
+                if n >= 2 && (V.kind(a2) == VK_INT || V.kind(a2) == VK_FLOAT) {
+                    let r = lua_stdin_read_n(V.as_int(a2)); set_mret1(r); return r
+                }
+                let fmt = if n >= 2 { V.as_str(a2) } else { "*l" }
+                if str.starts_with(fmt, "*a") == 1 || str.starts_with(fmt, "a") == 1 {
+                    let r = lua_stdin_read_all(); set_mret1(r); return r
+                }
+                let keep_nl = if str.starts_with(fmt, "*L") == 1 || str.starts_with(fmt, "L") == 1 { 1 } else { 0 }
+                let r = lua_stdin_read_line(keep_nl, 0); set_mret1(r); return r
+            }
+            if id < 0 || id >= g_fh_pos.len() { set_mret1(VID_NIL); return VID_NIL }
             let buf = g_fh_buf.get(id)
             let p = g_fh_pos[id]
             let bl = str.len(buf)
@@ -3446,6 +4132,7 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
             set_mret1(a1); return a1
         }
         if fid == BI_IO_FSEEK {
+            if id < 0 || id >= g_fh_pos.len() { set_mret1(VID_NIL); return VID_NIL }
             let a3 = V.tbl_get_i(args, 3)
             let wh = if V.kind(a2) == VK_STR { V.raw_str(a2) } else { "cur" }
             let off = if V.kind(a3) == VK_INT || V.kind(a3) == VK_FLOAT { V.as_int(a3) } else { 0 }
@@ -3459,8 +4146,12 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
             let r = V.mk_int(np); set_mret1(r); return r
         }
         if fid == BI_IO_FCLOSE {
-            let fm0 = str.byte_at(g_fh_mode.get(id), 0)
-            if g_fh_open[id] == 1 && fm0 != 114 && fm0 != 97 {
+            if id < 0 || id >= g_fh_open.len() { set_mret1(VID_TRUE); return VID_TRUE }
+            let fm_s = g_fh_mode.get(id)
+            let fm0 = str.byte_at(fm_s, 0)
+            if str.eq(fm_s, "w+t") == 1 {
+                let _ = pos.unlink(g_fh_path.get(id))
+            } else if g_fh_open[id] == 1 && fm0 != 114 && fm0 != 97 {
                 let _ = fs.write_text(g_fh_path.get(id), g_fh_buf.get(id))
             }
             g_fh_open[id] = 0
@@ -3516,9 +4207,10 @@ fn gc_is_unmarked_obj(vid: i64, mk_tbl: Vec[i64], mk_cl: Vec[i64], mk_thr: Vec[i
     0
 }
 
-fn gc_sweep_weak_tables() {
+fn gc_sweep_weak_tables(host: fn(i64, i64) -> i64) {
     let n_weak = V.weak_tid_count()
-    if n_weak == 0 { return }
+    let n_mt = V.mt_tid_count()
+    if n_weak == 0 && n_mt == 0 { return }
     let nt = V.tbl_total()
     let nc = g_cl_ast.len()
     let nth = g_co_fn.len()
@@ -3532,7 +4224,7 @@ fn gc_sweep_weak_tables() {
     var work_t = Vec.with_capacity(256)
     var work_c = Vec.with_capacity(128)
 
-    // Strong roots: _G, Vim vars, active bytecode stack, active call frames, mret, coroutines
+    // Strong roots: _G, Vim vars, active bytecode stack, suspended coroutine stacks, call frames, mret, coroutines, active timers & scheduled callbacks
     gc_mark_val(g_G, mk_tbl, mk_cl, mk_thr, work_t, work_c)
     gc_mark_val(ST.vars_g(), mk_tbl, mk_cl, mk_thr, work_t, work_c)
     gc_mark_val(ST.vars_v(), mk_tbl, mk_cl, mk_thr, work_t, work_c)
@@ -3540,6 +4232,19 @@ fn gc_sweep_weak_tables() {
     while i < g_bc_sp && i < g_bc_regs.len() {
         gc_mark_val(g_bc_regs[i], mk_tbl, mk_cl, mk_thr, work_t, work_c)
         i += 1
+    }
+    var rslot: i64 = 0
+    while rslot < g_co_r_len.len() {
+        let rlen = g_co_r_len[rslot]
+        if rlen > 0 {
+            let roff = g_co_r_off[rslot]
+            var ri: i64 = 0
+            while ri < rlen {
+                gc_mark_val(g_co_r_pool[roff + ri], mk_tbl, mk_cl, mk_thr, work_t, work_c)
+                ri += 1
+            }
+        }
+        rslot += 1
     }
     i = 0
     while i < g_stack_fn.len() {
@@ -3556,6 +4261,20 @@ fn gc_sweep_weak_tables() {
         if g_co_status[i] != 2 {
             gc_mark_val(g_co_fn[i], mk_tbl, mk_cl, mk_thr, work_t, work_c)
             gc_mark_val(g_co_xfer[i], mk_tbl, mk_cl, mk_thr, work_t, work_c)
+        }
+        i += 1
+    }
+    let sc_n = ST.sched_count()
+    i = 0
+    while i < sc_n {
+        gc_mark_val(ST.sched_cb_at(i), mk_tbl, mk_cl, mk_thr, work_t, work_c)
+        i += 1
+    }
+    let vt_n = ST.vtimer_total()
+    i = 0
+    while i < vt_n {
+        if ST.vtimer_alive_at(i) == 1 {
+            gc_mark_val(ST.vtimer_cb_at(i), mk_tbl, mk_cl, mk_thr, work_t, work_c)
         }
         i += 1
     }
@@ -3616,11 +4335,31 @@ fn gc_sweep_weak_tables() {
         }
     }
 
-    // Sweep entries from weak tables whose weak key or weak value is unmarked
-    var wi: i64 = 0
-    while wi < n_weak {
-        let tid = V.weak_tid_at(wi)
-        wi += 1
+    // Collect unreachable objects with __gc finalizers before sweeping
+    var fin_objs = Vec.with_capacity(8)
+    var fin_fns = Vec.with_capacity(8)
+    var mi: i64 = 0
+    while mi < n_mt {
+        let tid = V.mt_tid_at(mi)
+        mi += 1
+        if tid >= 0 && tid < mk_tbl.len() && mk_tbl[tid] == 0 && V.tbl_gc_state(tid) == 1 {
+            let mt = V.tbl_mt_by_tid(tid)
+            if mt > 0 && V.kind(mt) == VK_TABLE {
+                let gcf = V.tbl_get_s(mt, "__gc")
+                if V.kind(gcf) == VK_FUNC {
+                    V.tbl_set_gc_state(tid, 2)
+                    fin_objs.push(V.tbl_vid_by_tid(tid))
+                    fin_fns.push(gcf)
+                }
+            }
+        }
+    }
+
+    // Sweep entries from weak tables (scan g_mt_tids so __mode set after setmetatable also works!)
+    mi = 0
+    while mi < n_mt {
+        let tid = V.mt_tid_at(mi)
+        mi += 1
         let mt = V.tbl_mt_by_tid(tid)
         if mt <= 0 || V.kind(mt) != VK_TABLE { continue }
         let mv = V.tbl_get_s(mt, "__mode")
@@ -3641,14 +4380,33 @@ fn gc_sweep_weak_tables() {
             ei = V.ent_next_at(ei)
         }
     }
+
+    // Invoke __gc finalizers cleanly (preserving error state)
+    if fin_fns.len() > 0 {
+        let prev_ef = g_err_flag; let prev_ev = g_err_val
+        var fi: i64 = 0
+        while fi < fin_fns.len() {
+            g_err_flag = 0; g_err_val = VID_NIL
+            let fa = V.mk_list()
+            V.tbl_set_i(fa, 1, fin_objs[fi])
+            V.tbl_set_argn(fa, 1)
+            let _ = call_val(fin_fns[fi], fa, host)
+            fi += 1
+        }
+        g_err_flag = prev_ef; g_err_val = prev_ev
+        g_mret.clear()
+    }
 }
 
 fn co_thread_main(cid: i64, host: fn(i64, i64) -> i64) -> i64 {
     let ca = g_co_xfer[cid]
-    let _ = call_val(g_co_fn[cid], ca, host)
+    g_co_xfer[cid] = VID_NIL
+    let fn_v = g_co_fn[cid]
+    let _ = call_val(fn_v, ca, host)
     let mu = g_co_mu[cid]
     let cv_back = g_co_cv_back[cid]
     if g_err_flag == 1 {
+        co_snap_err_tb(cid)
         let el = V.mk_list()
         V.tbl_set_i(el, 1, g_err_val)
         V.tbl_set_argn(el, 1)
@@ -3693,6 +4451,9 @@ fn call_co_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         g_co_xfer.push(0)
         g_co_xerr.push(0)
         g_co_thr.push(0)
+        g_co_tb_off.push(0)
+        g_co_tb_len.push(0)
+        co_ensure_r_slot(cid + 1)
         g_co_alive += 1
         let r = V.mk_thread(cid); set_mret1(r); return r
     }
@@ -3720,7 +4481,10 @@ fn call_co_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         while i <= an { V.tbl_set_i(ca, i - 1, V.tbl_get_i(args, i)); i += 1 }
         V.tbl_set_argn(ca, if an > 1 { an - 1 } else { 0 })
 
-        // Save caller VM state onto caller's native stack
+        // Save caller VM state & caller bytecode register stack!
+        let sv_r_slot = g_active_r_slot
+        let sv_top = g_bc_top
+        co_save_regs(sv_r_slot)
         let sv_co = g_cur_co
         let sv_ret = g_ret_flag
         let sv_brk = g_brk_flag
@@ -3738,6 +4502,9 @@ fn call_co_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         i = 0; while i < g_stack_tail.len() { sv_st.push(g_stack_tail[i]); i += 1 }
         g_stack_src.clear(); g_stack_fn.clear(); g_stack_line.clear(); g_stack_tail.clear()
 
+        g_active_r_slot = cid + 1
+        co_load_regs(cid + 1)
+        g_bc_top = g_bc_sp
         g_cur_co = a1
         g_ret_flag = 0; g_brk_flag = 0; g_yield_flag = 0
         g_err_flag = 0; g_err_val = VID_NIL
@@ -3775,18 +4542,25 @@ fn call_co_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         }
 
         let res_list = g_co_xfer[cid]
+        g_co_xfer[cid] = VID_NIL
         let had_err = g_co_xerr[cid]
 
         // Reap finished coroutine OS thread & sync primitives immediately
         if g_co_status[cid] == 2 {
             if g_co_alive > 0 { g_co_alive -= 1 }
+            g_co_fn[cid] = VID_NIL
+            co_ensure_r_slot(cid + 1)
+            g_co_r_len[cid + 1] = 0
             if g_co_thr[cid] != 0 { let _ = thread.join(g_co_thr[cid]); g_co_thr[cid] = 0 }
             if g_co_cv_go[cid] != 0 { sync.cond_free(g_co_cv_go[cid]); g_co_cv_go[cid] = 0 }
             if g_co_cv_back[cid] != 0 { sync.cond_free(g_co_cv_back[cid]); g_co_cv_back[cid] = 0 }
             if g_co_mu[cid] != 0 { sync.mutex_free(g_co_mu[cid]); g_co_mu[cid] = 0 }
         }
 
-        // Restore caller VM state
+        // Restore caller VM state & register stack
+        g_active_r_slot = sv_r_slot
+        co_load_regs(sv_r_slot)
+        g_bc_top = sv_top
         g_cur_co = sv_co
         g_ret_flag = sv_ret; g_brk_flag = sv_brk; g_yield_flag = sv_yf
         g_err_flag = sv_err; g_err_val = sv_ev
@@ -3829,6 +4603,9 @@ fn call_co_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         V.tbl_set_argn(yl, an)
 
         g_co_yield_epoch += 1
+        co_snap_cur_tb(cid)
+        let sv_top = g_bc_top
+        co_save_regs(cid + 1)
         let sv_cd = g_call_depth
         var ch_ss = StrVec.with_capacity(g_stack_src.len() + 1)
         var ch_sf = Vec.with_capacity(g_stack_fn.len() + 1)
@@ -3853,6 +4630,7 @@ fn call_co_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         sync.mutex_unlock(mu)
 
         // Resumed! Restore child stack & unpack resume arguments into g_mret
+        g_bc_top = sv_top
         g_call_depth = sv_cd
         g_stack_src.clear(); g_stack_fn.clear(); g_stack_line.clear(); g_stack_tail.clear()
         i = 0; while i < ch_ss.len() { g_stack_src.push(ch_ss.get(i)); i += 1 }
@@ -3861,6 +4639,7 @@ fn call_co_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         i = 0; while i < ch_st.len() { g_stack_tail.push(ch_st[i]); i += 1 }
 
         let ra = g_co_xfer[cid]
+        g_co_xfer[cid] = VID_NIL
         let ran = args_len(ra)
         g_mret.clear()
         i = 1
@@ -4770,6 +5549,8 @@ fn bc_compile_proto(ast: i64, is_chunk: i64, parent_fi: i64) -> i64 {
     g_bc_p_nparams.push(np); g_bc_p_isva.push(is_va); g_bc_p_maxregs.push(4)
     g_bc_p_uvstart.push(0); g_bc_p_uvcnt.push(0)
     g_bc_p_linedef.push(if is_chunk == 1 { 0 } else { LP.nline(ast) })
+    g_bc_p_name.push(if is_chunk == 1 { "" } else { LP.ns(ast) })
+    g_bc_p_p0name.push(if is_chunk == 0 && np > 0 { LP.ns(LP.nch(ast, 0)) } else { "" })
 
     let fi = g_cc_parent.len()
     let code_off = g_cc_code.len()
@@ -4905,6 +5686,7 @@ fn bc_dump_proto(root_pid: i64, src_s: str, strip_f: i64) -> str {
         V.tbl_set_s(pd, "va", V.mk_int(g_bc_p_isva[pid]))
         V.tbl_set_s(pd, "mr", V.mk_int(g_bc_p_maxregs[pid]))
         V.tbl_set_s(pd, "ld", V.mk_int(if strip_f == 1 { 0 } else { g_bc_p_linedef[pid] }))
+        V.tbl_set_s(pd, "nm", V.mk_str(if strip_f == 1 { "" } else { g_bc_p_name.get(pid) }))
         V.tbl_set_s(pd, "sr", V.mk_str(src_s))
         V.tbl_set_s(pd, "st", V.mk_int(strip_f))
         let code_l = V.mk_list()
@@ -5019,6 +5801,8 @@ fn bc_undump_closure(code: str, src_name: str) -> i64 {
         g_bc_p_uvstart.push(uvs)
         g_bc_p_uvcnt.push(uvc)
         g_bc_p_linedef.push(V.as_int(V.tbl_get_s(pd, "ld")))
+        g_bc_p_name.push(if V.tbl_has_s(pd, "nm") == 1 { V.as_str(V.tbl_get_s(pd, "nm")) } else { "" })
+        g_bc_p_p0name.push("")
         pi += 1
     }
     // Instantiate root closure with fresh upvalue boxes (initialized to nil for debug.setupvalue!)
@@ -5053,7 +5837,6 @@ fn bc_compile_chunk(blk: i64) -> i64 {
 
 fn bc_exec_chunk(pid: i64, src_name: str, va_tbl: i64, host: fn(i64, i64) -> i64) -> i64 {
     let saved_sp = g_bc_sp
-    let saved_cye = g_co_yield_epoch
     let va_n = args_len(va_tbl)
     let va_bp = g_bc_sp
     g_bc_sp = va_bp + va_n
@@ -5070,7 +5853,9 @@ fn bc_exec_chunk(pid: i64, src_name: str, va_tbl: i64, host: fn(i64, i64) -> i64
     let _ = g_stack_fn.pop()
     let _ = g_stack_line.pop()
     let _ = g_stack_tail.pop()
-    if g_co_yield_epoch == saved_cye && g_co_alive == 0 { g_bc_sp = saved_sp }
+    var zi = saved_sp
+    while zi < g_bc_sp && zi < g_bc_regs.len() { g_bc_regs[zi] = VID_NIL; zi += 1 }
+    g_bc_sp = saved_sp
     res
 }
 
@@ -5080,7 +5865,6 @@ fn bc_exec_from_args(cid: i64, fn_vid: i64, args_vid: i64, host: fn(i64, i64) ->
     let is_va = g_bc_p_isva[pid]
     let nargs = args_len(args_vid)
     let saved_sp = g_bc_sp
-    let saved_cye = g_co_yield_epoch
     let va_n = if is_va == 1 && nargs > np { nargs - np } else { 0 }
     let va_bp = g_bc_sp
     g_bc_sp = va_bp + va_n
@@ -5107,7 +5891,9 @@ fn bc_exec_from_args(cid: i64, fn_vid: i64, args_vid: i64, host: fn(i64, i64) ->
     let _ = g_stack_fn.pop()
     let _ = g_stack_line.pop()
     let _ = g_stack_tail.pop()
-    if g_co_yield_epoch == saved_cye && g_co_alive == 0 { g_bc_sp = saved_sp }
+    var zi = saved_sp
+    while zi < g_bc_sp && zi < g_bc_regs.len() { g_bc_regs[zi] = VID_NIL; zi += 1 }
+    g_bc_sp = saved_sp
     res
 }
 
@@ -5119,7 +5905,6 @@ fn bc_exec_direct(cid: i64, fn_vid: i64, arg_bp: i64, nargs: i64, host: fn(i64, 
     let np = g_bc_p_nparams[pid]
     let is_va = g_bc_p_isva[pid]
     let saved_sp = g_bc_sp
-    let saved_cye = g_co_yield_epoch
     let va_n = if is_va == 1 && nargs > np { nargs - np } else { 0 }
     let va_bp = if va_n > 0 { arg_bp + np } else { 0 }
     let bp = g_bc_sp
@@ -5140,26 +5925,30 @@ fn bc_exec_direct(cid: i64, fn_vid: i64, arg_bp: i64, nargs: i64, host: fn(i64, 
     let _ = g_stack_fn.pop()
     let _ = g_stack_line.pop()
     let _ = g_stack_tail.pop()
-    if g_co_yield_epoch == saved_cye && g_co_alive == 0 { g_bc_sp = saved_sp }
+    var zi = saved_sp
+    while zi < g_bc_sp && zi < g_bc_regs.len() { g_bc_regs[zi] = VID_NIL; zi += 1 }
+    g_bc_sp = saved_sp
     g_call_depth -= 1
     res
 }
 
 fn bc_run_frame(pid: i64, uv_off: i64, va_bp: i64, va_n: i64, host: fn(i64, i64) -> i64) -> i64 {
     let saved_sp = g_bc_sp
-    let saved_cye = g_co_yield_epoch
     let bp = g_bc_sp
     let maxr = g_bc_p_maxregs[pid]
     g_bc_sp = bp + maxr
     while g_bc_regs.len() < g_bc_sp { g_bc_regs.push(VID_NIL) }
     let res = bc_run_frame_at(pid, uv_off, bp, va_bp, va_n, host)
-    if g_co_yield_epoch == saved_cye && g_co_alive == 0 { g_bc_sp = saved_sp }
+    var zi = saved_sp
+    while zi < g_bc_sp && zi < g_bc_regs.len() { g_bc_regs[zi] = VID_NIL; zi += 1 }
+    g_bc_sp = saved_sp
     res
 }
 
-fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp: i64, va_bp_in: i64, va_n_in: i64, host: fn(i64, i64) -> i64) -> i64 {
+fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_in: i64, host: fn(i64, i64) -> i64) -> i64 {
     var pid = pid_in
     var uv_off = uv_off_in
+    var bp = bp_in
     var va_bp = va_bp_in
     var va_n = va_n_in
     var pc = g_bc_p_cstart[pid]
@@ -5225,13 +6014,26 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp: i64, va_bp_in: i64, va_n_in:
             continue
         }
         if op == BC_MUL {
-            let va = g_bc_regs[bp + ((inst >> 20) & 65535)]
-            let vb = g_bc_regs[bp + ((inst >> 36) & 65535)]
+            let rb_m = (inst >> 20) & 65535
+            let rc_m = (inst >> 36) & 65535
+            let va = g_bc_regs[bp + rb_m]
+            let vb = g_bc_regs[bp + rc_m]
             if va >= INT_TAG_VM && vb >= INT_TAG_VM {
                 g_bc_regs[bp + a] = V.mk_int(((va - INT_TAG_VM) - INT_BIAS_VM) * ((vb - INT_TAG_VM) - INT_BIAS_VM))
             } else {
+                if g_stack_line.len() > 0 { g_stack_line[g_stack_line.len() - 1] = g_bc_line[pc - 1] }
                 g_bc_regs[bp + a] = eval_binop(LOP_MUL, va, vb, host)
-                if g_err_flag == 1 { return VID_NIL }
+                if g_err_flag == 1 {
+                    if str.eq(V.as_str(g_err_val), "attempt to perform arithmetic on non-number value") == 1 {
+                        let bad_reg = if to_num_val(va) == VID_NIL { rb_m } else { rc_m }
+                        let bad_val = g_bc_regs[bp + bad_reg]
+                        if bad_reg == 0 && pid >= 0 && pid < g_bc_p_p0name.len() && str.len(g_bc_p_p0name.get(pid)) > 0 {
+                            g_err_val = V.mk_str(str.concat("attempt to perform arithmetic on local '", str.concat(g_bc_p_p0name.get(pid), str.concat("' (a ", str.concat(V.lua_type_name(bad_val), " value)")))))
+                            snap_err_stack()
+                        }
+                    }
+                    return VID_NIL
+                }
             }
             continue
         }
@@ -5337,23 +6139,38 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp: i64, va_bp_in: i64, va_n_in:
                     let cid = (0 - fid) - 1
                     let new_pid = g_cl_proto[cid]
                     if new_pid >= 0 {
-                        // Proper Lua 5.1 tail-call frame reuse (O(1) stack space for tail-recursive iterators!)
+                        // Proper Lua 5.1 tail-call frame reuse (O(1) stack space for both fixed & vararg tail calls!)
                         let np_t = g_bc_p_nparams[new_pid]
                         let is_va_t = g_bc_p_isva[new_pid]
                         let maxr_t = g_bc_p_maxregs[new_pid]
-                        if is_tail_c == 1 && (is_va_t == 0 || nargs <= np_t) && (g_co_alive == 0 || bp + maxr_t <= frame_sp) {
-                            let new_sp = bp + maxr_t
+                        if is_tail_c == 1 {
+                            let old_sp_t = if b == 0 && g_bc_top > frame_sp { g_bc_top } else { frame_sp }
+                            var tmp_a = Vec.with_capacity(if nargs > 0 { nargs } else { 1 })
+                            var ti_t: i64 = 0
+                            while ti_t < nargs { tmp_a.push(g_bc_regs[arg_bp + ti_t]); ti_t += 1 }
+                            let new_va_n = if is_va_t == 1 && nargs > np_t { nargs - np_t } else { 0 }
+                            let new_bp = bp_in + new_va_n
+                            let new_sp = new_bp + maxr_t
                             while g_bc_regs.len() < new_sp { g_bc_regs.push(VID_NIL) }
+                            var vi_t: i64 = 0
+                            while vi_t < new_va_n {
+                                g_bc_regs[bp_in + vi_t] = tmp_a[np_t + vi_t]
+                                vi_t += 1
+                            }
                             var pi_t: i64 = 0
                             while pi_t < maxr_t {
-                                g_bc_regs[bp + pi_t] = if pi_t < np_t && pi_t < nargs { g_bc_regs[arg_bp + pi_t] } else { VID_NIL }
+                                g_bc_regs[new_bp + pi_t] = if pi_t < np_t && pi_t < nargs { tmp_a[pi_t] } else { VID_NIL }
                                 pi_t += 1
                             }
-                            if g_co_alive == 0 { g_bc_sp = new_sp }
-                            if new_sp > frame_sp { frame_sp = new_sp }
+                            var zi_t = new_sp
+                            while zi_t < old_sp_t && zi_t < g_bc_regs.len() { g_bc_regs[zi_t] = VID_NIL; zi_t += 1 }
+                            bp = new_bp
+                            g_bc_sp = new_sp
+                            frame_sp = new_sp
                             pid = new_pid
                             uv_off = g_cl_uv_off[cid]
-                            va_bp = 0; va_n = 0
+                            va_bp = if new_va_n > 0 { bp_in } else { 0 }
+                            va_n = new_va_n
                             pc = g_bc_p_cstart[pid]
                             pc_end = pc + g_bc_p_clen[pid]
                             ks = g_bc_p_kstart[pid]
@@ -5369,8 +6186,12 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp: i64, va_bp_in: i64, va_n_in:
                         // Direct zero-alloc bytecode-to-bytecode call!
                         if b == 0 && g_bc_top > g_bc_sp { g_bc_sp = g_bc_top }
                         r0 = bc_exec_direct(cid, callee, arg_bp, nargs, host)
-                        if g_co_alive == 0 && g_bc_sp < frame_sp { g_bc_sp = frame_sp }
-                        else if g_co_alive == 0 && b == 0 { g_bc_sp = frame_sp }
+                        if g_bc_sp < frame_sp { g_bc_sp = frame_sp }
+                        else if b == 0 {
+                            var zi_b = frame_sp
+                            while zi_b < g_bc_sp && zi_b < g_bc_regs.len() { g_bc_regs[zi_b] = VID_NIL; zi_b += 1 }
+                            g_bc_sp = frame_sp
+                        }
                         handled = 1
                     }
                 }
@@ -5383,21 +6204,28 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp: i64, va_bp_in: i64, va_n_in:
                     let mm = get_mm(callee, "__call")
                     if V.kind(mm) == VK_FUNC { is_callable = 1 }
                 }
-                if is_callable == 0 && pc - 2 >= g_bc_p_cstart[pid] {
-                    let pinst = g_bc_code[pc - 2]
-                    let pop = pinst & 255
-                    let pa = (pinst >> 8) & 4095
-                    if pa == a && pop == BC_GETGLOBAL {
-                        let gnm = g_bc_kstr.get(ks + ((pinst >> 20) & 65535))
-                        if tail_idx >= 0 && tail_idx < g_stack_tail.len() { g_stack_tail[tail_idx] = 0 }
-                        raise_err(str.concat("attempt to call global '", str.concat(gnm, str.concat("' (a ", str.concat(V.lua_type_name(callee), " value)")))))
-                        return VID_NIL
-                    }
-                    if pa == a && pop == BC_GETFIELD {
-                        let fnm = g_bc_kstr.get(ks + ((pinst >> 36) & 65535))
-                        if tail_idx >= 0 && tail_idx < g_stack_tail.len() { g_stack_tail[tail_idx] = 0 }
-                        raise_err(str.concat("attempt to call field '", str.concat(fnm, str.concat("' (a ", str.concat(V.lua_type_name(callee), " value)")))))
-                        return VID_NIL
+                if is_callable == 0 {
+                    var scan_c = pc - 2
+                    let pstart_c = g_bc_p_cstart[pid]
+                    var steps_c: i64 = 0
+                    while scan_c >= pstart_c && steps_c < 12 {
+                        let pinst = g_bc_code[scan_c]
+                        let pop = pinst & 255
+                        let pa = (pinst >> 8) & 4095
+                        if pa == a && pop == BC_GETGLOBAL {
+                            let gnm = g_bc_kstr.get(ks + ((pinst >> 20) & 65535))
+                            if tail_idx >= 0 && tail_idx < g_stack_tail.len() { g_stack_tail[tail_idx] = 0 }
+                            raise_err(str.concat("attempt to call global '", str.concat(gnm, str.concat("' (a ", str.concat(V.lua_type_name(callee), " value)")))))
+                            return VID_NIL
+                        }
+                        if pa == a && pop == BC_GETFIELD {
+                            let fnm = g_bc_kstr.get(ks + ((pinst >> 36) & 65535))
+                            if tail_idx >= 0 && tail_idx < g_stack_tail.len() { g_stack_tail[tail_idx] = 0 }
+                            raise_err(str.concat("attempt to call field '", str.concat(fnm, str.concat("' (a ", str.concat(V.lua_type_name(callee), " value)")))))
+                            return VID_NIL
+                        }
+                        if pa == a && pop != BC_CALL { break }
+                        scan_c -= 1; steps_c += 1
                     }
                 }
                 let av = V.mk_list()
@@ -5407,7 +6235,11 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp: i64, va_bp_in: i64, va_n_in:
                     ai += 1
                 }
                 V.tbl_set_argn(av, nargs)
-                if b == 0 && g_co_alive == 0 { g_bc_sp = frame_sp }
+                if b == 0 {
+                    var zi_b2 = frame_sp
+                    while zi_b2 < g_bc_sp && zi_b2 < g_bc_regs.len() { g_bc_regs[zi_b2] = VID_NIL; zi_b2 += 1 }
+                    g_bc_sp = frame_sp
+                }
                 if V.kind(callee) == VK_FUNC && V.func_id(callee) == BI_COLLECT {
                     var cli = bp + a
                     while cli < frame_sp && cli < g_bc_regs.len() { g_bc_regs[cli] = VID_NIL; cli += 1 }

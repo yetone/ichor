@@ -780,12 +780,14 @@ pub fn main() -> i64 {
       -- Leave clean 4-pane 3-level layout (w_tree | [w0 / w_sub] over w_bot) for UI junction check!
       vim.api.nvim_win_set_height(w_bot, 5)
       vim.api.nvim_win_set_height(w_sub, 6)
+      vim.cmd('redraw!')
       return 1
     ", 0)
     if LUA.has_err() == 1 { eprintln(str.concat("L8 ERR: ", LUA.err_str())) }
     assert LUA.has_err() == 0 && V.as_int(er8) == 1
 
     // 8. Verify 2D UI compositor renders exact │, ─, ├, ┴ junctions + single laststatus=3 row!
+    ENG.feed_keys(U.utf8_encode(13), 0)
     ST.set_status_msg("")
     UI.compose_screen()
     assert str.eq(UI.grid_cell_ch(0, 30), "│") == 1

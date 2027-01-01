@@ -138,6 +138,7 @@ static mut g_tline: Vec[i64] = 0
 static mut g_lex_line: i64 = 1
 static mut g_tp: i64 = 0
 static mut g_parse_err: str = ""
+static mut g_parse_err_line: i64 = 0
 static mut g_parse_depth: i64 = 0
 
 pub fn init() {
@@ -170,6 +171,7 @@ pub fn nclen(id: i64) -> i64 { g_nc_len[id] }
 pub fn nch(id: i64, idx: i64) -> i64 { g_nch[g_nc_off[id] + idx] }
 pub fn nline(id: i64) -> i64 { if id >= 0 && id < g_nline.len() { g_nline[id] } else { 1 } }
 pub fn parse_err() -> str { g_parse_err }
+pub fn parse_err_line() -> i64 { if g_parse_err_line > 0 { g_parse_err_line } else { 1 } }
 
 fn mk_node(k: i64, a: i64, b: i64, c: i64, fv: f64, sv: str) -> i64 {
     let id = g_nk.len()
@@ -189,7 +191,10 @@ fn attach_children(id: i64, ch: Vec[i64]) {
 }
 
 fn fail_parse(msg: str) {
-    if str.len(g_parse_err) == 0 { g_parse_err = msg }
+    if str.len(g_parse_err) == 0 {
+        g_parse_err = msg
+        g_parse_err_line = if g_tline.len() > 0 { cur_line() } else { g_lex_line }
+    }
 }
 
 // ===========================================================================
@@ -784,6 +789,7 @@ fn parse_stmt() -> i64 {
             adv()
             let fnm = cur_s(); expect(LT_IDENT, "expected function name")
             let flit = parse_func_body(0)
+            if flit >= 0 { g_ns.set(flit, fnm) }
             let ln = mk_node(LN_LOCAL, 1, 1, 0, 0.0, "") // b=1 marks local func (recursive binding!)
             var ch = Vec.with_capacity(2)
             ch.push(mk_node(LN_IDENT, 0, 0, 0, 0.0, fnm))
@@ -812,19 +818,23 @@ fn parse_stmt() -> i64 {
     }
     if k == LT_FUNC {
         adv()
-        var target = mk_node(LN_IDENT, 0, 0, 0, 0.0, cur_s())
+        var last_fnm = cur_s()
+        var target = mk_node(LN_IDENT, 0, 0, 0, 0.0, last_fnm)
         expect(LT_IDENT, "expected function name")
         while cur_k() == LT_DOT {
             adv(); let f = cur_s(); expect(LT_IDENT, "expected field name")
+            last_fnm = f
             target = mk_node(LN_FIELD, target, 0, 0, 0.0, f)
         }
         var is_m: i64 = 0
         if cur_k() == LT_COLON {
             adv(); let m = cur_s(); expect(LT_IDENT, "expected method name")
+            last_fnm = m
             target = mk_node(LN_FIELD, target, 0, 0, 0.0, m)
             is_m = 1
         }
         let flit = parse_func_body(is_m)
+        if flit >= 0 { g_ns.set(flit, last_fnm) }
         let an = mk_node(LN_ASSIGN, 1, 0, 0, 0.0, "")
         var ch = Vec.with_capacity(2); ch.push(target); ch.push(flit)
         attach_children(an, ch)
@@ -898,6 +908,7 @@ fn parse_block() -> i64 {
 pub fn parse_chunk(src: str) -> i64 {
     init()
     g_parse_err = ""
+    g_parse_err_line = 0
     g_parse_depth = 0
     lex_lua(src)
     g_tp = 0

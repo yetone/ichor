@@ -30,7 +30,7 @@ const VK_INT: i64 = 3
 const VK_STR: i64 = 5
 
 fn print_version() {
-    println("ivim 0.30.0 (Neovim v0.13.0 API Level 15 compatible)")
+    println("ivim 0.31.0 (Neovim v0.13.0 API Level 15 compatible)")
     println("Build type: Release")
     println("LuaJIT 2.1.1795877850 + Pure-Ichor FFI (require('ffi'))")
     println("Implementation: 100% Pure Ichor (0% C, 0% Go, 0% Rust, 0% Python, 0% Lua)")
@@ -349,7 +349,8 @@ pub fn main() -> i64 {
     var afi: i64 = 0
     while afi < files.len() { V.tbl_push(v_argf, V.mk_str(AC.fnamemodify(files.get(afi), ":p"))); afi += 1 }
     V.tbl_set_s(ST.vars_v(), "argf", v_argf)
-    V.tbl_set_s(ST.vars_v(), "startreason", V.mk_str("normal"))
+    let sr_env = pos.getenv("__NVIM_STARTREASON")
+    V.tbl_set_s(ST.vars_v(), "startreason", V.mk_str(if str.len(sr_env) > 0 { sr_env } else { "normal" }))
     if verbose_cli >= 0 {
         let _ = ST.set_option_val("verbose", V.mk_int(verbose_cli), 0, 0, "set")
     }
@@ -383,6 +384,7 @@ pub fn main() -> i64 {
     // Start --listen RPC server if requested (or auto-listen in interactive/headless server mode)
     let parent_nvim_env = pos.getenv("NVIM")
     if str.len(listen_addr) > 0 {
+        ST.set_explicit_listen(1)
         let _ = RPC.listen_start(listen_addr)
     } else if headless == 0 && embed == 0 && ex_mode == 0 {
         let _ = RPC.listen_start("")
@@ -500,15 +502,23 @@ pub fn main() -> i64 {
         let _ = ST.set_option_val("modifiable", V.mk_bool(0), 1, ST.cur_buf(), "set")
     }
 
+    // Start POSIX signal watcher before -c/+ commands (so headless +lua loops handle SIGTERM/SIGHUP!)
+    NDL.start_signal_watcher()
+
     // 4. Run -c / + post-startup commands BEFORE VimEnter (Neovim startup order: -c 'autocmd VimEnter * qall' must fire!)
+    ST.set_in_cmdline_arg(1)
     ci = 0
     while ci < post_cmds.len() && ST.is_running() == 1 {
         let _ = ENG.exec_ex(post_cmds.get(ci))
         ci += 1
     }
+    ST.set_in_cmdline_arg(0)
 
     // Fire VimEnter autocmd (only if still running)
     if ST.is_running() == 1 {
+        if !(embed == 1 && str.len(listen_addr) > 0 && headless == 0) {
+            V.tbl_set_s(ST.vars_v(), "vim_did_init", V.mk_int(1))
+        }
         V.tbl_set_s(ST.vars_v(), "vim_did_enter", V.mk_int(1))
         ENG.exec_autocmds(V.mk_str("VimEnter"), V.mk_empty_dict())
         ENG.flush_scheduled()
@@ -527,7 +537,6 @@ pub fn main() -> i64 {
     }
 
     // 5. Execution Mode Dispatch
-    NDL.start_signal_watcher()
     if embed == 1 {
         if ST.is_running() == 1 { RPC.run_embed_loop() }
         V.tbl_set_s(ST.vars_v(), "exiting", V.mk_int(ST.exit_code()))
@@ -565,6 +574,7 @@ pub fn main() -> i64 {
         if RPC.listen_fd() >= 0 {
             while ST.is_running() == 1 {
                 let _ = RPC.poll_and_service(50, 0)
+                let _ = ENG.poll_timers_and_procs()
             }
         }
         ST.set_running(1)
@@ -588,6 +598,9 @@ pub fn main() -> i64 {
                 ST.log_append(str.concat("ERR 2024-01-01T00:00:00.000 ", str.concat(ui_tag, " ui_client_run:185: test log message")))
             }
             UI.tui_enter()
+            if loaded_bufs.len() == 0 && str.contains(V.as_str(ST.get_option_val("shortmess", 0, 0)), "I") == 0 {
+                ST.set_show_intro(1)
+            }
             // Immediate first paint BEFORE blocking on slow BufRead/VeryLazy plugins (matches Neovim!)
             let _ = ST.term_poll_all()
             ENG.refresh_statuslines()
@@ -651,6 +664,7 @@ pub fn main() -> i64 {
                 if ST.input_has() == 1 {
                     let keys = ST.input_drain_all()
                     if str.len(keys) > 0 {
+                        ST.set_show_intro(0)
                         ST.clear_err()
                         ST.set_status_msg("")
                         ENG.feed_keys(keys, 1)

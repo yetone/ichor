@@ -246,6 +246,20 @@ fn opt_csv_split(s: str, out: StrVec) {
     }
 }
 
+fn opt_csv_split_keep_empty(s: str, out: StrVec) {
+    let n = str.len(s)
+    if n == 0 { return }
+    var st: i64 = 0
+    var i: i64 = 0
+    while i <= n {
+        if i == n || str.byte_at(s, i) == 44 {
+            out.push(str.slice(s, st, i))
+            st = i + 1
+        }
+        i += 1
+    }
+}
+
 fn opt_csv_join(v: StrVec) -> str {
     var sb = StringBuilder.with_capacity(64)
     var i: i64 = 0
@@ -261,8 +275,9 @@ pub fn is_func_opt(nm: str) -> i64 {
     if str.eq(nm, "operatorfunc") == 1 || str.eq(nm, "omnifunc") == 1 || str.eq(nm, "completefunc") == 1 ||
        str.eq(nm, "tagfunc") == 1 || str.eq(nm, "quickfixtextfunc") == 1 || str.eq(nm, "findfunc") == 1 ||
        str.eq(nm, "thesaurusfunc") == 1 || str.eq(nm, "foldexpr") == 1 || str.eq(nm, "foldtext") == 1 ||
-       str.eq(nm, "indentexpr") == 1 || str.eq(nm, "formatexpr") == 1 || str.eq(nm, "statusline") == 1 ||
-       str.eq(nm, "tabline") == 1 || str.eq(nm, "winbar") == 1 || str.eq(nm, "statuscolumn") == 1 { return 1 }
+       str.eq(nm, "indentexpr") == 1 || str.eq(nm, "formatexpr") == 1 || str.eq(nm, "includeexpr") == 1 ||
+       str.eq(nm, "charconvert") == 1 || str.eq(nm, "diffexpr") == 1 || str.eq(nm, "patchexpr") == 1 ||
+       str.eq(nm, "printexpr") == 1 || str.eq(nm, "balloonexpr") == 1 { return 1 }
     0
 }
 
@@ -455,10 +470,16 @@ pub fn apply_op(idx: i64, cur_vid: i64, new_vid: i64, op: str) -> i64 {
         }
         // Commalist / Colon-map / whichwrap
         let allow_dup = if str.eq(nm, "wildmode") == 1 { 1 } else { 0 }
+        let keep_empty = if str.eq(nm, "path") == 1 || str.eq(nm, "cdpath") == 1 { 1 } else { 0 }
         var cur_it = StrVec.with_capacity(16)
         var new_it = StrVec.with_capacity(16)
-        opt_csv_split(cs, cur_it)
-        opt_csv_split(ns, new_it)
+        if keep_empty == 1 {
+            opt_csv_split_keep_empty(cs, cur_it)
+            opt_csv_split_keep_empty(ns, new_it)
+        } else {
+            opt_csv_split(cs, cur_it)
+            opt_csv_split(ns, new_it)
+        }
         if str.eq(op, "append") == 1 {
             var ni: i64 = 0
             while ni < new_it.len() {

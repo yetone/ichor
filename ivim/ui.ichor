@@ -35,6 +35,8 @@ const ATTR_STRIKETHROUGH: i64 = 256
 
 static mut g_ui_inited: i64 = 0
 static mut g_screen_composed: i64 = 0
+static mut g_last_composed_rev: i64 = -1
+static mut g_need_recompose: i64 = 1
 static mut g_tui_active: i64 = 0
 static mut g_rows: i64 = 24
 static mut g_cols: i64 = 80
@@ -242,7 +244,8 @@ pub fn click_region_at(row: i64, col: i64, out_id: Vec[i64]) -> str {
     ""
 }
 
-pub fn mark_dirty() { g_dirty = 1 }
+pub fn mark_dirty() { g_dirty = 1; g_need_recompose = 1 }
+pub fn invalidate_rpc_ui() { g_rpc_ui_inited = 0; g_dirty = 1 }
 pub fn clear_dirty() { g_dirty = 0 }
 pub fn is_dirty() -> i64 { g_dirty }
 pub fn is_tui_active() -> i64 { g_tui_active }
@@ -298,6 +301,8 @@ fn ensure_grid(rows: i64, cols: i64) {
     if g_ui_inited == 1 && r == g_rows && c == g_cols { return }
     g_ui_inited = 1
     g_screen_composed = 0
+    g_last_composed_rev = -1
+    g_need_recompose = 1
     g_rows = r
     g_cols = c
     let tot = r * c
@@ -451,6 +456,30 @@ fn winhl_lookup(winhl: str, name: str) -> str {
 fn hl_resolve_win(ns: i64, winhl: str, name: str, out: Vec[i64]) {
     let mapped = winhl_lookup(winhl, name)
     hl_resolve(ns, mapped, out)
+}
+
+fn fold_vis_dist(b: i64, r_a: i64, r_b: i64) -> i64 {
+    if r_a == r_b { return 0 }
+    var lo = if r_a < r_b { r_a } else { r_b }
+    let hi = if r_a < r_b { r_b } else { r_a }
+    let fc_lo = ST.fold_closed(b, lo)
+    if fc_lo > 0 {
+        let fce_lo = ST.fold_closed_end(b, fc_lo)
+        if hi <= fce_lo { return 0 }
+    }
+    var dist: i64 = 0
+    while lo < hi {
+        let fs = ST.fold_closed(b, lo)
+        if fs > 0 {
+            let fe = ST.fold_closed_end(b, fs)
+            if fe >= hi { return dist }
+            lo = fe + 1
+        } else {
+            lo += 1
+        }
+        dist += 1
+    }
+    dist
 }
 
 fn parse_fillchar(fcs: str, key: str, def_ch: str) -> str {
@@ -735,6 +764,17 @@ fn tokenize_syntax(ft: str, ln: str, tags: Vec[i64]) {
             while i < n { tags[i] = 1; i += 1 }
             break
         }
+        // C-style block comments /* ... */
+        if is_lua == 0 && is_hash_cmt == 0 && is_vim == 0 && b == 47 && i + 1 < n && str.byte_at(ln, i + 1) == 42 {
+            tags[i] = 1; tags[i + 1] = 1; i += 2
+            while i < n {
+                if str.byte_at(ln, i) == 42 && i + 1 < n && str.byte_at(ln, i + 1) == 47 {
+                    tags[i] = 1; tags[i + 1] = 1; i += 2; break
+                }
+                tags[i] = 1; i += 1
+            }
+            continue
+        }
         if is_vim == 1 && b == 124 { vim_in_set = 0; i += 1; continue }
         // Strings
         if b == 34 || b == 39 {
@@ -803,6 +843,694 @@ fn tokenize_syntax(ft: str, ln: str, tags: Vec[i64]) {
     }
 }
 
+fn syn_push_hl_span(ns: i64, winhl: str, grp: str, s: i64, e: i64, force_clear: i64, skw_s: Vec[i64], skw_e: Vec[i64], skw_fg: Vec[i64], skw_bg: Vec[i64], skw_at: Vec[i64], h_tmp: Vec[i64]) {
+    if e <= s || str.len(grp) == 0 { return }
+    hl_resolve_win(ns, winhl, grp, h_tmp)
+    if h_tmp[0] >= 0 || h_tmp[1] >= 0 || h_tmp[2] != 0 || force_clear == 1 {
+        skw_s.push(s); skw_e.push(e)
+        skw_fg.push(h_tmp[0]); skw_bg.push(h_tmp[1]); skw_at.push(h_tmp[2])
+    }
+}
+
+fn syn_push_conceal_span(ns: i64, winhl: str, s: i64, e: i64, cch: str, cn_s: Vec[i64], cn_e: Vec[i64], cn_ch: StrVec, cn_fg: Vec[i64], cn_bg: Vec[i64], cn_at: Vec[i64], cn_sp: Vec[i64], c_hl: Vec[i64]) {
+    if e <= s { return }
+    hl_resolve_win(ns, winhl, "Conceal", c_hl)
+    cn_s.push(s); cn_e.push(e); cn_ch.push(cch)
+    cn_fg.push(c_hl[0]); cn_bg.push(c_hl[1]); cn_at.push(c_hl[2]); cn_sp.push(c_hl[3])
+}
+
+static mut g_syn_rec: i64 = 0
+static mut g_syn_rec_inited: i64 = 0
+static mut g_syn_rec_s: Vec[i64] = 0
+static mut g_syn_rec_e: Vec[i64] = 0
+static mut g_syn_rec_g: StrVec = 0
+static mut g_syn_cache_b: i64 = -1
+static mut g_syn_cache_tick: i64 = -1
+static mut g_syn_cache_ver: i64 = -1
+static mut g_syn_cache_lnum: i64 = -1
+static mut g_syn_cache_act_r: Vec[i64] = 0
+
+fn syn_rec_ensure() {
+    if g_syn_rec_inited == 0 {
+        g_syn_rec_inited = 1
+        g_syn_rec_s = Vec.with_capacity(64)
+        g_syn_rec_e = Vec.with_capacity(64)
+        g_syn_rec_g = StrVec.with_capacity(64)
+        g_syn_cache_act_r = Vec.with_capacity(8)
+    }
+}
+
+fn syn_rec_push(s: i64, e: i64, grp: str) {
+    if g_syn_rec == 0 || e <= s || str.len(grp) == 0 { return }
+    g_syn_rec_s.push(s)
+    g_syn_rec_e.push(e)
+    g_syn_rec_g.push(grp)
+}
+
+fn syn_is_kw_byte(c: i64) -> i64 {
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 { 1 } else { 0 }
+}
+
+fn syn_find_region_end(sp_self: str, ep_all: str, eoff_all: str, skip_p: str, self_nest: i64, src: str, start_off: i64, span_e: i64, out_se: Vec[i64], out_eoff: StrVec) -> i64 {
+    let ep_n = str.len(ep_all)
+    if ep_n == 0 { return 0 }
+    var has_multi: i64 = 0
+    var ci: i64 = 0
+    while ci < ep_n {
+        if str.byte_at(ep_all, ci) == 1 { has_multi = 1; break }
+        ci += 1
+    }
+    var p = start_off
+    var g: i64 = 0
+    var depth: i64 = 0
+    while p <= span_e && g < 64 {
+        var es: i64 = span_e + 1
+        var ee: i64 = 0
+        var best_off = ""
+        if has_multi == 0 {
+            if RX.vim_search(ep_all, src, p, 0) == 1 {
+                let ts = RX.last_match_start(0)
+                let te = RX.last_match_end(0)
+                if ts <= span_e {
+                    es = ts
+                    ee = if te > span_e { span_e } else { te }
+                    best_off = eoff_all
+                }
+            }
+        } else {
+            var pi: i64 = 0
+            var oi: i64 = 0
+            let on = str.len(eoff_all)
+            while pi <= ep_n {
+                var pj = pi
+                while pj < ep_n && str.byte_at(ep_all, pj) != 1 { pj += 1 }
+                var oj = oi
+                while oj < on && str.byte_at(eoff_all, oj) != 1 { oj += 1 }
+                let one_ep = str.slice(ep_all, pi, pj)
+                let one_off = if oi <= on { str.slice(eoff_all, oi, oj) } else { "" }
+                if str.len(one_ep) > 0 && RX.vim_search(one_ep, src, p, 0) == 1 {
+                    let ts = RX.last_match_start(0)
+                    let te = RX.last_match_end(0)
+                    if ts <= span_e && ts < es {
+                        es = ts
+                        ee = if te > span_e { span_e } else { te }
+                        best_off = one_off
+                    }
+                }
+                if pj >= ep_n { break }
+                pi = pj + 1
+                oi = if oj < on { oj + 1 } else { on }
+            }
+        }
+        if es > span_e { return 0 }
+        if str.len(skip_p) > 0 && RX.vim_search(skip_p, src, p, 0) == 1 {
+            let ss = RX.last_match_start(0)
+            let se = RX.last_match_end(0)
+            if ss <= es && se > p && ss < span_e {
+                p = if se > span_e { span_e } else { se }
+                g += 1
+                continue
+            }
+        }
+        if self_nest == 1 && str.len(sp_self) > 0 && RX.vim_search(sp_self, src, p, 0) == 1 {
+            let ns0 = RX.last_match_start(0)
+            let ne0 = RX.last_match_end(0)
+            if ns0 < es && ne0 > p && ns0 < span_e {
+                depth += 1
+                p = if ne0 > span_e { span_e } else { ne0 }
+                g += 1
+                continue
+            }
+        }
+        if depth > 0 {
+            depth -= 1
+            p = if ee > p { ee } else { p + 1 }
+            g += 1
+            continue
+        }
+        out_se[0] = es
+        out_se[1] = ee
+        out_eoff.set(0, best_off)
+        return 1
+    }
+    0
+}
+
+fn syn_try_nextgroup(b: i64, ns: i64, winhl: str, ln: str, span_e: i64, start_pos: i64, ng_csv_in: str, sw_in: i64, row_conceal: i64, dep: i64, skw_s: Vec[i64], skw_e: Vec[i64], skw_fg: Vec[i64], skw_bg: Vec[i64], skw_at: Vec[i64], cn_s: Vec[i64], cn_e: Vec[i64], cn_ch: StrVec, cn_fg: Vec[i64], cn_bg: Vec[i64], cn_at: Vec[i64], cn_sp: Vec[i64], q_s: Vec[i64], q_e: Vec[i64], q_cont: StrVec, q_pgrp: StrVec, q_dep: Vec[i64], h_tmp: Vec[i64], c_hl: Vec[i64], end_se: Vec[i64], end_eoff: StrVec, act_r: Vec[i64]) -> i64 {
+    let ll = str.len(ln)
+    let n_skw = ST.syn_kw_count()
+    let n_sm = ST.syn_m_count()
+    let n_sr = ST.syn_r_count()
+    var off4 = Vec.with_capacity(4); off4.push(0); off4.push(0); off4.push(0); off4.push(0)
+    var cur_p = start_pos
+    var cur_ng = ng_csv_in
+    var cur_sw = sw_in
+    var chain: i64 = 0
+    while str.len(cur_ng) > 0 && cur_p < span_e && chain < 8 {
+        var p = cur_p
+        if (cur_sw & 1) != 0 {
+            while p < span_e && (str.byte_at(ln, p) == 32 || str.byte_at(ln, p) == 9) { p += 1 }
+        }
+        if p >= span_e { break }
+        var bk: i64 = 0; var bi: i64 = -1; var bseq: i64 = -1; var bme: i64 = p
+        if n_skw > 0 {
+            let b0 = str.byte_at(ln, p)
+            if ST.syn_is_kw_char(b, b0) == 1 && (p == 0 || ST.syn_is_kw_char(b, str.byte_at(ln, p - 1)) == 0) {
+                var we = p
+                while we < span_e && ST.syn_is_kw_char(b, str.byte_at(ln, we)) == 1 { we += 1 }
+                if we == ll || ST.syn_is_kw_char(b, str.byte_at(ln, we)) == 0 {
+                    let word = str.slice(ln, p, we)
+                    var ki: i64 = 0
+                    while ki < n_skw {
+                        if ST.syn_kw_buf_at(ki) == b && ST.syn_list_allows(b, cur_ng, ST.syn_kw_grp_at(ki)) == 1 {
+                            if ST.syn_match_opt_kw(ST.syn_kw_word_at(ki), word) == 1 {
+                                let sq = ST.syn_kw_seq_at(ki)
+                                if bk != 3 || sq > bseq { bk = 3; bi = ki; bseq = sq; bme = we }
+                            }
+                        }
+                        ki += 1
+                    }
+                }
+            }
+        }
+        if bk != 3 {
+            var mi: i64 = 0
+            while mi < n_sm {
+                if ST.syn_m_buf_at(mi) == b && ST.syn_list_allows(b, cur_ng, ST.syn_m_grp_at(mi)) == 1 {
+                    let pat = ST.syn_m_pat_at(mi)
+                    if str.len(pat) > 0 && RX.vim_search(pat, ln, p, 0) == 1 {
+                        let ms = RX.last_match_start(0)
+                        var me = RX.last_match_end(0)
+                        if me > span_e { me = span_e }
+                        if ms == p && me > ms {
+                            let sq = ST.syn_m_seq_at(mi)
+                            if sq > bseq { bk = 1; bi = mi; bseq = sq; bme = me }
+                        }
+                    }
+                }
+                mi += 1
+            }
+            var ri: i64 = 0
+            while ri < n_sr {
+                if ST.syn_r_buf_at(ri) == b && ST.syn_list_allows(b, cur_ng, ST.syn_r_grp_at(ri)) == 1 {
+                    let sp = ST.syn_r_start_at(ri)
+                    if str.len(sp) > 0 && RX.vim_search(sp, ln, p, 0) == 1 {
+                        let ms = RX.last_match_start(0)
+                        var me = RX.last_match_end(0)
+                        if me > span_e { me = span_e }
+                        if ms == p && me >= ms {
+                            let sq = ST.syn_r_seq_at(ri)
+                            if sq > bseq { bk = 2; bi = ri; bseq = sq; bme = me }
+                        }
+                    }
+                }
+                ri += 1
+            }
+        }
+        if bk == 0 { break }
+        if bk == 3 {
+            let grp = ST.syn_kw_grp_at(bi)
+            syn_rec_push(p, bme, grp)
+            syn_push_hl_span(ns, winhl, grp, p, bme, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+            cur_p = bme
+            cur_ng = ST.syn_kw_nextgroup_at(bi)
+            cur_sw = ST.syn_kw_skipwhite_at(bi)
+        } else if bk == 1 {
+            let grp = ST.syn_m_grp_at(bi)
+            ST.syn_apply_offset(ST.syn_m_off_at(bi), p, bme, span_e, off4)
+            let ems = off4[0]; let eme = off4[1]; let hs = off4[2]; let he = off4[3]
+            syn_rec_push(ems, eme, grp)
+            syn_push_hl_span(ns, winhl, grp, hs, he, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+            if ST.syn_m_conceal_at(bi) == 1 && row_conceal == 1 {
+                syn_push_conceal_span(ns, winhl, hs, he, ST.syn_m_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+            }
+            let mc = ST.syn_m_contains_at(bi)
+            if dep < 5 && q_s.len() < 64 && eme > ems && (str.len(mc) > 0 || str.len(grp) > 0) {
+                q_s.push(ems); q_e.push(eme); q_cont.push(mc); q_pgrp.push(grp); q_dep.push(dep + 1)
+            }
+            cur_p = if eme > p { eme } else { bme }
+            cur_ng = ST.syn_m_nextgroup_at(bi)
+            cur_sw = ST.syn_m_skipwhite_at(bi)
+        } else {
+            let grp = ST.syn_r_grp_at(bi)
+            let ep = ST.syn_r_end_at(bi)
+            let eoff_all = ST.syn_r_eoff_at(bi)
+            let skip_p = ST.syn_r_skip_at(bi)
+            let rc = ST.syn_r_contains_at(bi)
+            let self_n = ST.syn_list_allows(b, rc, grp)
+            let found_end = syn_find_region_end(ST.syn_r_start_at(bi), ep, eoff_all, skip_p, self_n, ln, bme, span_e, end_se, end_eoff)
+            var res = if found_end == 1 { end_se[0] } else { span_e }
+            var re = if found_end == 1 { end_se[1] } else { span_e }
+            if found_end == 1 && str.len(end_eoff.get(0)) > 0 {
+                ST.syn_apply_offset(end_eoff.get(0), res, re, span_e, off4)
+                re = off4[1]
+                if re < res { res = re }
+            }
+            let mg = ST.syn_r_matchgroup_at(bi)
+            let is_tr = ST.syn_r_trans_at(bi)
+            if str.len(mg) > 0 {
+                syn_rec_push(p, res, grp)
+                syn_rec_push(p, bme, mg)
+                if found_end == 1 && re > res { syn_rec_push(res, re, mg) }
+                syn_push_hl_span(ns, winhl, mg, p, bme, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                if is_tr == 0 { syn_push_hl_span(ns, winhl, grp, bme, res, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+                if found_end == 1 && re > res { syn_push_hl_span(ns, winhl, mg, res, re, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+            } else {
+                syn_rec_push(p, re, grp)
+                if is_tr == 0 { syn_push_hl_span(ns, winhl, grp, p, re, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+            }
+            if ST.syn_r_concealends_at(bi) == 1 && row_conceal == 1 {
+                syn_push_conceal_span(ns, winhl, p, bme, ST.syn_r_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+                if found_end == 1 && re > res { syn_push_conceal_span(ns, winhl, res, re, ST.syn_r_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl) }
+            } else if ST.syn_r_conceal_at(bi) == 1 && row_conceal == 1 {
+                syn_push_conceal_span(ns, winhl, p, re, ST.syn_r_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+            }
+            if found_end == 0 && ST.syn_r_oneline_at(bi) == 0 && span_e == ll && act_r.len() < 8 {
+                act_r.push(bi)
+            }
+            let scan_s = if str.len(mg) > 0 { bme } else { p }
+            if dep < 5 && q_s.len() < 64 && res > scan_s && (str.len(rc) > 0 || str.len(grp) > 0) {
+                q_s.push(scan_s); q_e.push(res); q_cont.push(rc); q_pgrp.push(grp); q_dep.push(dep + 1)
+            }
+            cur_p = if re > p { re } else { p + 1 }
+            cur_ng = if found_end == 1 { ST.syn_r_nextgroup_at(bi) } else { "" }
+            cur_sw = ST.syn_r_skipwhite_at(bi)
+        }
+        chain += 1
+    }
+    cur_p
+}
+
+fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64, is_top: i64, active_c: str, parent_grp: str, dep: i64, row_conceal: i64, syn_tags: Vec[i64], skw_s: Vec[i64], skw_e: Vec[i64], skw_fg: Vec[i64], skw_bg: Vec[i64], skw_at: Vec[i64], cn_s: Vec[i64], cn_e: Vec[i64], cn_ch: StrVec, cn_fg: Vec[i64], cn_bg: Vec[i64], cn_at: Vec[i64], cn_sp: Vec[i64], q_s: Vec[i64], q_e: Vec[i64], q_cont: StrVec, q_pgrp: StrVec, q_dep: Vec[i64], h_tmp: Vec[i64], c_hl: Vec[i64], end_se: Vec[i64], end_eoff: StrVec, act_r: Vec[i64]) {
+    if span_e <= span_s { return }
+    let ll = str.len(ln)
+    let n_skw = ST.syn_kw_count()
+    let n_sm = ST.syn_m_count()
+    let n_sr = ST.syn_r_count()
+    var off4 = Vec.with_capacity(4); off4.push(0); off4.push(0); off4.push(0); off4.push(0)
+
+    var cand_kw = Vec.with_capacity(16)
+    var ki: i64 = 0
+    while ki < n_skw {
+        if ST.syn_kw_buf_at(ki) == b {
+            let ok_kw = if is_top == 1 {
+                if ST.syn_kw_contained_at(ki) == 0 { 1 } else { 0 }
+            } else {
+                ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_kw_grp_at(ki), ST.syn_kw_containedin_at(ki))
+            }
+            if ok_kw == 1 { cand_kw.push(ki) }
+        }
+        ki += 1
+    }
+
+    var cand_m = Vec.with_capacity(16)
+    var mi: i64 = 0
+    while mi < n_sm {
+        if ST.syn_m_buf_at(mi) == b && str.len(ST.syn_m_pat_at(mi)) > 0 {
+            let ok_m = if is_top == 1 {
+                if ST.syn_m_contained_at(mi) == 0 { 1 } else { 0 }
+            } else {
+                ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_m_grp_at(mi), ST.syn_m_containedin_at(mi))
+            }
+            if ok_m == 1 { cand_m.push(mi) }
+        }
+        mi += 1
+    }
+
+    var cand_r = Vec.with_capacity(16)
+    var ri: i64 = 0
+    while ri < n_sr {
+        if ST.syn_r_buf_at(ri) == b && str.len(ST.syn_r_start_at(ri)) > 0 {
+            let ok_r = if is_top == 1 {
+                if ST.syn_r_contained_at(ri) == 0 { 1 } else { 0 }
+            } else {
+                ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_r_grp_at(ri), ST.syn_r_containedin_at(ri))
+            }
+            if ok_r == 1 { cand_r.push(ri) }
+        }
+        ri += 1
+    }
+
+    let nkw = cand_kw.len()
+    let nm = cand_m.len()
+    let nr = cand_r.len()
+    if nkw == 0 && nm == 0 && nr == 0 { return }
+
+    // Left-to-right scanner with per-rule next-match cache; earliest start wins, keywords beat match/region on ties!
+    var tm_ns = Vec.with_capacity(nm + 1); var tm_ne = Vec.with_capacity(nm + 1)
+    var i: i64 = 0; while i < nm { tm_ns.push(-2); tm_ne.push(0); i += 1 }
+    var tr_ns = Vec.with_capacity(nr + 1); var tr_ne = Vec.with_capacity(nr + 1)
+    i = 0; while i < nr { tr_ns.push(-2); tr_ne.push(0); i += 1 }
+
+    var kw_ns: i64 = -2; var kw_ne: i64 = 0; var kw_ki: i64 = -1
+    var pos = span_s
+    var guard: i64 = 0
+    while pos < span_e && guard < 128 {
+        guard += 1
+        var bk: i64 = 0; var bci: i64 = -1; var bms: i64 = span_e + 1; var bme: i64 = 0; var bseq: i64 = -1
+        if nkw > 0 {
+            if kw_ns != -1 && kw_ns < pos {
+                kw_ns = -1; kw_ki = -1
+                var wi = pos
+                if wi > 0 && ST.syn_is_kw_char(b, str.byte_at(ln, wi - 1)) == 1 {
+                    while wi < span_e && ST.syn_is_kw_char(b, str.byte_at(ln, wi)) == 1 { wi += 1 }
+                }
+                while wi < span_e {
+                    if ST.syn_is_kw_char(b, str.byte_at(ln, wi)) == 1 {
+                        let ws = wi
+                        while wi < span_e && ST.syn_is_kw_char(b, str.byte_at(ln, wi)) == 1 { wi += 1 }
+                        if wi == ll || ST.syn_is_kw_char(b, str.byte_at(ln, wi)) == 0 {
+                            let word = str.slice(ln, ws, wi)
+                            var best_ki: i64 = -1
+                            var ci: i64 = 0
+                            while ci < nkw {
+                                let idx = cand_kw[ci]
+                                if ST.syn_match_opt_kw(ST.syn_kw_word_at(idx), word) == 1 { best_ki = idx }
+                                ci += 1
+                            }
+                            if best_ki >= 0 { kw_ns = ws; kw_ne = wi; kw_ki = best_ki; break }
+                        }
+                    } else {
+                        wi += 1
+                    }
+                }
+            }
+            if kw_ns >= pos && kw_ns < span_e {
+                bk = 3; bci = kw_ki; bms = kw_ns; bme = kw_ne; bseq = ST.syn_kw_seq_at(kw_ki)
+            }
+        }
+        var k: i64 = 0
+        while k < nm {
+            if tm_ns[k] != -1 && tm_ns[k] < pos {
+                let idx = cand_m[k]
+                if RX.vim_search(ST.syn_m_pat_at(idx), ln, pos, 0) == 1 {
+                    let ts = RX.last_match_start(0)
+                    var te = RX.last_match_end(0)
+                    if ts >= span_e {
+                        tm_ns[k] = -1
+                    } else {
+                        if te > span_e { te = span_e }
+                        tm_ns[k] = ts
+                        tm_ne[k] = te
+                    }
+                } else {
+                    tm_ns[k] = -1
+                }
+            }
+            if tm_ns[k] >= pos && tm_ns[k] < span_e {
+                let ms = tm_ns[k]; let me = tm_ne[k]; let sq = ST.syn_m_seq_at(cand_m[k])
+                if ms < bms || (ms == bms && bk != 3 && sq > bseq) {
+                    bk = 1; bci = k; bms = ms; bme = me; bseq = sq
+                }
+            }
+            k += 1
+        }
+        k = 0
+        while k < nr {
+            if tr_ns[k] != -1 && tr_ns[k] < pos {
+                let idx = cand_r[k]
+                if RX.vim_search(ST.syn_r_start_at(idx), ln, pos, 0) == 1 {
+                    let ts = RX.last_match_start(0)
+                    var te = RX.last_match_end(0)
+                    if ts >= span_e {
+                        tr_ns[k] = -1
+                    } else {
+                        if te > span_e { te = span_e }
+                        tr_ns[k] = ts
+                        tr_ne[k] = te
+                    }
+                } else {
+                    tr_ns[k] = -1
+                }
+            }
+            if tr_ns[k] >= pos && tr_ns[k] < span_e {
+                let ms = tr_ns[k]; let me = tr_ne[k]; let sq = ST.syn_r_seq_at(cand_r[k])
+                if ms < bms || (ms == bms && bk != 3 && sq > bseq) {
+                    bk = 2; bci = k; bms = ms; bme = me; bseq = sq
+                }
+            }
+            k += 1
+        }
+        if bk == 0 { break }
+        if bk == 3 {
+            let kgrp = ST.syn_kw_grp_at(bci)
+            syn_rec_push(bms, bme, kgrp)
+            syn_push_hl_span(ns, winhl, kgrp, bms, bme, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+            pos = bme
+            let kng = ST.syn_kw_nextgroup_at(bci)
+            if str.len(kng) > 0 && pos < span_e {
+                pos = syn_try_nextgroup(b, ns, winhl, ln, span_e, pos, kng, ST.syn_kw_skipwhite_at(bci), row_conceal, dep, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, q_s, q_e, q_cont, q_pgrp, q_dep, h_tmp, c_hl, end_se, end_eoff, act_r)
+            }
+        } else if bk == 1 {
+            let smi = cand_m[bci]
+            let sgrp = ST.syn_m_grp_at(smi)
+            if bme > bms {
+                var skip_sm: i64 = 0
+                if is_top == 1 && bms < syn_tags.len() && (syn_tags[bms] == 1 || syn_tags[bms] == 2) { skip_sm = 1 }
+                if skip_sm == 0 && str.eq(sgrp, "vimOperError") == 1 && str.contains(str.slice(ln, span_s, bms), "(") == 1 { skip_sm = 1 }
+                ST.syn_apply_offset(ST.syn_m_off_at(smi), bms, bme, span_e, off4)
+                let ems = if off4[0] < span_s { span_s } else { off4[0] }
+                let eme = off4[1]
+                let hs = if off4[2] < span_s { span_s } else { off4[2] }
+                let he = off4[3]
+                if skip_sm == 0 {
+                    syn_rec_push(ems, eme, sgrp)
+                    syn_push_hl_span(ns, winhl, sgrp, hs, he, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                    if ST.syn_m_conceal_at(smi) == 1 && row_conceal == 1 {
+                        syn_push_conceal_span(ns, winhl, hs, he, ST.syn_m_cchar_at(smi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+                    }
+                    let mc = ST.syn_m_contains_at(smi)
+                    if dep < 5 && q_s.len() < 64 && eme > ems {
+                        q_s.push(ems); q_e.push(eme); q_cont.push(mc); q_pgrp.push(sgrp); q_dep.push(dep + 1)
+                    }
+                }
+                pos = if eme > bms { eme } else { bme }
+                let mng = ST.syn_m_nextgroup_at(smi)
+                if skip_sm == 0 && str.len(mng) > 0 && pos < span_e {
+                    pos = syn_try_nextgroup(b, ns, winhl, ln, span_e, pos, mng, ST.syn_m_skipwhite_at(smi), row_conceal, dep, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, q_s, q_e, q_cont, q_pgrp, q_dep, h_tmp, c_hl, end_se, end_eoff, act_r)
+                }
+            } else {
+                pos = bms + 1
+            }
+        } else {
+            let sri = cand_r[bci]
+            let rgrp = ST.syn_r_grp_at(sri)
+            let ep = ST.syn_r_end_at(sri)
+            let eoff_all = ST.syn_r_eoff_at(sri)
+            let skip_p = ST.syn_r_skip_at(sri)
+            let rc = ST.syn_r_contains_at(sri)
+            let self_n = ST.syn_list_allows(b, rc, rgrp)
+            let found_end = syn_find_region_end(ST.syn_r_start_at(sri), ep, eoff_all, skip_p, self_n, ln, bme, span_e, end_se, end_eoff)
+            var res = if found_end == 1 { end_se[0] } else { span_e }
+            var re = if found_end == 1 { end_se[1] } else { span_e }
+            if found_end == 1 && str.len(end_eoff.get(0)) > 0 {
+                ST.syn_apply_offset(end_eoff.get(0), res, re, span_e, off4)
+                re = off4[1]
+                if re < res { res = re }
+            }
+            let mg = ST.syn_r_matchgroup_at(sri)
+            let is_tr = ST.syn_r_trans_at(sri)
+            if str.len(mg) > 0 {
+                syn_rec_push(bms, res, rgrp)
+                syn_rec_push(bms, bme, mg)
+                if found_end == 1 && re > res { syn_rec_push(res, re, mg) }
+                syn_push_hl_span(ns, winhl, mg, bms, bme, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                if is_tr == 0 { syn_push_hl_span(ns, winhl, rgrp, bme, res, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+                if found_end == 1 && re > res { syn_push_hl_span(ns, winhl, mg, res, re, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+            } else {
+                syn_rec_push(bms, re, rgrp)
+                if is_tr == 0 { syn_push_hl_span(ns, winhl, rgrp, bms, re, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+            }
+            if ST.syn_r_concealends_at(sri) == 1 && row_conceal == 1 {
+                syn_push_conceal_span(ns, winhl, bms, bme, ST.syn_r_cchar_at(sri), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+                if found_end == 1 && re > res { syn_push_conceal_span(ns, winhl, res, re, ST.syn_r_cchar_at(sri), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl) }
+            } else if ST.syn_r_conceal_at(sri) == 1 && row_conceal == 1 {
+                syn_push_conceal_span(ns, winhl, bms, re, ST.syn_r_cchar_at(sri), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+            }
+            let scan_s = if str.len(mg) > 0 { bme } else { bms }
+            if dep < 5 && q_s.len() < 64 && res > scan_s {
+                q_s.push(scan_s); q_e.push(res); q_cont.push(rc); q_pgrp.push(rgrp); q_dep.push(dep + 1)
+            }
+            if found_end == 0 && ST.syn_r_oneline_at(sri) == 0 && span_e == ll && act_r.len() < 8 {
+                act_r.push(sri)
+            }
+            pos = if re > bms { re } else { bms + 1 }
+            let rng = if found_end == 1 { ST.syn_r_nextgroup_at(sri) } else { "" }
+            if str.len(rng) > 0 && pos < span_e {
+                pos = syn_try_nextgroup(b, ns, winhl, ln, span_e, pos, rng, ST.syn_r_skipwhite_at(sri), row_conceal, dep, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, q_s, q_e, q_cont, q_pgrp, q_dep, h_tmp, c_hl, end_se, end_eoff, act_r)
+            }
+        }
+    }
+}
+
+fn syn_apply_line(b: i64, ns: i64, winhl: str, ln: str, ll: i64, row_conceal: i64, syn_tags: Vec[i64], skw_s: Vec[i64], skw_e: Vec[i64], skw_fg: Vec[i64], skw_bg: Vec[i64], skw_at: Vec[i64], cn_s: Vec[i64], cn_e: Vec[i64], cn_ch: StrVec, cn_fg: Vec[i64], cn_bg: Vec[i64], cn_at: Vec[i64], cn_sp: Vec[i64], h_tmp: Vec[i64], act_r: Vec[i64]) {
+    if ST.syn_kw_count() == 0 && ST.syn_m_count() == 0 && ST.syn_r_count() == 0 { return }
+    var c_hl = Vec.with_capacity(4); c_hl.push(-1); c_hl.push(-1); c_hl.push(0); c_hl.push(-1)
+    var end_se = Vec.with_capacity(2); end_se.push(0); end_se.push(0)
+    var end_eoff = StrVec.with_capacity(1); end_eoff.push("")
+    var off4 = Vec.with_capacity(4); off4.push(0); off4.push(0); off4.push(0); off4.push(0)
+    var q_s = Vec.with_capacity(8)
+    var q_e = Vec.with_capacity(8)
+    var q_cont = StrVec.with_capacity(8)
+    var q_pgrp = StrVec.with_capacity(8)
+    var q_dep = Vec.with_capacity(8)
+
+    if ll == 0 { return }
+    var scan_pos: i64 = 0
+    while act_r.len() > 0 && scan_pos < ll {
+        let sri = act_r[act_r.len() - 1]
+        let rgrp = ST.syn_r_grp_at(sri)
+        let ep = ST.syn_r_end_at(sri)
+        let eoff_all = ST.syn_r_eoff_at(sri)
+        let skip_p = ST.syn_r_skip_at(sri)
+        let rc = ST.syn_r_contains_at(sri)
+        let mg = ST.syn_r_matchgroup_at(sri)
+        let is_tr = ST.syn_r_trans_at(sri)
+        let self_n = ST.syn_list_allows(b, rc, rgrp)
+        let found_end = syn_find_region_end(ST.syn_r_start_at(sri), ep, eoff_all, skip_p, self_n, ln, scan_pos, ll, end_se, end_eoff)
+        if found_end == 1 {
+            let es = end_se[0]; let ee = end_se[1]
+            let eoff = end_eoff.get(0)
+            ST.syn_apply_offset(eoff, es, ee, ll, off4)
+            let eff_ee = off4[1]
+            let is_excl = if eff_ee <= es && str.contains(eoff, "me=s-1") == 1 { 1 } else { 0 }
+            if is_excl == 1 {
+                if es > scan_pos {
+                    var ai: i64 = 0
+                    while ai < act_r.len() {
+                        syn_rec_push(scan_pos, es, ST.syn_r_grp_at(act_r[ai]))
+                        if ST.syn_r_trans_at(act_r[ai]) == 0 {
+                            syn_push_hl_span(ns, winhl, ST.syn_r_grp_at(act_r[ai]), scan_pos, es, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                        }
+                        ai += 1
+                    }
+                    q_s.push(scan_pos); q_e.push(es); q_cont.push(rc); q_pgrp.push(rgrp); q_dep.push(1)
+                    scan_pos = es
+                }
+                let _ = act_r.pop()
+                continue
+            }
+            var oi: i64 = 0
+            while oi < act_r.len() - 1 {
+                syn_rec_push(scan_pos, eff_ee, ST.syn_r_grp_at(act_r[oi]))
+                if ST.syn_r_trans_at(act_r[oi]) == 0 {
+                    syn_push_hl_span(ns, winhl, ST.syn_r_grp_at(act_r[oi]), scan_pos, eff_ee, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                }
+                oi += 1
+            }
+            let _ = act_r.pop()
+            if str.len(mg) > 0 {
+                if es > scan_pos { syn_rec_push(scan_pos, es, rgrp) }
+                if eff_ee > es { syn_rec_push(es, eff_ee, mg) }
+            } else {
+                syn_rec_push(scan_pos, eff_ee, rgrp)
+            }
+            if is_tr == 0 && es > scan_pos {
+                syn_push_hl_span(ns, winhl, rgrp, scan_pos, es, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+            }
+            if eff_ee > es {
+                if str.len(mg) > 0 {
+                    syn_push_hl_span(ns, winhl, mg, es, eff_ee, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                } else if is_tr == 0 {
+                    syn_push_hl_span(ns, winhl, rgrp, es, eff_ee, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                }
+            }
+            if es > scan_pos {
+                q_s.push(scan_pos); q_e.push(es); q_cont.push(rc); q_pgrp.push(rgrp); q_dep.push(1)
+            }
+            scan_pos = if eff_ee > scan_pos { eff_ee } else { ee }
+            continue
+        } else {
+            var ai: i64 = 0
+            while ai < act_r.len() {
+                syn_rec_push(scan_pos, ll, ST.syn_r_grp_at(act_r[ai]))
+                if ST.syn_r_trans_at(act_r[ai]) == 0 {
+                    syn_push_hl_span(ns, winhl, ST.syn_r_grp_at(act_r[ai]), scan_pos, ll, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                }
+                ai += 1
+            }
+            syn_scan_span(b, ns, winhl, ln, scan_pos, ll, 0, rc, rgrp, 1, row_conceal, syn_tags, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, q_s, q_e, q_cont, q_pgrp, q_dep, h_tmp, c_hl, end_se, end_eoff, act_r)
+            scan_pos = ll
+            break
+        }
+    }
+    if scan_pos < ll {
+        syn_scan_span(b, ns, winhl, ln, scan_pos, ll, 1, "", "", 0, row_conceal, syn_tags, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, q_s, q_e, q_cont, q_pgrp, q_dep, h_tmp, c_hl, end_se, end_eoff, act_r)
+    }
+    var qi: i64 = 0
+    while qi < q_s.len() {
+        let qs = q_s[qi]; let qe = q_e[qi]; let qc = q_cont.get(qi); let qp = q_pgrp.get(qi); let qd = q_dep[qi]
+        if qe > qs {
+            syn_scan_span(b, ns, winhl, ln, qs, qe, 0, qc, qp, qd, row_conceal, syn_tags, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, q_s, q_e, q_cont, q_pgrp, q_dep, h_tmp, c_hl, end_se, end_eoff, act_r)
+        }
+        qi += 1
+    }
+}
+
+pub fn syn_stack_at(b_raw: i64, lnum: i64, col1: i64) -> i64 {
+    let out = V.mk_list()
+    let b = ST.resolve_buf(b_raw)
+    if ST.buf_is_valid(b) == 0 || lnum < 1 || lnum > ST.buf_line_count(b) || col1 < 1 { return out }
+    if ST.syn_buf_has_rules(b) == 0 { return out }
+    syn_rec_ensure()
+    let tick = ST.buf_changedtick(b)
+    let ver = ST.syn_version()
+    if g_syn_cache_b != b || g_syn_cache_tick != tick || g_syn_cache_ver != ver || g_syn_cache_lnum != lnum {
+        var d_tags = Vec.with_capacity(1)
+        var d_s = Vec.with_capacity(8); var d_e = Vec.with_capacity(8)
+        var d_fg = Vec.with_capacity(8); var d_bg = Vec.with_capacity(8); var d_at = Vec.with_capacity(8)
+        var d_cs = Vec.with_capacity(1); var d_ce = Vec.with_capacity(1); var d_cc = StrVec.with_capacity(1)
+        var d_cfg = Vec.with_capacity(1); var d_cbg = Vec.with_capacity(1); var d_cat = Vec.with_capacity(1); var d_csp = Vec.with_capacity(1)
+        var h_tmp = Vec.with_capacity(4); h_tmp.push(-1); h_tmp.push(-1); h_tmp.push(0); h_tmp.push(-1)
+        var start_r0: i64 = 0
+        if g_syn_cache_b == b && g_syn_cache_tick == tick && g_syn_cache_ver == ver && g_syn_cache_lnum > 0 && lnum > g_syn_cache_lnum {
+            start_r0 = g_syn_cache_lnum
+        } else {
+            g_syn_cache_act_r.clear()
+            start_r0 = if lnum - 1 > 200 { lnum - 1 - 200 } else { 0 }
+        }
+        g_syn_rec = 0
+        var r0 = start_r0
+        while r0 < lnum - 1 {
+            let pln = ST.buf_get_line(b, r0)
+            d_s.clear(); d_e.clear(); d_fg.clear(); d_bg.clear(); d_at.clear()
+            syn_apply_line(b, 0, "", pln, str.len(pln), 0, d_tags, d_s, d_e, d_fg, d_bg, d_at, d_cs, d_ce, d_cc, d_cfg, d_cbg, d_cat, d_csp, h_tmp, g_syn_cache_act_r)
+            r0 += 1
+        }
+        g_syn_rec_s.clear(); g_syn_rec_e.clear(); g_syn_rec_g.clear()
+        g_syn_rec = 1
+        let tln = ST.buf_get_line(b, lnum - 1)
+        d_s.clear(); d_e.clear(); d_fg.clear(); d_bg.clear(); d_at.clear()
+        syn_apply_line(b, 0, "", tln, str.len(tln), 0, d_tags, d_s, d_e, d_fg, d_bg, d_at, d_cs, d_ce, d_cc, d_cfg, d_cbg, d_cat, d_csp, h_tmp, g_syn_cache_act_r)
+        g_syn_rec = 0
+        g_syn_cache_b = b
+        g_syn_cache_tick = tick
+        g_syn_cache_ver = ver
+        g_syn_cache_lnum = lnum
+    }
+    let pos0 = col1 - 1
+    var i: i64 = 0
+    while i < g_syn_rec_s.len() {
+        if pos0 >= g_syn_rec_s[i] && pos0 < g_syn_rec_e[i] {
+            let hid = ST.hl_id_by_name(g_syn_rec_g.get(i))
+            if hid > 0 { V.tbl_push(out, V.mk_int(hid)) }
+        }
+        i += 1
+    }
+    if V.tbl_len(out) == 0 && g_syn_cache_act_r.len() > 0 {
+        let ll_st = str.len(ST.buf_get_line(b, lnum - 1))
+        if ll_st == 0 || pos0 >= ll_st {
+            var ai: i64 = 0
+            while ai < g_syn_cache_act_r.len() {
+                let hid = ST.hl_id_by_name(ST.syn_r_grp_at(g_syn_cache_act_r[ai]))
+                if hid > 0 { V.tbl_push(out, V.mk_int(hid)) }
+                ai += 1
+            }
+        }
+    }
+    out
+}
+
 fn parse_listchar(lcs: str, key: str) -> str {
     let n = str.len(lcs)
     let kn = str.len(key)
@@ -862,15 +1590,8 @@ fn draw_wrap_prefix(srow: i64, tx: i64, gutter_w: i64, text_w: i64, bri_w: i64, 
     let bg = if nt_bg >= 0 { nt_bg } else { row_bg }
     var sx: i64 = 0
     if is_skip_top == 1 && sbr_w == 0 {
-        let mk_n = if text_w >= 3 { 3 } else { text_w }
-        var mk: i64 = 0
-        while mk < mk_n {
-            put_cell(srow, tx + gutter_w + mk, "<", nt_fg, bg, nt_at)
-            mk += 1
-        }
-        sx = mk_n
-        if bri_w > sx { sx = bri_w }
-        return if sx < text_w { sx } else { text_w }
+        if bri_w > 0 { sx = if bri_w < text_w { bri_w } else { text_w } }
+        return sx
     }
     if bri_sbr == 1 {
         if sbr_w > 0 && text_w > 0 {
@@ -928,12 +1649,13 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let eff_wh = wh - has_wb
     var top = ST.win_get_top(w)
     let lcnt_top = ST.buf_line_count(b)
-    if is_cur == 1 || str.len(ST.cmdwin_type()) == 0 {
+    if is_cur == 1 {
         let so = V.as_int(ST.get_option_val("scrolloff", 2, w))
         let eff_so = if so * 2 >= eff_wh { if eff_wh > 1 { (eff_wh - 1) / 2 } else { 0 } } else { so }
         let old_top_so = top
         if crow - eff_so < top { top = crow - eff_so }
-        if crow + eff_so >= top + eff_wh {
+        let vis_bot_so = ST.win_vis_bot_line(b, top, if eff_wh > eff_so { eff_wh - eff_so } else { 1 })
+        if crow > vis_bot_so {
             var want_top = crow + eff_so - eff_wh + 1
             let max_top = if lcnt_top > eff_wh { lcnt_top - eff_wh + 1 } else { 1 }
             if want_top > max_top { want_top = if old_top_so > max_top { old_top_so } else { max_top } }
@@ -1061,6 +1783,10 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     // Fast direct TrueColor render for embedded terminal buffers (interactive PTY / toggleterm / chafa GIF!)
     let term_i = ST.term_find_by_buf(b)
     if term_i >= 0 {
+        if th <= 0 || tw <= 0 {
+            if is_float == 0 { render_win_chrome(w, is_cur, tx, chrome_y, tw, chrome_h, ns, winhl, d_fg, d_bg) }
+            return
+        }
         let tr = ST.term_rows(term_i)
         let tc = ST.term_cols(term_i)
         fill_rect(ty, tx, th, tw, " ", d_fg, d_bg, 0)
@@ -1079,7 +1805,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         }
         if ST.term_alive_by_ti(term_i) == 0 {
             let ex_msg = str.concat("[Process exited ", str.concat(str.from_i64(ST.term_exit_code_by_ti(term_i)), "]"))
-            let erow = ST.term_cur_row(term_i)
+            let erow = ST.term_cur_row(term_i) + 1
             let pr = if erow < th { erow } else if th > 0 { th - 1 } else { 0 }
             var pc: i64 = 0
             while pc < tw && pc < str.len(ex_msg) {
@@ -1121,7 +1847,8 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     // Fetch visible extmark indices once with ZERO table/deepcopy/hash allocations!
     ST.extmark_set_include_ephemeral(1)
     var em_idx = Vec.with_capacity(64)
-    ST.extmark_collect_range(b, top - 1, top + th * 2 + 16, em_idx)
+    let em_start_r = if top > 1 && ST.win_get_topfill(w) > 0 { top - 2 } else { top - 1 }
+    ST.extmark_collect_range(b, em_start_r, top + th * 2 + 16, em_idx)
     ST.extmark_set_include_ephemeral(0)
     let n_ems = em_idx.len()
     var em_fmask: i64 = 0
@@ -1173,18 +1900,24 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let lcs_space = if show_list == 1 { parse_listchar(lcs_opt, "space") } else { "" }
     let lcs_trail = if show_list == 1 { parse_listchar(lcs_opt, "trail") } else { "" }
     let lcs_lead = if show_list == 1 { parse_listchar(lcs_opt, "lead") } else { "" }
+    let lcs_nbsp = if show_list == 1 { parse_listchar(lcs_opt, "nbsp") } else { "" }
     let lcs_ext = if show_list == 1 { parse_listchar(lcs_opt, "extends") } else { "" }
-    var lcs_tab1 = ""; var lcs_tab2 = ""
+    var lcs_tab1 = ""; var lcs_tab2 = ""; var lcs_tab3 = ""
     if str.len(lcs_tab) > 0 {
-        let t1e = U.char_next_off(lcs_tab, 0)
+        let t1e = U.grapheme_next_off(lcs_tab, 0)
         lcs_tab1 = str.slice(lcs_tab, 0, t1e)
         if t1e < str.len(lcs_tab) {
-            let t2e = U.char_next_off(lcs_tab, t1e)
+            let t2e = U.grapheme_next_off(lcs_tab, t1e)
             lcs_tab2 = str.slice(lcs_tab, t1e, t2e)
+            if t2e < str.len(lcs_tab) {
+                let t3e = U.grapheme_next_off(lcs_tab, t2e)
+                lcs_tab3 = str.slice(lcs_tab, t2e, t3e)
+            }
         } else { lcs_tab2 = " " }
     }
     let disp_opt = V.as_str(ST.get_option_val("display", 0, 0))
     let disp_lastline = if str.contains(disp_opt, "lastline") == 1 { 1 } else { 0 }
+    let disp_truncate = if str.contains(disp_opt, "truncate") == 1 { 1 } else { 0 }
     hl_resolve_win(ns, winhl, "NonText", h_tmp)
     let nt_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { eob_fg }
     let nt_bg = h_tmp[1]
@@ -1201,8 +1934,16 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let fold_w = parse_foldcolumn_width(fdc_opt)
     let sc_opt = V.as_str(ST.get_option_val("signcolumn", 2, w))
     let buf_has_placed_sign = ST.sign_buf_has_any(b)
-    var sign_w: i64 = if str.starts_with(sc_opt, "yes") == 1 { 2 } else { 0 }
-    if sign_w == 0 && (em_has_sign == 1 || buf_has_placed_sign == 1) && str.starts_with(sc_opt, "auto") == 1 {
+    var sc_max: i64 = 1
+    var sc_col_i: i64 = -1
+    var sci_u: i64 = 0
+    while sci_u < str.len(sc_opt) { if str.byte_at(sc_opt, sci_u) == 58 { sc_col_i = sci_u; break }; sci_u += 1 }
+    if sc_col_i >= 0 && sc_col_i + 1 < str.len(sc_opt) {
+        let sd = str.byte_at(sc_opt, sc_col_i + 1) - 48
+        if sd >= 1 && sd <= 9 { sc_max = sd }
+    }
+    var sign_w: i64 = if str.starts_with(sc_opt, "yes") == 1 { sc_max * 2 } else { 0 }
+    if sign_w == 0 && (em_has_sign == 1 || buf_has_placed_sign == 1 || ST.em_buf_has_sign(b) == 1) && str.starts_with(sc_opt, "auto") == 1 {
         sign_w = 2
     }
     hl_resolve_win(ns, winhl, "SignColumn", h_tmp)
@@ -1233,6 +1974,10 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     }
     let gutter_w = if use_stc == 1 { stc_w } else { fold_w + sign_w + num_w }
     let text_w = if tw > gutter_w { tw - gutter_w } else { 0 }
+    let cpo_opt_ui = V.as_str(ST.get_option_val("cpoptions", 0, 0))
+    let cpo_n = if use_stc == 0 && num_w > 0 && str.contains(cpo_opt_ui, "n") == 1 { 1 } else { 0 }
+    let cont_gutter_w = if cpo_n == 1 { fold_w + sign_w } else { gutter_w }
+    let cont_text_w = if tw > cont_gutter_w { tw - cont_gutter_w } else { 0 }
     // Compute cursor display vcol & horizontal leftcol scrolling (exact Neovim move.c sidescroll semantics!)
     let ts_raw_ui = V.as_int(ST.get_option_val("tabstop", 1, b))
     let tab_w = if ts_raw_ui > 0 { ts_raw_ui } else { 8 }
@@ -1355,29 +2100,41 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     var win_leftcol: i64 = 0
     if do_wrap == 0 {
         win_leftcol = ST.win_get_left(w)
-        let p_ss = V.as_int(ST.get_option_val("sidescroll", 0, 0))
-        let siso_raw = V.as_int(ST.get_option_val("sidescrolloff", 2, w))
-        let siso = if siso_raw * 2 >= text_w { if text_w > 1 { (text_w - 1) / 2 } else { 0 } } else if siso_raw > 0 { siso_raw } else { 0 }
-        let off_left = cur_vcol - win_leftcol - siso
-        let off_right = cur_vcol - win_leftcol - (text_w - siso) + 1
-        if off_left < 0 || off_right > 0 {
-            var diff = if off_left < 0 { 0 - off_left } else { off_right }
-            var new_lc: i64 = 0
-            if p_ss == 0 || diff >= text_w / 2 || off_right >= off_left {
-                new_lc = cur_vcol - text_w / 2
-            } else {
-                if diff < p_ss { diff = p_ss }
-                if off_left < 0 { new_lc = win_leftcol - diff }
-                else { new_lc = win_leftcol + diff }
+        if is_cur == 1 {
+            let p_ss = V.as_int(ST.get_option_val("sidescroll", 0, 0))
+            let siso_raw = V.as_int(ST.get_option_val("sidescrolloff", 2, w))
+            let siso = if siso_raw * 2 >= text_w { if text_w > 1 { (text_w - 1) / 2 } else { 0 } } else if siso_raw > 0 { siso_raw } else { 0 }
+            let off_left = cur_vcol - win_leftcol - siso
+            let off_right = cur_vcol - win_leftcol - (text_w - siso) + 1
+            if off_left < 0 || off_right > 0 {
+                var diff = if off_left < 0 { 0 - off_left } else { off_right }
+                var new_lc: i64 = 0
+                if p_ss == 0 || diff >= text_w / 2 || off_right >= off_left {
+                    new_lc = cur_vcol - text_w / 2
+                } else {
+                    if diff < p_ss { diff = p_ss }
+                    if off_left < 0 { new_lc = win_leftcol - diff }
+                    else { new_lc = win_leftcol + diff }
+                }
+                if new_lc < 0 { new_lc = 0 }
+                win_leftcol = new_lc
+                ST.win_set_left(w, win_leftcol)
             }
-            if new_lc < 0 { new_lc = 0 }
-            win_leftcol = new_lc
-            ST.win_set_left(w, win_leftcol)
         }
     }
     let win_cur_sx = if do_wrap == 0 { cur_vcol - win_leftcol } else if text_w > 0 { cur_vcol % text_w } else { 0 }
     let ft = V.as_str(ST.get_option_val("filetype", 1, b))
     let fcs = V.as_str(ST.get_option_val("fillchars", 2, w))
+    let is_diff_win = V.as_bool_i64(ST.get_option_val("diff", 2, w))
+    let diff_fill_ch = if is_diff_win == 1 { parse_fillchar(fcs, "diff", "-") } else { "-" }
+    hl_resolve_win(ns, winhl, "DiffAdd", h_tmp)
+    let diff_add_fg = h_tmp[0]; let diff_add_bg = h_tmp[1]; let diff_add_at = h_tmp[2]
+    hl_resolve_win(ns, winhl, "DiffChange", h_tmp)
+    let diff_chg_fg = h_tmp[0]; let diff_chg_bg = h_tmp[1]; let diff_chg_at = h_tmp[2]
+    hl_resolve_win(ns, winhl, "DiffDelete", h_tmp)
+    let diff_del_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+    let diff_del_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+    let diff_del_at = h_tmp[2]
     var eob_ch = parse_eob_char(fcs)
     if str.eq(ft, "dashboard") == 1 || str.eq(ft, "dashboardpreview") == 1 {
         eob_ch = " "
@@ -1612,6 +2369,24 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     else if str.eq(mode, "c") == 1 { "c" } else { "n" }
     let conceal_on_crow = if cole > 0 && str.contains(cocu, mode_cocu) == 1 { 1 } else { 0 }
 
+    let buf_has_syn = ST.syn_buf_has_rules(b)
+    var syn_act_r = Vec.with_capacity(8)
+    if buf_has_syn == 1 && top > 1 && ST.syn_r_count() > 0 {
+        // Warm up multi-line syntax region stack over lines preceding top (capped at 100 lines)
+        var p_r0 = if top - 1 > 100 { top - 1 - 100 } else { 0 }
+        var d_tags = Vec.with_capacity(1)
+        var d_s = Vec.with_capacity(4); var d_e = Vec.with_capacity(4)
+        var d_fg = Vec.with_capacity(4); var d_bg = Vec.with_capacity(4); var d_at = Vec.with_capacity(4)
+        var d_cs = Vec.with_capacity(1); var d_ce = Vec.with_capacity(1); var d_cc = StrVec.with_capacity(1)
+        var d_cfg = Vec.with_capacity(1); var d_cbg = Vec.with_capacity(1); var d_cat = Vec.with_capacity(1); var d_csp = Vec.with_capacity(1)
+        while p_r0 < top - 1 && p_r0 < lcnt {
+            let pln = ST.buf_get_line(b, p_r0)
+            d_s.clear(); d_e.clear(); d_fg.clear(); d_bg.clear(); d_at.clear()
+            syn_apply_line(b, ns, winhl, pln, str.len(pln), 0, d_tags, d_s, d_e, d_fg, d_bg, d_at, d_cs, d_ce, d_cc, d_cfg, d_cbg, d_cat, d_csp, h_tmp, syn_act_r)
+            p_r0 += 1
+        }
+    }
+
     var dy: i64 = 0
     var lnum1 = top
     var skipped_lines: i64 = 0
@@ -1646,57 +2421,131 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
             }
         }
 
-        // Render `virt_lines` with `virt_lines_above = true` BEFORE this buffer line
-        // On topline (lnum1 == top), only show the last `topfill` virtual lines above topline!
-        if lnum1 <= lcnt && em_has_vl_above == 1 {
-            var vla_skip: i64 = 0
+        // Render filler rows BEFORE this buffer line:
+        // (1) virt_lines below `top - 1` (only when lnum1 == top && topfill > 0)
+        // (2) virt_lines_above on `lnum1`
+        // (3) diff filler rows before `lnum1`
+        // On topline (lnum1 == top), only show the last `topfill` filler rows!
+        let vl_prev_cnt = if lnum1 == top && top > 1 && em_has_vl_below == 1 && ST.win_get_topfill(w) > 0 {
+            ST.extmark_virt_lines_count(b, top - 2, 0)
+        } else { 0 }
+        let vl_abv_cnt = if lnum1 <= lcnt && em_has_vl_above == 1 {
+            ST.extmark_virt_lines_count(b, row0, 1)
+        } else { 0 }
+        let df_cur_cnt = if is_diff_win == 1 && lnum1 <= lcnt + 1 {
+            ST.diff_filler_before(w, lnum1)
+        } else { 0 }
+        let tot_fill_row = vl_prev_cnt + vl_abv_cnt + df_cur_cnt
+        if tot_fill_row > 0 {
+            var f_skip: i64 = 0
             if lnum1 == top {
-                let tot_vla = ST.extmark_virt_lines_count(b, row0, 1)
                 let tf_show = ST.win_get_topfill(w)
-                vla_skip = if tot_vla > tf_show { tot_vla - tf_show } else { 0 }
+                f_skip = if tot_fill_row > tf_show { tot_fill_row - tf_show } else { 0 }
             }
-            var vla_seen: i64 = 0
-            var vla_k = em_lo
-            while vla_k < n_ems && dy < th {
-                let vix = em_idx[vla_k]
-                let vr = ST.em_row(vix)
-                if vr > row0 { break }
-                if vr == row0 && (ST.em_flags(vix) & 256) != 0 {
-                    let vdet = ST.em_opts(vix)
-                    let vls = V.tbl_get_s(vdet, "virt_lines")
-                    let leftcol = V.as_bool_i64(V.tbl_get_s(vdet, "virt_lines_leftcol"))
-                    let base_x = if leftcol == 1 { tx } else { tx + gutter_w }
-                    let avail_w = if leftcol == 1 { tw } else { text_w }
-                    var vli: i64 = 1
-                    while vli <= V.tbl_len(vls) && dy < th {
-                        if vla_seen < vla_skip { vla_seen += 1; vli += 1; continue }
-                        vla_seen += 1
-                        let vrow = ty + dy
-                        fill_rect(vrow, tx, 1, tw, " ", d_fg, d_bg, 0)
-                        let vline = V.tbl_get_i(vls, vli)
-                        var vcx: i64 = 0
-                        var vci: i64 = 1
-                        while vci <= V.tbl_len(vline) && vcx < avail_w {
-                            let chunk = V.tbl_get_i(vline, vci)
-                            let ctxt = V.as_str(V.tbl_get_i(chunk, 1))
-                            let chlv = V.tbl_get_i(chunk, 2)
-                            var vfg = d_fg; var vbg = d_bg; var vat: i64 = 0; var vsp: i64 = -1
-                            let chl = hl_val_name(chlv)
-                            if str.len(chl) > 0 {
-                                hl_resolve(ns, chl, h_tmp)
-                                if h_tmp[0] >= 0 { vfg = h_tmp[0] }
-                                if h_tmp[1] >= 0 { vbg = h_tmp[1] }
-                                vat = h_tmp[2]
-                                vsp = h_tmp[3]
+            var f_seen: i64 = 0
+            if vl_prev_cnt > 0 {
+                let prev_r0 = top - 2
+                var vp_k: i64 = 0
+                while vp_k < n_ems && dy < th {
+                    let vix = em_idx[vp_k]
+                    let vr = ST.em_row(vix)
+                    if vr > prev_r0 { break }
+                    if vr == prev_r0 && (ST.em_flags(vix) & 128) != 0 {
+                        let vdet = ST.em_opts(vix)
+                        let vls = V.tbl_get_s(vdet, "virt_lines")
+                        let leftcol = V.as_bool_i64(V.tbl_get_s(vdet, "virt_lines_leftcol"))
+                        let base_x = if leftcol == 1 { tx } else { tx + gutter_w }
+                        let avail_w = if leftcol == 1 { tw } else { text_w }
+                        var vli: i64 = 1
+                        while vli <= V.tbl_len(vls) && dy < th {
+                            if f_seen < f_skip { f_seen += 1; vli += 1; continue }
+                            f_seen += 1
+                            let vrow = ty + dy
+                            fill_rect(vrow, tx, 1, tw, " ", d_fg, d_bg, 0)
+                            let vline = V.tbl_get_i(vls, vli)
+                            var vcx: i64 = 0
+                            var vci: i64 = 1
+                            while vci <= V.tbl_len(vline) && vcx < avail_w {
+                                let chunk = V.tbl_get_i(vline, vci)
+                                let ctxt = V.as_str(V.tbl_get_i(chunk, 1))
+                                let chlv = V.tbl_get_i(chunk, 2)
+                                var vfg = d_fg; var vbg = d_bg; var vat: i64 = 0; var vsp: i64 = -1
+                                let chl = hl_val_name(chlv)
+                                if str.len(chl) > 0 {
+                                    hl_resolve(ns, chl, h_tmp)
+                                    if h_tmp[0] >= 0 { vfg = h_tmp[0] }
+                                    if h_tmp[1] >= 0 { vbg = h_tmp[1] }
+                                    vat = h_tmp[2]
+                                    vsp = h_tmp[3]
+                                }
+                                vcx += put_text_sp(vrow, base_x + vcx, avail_w - vcx, ctxt, vfg, vbg, vat, vsp)
+                                vci += 1
                             }
-                            vcx += put_text_sp(vrow, base_x + vcx, avail_w - vcx, ctxt, vfg, vbg, vat, vsp)
-                            vci += 1
+                            dy += 1
+                            vli += 1
                         }
-                        dy += 1
-                        vli += 1
                     }
+                    vp_k += 1
                 }
-                vla_k += 1
+            }
+            if vl_abv_cnt > 0 && dy < th {
+                var vla_k = em_lo
+                while vla_k < n_ems && dy < th {
+                    let vix = em_idx[vla_k]
+                    let vr = ST.em_row(vix)
+                    if vr > row0 { break }
+                    if vr == row0 && (ST.em_flags(vix) & 256) != 0 {
+                        let vdet = ST.em_opts(vix)
+                        let vls = V.tbl_get_s(vdet, "virt_lines")
+                        let leftcol = V.as_bool_i64(V.tbl_get_s(vdet, "virt_lines_leftcol"))
+                        let base_x = if leftcol == 1 { tx } else { tx + gutter_w }
+                        let avail_w = if leftcol == 1 { tw } else { text_w }
+                        var vli: i64 = 1
+                        while vli <= V.tbl_len(vls) && dy < th {
+                            if f_seen < f_skip { f_seen += 1; vli += 1; continue }
+                            f_seen += 1
+                            let vrow = ty + dy
+                            fill_rect(vrow, tx, 1, tw, " ", d_fg, d_bg, 0)
+                            let vline = V.tbl_get_i(vls, vli)
+                            var vcx: i64 = 0
+                            var vci: i64 = 1
+                            while vci <= V.tbl_len(vline) && vcx < avail_w {
+                                let chunk = V.tbl_get_i(vline, vci)
+                                let ctxt = V.as_str(V.tbl_get_i(chunk, 1))
+                                let chlv = V.tbl_get_i(chunk, 2)
+                                var vfg = d_fg; var vbg = d_bg; var vat: i64 = 0; var vsp: i64 = -1
+                                let chl = hl_val_name(chlv)
+                                if str.len(chl) > 0 {
+                                    hl_resolve(ns, chl, h_tmp)
+                                    if h_tmp[0] >= 0 { vfg = h_tmp[0] }
+                                    if h_tmp[1] >= 0 { vbg = h_tmp[1] }
+                                    vat = h_tmp[2]
+                                    vsp = h_tmp[3]
+                                }
+                                vcx += put_text_sp(vrow, base_x + vcx, avail_w - vcx, ctxt, vfg, vbg, vat, vsp)
+                                vci += 1
+                            }
+                            dy += 1
+                            vli += 1
+                        }
+                    }
+                    vla_k += 1
+                }
+            }
+            if df_cur_cnt > 0 && dy < th {
+                var dfi: i64 = 0
+                while dfi < df_cur_cnt && dy < th {
+                    if f_seen < f_skip { f_seen += 1; dfi += 1; continue }
+                    f_seen += 1
+                    let frow = ty + dy
+                    fill_rect(frow, tx, 1, tw, " ", d_fg, d_bg, 0)
+                    if fold_w > 0 { fill_rect(frow, tx, 1, if fold_w <= tw { fold_w } else { tw }, " ", fc_fg, fc_bg, fc_at) }
+                    if sign_w > 0 && fold_w < tw { fill_rect(frow, tx + fold_w, 1, if fold_w + sign_w <= tw { sign_w } else { tw - fold_w }, " ", sc_fg, sc_bg, sc_at) }
+                    if num_w > 0 && fold_w + sign_w < tw { fill_rect(frow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", lnr_fg, lnr_bg, lnr_at) }
+                    if text_w > 0 { fill_rect(frow, tx + gutter_w, 1, text_w, diff_fill_ch, diff_del_fg, diff_del_bg, diff_del_at) }
+                    dy += 1
+                    dfi += 1
+                }
             }
             if dy >= th { break }
             srow = ty + dy
@@ -1704,17 +2553,19 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
 
         let is_win_crow = if lnum1 == crow { 1 } else { 0 }
         let is_qf_cur = if is_qf_win == 1 && qf_cur_idx > 0 && lnum1 == qf_cur_idx { 1 } else { 0 }
-        var row_fg = if is_qf_cur == 1 && qfl_fg >= 0 { qfl_fg } else { d_fg }
-        var row_bg = if is_qf_cur == 1 && qfl_bg >= 0 { qfl_bg } else if show_cl == 1 && is_win_crow == 1 { cl_bg } else { d_bg }
-        var row_at: i64 = if is_qf_cur == 1 { qfl_at } else { 0 }
+        let dk_row = if is_diff_win == 1 && lnum1 <= lcnt { ST.diff_line_kind(w, lnum1) } else { 0 }
+        var row_fg = if is_qf_cur == 1 && qfl_fg >= 0 { qfl_fg } else if dk_row == 1 && diff_add_fg >= 0 { diff_add_fg } else if dk_row == 2 && diff_chg_fg >= 0 { diff_chg_fg } else { d_fg }
+        var row_bg = if is_qf_cur == 1 && qfl_bg >= 0 { qfl_bg } else if dk_row == 1 && diff_add_bg >= 0 { diff_add_bg } else if dk_row == 2 && diff_chg_bg >= 0 { diff_chg_bg } else if show_cl == 1 && is_win_crow == 1 { cl_bg } else { d_bg }
+        var row_at: i64 = if is_qf_cur == 1 { qfl_at } else if dk_row == 1 { diff_add_at } else if dk_row == 2 { diff_chg_at } else { 0 }
 
         // Clear full window row first
         fill_rect(srow, tx, 1, tw, " ", row_fg, row_bg, row_at)
 
         if lnum1 > lcnt {
+            fill_rect(srow, tx, 1, tw, " ", eob_fg, eob_bg, eob_at)
             if str.eq(eob_ch, " ") == 0 {
-                fill_rect(srow, tx, 1, tw, " ", eob_fg, eob_bg, eob_at)
-                put_cell(srow, tx, eob_ch, eob_fg, eob_bg, eob_at)
+                let eob_x = if is_rl == 1 { tx + tw - 1 } else { tx }
+                put_cell(srow, eob_x, eob_ch, eob_fg, eob_bg, eob_at)
             }
             dy += 1
             lnum1 += 1
@@ -1726,16 +2577,92 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         if fc_s > 0 {
             let fc_e = ST.fold_closed_end(b, fc_s)
             if fc_e >= fc_s {
+                let is_fc_crow = if crow >= fc_s && crow <= fc_e { 1 } else { 0 }
+                let fnfg = if is_fc_crow == 1 { if use_clnr == 1 { clnr_fg } else { lnr_fg } } else if lnum1 < crow { lnra_fg } else { lnrb_fg }
+                let fnbg_raw = if is_fc_crow == 1 { if use_clnr == 1 { clnr_bg } else { lnr_bg } } else if lnum1 < crow { lnra_bg } else { lnrb_bg }
+                let fnbg = if fnbg_raw >= 0 { fnbg_raw } else { d_bg }
+                let fnat = if is_fc_crow == 1 { if use_clnr == 1 { clnr_at } else { lnr_at } } else if lnum1 < crow { lnra_at } else { lnrb_at }
+                if fold_w > 0 {
+                    let draw_fw = if fold_w <= tw { fold_w } else { tw }
+                    fill_rect(srow, tx, 1, draw_fw, " ", fc_fg, fc_bg, fc_at)
+                    let fcl_ch = parse_fillchar(fcs, "foldclose", "+")
+                    put_cell(srow, tx, fcl_ch, fc_fg, fc_bg, fc_at)
+                }
+                if sign_w > 0 && fold_w < tw {
+                    let draw_sw = if fold_w + sign_w <= tw { sign_w } else { tw - fold_w }
+                    fill_rect(srow, tx + fold_w, 1, draw_sw, " ", sc_fg, sc_bg, sc_at)
+                }
+                if num_w > 0 && fold_w + sign_w < tw {
+                    var fdisp_n = fc_s
+                    if show_rnu == 1 && !(show_num == 1 && is_fc_crow == 1) {
+                        fdisp_n = fold_vis_dist(b, fc_s, crow)
+                    }
+                    let fns_str = str.from_i64(fdisp_n)
+                    let fpad = num_w - 1 - str.len(fns_str)
+                    let draw_nw = if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }
+                    fill_rect(srow, tx + fold_w + sign_w, 1, draw_nw, " ", fnfg, fnbg, fnat)
+                    let fnpad = if fpad > 0 { fpad } else { 0 }
+                    if fnpad < draw_nw {
+                        let _ = put_text(srow, tx + fold_w + sign_w + fnpad, draw_nw - fnpad, fns_str, fnfg, fnbg, fnat)
+                    }
+                }
                 hl_resolve_win(ns, winhl, "Folded", h_tmp)
                 let ffg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
                 let fbg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
                 let fat = h_tmp[2]
                 let fch = parse_fillchar(fcs, "fold", "·")
-                fill_rect(srow, tx, 1, tw, fch, ffg, fbg, fat)
+                if text_w > 0 { fill_rect(srow, tx + gutter_w, 1, text_w, fch, ffg, fbg, fat) }
                 let n_fl = fc_e - fc_s + 1
                 let fl_str = str.from_i64(n_fl)
                 let fl_pad = if str.len(fl_str) == 1 { str.concat(" ", fl_str) } else { fl_str }
-                let raw_fln = ST.buf_get_line(b, fc_s - 1)
+                var raw_fln = ST.buf_get_line(b, fc_s - 1)
+                if str.eq(V.as_str(ST.get_option_val("foldmethod", 2, w)), "marker") == 1 {
+                    let fmr_s = V.as_str(ST.get_option_val("foldmarker", 2, w))
+                    var m_open = "{{{"
+                    var fci: i64 = 0
+                    while fci < str.len(fmr_s) && str.byte_at(fmr_s, fci) != 44 { fci += 1 }
+                    if fci > 0 && fci < str.len(fmr_s) { m_open = str.slice(fmr_s, 0, fci) }
+                    let mol = str.len(m_open)
+                    if mol > 0 {
+                        var mp: i64 = 0
+                        while mp + mol <= str.len(raw_fln) {
+                            if str.eq(str.slice(raw_fln, mp, mp + mol), m_open) == 1 {
+                                var me = mp + mol
+                                while me < str.len(raw_fln) && str.byte_at(raw_fln, me) >= 48 && str.byte_at(raw_fln, me) <= 57 { me += 1 }
+                                var ls_f = str.slice(raw_fln, 0, mp)
+                                var rs_f = str.slice(raw_fln, me, str.len(raw_fln))
+                                let cms_f = V.as_str(ST.get_option_val("commentstring", 1, b))
+                                var ps_i: i64 = 0
+                                var ps_at: i64 = -1
+                                while ps_i + 1 < str.len(cms_f) {
+                                    if str.byte_at(cms_f, ps_i) == 37 && str.byte_at(cms_f, ps_i + 1) == 115 { ps_at = ps_i; break }
+                                    ps_i += 1
+                                }
+                                if ps_at >= 0 {
+                                    let cm_l = AC.trim_ws(str.slice(cms_f, 0, ps_at))
+                                    let cm_r = AC.trim_ws(str.slice(cms_f, ps_at + 2, str.len(cms_f)))
+                                    var ls_t = ls_f
+                                    while str.len(ls_t) > 0 && (str.byte_at(ls_t, str.len(ls_t) - 1) == 32 || str.byte_at(ls_t, str.len(ls_t) - 1) == 9) {
+                                        ls_t = str.slice(ls_t, 0, str.len(ls_t) - 1)
+                                    }
+                                    var rs_t = rs_f
+                                    while str.len(rs_t) > 0 && (str.byte_at(rs_t, 0) == 32 || str.byte_at(rs_t, 0) == 9) {
+                                        rs_t = str.slice(rs_t, 1, str.len(rs_t))
+                                    }
+                                    if str.len(cm_l) > 0 && str.len(ls_t) >= str.len(cm_l) && str.eq(str.slice(ls_t, str.len(ls_t) - str.len(cm_l), str.len(ls_t)), cm_l) == 1 {
+                                        if str.len(cm_r) == 0 || (str.len(rs_t) >= str.len(cm_r) && str.eq(str.slice(rs_t, 0, str.len(cm_r)), cm_r) == 1) {
+                                            ls_f = str.slice(ls_t, 0, str.len(ls_t) - str.len(cm_l))
+                                            rs_f = if str.len(cm_r) > 0 { str.slice(rs_t, str.len(cm_r), str.len(rs_t)) } else { rs_f }
+                                        }
+                                    }
+                                }
+                                raw_fln = str.concat(ls_f, rs_f)
+                                break
+                            }
+                            mp += 1
+                        }
+                    }
+                }
                 var fl_sb = StringBuilder.with_capacity(str.len(raw_fln) + 32)
                 fl_sb.push_str("+-- ")
                 fl_sb.push_str(fl_pad)
@@ -1760,10 +2687,39 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     }
                 }
                 let ftxt = fl_sb.finish()
-                let _ = put_text(srow, tx + gutter_w, text_w, ftxt, ffg, fbg, fat)
+                if is_rl == 1 {
+                    var fbi: i64 = 0
+                    var fx: i64 = 0
+                    let flen = str.len(ftxt)
+                    while fbi < flen && fx < text_w {
+                        let fei = U.grapheme_next_off(ftxt, fbi)
+                        let fcp = U.utf8_decode_at(ftxt, fbi)
+                        let fcw0 = U.cp_width(fcp)
+                        let fcw = if fcw0 <= 0 { 1 } else { fcw0 }
+                        if fx + fcw > text_w { break }
+                        let dx = tx + gutter_w + (text_w - fcw - fx)
+                        put_cell(srow, dx, str.slice(ftxt, fbi, fei), ffg, fbg, fat)
+                        if fcw == 2 { put_cell(srow, dx + 1, "", ffg, fbg, fat) }
+                        fx += fcw
+                        fbi = fei
+                    }
+                } else {
+                    let _ = put_text(srow, tx + gutter_w, text_w, ftxt, ffg, fbg, fat)
+                }
                 if is_cur == 1 && crow >= fc_s && crow <= fc_e {
                     g_cursor_row = srow
-                    g_cursor_col = tx + gutter_w
+                    if is_rl == 1 {
+                        let c_raw_ln = ST.buf_get_line(b, fc_s - 1)
+                        var cur_cw_rl: i64 = 1
+                        if ccol < str.len(c_raw_ln) {
+                            let ccp = U.utf8_decode_at(c_raw_ln, ccol)
+                            let cw0 = U.cp_width(ccp)
+                            if cw0 > 1 { cur_cw_rl = cw0 }
+                        }
+                        g_cursor_col = tx + gutter_w + text_w - cur_cw_rl
+                    } else {
+                        g_cursor_col = tx + gutter_w
+                    }
                 }
                 dy += 1
                 lnum1 = fc_e + 1
@@ -1868,7 +2824,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
             if num_w > 0 && fold_w + sign_w < tw {
                 var disp_n = lnum1
                 if show_rnu == 1 && !(show_num == 1 && is_crow == 1) {
-                    disp_n = if lnum1 >= crow { lnum1 - crow } else { crow - lnum1 }
+                    disp_n = fold_vis_dist(b, lnum1, crow)
                 }
                 let ns_str = str.from_i64(disp_n)
                 let pad = num_w - 1 - str.len(ns_str)
@@ -1882,13 +2838,39 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         }
 
         // Line text with syntax + extmark hl_group spans + search + visual + multicursors + soft wrap!
-        let ln = ST.buf_get_line(b, row0)
+        var ln = ST.buf_get_line(b, row0)
+        var cpo_dol_row_on: i64 = 0
+        if w == ST.cpo_dol_win() && b == ST.cpo_dol_buf() && lnum1 == ST.cpo_dol_row() && str.eq(mode, "i") == 1 {
+            let dol_sc = ST.cpo_dol_sc()
+            let dol_txt = ST.cpo_dol_text()
+            let dol_len = str.len(dol_txt)
+            if ccol >= dol_sc && ccol <= str.len(ln) {
+                var typed_n: i64 = 0
+                var ti_o = dol_sc
+                while ti_o < ccol { ti_o = U.char_next_off(ln, ti_o); typed_n += 1 }
+                var di_o: i64 = 0
+                var dc_o: i64 = 0
+                while di_o < dol_len && dc_o < typed_n {
+                    di_o = U.char_next_off(dol_txt, di_o)
+                    dc_o += 1
+                }
+                if di_o < dol_len {
+                    ln = str.concat(str.slice(ln, 0, ccol), str.concat(str.slice(dol_txt, di_o, dol_len), str.slice(ln, ccol, str.len(ln))))
+                    cpo_dol_row_on = 1
+                } else {
+                    ST.cpo_dol_clear()
+                }
+            } else {
+                ST.cpo_dol_clear()
+            }
+        }
         let ll = str.len(ln)
         var syn_tags = Vec.with_capacity(ll + 1)
         let syn_opt = V.as_str(ST.get_option_val("syntax", 1, b))
-        if str.len(syn_opt) > 0 {
+        let vim_no_gen = if str.eq(syn_opt, "vim") == 1 && ST.syn_has_kw_group(b, "vimFuncName") == 0 && str.eq(V.as_str(V.tbl_get_s(ST.buf_vars(b), "current_syntax")), "vim") == 1 { 1 } else { 0 }
+        if (buf_has_syn == 0 || vim_no_gen == 1) && str.len(syn_opt) > 0 {
             tokenize_syntax(syn_opt, ln, syn_tags)
-        } else if ST.is_embed() == 0 && g_dec_active == 0 {
+        } else if buf_has_syn == 0 && ST.is_embed() == 0 && g_dec_active == 0 {
             tokenize_syntax(ft, ln, syn_tags)
         } else {
             var zt: i64 = 0
@@ -1904,36 +2886,9 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         var em_sp = Vec.with_capacity(4)
         var em_pr = Vec.with_capacity(4)
         var em_wm = Vec.with_capacity(4) // 1 = matchadd/matchaddpos (exclusive with hlsearch), 0 = extmark/syntax
-        // Explicit buffer :syntax keyword highlights (combine with hlsearch)
+        // Explicit buffer :syntax highlights + conceal spans (keywords, matches, regions, containedin, nextgroup, clusters)
         var skw_s = Vec.with_capacity(4); var skw_e = Vec.with_capacity(4)
         var skw_fg = Vec.with_capacity(4); var skw_bg = Vec.with_capacity(4); var skw_at = Vec.with_capacity(4)
-        let n_skw = ST.syn_kw_count()
-        if n_skw > 0 && ll > 0 {
-            var ki: i64 = 0
-            while ki < n_skw {
-                if ST.syn_kw_buf_at(ki) == b && ST.syn_kw_contained_at(ki) == 0 {
-                    let kw = ST.syn_kw_word_at(ki)
-                    let kwl = str.len(kw)
-                    if kwl > 0 && kwl <= ll {
-                        hl_resolve_win(ns, winhl, ST.syn_kw_grp_at(ki), h_tmp)
-                        var kp: i64 = 0
-                        while kp + kwl <= ll {
-                            if str.eq(str.slice(ln, kp, kp + kwl), kw) == 1 {
-                                let ok_l = if kp == 0 { 1 } else { let pb = str.byte_at(ln, kp - 1); if (pb >= 65 && pb <= 90) || (pb >= 97 && pb <= 122) || (pb >= 48 && pb <= 57) || pb == 95 { 0 } else { 1 } }
-                                let ok_r = if kp + kwl == ll { 1 } else { let nb = str.byte_at(ln, kp + kwl); if (nb >= 65 && nb <= 90) || (nb >= 97 && nb <= 122) || (nb >= 48 && nb <= 57) || nb == 95 { 0 } else { 1 } }
-                                if ok_l == 1 && ok_r == 1 {
-                                    skw_s.push(kp); skw_e.push(kp + kwl)
-                                    skw_fg.push(h_tmp[0]); skw_bg.push(h_tmp[1]); skw_at.push(h_tmp[2])
-                                    kp += kwl; continue
-                                }
-                            }
-                            kp += 1
-                        }
-                    }
-                }
-                ki += 1
-            }
-        }
         var cn_s = Vec.with_capacity(4)
         var cn_e = Vec.with_capacity(4)
         var cn_ch = StrVec.with_capacity(4)
@@ -1941,82 +2896,8 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         var cn_bg = Vec.with_capacity(4)
         var cn_at = Vec.with_capacity(4)
         var cn_sp = Vec.with_capacity(4)
-        let n_sm = ST.syn_m_count()
-        if n_sm > 0 && ll > 0 {
-            var smi: i64 = 0
-            while smi < n_sm {
-                if ST.syn_m_buf_at(smi) == b && ST.syn_m_contained_at(smi) == 0 {
-                    let spat = ST.syn_m_pat_at(smi)
-                    let sgrp = ST.syn_m_grp_at(smi)
-                    let sm_conc = ST.syn_m_conceal_at(smi)
-                    let sm_cch = ST.syn_m_cchar_at(smi)
-                    let sm_cont = ST.syn_m_contains_at(smi)
-                    if str.len(spat) > 0 {
-                        hl_resolve_win(ns, winhl, sgrp, h_tmp)
-                        var sm_off: i64 = 0
-                        var sm_g: i64 = 0
-                        while sm_off < ll && sm_g < 64 {
-                            if RX.vim_search(spat, ln, sm_off, 0) == 1 {
-                                let ms = RX.last_match_start(0); let me = RX.last_match_end(0)
-                                if me > ms {
-                                    var skip_sm: i64 = 0
-                                    if ms < syn_tags.len() && (syn_tags[ms] == 1 || syn_tags[ms] == 2) { skip_sm = 1 }
-                                    if skip_sm == 0 && str.eq(sgrp, "vimOperError") == 1 && str.contains(str.slice(ln, 0, ms), "(") == 1 { skip_sm = 1 }
-                                    if skip_sm == 0 {
-                                        skw_s.push(ms); skw_e.push(me)
-                                        skw_fg.push(h_tmp[0]); skw_bg.push(h_tmp[1]); skw_at.push(h_tmp[2])
-                                        if sm_conc == 1 && row_conceal == 1 {
-                                            var c_hl = Vec.with_capacity(4); c_hl.push(-1); c_hl.push(-1); c_hl.push(0); c_hl.push(-1)
-                                            hl_resolve_win(ns, winhl, "Conceal", c_hl)
-                                            cn_s.push(ms); cn_e.push(me); cn_ch.push(sm_cch)
-                                            cn_fg.push(c_hl[0]); cn_bg.push(c_hl[1]); cn_at.push(c_hl[2]); cn_sp.push(c_hl[3])
-                                        }
-                                        if str.len(sm_cont) > 0 {
-                                            let ac_wrap = str.concat(",", str.concat(sm_cont, ","))
-                                            let sub_ln = str.slice(ln, ms, me)
-                                            let sub_ll = str.len(sub_ln)
-                                            var cmi: i64 = 0
-                                            while cmi < n_sm {
-                                                if ST.syn_m_buf_at(cmi) == b && ST.syn_m_contained_at(cmi) == 1 && ST.syn_contains_allows(ac_wrap, ST.syn_m_grp_at(cmi)) == 1 {
-                                                    let cpat = ST.syn_m_pat_at(cmi)
-                                                    if str.len(cpat) > 0 {
-                                                        var c_hl2 = Vec.with_capacity(4); c_hl2.push(-1); c_hl2.push(-1); c_hl2.push(0); c_hl2.push(-1)
-                                                        hl_resolve_win(ns, winhl, ST.syn_m_grp_at(cmi), c_hl2)
-                                                        let cm_conc = ST.syn_m_conceal_at(cmi)
-                                                        let cm_cch = ST.syn_m_cchar_at(cmi)
-                                                        var cc_hl = Vec.with_capacity(4); cc_hl.push(-1); cc_hl.push(-1); cc_hl.push(0); cc_hl.push(-1)
-                                                        if cm_conc == 1 { hl_resolve_win(ns, winhl, "Conceal", cc_hl) }
-                                                        var cm_off: i64 = 0; var cm_g: i64 = 0
-                                                        while cm_off < sub_ll && cm_g < 64 {
-                                                            if RX.vim_search(cpat, sub_ln, cm_off, 0) == 1 {
-                                                                let cms = RX.last_match_start(0); let cme = RX.last_match_end(0)
-                                                                if cme > cms {
-                                                                    skw_s.push(ms + cms); skw_e.push(ms + cme)
-                                                                    skw_fg.push(c_hl2[0]); skw_bg.push(c_hl2[1]); skw_at.push(c_hl2[2])
-                                                                    if cm_conc == 1 && row_conceal == 1 {
-                                                                        cn_s.push(ms + cms); cn_e.push(ms + cme); cn_ch.push(cm_cch)
-                                                                        cn_fg.push(cc_hl[0]); cn_bg.push(cc_hl[1]); cn_at.push(cc_hl[2]); cn_sp.push(cc_hl[3])
-                                                                    }
-                                                                    cm_off = cme
-                                                                } else { cm_off = cms + 1 }
-                                                                cm_g += 1
-                                                            } else { break }
-                                                        }
-                                                    }
-                                                }
-                                                cmi += 1
-                                            }
-                                        }
-                                    }
-                                    sm_off = me
-                                } else { sm_off = ms + 1 }
-                                sm_g += 1
-                            } else { break }
-                        }
-                    }
-                }
-                smi += 1
-            }
+        if vim_no_gen == 0 {
+            syn_apply_line(b, ns, winhl, ln, ll, row_conceal, syn_tags, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, h_tmp, syn_act_r)
         }
         var iv_col = Vec.with_capacity(4)
         var iv_vt = Vec.with_capacity(4)
@@ -2290,36 +3171,86 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         let cont_pref_w_raw = if bri_sbr == 1 { if bri_w > sbr_w { bri_w } else { sbr_w } } else { bri_w + sbr_w }
         let cont_pref_w = if text_w > 1 && cont_pref_w_raw < text_w { cont_pref_w_raw } else if text_w > 1 { text_w - 1 } else { 0 }
         var skip_sr: i64 = 0
-        if do_wrap == 1 && text_w > 0 && lnum1 == top && is_crow == 1 && ll > 0 {
-            // Compute which wrapped sub-row of line `top` holds `ccol` (for skipcol in short windows!)
+        var sim_cur_sr: i64 = 0
+        var sim_cur_vc: i64 = 0
+        if do_wrap == 1 && text_w > 0 && lnum1 == top && ll > 0 {
+            let w1_sc = text_w
+            let w2_sc = if cont_text_w > 0 { cont_text_w } else { 1 }
+            // Compute total visual width of line `top` and cursor's visual column/sub-row
             var sim_sr: i64 = 0
             var sim_sx: i64 = 0
             var sim_vc: i64 = 0
             var sim_bi: i64 = 0
             let tgt_bi = if ccol < ll { ccol } else { ll }
-            while sim_bi < tgt_bi {
+            while sim_bi < ll {
+                if sim_bi == tgt_bi { sim_cur_sr = sim_sr; sim_cur_vc = sim_vc }
                 let sb0 = str.byte_at(ln, sim_bi)
                 let sei = if sb0 < 0x80 { sim_bi + 1 } else { U.grapheme_next_off(ln, sim_bi) }
                 let scw = if sb0 == 9 { if show_list == 1 && str.len(lcs_tab) == 0 { 2 } else { tab_w - (sim_vc % tab_w) } }
                           else { let w0 = U.cp_width(U.utf8_decode_at(ln, sim_bi)); if w0 <= 0 { 1 } else { w0 } }
+                let rtw_s = if sim_sr == 0 { w1_sc } else { w2_sc }
                 if sb0 == 9 {
                     var tk: i64 = 0
                     while tk < scw {
-                        if sim_sx >= text_w { sim_sr += 1; sim_sx = cont_pref_w }
+                        let rtw_t = if sim_sr == 0 { w1_sc } else { w2_sc }
+                        if sim_sx >= rtw_t { sim_sr += 1; sim_sx = cont_pref_w }
                         sim_sx += 1; tk += 1
                     }
                 } else {
-                    if sim_sx + scw > text_w && sim_sx > 0 { sim_sr += 1; sim_sx = cont_pref_w }
+                    if sim_sx + scw > rtw_s && sim_sx > 0 { sim_sr += 1; sim_sx = cont_pref_w }
                     sim_sx += scw
                 }
                 sim_vc += scw
                 sim_bi = sei
             }
-            if sim_sr >= th { skip_sr = sim_sr - th + 1 }
+            if tgt_bi >= ll { sim_cur_sr = sim_sr; sim_cur_vc = sim_vc }
+            let plines_top = sim_sr + 1
+            let is_sms = V.as_bool_i64(ST.get_option_val("smoothscroll", 2, w))
+            let so_raw_sc = V.as_int(ST.get_option_val("scrolloff", 2, w))
+            let so_sc = if so_raw_sc < 0 { 0 } else if so_raw_sc * 2 >= th { if th > 1 { (th - 1) / 2 } else { 0 } } else { so_raw_sc }
+            var cur_sc = ST.win_get_skipcol(w)
+            let mk_w_sc = if w2_sc >= 3 { 3 } else { w2_sc }
+            if cur_sc > 0 && (sim_vc <= cur_sc + mk_w_sc || (is_sms == 0 && plines_top <= th)) {
+                cur_sc = 0
+            }
+            if is_crow == 1 {
+                var cur_skip_sr = if cur_sc <= 0 { 0 } else if cur_sc <= w1_sc { 1 } else { 1 + (cur_sc - w1_sc + w2_sc - 1) / w2_sc }
+                if cur_sc > 0 && sim_cur_vc < cur_sc + so_sc * w2_sc {
+                    if is_sms == 1 {
+                        let n_sr = if sim_cur_sr > so_sc { sim_cur_sr - so_sc } else { 0 }
+                        cur_sc = if n_sr == 0 { 0 } else { w1_sc + (n_sr - 1) * w2_sc }
+                    } else {
+                        var ex_s = (cur_sc + so_sc * w2_sc - sim_cur_vc + w2_sc - 1) / w2_sc
+                        if ex_s * w2_sc > cur_sc { ex_s = cur_sc / w2_sc }
+                        cur_sc -= ex_s * w2_sc
+                    }
+                } else {
+                    var tgt_bot = sim_cur_sr + so_sc
+                    if tgt_bot > plines_top - 1 { tgt_bot = plines_top - 1 }
+                    if tgt_bot >= cur_skip_sr + th {
+                        var n_sr = tgt_bot - th + 1
+                        if n_sr > sim_cur_sr { n_sr = sim_cur_sr }
+                        if n_sr < 0 { n_sr = 0 }
+                        if n_sr > cur_skip_sr {
+                            cur_sc = if n_sr == 0 { 0 } else { w1_sc + (n_sr - 1) * w2_sc }
+                        }
+                    }
+                }
+            }
+            ST.win_set_skipcol(w, cur_sc)
+            skip_sr = if cur_sc <= 0 { 0 } else if cur_sc <= w1_sc { 1 } else { 1 + (cur_sc - w1_sc + w2_sc - 1) / w2_sc }
+            if skip_sr > 0 && cpo_n == 1 {
+                // Top row starts on a continuation sub-row -> clear line number gutter!
+                fill_rect(srow, tx, 1, tw, " ", row_fg, row_bg, row_at)
+                if fold_w > 0 { fill_rect(srow, tx, 1, if fold_w <= tw { fold_w } else { tw }, " ", fc_fg, fc_bg, fc_at) }
+                if sign_w > 0 && fold_w < tw { fill_rect(srow, tx + fold_w, 1, if fold_w + sign_w <= tw { sign_w } else { tw - fold_w }, " ", sc_fg, sc_bg, sc_at) }
+            }
         }
         var sub_row: i64 = 0
         var bi: i64 = 0
         var vcol: i64 = 0
+        var buf_vcol: i64 = 0
+        var bogus_cols: i64 = 0
         var screen_x: i64 = 0
         var cur_srow = srow
         if is_crow == 1 && text_w == 0 {
@@ -2400,7 +3331,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                                 if sign_w > 0 { fill_rect(cur_srow, tx, 1, sign_w, " ", sc_fg, sc_bg, sc_at) }
                                 screen_x = 0
                             } else if do_wrap == 0 && screen_x >= text_w {
-                                vcol += ctw; cti = ctei; continue
+                                vcol += ctw; buf_vcol += ctw; cti = ctei; continue
                             }
                             if vcol >= leftcol && screen_x + ctw <= text_w {
                                 put_cell_sp(cur_srow, tx + gutter_w + screen_x, str.slice(ctxt, cti, ctei), vfg, vbg, vat, vsp)
@@ -2408,6 +3339,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                                 screen_x += ctw
                             }
                             vcol += ctw
+                            buf_vcol += ctw
                             cti = ctei
                         }
                         if dy >= th { break }
@@ -2444,10 +3376,13 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                         let rsl = U.utf8_seq_len(str.byte_at(raw_cch, 0))
                         rep = str.slice(raw_cch, 0, if rsl <= str.len(raw_cch) { rsl } else { str.len(raw_cch) })
                     }
+                    let orig_cw = U.strwidth(str.slice(ln, bi, best_ce))
+                    var rep_w: i64 = 0
                     if str.len(rep) > 0 {
                         let rcp = U.utf8_decode_at(rep, 0)
                         let rcw0 = U.cp_width(rcp)
                         let rcw = if rcw0 <= 0 { 1 } else { rcw0 }
+                        rep_w = rcw
                         if do_wrap == 1 && screen_x + rcw > text_w && screen_x > 0 {
                             dy += 1
                             if dy >= th { break }
@@ -2462,8 +3397,10 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                             if rcw == 2 { put_cell_sp(cur_srow, tx + gutter_w + screen_x + 1, "", cn_fg[best_ci], rbg, cn_at[best_ci], cn_sp[best_ci]) }
                             screen_x += rcw
                         }
-                        vcol += rcw
                     }
+                    vcol += orig_cw
+                    buf_vcol += orig_cw
+                    bogus_cols += orig_cw - rep_w
                     bi = best_ce
                     continue
                 }
@@ -2518,7 +3455,57 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                         screen_x += 1
                     }
                     vcol += 1
+                    buf_vcol += 1
                     hi += 1
+                }
+                bi += 1
+                continue
+            }
+            if (b0 < 32 && b0 != 9) || b0 == 127 {
+                var csb = StringBuilder.with_capacity(2)
+                csb.push_byte(94) // '^'
+                csb.push_byte(if b0 == 127 { 63 } else { b0 + 64 })
+                let cstr = csb.finish()
+                hl_resolve_win(ns, winhl, "SpecialKey", h_tmp)
+                let sk_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { 0x0000ff }
+                let sk_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { row_bg }
+                let sk_at = h_tmp[2]
+                var ci_c: i64 = 0
+                while ci_c < 2 {
+                    if do_wrap == 1 && screen_x + 1 > text_w && screen_x > 0 {
+                        sub_row += 1
+                        if sub_row <= skip_sr {
+                            if sub_row == skip_sr {
+                                cur_srow = ty + dy
+                                fill_rect(cur_srow, tx, 1, tw, " ", row_fg, row_bg, row_at)
+                                if sign_w > 0 { fill_rect(cur_srow, tx, 1, sign_w, " ", sc_fg, sc_bg, sc_at) }
+                                screen_x = 0
+                            } else {
+                                screen_x = 0
+                            }
+                        } else {
+                            dy += 1
+                            if dy >= th { line_clipped_bottom = 1; break }
+                            cur_srow = ty + dy
+                            fill_rect(cur_srow, tx, 1, tw, " ", row_fg, row_bg, row_at)
+                            if sign_w > 0 { fill_rect(cur_srow, tx, 1, sign_w, " ", sc_fg, sc_bg, sc_at) }
+                            screen_x = 0
+                        }
+                    } else if do_wrap == 0 && screen_x >= text_w {
+                        line_extends = 1
+                        break
+                    }
+                    if ci_c == 0 && is_crow == 1 && bi == ccol && sub_row >= skip_sr && vcol >= leftcol {
+                        g_cursor_row = cur_srow
+                        g_cursor_col = if is_rl == 1 { tx + gutter_w + (text_w - 1 - screen_x) } else { tx + gutter_w + screen_x }
+                    }
+                    if sub_row >= skip_sr && vcol >= leftcol {
+                        put_cell(cur_srow, tx + gutter_w + screen_x, str.slice(cstr, ci_c, ci_c + 1), sk_fg, sk_bg, sk_at)
+                        screen_x += 1
+                    }
+                    vcol += 1
+                    buf_vcol += 1
+                    ci_c += 1
                 }
                 bi += 1
                 continue
@@ -2538,21 +3525,27 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 continue
             }
             let is_hex_unprint = if cp == 0xFFFE || cp == 0xFFFF { 1 } else { 0 }
-            let cw = if b0 == 9 { if show_list == 1 && str.len(lcs_tab) == 0 { 2 } else { tab_w - (vcol % tab_w) } }
+            let is_real_tab = if b0 == 9 && !(show_list == 1 && str.len(lcs_tab) == 0) { 1 } else { 0 }
+            let raw_tw = if is_real_tab == 1 { tab_w - (vcol % tab_w) } else { 0 }
+            let cw = if b0 == 9 { if is_real_tab == 1 { raw_tw + bogus_cols } else { 2 } }
                      else if is_hex_unprint == 1 { 6 }
                      else { let w0 = U.cp_width(cp); if w0 <= 0 { 1 } else { w0 } }
 
+            let cur_g_w = if sub_row > 0 { cont_gutter_w } else { gutter_w }
+            let cur_t_w = if sub_row > 0 { cont_text_w } else { text_w }
             if b0 != 9 {
-                if do_wrap == 1 && screen_x + cw > text_w && screen_x > 0 {
+                if do_wrap == 1 && screen_x + cw > cur_t_w && screen_x > 0 {
                     sub_row += 1
+                    let ng_w = if sub_row > 0 { cont_gutter_w } else { gutter_w }
+                    let nt_w = if sub_row > 0 { cont_text_w } else { text_w }
                     if sub_row <= skip_sr {
                         if sub_row == skip_sr {
                             cur_srow = ty + dy
                             fill_rect(cur_srow, tx, 1, tw, " ", row_fg, row_bg, row_at)
                             if fold_w > 0 { fill_rect(cur_srow, tx, 1, if fold_w <= tw { fold_w } else { tw }, " ", fc_fg, fc_bg, fc_at) }
                             if sign_w > 0 && fold_w < tw { fill_rect(cur_srow, tx + fold_w, 1, if fold_w + sign_w <= tw { sign_w } else { tw - fold_w }, " ", sc_fg, sc_bg, sc_at) }
-                            if num_w > 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
-                            screen_x = draw_wrap_prefix(cur_srow, tx, gutter_w, text_w, bri_w, sbr_str, sbr_w, bri_sbr, 1, nt_fg, nt_bg, row_bg, nt_at)
+                            if num_w > 0 && cpo_n == 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
+                            screen_x = draw_wrap_prefix(cur_srow, tx, ng_w, nt_w, bri_w, sbr_str, sbr_w, bri_sbr, 1, nt_fg, nt_bg, row_bg, nt_at)
                         } else {
                             screen_x = cont_pref_w
                         }
@@ -2563,14 +3556,14 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                         fill_rect(cur_srow, tx, 1, tw, " ", row_fg, row_bg, row_at)
                         if fold_w > 0 { fill_rect(cur_srow, tx, 1, if fold_w <= tw { fold_w } else { tw }, " ", fc_fg, fc_bg, fc_at) }
                         if sign_w > 0 && fold_w < tw { fill_rect(cur_srow, tx + fold_w, 1, if fold_w + sign_w <= tw { sign_w } else { tw - fold_w }, " ", sc_fg, sc_bg, sc_at) }
-                        if num_w > 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
-                        screen_x = draw_wrap_prefix(cur_srow, tx, gutter_w, text_w, bri_w, sbr_str, sbr_w, bri_sbr, 0, nt_fg, nt_bg, row_bg, nt_at)
+                        if num_w > 0 && cpo_n == 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
+                        screen_x = draw_wrap_prefix(cur_srow, tx, ng_w, nt_w, bri_w, sbr_str, sbr_w, bri_sbr, 0, nt_fg, nt_bg, row_bg, nt_at)
                     }
-                } else if do_wrap == 0 && screen_x >= text_w {
+                } else if do_wrap == 0 && screen_x >= cur_t_w {
                     line_extends = 1
                     break
                 }
-            } else if do_wrap == 0 && screen_x >= text_w {
+            } else if do_wrap == 0 && screen_x >= cur_t_w {
                 line_extends = 1
                 break
             }
@@ -2624,15 +3617,17 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     cat = cat | qfl_at
                 }
 
-                // Explicit :syntax keyword highlights (combine with Search below!)
+                // Explicit :syntax highlights (innermost/latest matching syntax group wins, preserving row_fg/row_bg/row_at fallback)
+                var best_sk: i64 = -1
                 var sk_k: i64 = 0
                 while sk_k < skw_s.len() {
-                    if bi >= skw_s[sk_k] && bi < skw_e[sk_k] {
-                        if skw_fg[sk_k] >= 0 { cfg = skw_fg[sk_k] }
-                        if skw_bg[sk_k] >= 0 { cbg = skw_bg[sk_k] }
-                        cat = cat | skw_at[sk_k]
-                    }
+                    if bi >= skw_s[sk_k] && bi < skw_e[sk_k] { best_sk = sk_k }
                     sk_k += 1
+                }
+                if best_sk >= 0 {
+                    cfg = if skw_fg[best_sk] >= 0 { skw_fg[best_sk] } else { row_fg }
+                    cbg = if skw_bg[best_sk] >= 0 { skw_bg[best_sk] } else { row_bg }
+                    cat = row_at | skw_at[best_sk]
                 }
 
                 // Extmark hl_group spans (non-matchadd)
@@ -2649,12 +3644,15 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
 
                 // Search highlight vs matchadd (exclusive by priority: matchadd prio > 0 beats Search, Search beats matchadd prio <= 0!)
                 var best_wm_i: i64 = -1
-                var ek_w: i64 = 0
-                while ek_w < em_s.len() {
-                    if em_wm[ek_w] == 1 && bi >= em_s[ek_w] && bi < em_e[ek_w] {
-                        best_wm_i = ek_w
+                let suppress_wm_cpo = if w == ST.cpo_dol_win() && b == ST.cpo_dol_buf() && str.eq(mode, "i") == 1 && (lnum1 > ST.cpo_dol_row() || (lnum1 == ST.cpo_dol_row() && bi >= ccol)) { 1 } else { 0 }
+                if suppress_wm_cpo == 0 {
+                    var ek_w: i64 = 0
+                    while ek_w < em_s.len() {
+                        if em_wm[ek_w] == 1 && bi >= em_s[ek_w] && bi < em_e[ek_w] {
+                            best_wm_i = ek_w
+                        }
+                        ek_w += 1
                     }
-                    ek_w += 1
                 }
                 var srch_hit: i64 = -1
                 var si_h: i64 = 0
@@ -2706,8 +3704,8 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     if str.eq(mode, "V") == 1 { in_v = 1 }
                     else if is_vblock == 1 {
                         if ST.vis_block_dollar() == 1 {
-                            if vcol >= vb_vlo && vcol < vb_dollar_max_w { in_v = 1 }
-                        } else if vcol <= vb_vhi && vcol + cw - 1 >= vb_vlo { in_v = 1 }
+                            if buf_vcol >= vb_vlo && buf_vcol < vb_dollar_max_w { in_v = 1 }
+                        } else if buf_vcol <= vb_vhi && buf_vcol + cw - 1 >= vb_vlo { in_v = 1 }
                     } else {
                         let sel_excl = str.eq(V.as_str(ST.get_option_val("selection", 0, 0)), "exclusive")
                         let s_ok = if row0 > vr1 || bi >= vc1 { 1 } else { 0 }
@@ -2730,9 +3728,11 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     mi += 1
                 }
 
-                if is_crow == 1 && bi == ccol {
+                let draw_gw = if sub_row > 0 { cont_gutter_w } else { gutter_w }
+                let draw_tw = if sub_row > 0 { cont_text_w } else { text_w }
+                if is_crow == 1 && bi == ccol && sub_row >= skip_sr {
                     g_cursor_row = cur_srow
-                    g_cursor_col = if is_rl == 1 { tx + gutter_w + (text_w - 1 - screen_x) } else { tx + gutter_w + screen_x }
+                    g_cursor_col = if is_rl == 1 { tx + draw_gw + (draw_tw - 1 - screen_x) } else { tx + draw_gw + screen_x }
                 }
 
                 if b0 == 9 {
@@ -2744,17 +3744,21 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     let t_at = if show_list == 1 { cat | ws_at } else { cat }
                     while k < cw {
                         if vcol + k >= leftcol {
-                            if screen_x >= text_w {
+                            let tab_gw = if sub_row > 0 { cont_gutter_w } else { gutter_w }
+                            let tab_tw = if sub_row > 0 { cont_text_w } else { text_w }
+                            if screen_x >= tab_tw {
                                 if do_wrap == 1 {
                                     sub_row += 1
+                                    let ng_t = if sub_row > 0 { cont_gutter_w } else { gutter_w }
+                                    let nt_t = if sub_row > 0 { cont_text_w } else { text_w }
                                     if sub_row <= skip_sr {
                                         if sub_row == skip_sr {
                                             cur_srow = ty + dy
                                             fill_rect(cur_srow, tx, 1, tw, " ", row_fg, row_bg, row_at)
                                             if fold_w > 0 { fill_rect(cur_srow, tx, 1, if fold_w <= tw { fold_w } else { tw }, " ", fc_fg, fc_bg, fc_at) }
                                             if sign_w > 0 && fold_w < tw { fill_rect(cur_srow, tx + fold_w, 1, if fold_w + sign_w <= tw { sign_w } else { tw - fold_w }, " ", sc_fg, sc_bg, sc_at) }
-                                            if num_w > 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
-                                            screen_x = draw_wrap_prefix(cur_srow, tx, gutter_w, text_w, bri_w, sbr_str, sbr_w, bri_sbr, 1, nt_fg, nt_bg, row_bg, nt_at)
+                                            if num_w > 0 && cpo_n == 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
+                                            screen_x = draw_wrap_prefix(cur_srow, tx, ng_t, nt_t, bri_w, sbr_str, sbr_w, bri_sbr, 1, nt_fg, nt_bg, row_bg, nt_at)
                                         } else { screen_x = cont_pref_w }
                                     } else {
                                         dy += 1
@@ -2763,24 +3767,32 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                                         fill_rect(cur_srow, tx, 1, tw, " ", row_fg, row_bg, row_at)
                                         if fold_w > 0 { fill_rect(cur_srow, tx, 1, if fold_w <= tw { fold_w } else { tw }, " ", fc_fg, fc_bg, fc_at) }
                                         if sign_w > 0 && fold_w < tw { fill_rect(cur_srow, tx + fold_w, 1, if fold_w + sign_w <= tw { sign_w } else { tw - fold_w }, " ", sc_fg, sc_bg, sc_at) }
-                                        if num_w > 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
-                                        screen_x = draw_wrap_prefix(cur_srow, tx, gutter_w, text_w, bri_w, sbr_str, sbr_w, bri_sbr, 0, nt_fg, nt_bg, row_bg, nt_at)
+                                        if num_w > 0 && cpo_n == 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
+                                        screen_x = draw_wrap_prefix(cur_srow, tx, ng_t, nt_t, bri_w, sbr_str, sbr_w, bri_sbr, 0, nt_fg, nt_bg, row_bg, nt_at)
                                     }
                                 } else { line_extends = 1; break }
                             }
                             if sub_row >= skip_sr {
-                                let tch = if use_tab_lc == 1 { if k == 0 { lcs_tab1 } else { lcs_tab2 } }
+                                let tch = if use_tab_lc == 1 {
+                                              if str.len(lcs_tab3) > 0 {
+                                                  if k == cw - 1 { lcs_tab3 } else if k == 0 { lcs_tab1 } else { lcs_tab2 }
+                                              } else {
+                                                  if k == 0 { lcs_tab1 } else { lcs_tab2 }
+                                              }
+                                          }
                                           else if use_tab_ci == 1 { if k == 0 { "^" } else { "I" } }
                                           else { " " }
-                                put_cell_sp(cur_srow, tx + gutter_w + screen_x, tch, t_fg, t_bg, t_at, csp)
+                                let t_gw2 = if sub_row > 0 { cont_gutter_w } else { gutter_w }
+                                put_cell_sp(cur_srow, tx + t_gw2 + screen_x, tch, t_fg, t_bg, t_at, csp)
                             }
                             screen_x += 1
                         }
                         k += 1
                     }
-                    if is_crow == 1 && bi == ccol && sub_row >= skip_sr {
+                    if show_list == 0 && is_crow == 1 && bi == ccol && sub_row >= skip_sr {
+                        let t_gw3 = if sub_row > 0 { cont_gutter_w } else { gutter_w }
                         g_cursor_row = cur_srow
-                        g_cursor_col = tx + gutter_w + (if screen_x > 0 { screen_x - 1 } else { 0 })
+                        g_cursor_col = tx + t_gw3 + (if screen_x > 0 { screen_x - 1 } else { 0 })
                     }
                 } else if b0 == 32 && show_list == 1 {
                     var sp_ch = " "
@@ -2788,11 +3800,19 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     if bi >= trail_start && str.len(lcs_trail) > 0 { sp_ch = lcs_trail; sp_hl = 1 }
                     else if bi < lead_end && str.len(lcs_lead) > 0 { sp_ch = lcs_lead; sp_hl = 1 }
                     else if str.len(lcs_space) > 0 { sp_ch = lcs_space; sp_hl = 1 }
-                    if sub_row >= skip_sr && screen_x + 1 <= text_w {
+                    if sub_row >= skip_sr && screen_x + 1 <= draw_tw {
                         let s_fg = if sp_hl == 1 { ws_fg } else { cfg }
                         let s_bg = if sp_hl == 1 && ws_bg >= 0 { ws_bg } else { cbg }
                         let s_at = if sp_hl == 1 { cat | ws_at } else { cat }
-                        put_cell_sp(cur_srow, tx + gutter_w + screen_x, sp_ch, s_fg, s_bg, s_at, csp)
+                        put_cell_sp(cur_srow, tx + draw_gw + screen_x, sp_ch, s_fg, s_bg, s_at, csp)
+                    }
+                    screen_x += 1
+                } else if cp == 0x00A0 && show_list == 1 && str.len(lcs_nbsp) > 0 {
+                    if sub_row >= skip_sr && screen_x + 1 <= draw_tw {
+                        let s_fg = ws_fg
+                        let s_bg = if ws_bg >= 0 { ws_bg } else { cbg }
+                        let s_at = cat | ws_at
+                        put_cell_sp(cur_srow, tx + draw_gw + screen_x, lcs_nbsp, s_fg, s_bg, s_at, csp)
                     }
                     screen_x += 1
                 } else if is_hex_unprint == 1 {
@@ -2802,16 +3822,16 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     let h_at = if in_v == 1 { cat } else { cat | nt_at }
                     var hk: i64 = 0
                     while hk < 6 {
-                        if sub_row >= skip_sr && screen_x + hk < text_w {
-                            put_cell_sp(cur_srow, tx + gutter_w + screen_x + hk, str.slice(hstr, hk, hk + 1), h_fg, h_bg, h_at, csp)
+                        if sub_row >= skip_sr && screen_x + hk < draw_tw {
+                            put_cell_sp(cur_srow, tx + draw_gw + screen_x + hk, str.slice(hstr, hk, hk + 1), h_fg, h_bg, h_at, csp)
                         }
                         hk += 1
                     }
                     screen_x += 6
                 } else {
                     if sub_row >= skip_sr {
-                        if screen_x + cw <= text_w {
-                            let draw_x = if is_rl == 1 { tx + gutter_w + (text_w - cw - screen_x) } else { tx + gutter_w + screen_x }
+                        if screen_x + cw <= draw_tw {
+                            let draw_x = if is_rl == 1 { tx + draw_gw + (draw_tw - cw - screen_x) } else { tx + draw_gw + screen_x }
                             put_cell_sp(cur_srow, draw_x, str.slice(ln, bi, ei), cfg, cbg, cat, csp)
                             if cw == 2 { put_cell_sp(cur_srow, draw_x + 1, "", cfg, cbg, cat, csp) }
                         } else if do_wrap == 0 {
@@ -2893,10 +3913,18 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                             if num_w > 0 && fold_w + sign_w < tw { fill_rect(cur_srow, tx + fold_w + sign_w, 1, if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }, " ", nfg, nbg, nat) }
                             screen_x = draw_wrap_prefix(cur_srow, tx, gutter_w, text_w, bri_w, sbr_str, sbr_w, bri_sbr, 0, nt_fg, nt_bg, row_bg, nt_at)
                         }
+                        vcol += screen_x
                     }
                 }
             }
-            vcol += cw
+            if is_real_tab == 1 {
+                vcol += raw_tw
+                buf_vcol += raw_tw
+                bogus_cols = 0
+            } else {
+                vcol += cw
+                buf_vcol += cw
+            }
             bi = ei
         }
         // Paint hl_eol extmark background to end of final wrapped row
@@ -2950,14 +3978,45 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
             let ext_bg = if nt_bg >= 0 { nt_bg } else { row_bg }
             put_cell(cur_srow, tx + gutter_w + text_w - 1, lcs_ext, nt_fg, ext_bg, nt_at)
         }
-        // 'display=lastline': show @@@ at right edge when a wrapped line is clipped at window bottom
-        if line_clipped_bottom == 1 && disp_lastline == 1 && text_w > 0 {
-            let at_n = if text_w >= 3 { 3 } else { text_w }
-            let at_bg = if nt_bg >= 0 { nt_bg } else { row_bg }
-            var ak: i64 = 0
-            while ak < at_n {
-                put_cell(cur_srow, tx + gutter_w + text_w - at_n + ak, "@", nt_fg, at_bg, nt_at)
-                ak += 1
+        // Overlay '<<<' on row 0 when skipcol > 0 (covers first 3 cells without shifting line text!)
+        if skip_sr > 0 && sbr_w == 0 && lnum1 == top {
+            let mk_gw = cont_gutter_w
+            let mk_tw = cont_text_w
+            let mk_n = if mk_tw >= 3 { 3 } else { mk_tw }
+            let mk_bg = if nt_bg >= 0 { nt_bg } else { row_bg }
+            var mki: i64 = 0
+            while mki < mk_n {
+                put_cell(ty, tx + mk_gw + mki, "<", nt_fg, mk_bg, nt_at)
+                mki += 1
+            }
+            if is_crow == 1 && sim_cur_sr < skip_sr {
+                g_cursor_row = ty
+                let w2_cu = if cont_text_w > 0 { cont_text_w } else { 1 }
+                g_cursor_col = tx + gutter_w + (sim_cur_vc % w2_cu)
+            }
+        }
+        // 'display=truncate' / 'display=lastline': show @@@ (or fillchars lastline) when a wrapped line below topline is clipped at window bottom
+        if line_clipped_bottom == 1 && lnum1 > top && (disp_truncate == 1 || disp_lastline == 1) {
+            let clip_gw = if sub_row > 0 { cont_gutter_w } else { gutter_w }
+            let clip_tw = if sub_row > 0 { cont_text_w } else { text_w }
+            if clip_tw > 0 {
+                let fcs_ll = parse_fillchar(fcs, "lastline", "@")
+                let at_n = if clip_tw >= 3 { 3 } else { clip_tw }
+                let at_bg = if nt_bg >= 0 { nt_bg } else { row_bg }
+                if disp_truncate == 1 {
+                    fill_rect(cur_srow, tx + clip_gw, 1, clip_tw, " ", nt_fg, at_bg, nt_at)
+                    var ak: i64 = 0
+                    while ak < at_n {
+                        put_cell(cur_srow, tx + clip_gw + ak, fcs_ll, nt_fg, at_bg, nt_at)
+                        ak += 1
+                    }
+                } else {
+                    var ak: i64 = 0
+                    while ak < at_n {
+                        put_cell(cur_srow, tx + clip_gw + clip_tw - at_n + ak, fcs_ll, nt_fg, at_bg, nt_at)
+                        ak += 1
+                    }
+                }
             }
         }
         if srch_eol_hl > 0 && screen_x < text_w {
@@ -3129,6 +4188,32 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         lnum1 += 1
     }
 
+    // Interactive TUI startup intro screen (matches Neovim intro.c when no file opened and shortmess lacks 'I')
+    if ST.show_intro() == 1 && str.eq(ST.get_mode(), "n") == 1 && is_float == 0 && is_cur == 1 && lcnt == 1 &&
+       str.len(ST.buf_get_line(b, 0)) == 0 && str.len(ST.buf_get_name(b)) == 0 && ST.buf_is_modified(b) == 0 &&
+       th >= 10 && tw >= 46 {
+        var ilines = StrVec.with_capacity(9)
+        ilines.push("NVIM v0.13.0-dev")
+        ilines.push("")
+        ilines.push("Nvim is open source and freely distributable")
+        ilines.push("https://neovim.io/#chat")
+        ilines.push("")
+        ilines.push("type  :help nvim<Enter>       if you are new!")
+        ilines.push("type  :checkhealth<Enter>     to optimize Nvim")
+        ilines.push("type  :q<Enter>               to exit")
+        ilines.push("type  :help<Enter>            for help")
+        let iy0 = ty + (th - 9) / 2
+        var ii: i64 = 0
+        while ii < 9 {
+            let ls_i = ilines.get(ii)
+            if str.len(ls_i) > 0 && iy0 + ii >= ty && iy0 + ii < ty + th {
+                let ix0 = tx + (if tw > str.len(ls_i) { (tw - str.len(ls_i)) / 2 } else { 0 })
+                let _ = put_text(iy0 + ii, ix0, tw, ls_i, d_fg, d_bg, 0)
+            }
+            ii += 1
+        }
+    }
+
     // Insert-mode temporary overlay character at cursor (e.g., `<C-K>` digraph `?`/`c1`, `<C-R>` `"`)
     if is_cur == 1 {
         let och = ST.ins_overlay_ch()
@@ -3167,7 +4252,8 @@ fn render_win_chrome(w: i64, is_cur: i64, tx: i64, ty: i64, tw: i64, th: i64, ns
     let sep_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
     let sep_at = h_tmp[2]
 
-    if per_win_sl == 1 {
+    let has_win_sl = if per_win_sl == 1 || (ls == 0 && ty + th < bottom_limit) { 1 } else { 0 }
+    if has_win_sl == 1 {
         let sl_row = ty + th
         if sl_row < bottom_limit {
             let sl_name = if is_cur == 1 { "StatusLine" } else { "StatusLineNC" }
@@ -3195,7 +4281,7 @@ fn render_win_chrome(w: i64, is_cur: i64, tx: i64, ty: i64, tw: i64, th: i64, ns
             }
         }
     } else {
-        // Horizontal 2D WinSeparator between stacked windows (laststatus==3 or 0)
+        // Horizontal 2D WinSeparator between stacked windows (laststatus==3)
         let h_row = ty + th
         if h_row < bottom_limit {
             var cx = tx
@@ -3209,7 +4295,7 @@ fn render_win_chrome(w: i64, is_cur: i64, tx: i64, ty: i64, tw: i64, th: i64, ns
     // Vertical 2D WinSeparator on right edge if not touching screen edge (extend across winbar & upper window's statusline!)
     if tx + tw < g_cols {
         let sep_top_y = ST.win_get_y(w)
-        let end_y = if per_win_sl == 1 && ty + th < bottom_limit - 1 { ty + th } else { ty + th - 1 }
+        let end_y = if has_win_sl == 1 && ty + th < bottom_limit - 1 { ty + th } else { ty + th - 1 }
         var ry = sep_top_y
         while ry <= end_y && ry < bottom_limit {
             put_cell(ry, tx + tw, "│", sep_fg, sep_bg, sep_at)
@@ -3567,6 +4653,60 @@ pub fn compose_screen() {
     var h_tmp = Vec.with_capacity(4); h_tmp.push(0); h_tmp.push(0); h_tmp.push(0); h_tmp.push(-1)
     let d_fg: i64 = -1
     let d_bg: i64 = -1
+    if ST.confirm_dlg_active() == 3 && g_screen_composed == 1 && g_rows >= 3 {
+        // ErrorMsg + Question overwrite prompt (`WARNING: The file has been changed since reading it!!!`)
+        let cmd_row = g_rows - 1
+        hl_resolve(0, "ErrorMsg", h_tmp)
+        let w_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+        let w_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+        let w_at = h_tmp[2]
+        hl_resolve(0, "Question", h_tmp)
+        let q_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+        let q_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+        let q_at = h_tmp[2]
+        let dlg_msg = ST.confirm_dlg_msg()
+        let dlg_pr = ST.confirm_dlg_prompt()
+        var wlines = StrVec.with_capacity(8)
+        var wcls = Vec.with_capacity(8)
+        let dml = str.len(dlg_msg)
+        var dms: i64 = 0
+        var lidx: i64 = 0
+        while dms <= dml {
+            var dme = dms
+            while dme < dml && str.byte_at(dlg_msg, dme) != 10 { dme += 1 }
+            let raw_w = str.slice(dlg_msg, dms, dme)
+            let rwl = str.len(raw_w)
+            var off_w: i64 = 0
+            while off_w < rwl || (off_w == 0 && rwl == 0) {
+                let end_w = if off_w + g_cols < rwl { off_w + g_cols } else { rwl }
+                wlines.push(str.slice(raw_w, off_w, end_w))
+                wcls.push(if lidx == 0 { 1 } else { 2 })
+                off_w = end_w
+                if rwl == 0 { break }
+            }
+            lidx += 1
+            if dme >= dml { break }
+            dms = dme + 1
+        }
+        let nwl = wlines.len()
+        let start_r = if cmd_row > nwl { cmd_row - nwl } else { 0 }
+        var mi_w: i64 = 0
+        while mi_w < nwl && start_r + mi_w < cmd_row {
+            let lr = start_r + mi_w
+            fill_rect(lr, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+            if wcls[mi_w] == 1 {
+                let _ = put_text(lr, 0, g_cols, wlines.get(mi_w), w_fg, w_bg, w_at)
+            } else {
+                let _ = put_text(lr, 0, g_cols, wlines.get(mi_w), q_fg, q_bg, q_at)
+            }
+            mi_w += 1
+        }
+        fill_rect(cmd_row, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+        let qw = put_text(cmd_row, 0, g_cols, dlg_pr, d_fg, d_bg, 0)
+        g_cursor_row = cmd_row
+        g_cursor_col = if qw < g_cols { qw } else { g_cols - 1 }
+        return
+    }
     if ST.confirm_dlg_active() > 0 && g_screen_composed == 1 && g_rows >= 3 {
         let cmd_row = g_rows - 1
         hl_resolve(0, "StatusLine", h_tmp)
@@ -3747,6 +4887,8 @@ pub fn compose_screen() {
     }
 
     // 2. Normal non-floating windows on current tab (in 2D split tree order)
+    ST.flush_diff_scrollbind()
+    ST.do_check_scrollbind(1)
     ST.sync_cursorbind()
     g_dec_active = if g_dec_cb_set == 1 && ST.dp_count() > 0 { g_dec_cb(0, 0, 0, 0, 0) } else { 0 }
     let cw = ST.cur_win()
@@ -4158,11 +5300,52 @@ pub fn compose_screen() {
                 g_cursor_col = if cp_d < g_cols { cp_d } else { g_cols - 1 }
             }
         } else if str.eq(mode, "c") == 1 && has_ext_cmd == 0 {
-            let pfx = U.utf8_encode(ST.cmd_prefix())
+            let ceb = ST.cmd_err_banner()
+            if str.len(ceb) > 0 && ST.ui_has_ext("ext_messages") == 0 {
+                hl_resolve(0, "ErrorMsg", h_tmp)
+                let efg_c = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+                let ebg_c = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+                let eat_c = h_tmp[2]
+                var blines = StrVec.with_capacity(8)
+                var bi_c: i64 = 0
+                let bn_c = str.len(ceb)
+                while bi_c <= bn_c {
+                    var bj_c = bi_c
+                    while bj_c < bn_c && str.byte_at(ceb, bj_c) != 10 { bj_c += 1 }
+                    blines.push(str.slice(ceb, bi_c, bj_c))
+                    if bj_c >= bn_c { break }
+                    bi_c = bj_c + 1
+                }
+                let nbl = blines.len()
+                let start_b = if cmd_row > nbl { cmd_row - nbl } else { 0 }
+                if start_b > 0 {
+                    hl_resolve(0, "StatusLine", h_tmp)
+                    let sl_fg_c = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+                    let sl_bg_c = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+                    let sl_at_c = h_tmp[2]
+                    fill_rect(start_b - 1, 0, 1, g_cols, " ", sl_fg_c, sl_bg_c, sl_at_c)
+                }
+                var mi_c: i64 = 0
+                while mi_c < nbl && start_b + mi_c < cmd_row {
+                    var bl_s = blines.get(mi_c)
+                    if str.len(bl_s) > 0 && str.byte_at(bl_s, 0) == 31 { bl_s = str.slice(bl_s, 1, str.len(bl_s)) }
+                    let lr_c = start_b + mi_c
+                    fill_rect(lr_c, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+                    if str.len(bl_s) > 0 && str.byte_at(bl_s, 0) == 1 {
+                        let _ = put_text(lr_c, 0, g_cols, str.slice(bl_s, 1, str.len(bl_s)), d_fg, d_bg, 0)
+                    } else if str.len(bl_s) > 0 && str.byte_at(bl_s, 0) == 2 {
+                        let _ = put_text(lr_c, 0, g_cols, str.slice(bl_s, 1, str.len(bl_s)), efg_c, ebg_c, eat_c)
+                    } else {
+                        let _ = put_text(lr_c, 0, g_cols, bl_s, d_fg, d_bg, 0)
+                    }
+                    mi_c += 1
+                }
+            }
+            let pfx = if ST.cmd_prefix() == 64 && str.len(ST.input_prompt()) > 0 { ST.input_prompt() } else { U.utf8_encode(ST.cmd_prefix()) }
             let cbuf = ST.cmd_buf()
             let _ = put_text(cmd_row, 0, g_cols, str.concat(pfx, cbuf), d_fg, d_bg, 0)
             g_cursor_row = cmd_row
-            let cp = 1 + U.strwidth(str.slice(cbuf, 0, ST.cmd_pos()))
+            let cp = U.strwidth(pfx) + U.strwidth(str.slice(cbuf, 0, ST.cmd_pos()))
             g_cursor_col = if cp < g_cols { cp } else { g_cols - 1 }
         } else if str.len(ST.last_err()) > 0 {
             hl_resolve(0, "ErrorMsg", h_tmp)
@@ -4290,7 +5473,9 @@ pub fn compose_screen() {
                 let _ = put_text(cmd_row, 0, g_cols, single_line_msg(le), efg, ebg, eat)
             }
         } else if str.len(ST.status_msg()) > 0 {
-            let sm = ST.status_msg()
+            let sm_raw = ST.status_msg()
+            let single_lead_nl = if str.len(sm_raw) > 1 && str.byte_at(sm_raw, 0) == 10 && str.contains(str.slice(sm_raw, 1, str.len(sm_raw)), "\n") == 0 && U.strwidth(str.slice(sm_raw, 1, str.len(sm_raw))) <= g_cols && ST.more_prompt_active() == 0 { 1 } else { 0 }
+            let sm = if single_lead_nl == 1 { str.slice(sm_raw, 1, str.len(sm_raw)) } else { sm_raw }
             if str.contains(sm, "\n") == 1 && ST.ui_has_ext("ext_messages") == 0 {
                 var mlines = StrVec.with_capacity(8)
                 var ms_i: i64 = 0
@@ -4317,7 +5502,7 @@ pub fn compose_screen() {
                 let is_more = if mk == 1 || mk == 2 { 1 } else { 0 }
                 let is_au_list = if nml >= 2 && str.eq(mlines.get(1), "--- Autocommands ---") == 1 { 1 } else { 0 }
                 let start_r2 = if is_more == 1 { 0 } else { start_r }
-                if is_more == 0 && start_r2 > 0 && str.len(sm) > 0 && str.byte_at(sm, 0) == 10 {
+                if is_more == 0 && start_r2 > 0 && str.len(sm) > 0 && (str.byte_at(sm, 0) == 10 || (str.byte_at(sm, 0) != 58 && is_au_list == 0)) {
                     hl_resolve(0, "StatusLine", h_tmp)
                     let sl_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
                     let sl_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
@@ -4428,7 +5613,25 @@ pub fn compose_screen() {
                             ci += 1
                         }
                     } else {
-                        let _ = put_text(lr, 0, g_cols, lt, d_fg, d_bg, 0)
+                        var disp_ml = lt
+                        if str.contains(lt, "\t") == 1 {
+                            var esb_m = StringBuilder.with_capacity(str.len(lt) + 16)
+                            var ei_m: i64 = 0
+                            var col_m: i64 = 0
+                            while ei_m < str.len(lt) {
+                                let ch_m = str.byte_at(lt, ei_m)
+                                if ch_m == 9 {
+                                    let adv_m = 8 - (col_m % 8)
+                                    var k_m: i64 = 0
+                                    while k_m < adv_m { esb_m.push_byte(32); col_m += 1; k_m += 1 }
+                                } else {
+                                    esb_m.push_byte(ch_m); col_m += 1
+                                }
+                                ei_m += 1
+                            }
+                            disp_ml = esb_m.finish()
+                        }
+                        let _ = put_text(lr, 0, g_cols, disp_ml, d_fg, d_bg, 0)
                     }
                     out_r += 1
                     mi += 1
@@ -4441,13 +5644,39 @@ pub fn compose_screen() {
                 g_cursor_col = if pw < g_cols { pw } else { g_cols - 1 }
             } else {
                 let s_msg = single_line_msg(sm)
-                if str.starts_with(s_msg, "search hit ") == 1 {
+                let pfx_s = ST.status_pfx()
+                if str.len(pfx_s) > 0 {
+                    let pfx_hl = if str.len(ST.status_pfx_hl()) > 0 { ST.status_pfx_hl() } else { "MoreMsg" }
+                    hl_resolve(0, pfx_hl, h_tmp)
+                    let pfg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+                    let pbg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+                    let pw = put_text(cmd_row, 0, g_cols, pfx_s, pfg, pbg, h_tmp[2])
+                    var end_c = pw
+                    if pw < g_cols && str.len(s_msg) > 0 {
+                        let rw_m = put_text(cmd_row, pw, g_cols - pw, s_msg, d_fg, d_bg, 0)
+                        end_c = pw + rw_m
+                    }
+                    if ST.status_trunc() == 1 {
+                        g_cursor_row = cmd_row
+                        let sc_c = ST.status_cursor_col()
+                        g_cursor_col = if sc_c >= 0 && sc_c < g_cols { sc_c } else if end_c < g_cols { end_c } else { g_cols - 1 }
+                    }
+                } else if str.starts_with(s_msg, "search hit ") == 1 {
                     hl_resolve(0, "WarningMsg", h_tmp)
                     let wfg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
                     let wbg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
                     let _ = put_text(cmd_row, 0, g_cols, s_msg, wfg, wbg, h_tmp[2])
                 } else {
-                    let _ = put_text(cmd_row, 0, g_cols, s_msg, d_fg, d_bg, 0)
+                    var disp_sm = s_msg
+                    // Neovim file-write/read single-line messages left-truncate with '<' when wider than screen!
+                    let dsm_w = U.strwidth(disp_sm)
+                    if str.starts_with(disp_sm, "\"") == 1 && dsm_w >= g_cols && g_cols >= 4 {
+                        let skip_b = str.len(disp_sm) - (g_cols - 2)
+                        if skip_b > 0 && skip_b < str.len(disp_sm) {
+                            disp_sm = str.concat("<", str.slice(disp_sm, skip_b, str.len(disp_sm)))
+                        }
+                    }
+                    let _ = put_text(cmd_row, 0, g_cols, disp_sm, d_fg, d_bg, 0)
                 }
             }
         } else if V.as_bool_i64(ST.get_option_val("showmode", 0, 0)) == 1 {
@@ -4455,8 +5684,13 @@ pub fn compose_screen() {
             var omni_sfx = ""
             if str.eq(mode, "i") == 1 {
                 if ST.pum_visible() == 1 && ST.pum_compl_mode() == 1 {
-                    let c_full = "-- Keyword Local completion (^N^P)"
-                    mtxt = if str.len(c_full) <= g_cols { c_full } else { "--" }
+                    let n_kw = V.tbl_len(ST.pum_items())
+                    let s_kw = ST.pum_sel()
+                    if n_kw > 0 && s_kw >= 0 {
+                        omni_sfx = str.concat("match ", str.concat(str.from_i64(s_kw + 1), str.concat(" of ", str.from_i64(n_kw))))
+                    }
+                    let c_full = "-- Keyword Local completion (^N^P) "
+                    mtxt = if str.len(c_full) + str.len(omni_sfx) <= g_cols { c_full } else if str.len(omni_sfx) > 0 { "-- " } else { "--" }
                 } else if ST.pum_visible() == 1 && ST.pum_compl_mode() == 2 {
                     mtxt = "-- Omni completion (^O^N^P) "
                     let n_om = V.tbl_len(ST.pum_items())
@@ -4543,19 +5777,108 @@ pub fn compose_screen() {
             let pct_x = g_cols - str.len(pct)
             let _ = put_text(cmd_row, pct_x, str.len(pct), pct, d_fg, d_bg, 0)
         }
-        if str.eq(mode, "c") == 0 && str.len(ST.last_err()) == 0 && str.len(ST.status_msg()) == 0 &&
+        if str.eq(mode, "c") == 0 &&
            has_sstat == 0 && ST.confirm_dlg_active() == 0 && V.as_bool_i64(ST.get_option_val("showcmd", 0, 0)) == 1 {
             let scl = V.as_str(ST.get_option_val("showcmdloc", 0, 0))
             if str.len(scl) == 0 || str.eq(scl, "last") == 1 {
                 let sc_s = ST.showcmd_str()
                 if str.len(sc_s) > 0 {
                     let sc_col = if has_cmd_ruler == 1 { g_cols - 28 } else { g_cols - 11 }
-                    if sc_col >= 0 { let _ = put_text(cmd_row, sc_col, 10, sc_s, d_fg, d_bg, 0) }
+                    let err_m = ST.last_err()
+                    let st_m = ST.status_msg()
+                    let left_w = if str.len(err_m) > 0 { U.strwidth(err_m) } else if str.len(st_m) > 0 { U.strwidth(st_m) } else { 0 }
+                    if sc_col >= 0 && left_w < sc_col { let _ = put_text(cmd_row, sc_col, 10, sc_s, d_fg, d_bg, 0) }
                 }
             }
         }
     }
+    if ST.lua_dbg_active() == 1 && g_rows >= 3 {
+        let cmd_row = g_rows - 1
+        hl_resolve(0, "StatusLine", h_tmp)
+        let sl_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+        let sl_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+        let sl_at = h_tmp[2]
+        hl_resolve(0, "ErrorMsg", h_tmp)
+        let efg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+        let ebg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+        let eat = h_tmp[2]
+        hl_resolve(0, "Question", h_tmp)
+        let q_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+        let q_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+        let q_at = h_tmp[2]
+        var wlines = StrVec.with_capacity(16)
+        var wkind = Vec.with_capacity(16)
+        var li_d: i64 = 0
+        while li_d < ST.lua_dbg_line_count() {
+            var raw_l = ST.lua_dbg_line_at(li_d)
+            var lk: i64 = 0
+            if str.len(raw_l) > 0 && str.byte_at(raw_l, 0) == 2 {
+                lk = 1
+                raw_l = str.slice(raw_l, 1, str.len(raw_l))
+            }
+            var exp_sb = StringBuilder.with_capacity(str.len(raw_l) + 16)
+            var ti_d: i64 = 0
+            while ti_d < str.len(raw_l) {
+                let cb_d = str.byte_at(raw_l, ti_d)
+                if cb_d == 9 { exp_sb.push_str("        ") } else { exp_sb.push_byte(cb_d) }
+                ti_d += 1
+            }
+            let exp_l = exp_sb.finish()
+            let elen = str.len(exp_l)
+            if elen == 0 {
+                wlines.push(""); wkind.push(lk)
+            } else {
+                var off_d: i64 = 0
+                while off_d < elen {
+                    let end_d = if off_d + g_cols < elen { off_d + g_cols } else { elen }
+                    wlines.push(str.slice(exp_l, off_d, end_d)); wkind.push(lk)
+                    off_d = end_d
+                }
+            }
+            li_d += 1
+        }
+        let nwl = wlines.len()
+        if nwl > 0 {
+            let start_r = if cmd_row > nwl { cmd_row - nwl } else { 0 }
+            if start_r > 0 { fill_rect(start_r - 1, 0, 1, g_cols, " ", sl_fg, sl_bg, sl_at) }
+            let skip_d = if nwl > cmd_row { nwl - cmd_row } else { 0 }
+            var mi_d: i64 = 0
+            while skip_d + mi_d < nwl && start_r + mi_d < cmd_row {
+                let lr = start_r + mi_d
+                fill_rect(lr, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+                if wkind[skip_d + mi_d] == 1 {
+                    let _ = put_text(lr, 0, g_cols, wlines.get(skip_d + mi_d), efg, ebg, eat)
+                } else {
+                    let _ = put_text(lr, 0, g_cols, wlines.get(skip_d + mi_d), d_fg, d_bg, 0)
+                }
+                mi_d += 1
+            }
+        }
+        fill_rect(cmd_row, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+        if ST.lua_dbg_wait_enter() == 1 {
+            var cx_p: i64 = 0
+            if ST.lua_dbg_interrupted() == 1 {
+                cx_p = put_text(cmd_row, 0, g_cols, "Interrupt: ", d_fg, d_bg, 0)
+            }
+            let pw = put_text(cmd_row, cx_p, g_cols - cx_p, "Press ENTER or type command to continue", q_fg, q_bg, q_at)
+            g_cursor_row = cmd_row
+            g_cursor_col = if cx_p + pw < g_cols { cx_p + pw } else { g_cols - 1 }
+        } else {
+            let pl = str.concat(ST.lua_dbg_prompt(), ST.lua_dbg_input())
+            let pw = put_text(cmd_row, 0, g_cols, pl, d_fg, d_bg, 0)
+            g_cursor_row = cmd_row
+            g_cursor_col = if pw < g_cols { pw } else { g_cols - 1 }
+        }
+    }
     g_screen_composed = 1
+    g_last_composed_rev = ST.ui_rev()
+    g_need_recompose = 0
+}
+
+pub fn ensure_composed() {
+    if g_screen_composed == 0 || g_need_recompose == 1 || ST.ui_rev() != g_last_composed_rev {
+        compose_screen()
+    }
 }
 
 // ===========================================================================
@@ -4788,22 +6111,22 @@ pub fn screen_chars_at(r: i64, c: i64) -> i64 {
 // ===========================================================================
 fn rgb_to_cterm256(rgb: i64) -> i64 {
     if rgb < 0 { return -1 }
-    if rgb == 0x000000 { return 0 }
-    if rgb == 0x800000 || rgb == 0xcd3131 { return 1 }
-    if rgb == 0x008000 || rgb == 0x0dbc79 { return 2 }
-    if rgb == 0x808000 || rgb == 0xe5e510 { return 3 }
-    if rgb == 0x000080 || rgb == 0x2472c8 { return 4 }
-    if rgb == 0x800080 || rgb == 0xbc3fbc { return 5 }
-    if rgb == 0x008080 || rgb == 0x11a8cd { return 6 }
-    if rgb == 0xc0c0c0 || rgb == 0xe5e5e5 { return 7 }
+    if rgb == 0x000000 || rgb == 0x1d1f21 { return 0 }
+    if rgb == 0x800000 || rgb == 0xcd3131 || rgb == 0xcc6666 { return 1 }
+    if rgb == 0x008000 || rgb == 0x0dbc79 || rgb == 0xb5bd68 { return 2 }
+    if rgb == 0x808000 || rgb == 0xe5e510 || rgb == 0xf0c674 { return 3 }
+    if rgb == 0x000080 || rgb == 0x2472c8 || rgb == 0x81a2be { return 4 }
+    if rgb == 0x800080 || rgb == 0xbc3fbc || rgb == 0xb294bb { return 5 }
+    if rgb == 0x008080 || rgb == 0x11a8cd || rgb == 0x8abeb7 { return 6 }
+    if rgb == 0xc0c0c0 || rgb == 0xe5e5e5 || rgb == 0xc5c8c6 { return 7 }
     if rgb == 0x808080 || rgb == 0x666666 { return 8 }
-    if rgb == 0xff0000 || rgb == 0xf14c4c { return 9 }
-    if rgb == 0x00ff00 || rgb == 0x23d18b { return 10 }
-    if rgb == 0xffff00 || rgb == 0xf5f543 { return 11 }
-    if rgb == 0x0000ff || rgb == 0x3b8eea || rgb == 0x4f5258 { return 12 }
-    if rgb == 0xff00ff || rgb == 0xd670d6 { return 13 }
-    if rgb == 0x00ffff || rgb == 0x29b8db { return 14 }
-    if rgb == 0xffffff { return 15 }
+    if rgb == 0xff0000 || rgb == 0xf14c4c || rgb == 0xd54e53 { return 9 }
+    if rgb == 0x00ff00 || rgb == 0x23d18b || rgb == 0xb9ca4a { return 10 }
+    if rgb == 0xffff00 || rgb == 0xf5f543 || rgb == 0xe7c547 { return 11 }
+    if rgb == 0x0000ff || rgb == 0x3b8eea || rgb == 0x4f5258 || rgb == 0x7aa6da { return 12 }
+    if rgb == 0xff00ff || rgb == 0xd670d6 || rgb == 0xc397d8 { return 13 }
+    if rgb == 0x00ffff || rgb == 0x29b8db || rgb == 0x70c0b1 { return 14 }
+    if rgb == 0xffffff || rgb == 0xeaeaea { return 15 }
     let r = (rgb >> 16) & 255; let g = (rgb >> 8) & 255; let b = rgb & 255
     let ri = (r * 5 + 127) / 255; let gi = (g * 5 + 127) / 255; let bi = (b * 5 + 127) / 255
     16 + 36 * ri + 6 * gi + bi
@@ -5514,6 +6837,8 @@ pub fn build_ui_redraw_events_for(chan_id: i64) -> i64 {
             if (at & 64) != 0 { V.tbl_set_s(rgb, "underdotted", V.mk_bool(1)) }
             if (at & 128) != 0 { V.tbl_set_s(rgb, "underdashed", V.mk_bool(1)) }
             if (at & 256) != 0 { V.tbl_set_s(rgb, "strikethrough", V.mk_bool(1)) }
+            if (at & 512) != 0 { V.tbl_set_s(rgb, "fg_indexed", V.mk_bool(1)) }
+            if (at & 1024) != 0 { V.tbl_set_s(rgb, "bg_indexed", V.mk_bool(1)) }
             if pal_bl[pi] > 0 { V.tbl_set_s(rgb, "blend", V.mk_int(pal_bl[pi])) }
             let entry = V.mk_list()
             V.tbl_push(entry, V.mk_int(pi + 1))

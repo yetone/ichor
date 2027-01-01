@@ -4,6 +4,38 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.36.0] - 2027-01-02
+
+### Summary — `ivim`: Neovim v0.13.0 Parity Milestone (**399 / 492 Specs Verified PASS — 81.10%**, `+30` Net New Passing Specs, `0` Regressions, 4-Arch Bit-Identical Release)
+
+Crossed the **80% milestone** of upstream Neovim v0.13.0 functional test parity in 100% pure-Ichor `ivim` (`16` `.ichor` files updated, `0%` C / Go / Rust / Python / Lua), advancing from **`369 -> 399 / 492` verified passing upstream specs (`+30` net new vs `v0.30.0`, `0` regressions)** while rebuilding with the `v0.34.0` self-hosted Ichor compiler across all 4 targets (`darwin-arm64`, `linux-arm64`, `linux-x64`, `windows-x64.exe`):
+
+- **Headless RPC / Stdin Lifecycle, UI Compositor Recompose Cache & Syntax/Color Fidelity ([`ivim/rpc.ichor`](ivim/rpc.ichor), [`ivim/ui.ichor`](ivim/ui.ichor), [`ivim/engine.ichor`](ivim/engine.ichor), [`ivim/api_core.ichor`](ivim/api_core.ichor))**:
+  - Guarded `g_stdio_closed = 1` on `ST.is_headless() == 0`, eliminating headless `clear()` stdin-EOF deadlocks across `api/deprecated_spec`, `ex_cmds/log_spec`, `legacy/061_undo_tree_spec`, `lua/loader_spec`, `lua/net_spec`, and `lua/overrides_spec`.
+  - Added `g_need_recompose` / `g_last_composed_rev` dirty caching in `UI.ensure_composed()` for `screenattr`/`screenchar`/`screenchars`/`screenstring`, eliminating >2 GiB recompose blowup in `legacy/listlbr_utf8_spec.lua` (**1.22s PASS**).
+  - Added Tomorrow Night `ansi256_rgb(0..15)` constants in `rgb_to_cterm256`, guarded intro screen on Normal mode, switched syntax keyword scan to `ST.syn_is_kw_char`, included open regions at EOL in `syn_stack_at`, added `syntax/vim.vim` bracket-glob support (`[` in `find_runtime_files_in_dir`) + `vimFuncName` fallback when CMake-generated syntax tables are absent, fixed `nvim_win_set_height` winbar accounting, and aligned `b_ffname` vs statusline `sfname` directory slash handling (`plugin/dir_spec.lua` + `lua/secure_spec.lua` both PASS).
+- **Vimscript Per-SID Isolation, Vim9 Interpolated Strings, Modeline Sandbox & Quickfix/Terminal Parity ([`ivim/vimscript.ichor`](ivim/vimscript.ichor), [`ivim/engine.ichor`](ivim/engine.ichor), [`ivim/lua_vm.ichor`](ivim/lua_vm.ichor), [`ivim/normal.ichor`](ivim/normal.ichor))**:
+  - Implemented per-SID `s:` script variable tables (`g_sid_vars`), Vim9 `$'...'`/`$"..."` interpolated strings, ASCII case-insensitive `<sid>`/`<snr>`, `:scriptencoding`, `:au!BufReadCmd` bar-splitting, `efm` default `nr = -1`, and unquoted `&shell` argv splitting in `:terminal` (`ex_cmds/ls_spec.lua` PASS).
+  - Matched Neovim modeline sandbox boundaries: `FileType` autocmds and `ftplugin/`/`indent/` scripts execute outside `mod_sandbox` while `Syntax` scripts stay inside `mod_sandbox` (`options/options_spec.lua` + `options/autoread_spec.lua` both PASS).
+  - Matched Lua 5.1 lazy pattern evaluation for `^`-anchored literal mismatches before pattern syntax validation (`lua/filetype_spec.lua` 20/20 PASS), fixed `<C-d>` EOF clamping, `$gj` `virtualedit=block`, and long-cmdline / `:more` clearing (`legacy/fold_spec.lua`, `legacy/move_spec.lua`, `legacy/display_spec.lua` all PASS).
+- **File I/O (`UCS-4`), Undo/Swap, Scrollbind/Cursorbind, Split Layout Tie-Breaking & ShaDa Compatibility ([`ivim/state.ichor`](ivim/state.ichor))**:
+  - Added native `FIO_UCS4` writer, swapfile ensure on undoable `:edit` reload, `undolevels == 0` undo tree clearing, `scrolloff` bottom clamping in `win_set_cursor_ve`, `LT_COL` odd-row tie-breaking via `g_lt_last_split_win` (`editor/mark_spec.lua` + `legacy/window_cmd_spec.lua`), `sidescroll` centering in `sync_cursorbind` (`options/cursorbind_spec.lua` + `ui/scrollbind_spec.lua`), `TextYankPost` lock level 2, and `0xcf` float timestamp/length decoding in ShaDa reader/merger (`shada/errors_spec.lua`).
+- **Verification (`mote` macOS ARM64, 18 cores / 64 GB RAM)**:
+  - `ivim/test_suite.ichor`: **12/12 PASS** (`1,054 ms`).
+  - Upstream Neovim v0.13.0 `test/functional/` full 492-spec sweep (`run_specs.py -j 3 -t 30`, 2 GiB RSS watchdog, `0` orphan processes): **`396 / 492` PASS** in parallel sweep plus **`3 / 3` PASS** on sequential verification of parallel-timing/shared-dir specs (`autocmd/signal_spec.lua`, `lua/system_spec.lua`, `shada/shada_spec.lua`) = **`399 / 492` verified PASS (`81.10%`, `+30` net new vs `v0.30.0`, `0` regressions)**; 1 known RSS-capped spec (`plugin/tohtml_spec.lua`, 2 GiB watchdog) tracked for the upcoming storage/memory optimization wave.
+  - Bit-identical `PATH=/nonexistent` double-builds across all 4 targets (`darwin-arm64`, `linux-arm64`, `linux-x64`, `windows-x64.exe`), `codesign --verify --strict` on `darwin-arm64`, independent GitHub Release download + SHA-256 verification, and live `40×120` `~/.config/nvim` PTY smoke verification (`hq`).
+
+### Verified Cross-Arch Bit-Identical `ivim v0.36.0` Binaries
+
+```text
+b94f3693b62fcda4f6fddc3ef89e724a81eee483a894098e0e48a10c349e9f40  ivim-0.36.0-darwin-arm64     (5,219,191 B)
+2db67010913a0c19df7eb0d3128078e65106ad5bac0b1991e52d19ec55f3f2cf  ivim-0.36.0-linux-arm64      (5,191,560 B)
+5ca8645d5172c6ce9bec6e8d80dd21c06d0ae68001c3b52e4efedda5631b3405  ivim-0.36.0-linux-x64        (5,560,224 B)
+b60ccfc6760d9cbdd9e4906996bd2ffb5d6c552533828e2b742131eca1f7a86e  ivim-0.36.0-windows-x64.exe  (6,555,648 B)
+```
+
+---
+
 ## [0.35.0] - 2027-01-02
 
 ### Summary — `std.nui` Production Cross-Platform Native UI Milestone + `std.nui_updater` Auto-Updater + Windows `ivim` Loader Fix

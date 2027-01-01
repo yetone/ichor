@@ -81,6 +81,7 @@ static mut g_sig_set_ptr: i64 = 0
 static mut g_sig_pipe_rd: i64 = -1
 static mut g_sig_pipe_wr: i64 = -1
 static mut g_fp_sigwait: i64 = 0
+static mut g_fp_pthread_sigmask: i64 = 0
 
 // Lua 5.1 / LuaJIT C-module bridge state
 static mut g_l51_ready: i64 = 0 // 0=uninit, 1=ok, -1=unavailable
@@ -851,11 +852,12 @@ pub fn start_signal_watcher() {
     let sig_tstp = if mac == 1 { 18 } else { 20 }
     let sig_usr1 = if mac == 1 { 30 } else { 10 }
     let sig_usr2 = if mac == 1 { 31 } else { 12 }
-    let mask = (1 << 0) | (1 << 2) | (1 << (sig_tstp - 1)) | (1 << 27) | (1 << (sig_usr1 - 1)) | (1 << (sig_usr2 - 1))
+    let mask = (1 << 0) | (1 << 2) | (1 << 14) | (1 << (sig_tstp - 1)) | (1 << 27) | (1 << (sig_usr1 - 1)) | (1 << (sig_usr2 - 1))
     g_sig_set_ptr = alloc_bytes(128)
     mem_store64(g_sig_set_ptr, 0, mask)
     let h = dl_open("", 0)
     let fp_pm = dl_sym(h, "pthread_sigmask")
+    g_fp_pthread_sigmask = fp_pm
     let sig_block = if mac == 1 { 1 } else { 0 }
     if fp_pm != 0 {
         let _ = raw_c4_i32(fp_pm, sig_block, g_sig_set_ptr, 0, 0)
@@ -893,6 +895,18 @@ pub fn start_signal_watcher() {
 
 pub fn signal_pipe_rd() -> i64 { g_sig_pipe_rd }
 
+pub fn signal_unblock_for_spawn() {
+    if g_sig_started == 0 || g_fp_pthread_sigmask == 0 || g_sig_set_ptr == 0 { return }
+    let sig_unblock = if is_macos() == 1 { 2 } else { 1 }
+    let _ = raw_c4_i32(g_fp_pthread_sigmask, sig_unblock, g_sig_set_ptr, 0, 0)
+}
+
+pub fn signal_reblock_after_spawn() {
+    if g_sig_started == 0 || g_fp_pthread_sigmask == 0 || g_sig_set_ptr == 0 { return }
+    let sig_block = if is_macos() == 1 { 1 } else { 0 }
+    let _ = raw_c4_i32(g_fp_pthread_sigmask, sig_block, g_sig_set_ptr, 0, 0)
+}
+
 pub fn signal_pop_all() -> Vec[i64] {
     var out = Vec.with_capacity(4)
     if g_sig_started == 0 || g_sig_mu == 0 { return out }
@@ -914,6 +928,7 @@ pub fn signal_name(sig: i64) -> str {
     let mac = is_macos()
     if sig == 1 { return "SIGHUP" }
     if sig == 3 { return "SIGQUIT" }
+    if sig == 15 { return "SIGTERM" }
     if sig == 28 { return "SIGWINCH" }
     let sig_tstp = if mac == 1 { 18 } else { 20 }
     if sig == sig_tstp { return "SIGTSTP" }
@@ -1016,4 +1031,173 @@ pub fn dedup_os_environ() with sys.Ffi, fs.Read, fs.Write {
         let _ = pos.setenv(k, v)
         di += 1
     }
+}
+
+// ===========================================================================
+// Native POSIX iconv() & FIFO write support (macOS libiconv.2.dylib + Linux libc)
+// ===========================================================================
+static mut g_iconv_init: i64 = 0
+static mut g_fp_iconv_open: i64 = 0
+static mut g_fp_iconv: i64 = 0
+static mut g_fp_iconv_close: i64 = 0
+static mut g_fp_open: i64 = 0
+
+fn ensure_iconv_syms() -> i64 {
+    if g_iconv_init != 0 { return if g_iconv_init == 1 { 1 } else { 0 } }
+    var h: i64 = 0
+    if is_macos() == 1 {
+        h = dl_open("/usr/lib/libiconv.2.dylib", 0)
+        if h == 0 { h = dl_open("libiconv.2.dylib", 0) }
+        if h == 0 { h = dl_open("libiconv.dylib", 0) }
+    } else {
+        h = dl_open("libc.so.6", 0)
+        if h == 0 { h = dl_open("", 0) }
+    }
+    if h == 0 { g_iconv_init = -1; return 0 }
+    g_fp_iconv_open = dl_sym(h, "iconv_open")
+    g_fp_iconv = dl_sym(h, "iconv")
+    g_fp_iconv_close = dl_sym(h, "iconv_close")
+    if g_fp_iconv_open == 0 {
+        g_fp_iconv_open = dl_sym(h, "libiconv_open")
+        g_fp_iconv = dl_sym(h, "libiconv")
+        g_fp_iconv_close = dl_sym(h, "libiconv_close")
+    }
+    if g_fp_iconv_open != 0 && g_fp_iconv != 0 && g_fp_iconv_close != 0 {
+        g_iconv_init = 1; return 1
+    }
+    g_iconv_init = -1
+    0
+}
+
+fn norm_iconv_enc(enc: str) -> str {
+    var sb = StringBuilder.with_capacity(str.len(enc) + 1)
+    var i: i64 = 0
+    while i < str.len(enc) {
+        let c = str.byte_at(enc, i)
+        if c >= 65 && c <= 90 { sb.push_byte(c + 32) } else { sb.push_byte(c) }
+        i += 1
+    }
+    let low = sb.finish()
+    if str.eq(low, "sjis") == 1 || str.eq(low, "shift-jis") == 1 || str.eq(low, "shift_jis") == 1 || str.eq(low, "cp932") == 1 { return "SHIFT_JIS" }
+    if str.eq(low, "cp1251") == 1 { return "CP1251" }
+    if str.eq(low, "gb18030") == 1 { return "GB18030" }
+    if str.eq(low, "latin1") == 1 { return "ISO-8859-1" }
+    if str.eq(low, "utf-8") == 1 || str.eq(low, "utf8") == 1 { return "UTF-8" }
+    enc
+}
+
+// Convert UTF-8/raw Bytes using system iconv(). Sets out_ok[0] = 1 on success, 0 on conversion error, -1 if unavailable.
+pub fn iconv_bytes(src: Bytes, from_enc: str, to_enc: str, out_ok: Vec[i64]) -> Bytes {
+    out_ok.clear(); out_ok.push(0)
+    if ensure_iconv_syms() == 0 { out_ok[0] = -1; return Bytes.with_capacity(0) }
+    let to_c = alloc_cstr(norm_iconv_enc(to_enc))
+    let fr_c = alloc_cstr(norm_iconv_enc(from_enc))
+    let s2 = alloc_bytes(16)
+    mem_store64(s2, 0, to_c); mem_store64(s2, 8, fr_c)
+    var at2 = Vec.with_capacity(2); at2.push(FT_PTR); at2.push(FT_PTR)
+    var av2 = Vec.with_capacity(2); av2.push(s2); av2.push(s2 + 8)
+    let rbuf = alloc_bytes(16)
+    let rc_o = call_raw(g_fp_iconv_open, FT_PTR, at2, av2, rbuf)
+    let cd = mem_load64(rbuf, 0)
+    free_ptr(s2); free_ptr(to_c); free_ptr(fr_c)
+    if rc_o != 0 || cd == 0 || cd == -1 {
+        free_ptr(rbuf); out_ok[0] = -1; return Bytes.with_capacity(0)
+    }
+    let slen = src.len()
+    let in_buf = alloc_bytes(if slen > 0 { slen } else { 1 })
+    var i: i64 = 0
+    while i < slen { mem_store8(in_buf, i, src[i] & 255); i += 1 }
+    let out_cap = slen * 4 + 64
+    let out_buf = alloc_bytes(out_cap)
+    let p_inptr = alloc_bytes(8); mem_store64(p_inptr, 0, in_buf)
+    let p_inleft = alloc_bytes(8); mem_store64(p_inleft, 0, slen)
+    let p_outptr = alloc_bytes(8); mem_store64(p_outptr, 0, out_buf)
+    let p_outleft = alloc_bytes(8); mem_store64(p_outleft, 0, out_cap)
+    let s5 = alloc_bytes(40)
+    mem_store64(s5, 0, cd)
+    mem_store64(s5, 8, p_inptr)
+    mem_store64(s5, 16, p_inleft)
+    mem_store64(s5, 24, p_outptr)
+    mem_store64(s5, 32, p_outleft)
+    var at5 = Vec.with_capacity(5)
+    at5.push(FT_PTR); at5.push(FT_PTR); at5.push(FT_PTR); at5.push(FT_PTR); at5.push(FT_PTR)
+    var av5 = Vec.with_capacity(5)
+    av5.push(s5); av5.push(s5 + 8); av5.push(s5 + 16); av5.push(s5 + 24); av5.push(s5 + 32)
+    let rc_c = call_raw(g_fp_iconv, FT_U64, at5, av5, rbuf)
+    let conv_res = mem_load64(rbuf, 0)
+    let rem_in = mem_load64(p_inleft, 0)
+    let rem_out = mem_load64(p_outleft, 0)
+    // Close iconv descriptor
+    var at1 = Vec.with_capacity(1); at1.push(FT_PTR)
+    var av1 = Vec.with_capacity(1); av1.push(s5)
+    let _ = call_raw(g_fp_iconv_close, FT_I32, at1, av1, rbuf)
+    var res = Bytes.with_capacity(0)
+    if rc_c == 0 && conv_res != -1 && rem_in == 0 {
+        let out_len = out_cap - rem_out
+        res = Bytes.with_capacity(if out_len > 0 { out_len } else { 0 })
+        var oi: i64 = 0
+        while oi < out_len { res.push(mem_load8(out_buf, oi)); oi += 1 }
+        out_ok[0] = 1
+    } else {
+        out_ok[0] = 0
+    }
+    free_ptr(s5); free_ptr(in_buf); free_ptr(out_buf)
+    free_ptr(p_inptr); free_ptr(p_inleft); free_ptr(p_outptr); free_ptr(p_outleft)
+    free_ptr(rbuf)
+    res
+}
+
+// Open FIFO with O_WRONLY (1 on macOS & Linux) and write data without truncating or reading.
+pub fn write_fifo(path: str, data: str) -> i64 {
+    if g_fp_open == 0 {
+        let h = if is_macos() == 1 { dl_open("/usr/lib/libSystem.B.dylib", 0) } else { dl_open("libc.so.6", 0) }
+        let h2 = if h != 0 { h } else { dl_open("", 0) }
+        if h2 != 0 { g_fp_open = dl_sym(h2, "open") }
+    }
+    if g_fp_open == 0 { return 0 }
+    let pc = alloc_cstr(path)
+    let so = alloc_bytes(16)
+    mem_store64(so, 0, pc)
+    mem_store32(so, 8, 1) // O_WRONLY == 1
+    var at = Vec.with_capacity(2); at.push(FT_PTR); at.push(FT_I32)
+    var av = Vec.with_capacity(2); av.push(so); av.push(so + 8)
+    let rbuf = alloc_bytes(16)
+    let rc = call_raw(g_fp_open, FT_I32, at, av, rbuf)
+    let fd = mem_load32(rbuf, 0)
+    free_ptr(so); free_ptr(pc); free_ptr(rbuf)
+    let fd_s = if fd >= 2147483648 { fd - 4294967296 } else { fd }
+    if rc != 0 || fd_s < 0 { return 0 }
+    let _ = pos.write_fd_str(fd_s, data)
+    let _ = pos.close_fd(fd_s)
+    1
+}
+
+// Open FIFO/pipe with O_RDONLY (0 on macOS & Linux) and read until EOF without relying on st_size.
+pub fn read_fifo(path: str) -> str {
+    if g_fp_open == 0 {
+        let h = if is_macos() == 1 { dl_open("/usr/lib/libSystem.B.dylib", 0) } else { dl_open("libc.so.6", 0) }
+        let h2 = if h != 0 { h } else { dl_open("", 0) }
+        if h2 != 0 { g_fp_open = dl_sym(h2, "open") }
+    }
+    if g_fp_open == 0 { return "" }
+    let pc = alloc_cstr(path)
+    let so = alloc_bytes(16)
+    mem_store64(so, 0, pc)
+    mem_store32(so, 8, 0) // O_RDONLY == 0
+    var at = Vec.with_capacity(2); at.push(FT_PTR); at.push(FT_I32)
+    var av = Vec.with_capacity(2); av.push(so); av.push(so + 8)
+    let rbuf = alloc_bytes(16)
+    let rc = call_raw(g_fp_open, FT_I32, at, av, rbuf)
+    let fd = mem_load32(rbuf, 0)
+    free_ptr(so); free_ptr(pc); free_ptr(rbuf)
+    let fd_s = if fd >= 2147483648 { fd - 4294967296 } else { fd }
+    if rc != 0 || fd_s < 0 { return "" }
+    var sb = StringBuilder.with_capacity(256)
+    loop {
+        let chunk = pos.read_fd(fd_s, 65536)
+        if chunk.len() <= 0 { break }
+        sb.push_str(chunk.to_str())
+    }
+    let _ = pos.close_fd(fd_s)
+    sb.finish()
 }
