@@ -28,7 +28,37 @@ fn tail_win(n: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, acc: i64) -> i6
     become tail_win(n - 1, a1, a2, a3, a4, a5, acc + n)
 }
 
-pub fn main() -> i64 with sys.Args, sys.Thread, sys.Ffi, fs.Read, fs.Write {
+fn build_path_image(target: str, path: str) -> Bytes with sys.Exec, fs.Read, fs.Write {
+    let out = str.concat("build/ichor_path_", str.concat(str.from_i64(os.getpid()), ".bin"))
+    let args = str.concat(target, str.concat(" -o ", out))
+    let cmd = str.concat("build\\ichor.exe build ", str.concat(path, " --target "))
+    assert sys.exec(str.concat(cmd, args)) == 0
+    let image = fs.read_bytes(out)
+    assert os.unlink(out) == 0
+    image
+}
+
+fn check_path_variant(target: str, path: str, expected: Bytes) with sys.Exec, fs.Read, fs.Write {
+    let actual = build_path_image(target, path)
+    assert actual.len() == expected.len()
+    var i: i64 = 0
+    while i < expected.len() { assert actual[i] == expected[i]; i += 1 }
+}
+
+fn check_path_determinism(target: str) with sys.Exec, fs.Read, fs.Write {
+    // Use a real multi-function input so the comparison covers source locations too.
+    let fwd = build_path_image(target, "examples/tailcall_vm.ichor")
+    let image = fwd.to_str()
+    assert str.contains(image, "tailcall_vm.ichor:") == 1
+    assert str.contains(image, "/tailcall_vm.ichor:") == 0
+    assert str.contains(image, "\\tailcall_vm.ichor:") == 0
+    // The last separator wins, even when the other kind occurs earlier.
+    check_path_variant(target, "examples/.\\tailcall_vm.ichor", fwd)
+    check_path_variant(target, "examples\\./tailcall_vm.ichor", fwd)
+    check_path_variant(target, "examples\\tailcall_vm.ichor", fwd)
+}
+
+pub fn main() -> i64 with sys.Args, sys.Thread, sys.Ffi, sys.Exec, fs.Read, fs.Write {
     println("=== Ichor Native Windows x86-64 PE32+ End-to-End Verification ===")
     assert sys.argc() >= 1
 
@@ -101,6 +131,13 @@ pub fn main() -> i64 with sys.Args, sys.Thread, sys.Ffi, fs.Read, fs.Write {
     assert csum == 1000
     ctr.free(); ch.free()
     println("  PASS  Win32 Multi-Threading (CreateThread, LOCK XADD=40,000, SRWLOCK + CondVar Channel=1,000)")
-    println("=== ALL 5/5 NATIVE WINDOWS x86-64 PE32+ TESTS PASSED ===")
+
+    // 6. Windows path separators must not change native output on any target.
+    check_path_determinism("windows-x64")
+    check_path_determinism("linux-x64")
+    check_path_determinism("linux-arm64")
+    check_path_determinism("macos-arm64")
+    println("  PASS  Identical native output for forward, backslash and mixed paths on all four targets")
+    println("=== ALL 6/6 NATIVE WINDOWS x86-64 PE32+ TESTS PASSED ===")
     0
 }

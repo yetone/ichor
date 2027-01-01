@@ -4,6 +4,12 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Compiler path-separator determinism** (`compiler/ichorc.ichor`, `tests/windows_native_test.ichor`): source locations and native output identifiers now use the basename for both `/` and `\\` separators. The Windows x64 suite compares every output byte for forward slashes, backslashes and both mixed orders across Windows x64, Linux x64, Linux ARM64 and macOS ARM64.
+
 ## [0.28.0] - 2027-01-01
 
 ### Summary — `ivim`: Neovim v0.13.0 Parity Milestone (**313 / 492 Specs 100% PASS — 63.6%**, `+31` Net New Passing Specs, `0` Regressions, `0` OOMs)
