@@ -3101,6 +3101,30 @@ fn eval_stmt(id: i64, eid: i64) -> VmVal {
         var last = v_undef()
         if match_idx >= 0 {
             let senv = new_env(eid, 0, -1)
+            // ECMA-262 §14.12.4: Lexically declare all let/const/class/function in switch case clauses in senv!
+            var hi: i64 = 0
+            while hi < ln {
+                let hcn = js_ast.nlist(st + hi)
+                let hst = js_ast.nb(hcn); let hln = js_ast.nc(hcn)
+                var hj: i64 = 0
+                while hj < hln {
+                    let hs = js_ast.nlist(hst + hj)
+                    let hsk = js_ast.nk(hs)
+                    if hsk == NK_VAR_DECL && js_ast.nc(hs) > 0 {
+                        let hfl = 2 | (if js_ast.nc(hs) == 2 { 1 } else { 0 })
+                        let hdst = js_ast.na(hs); let hdln = js_ast.nb(hs)
+                        var hk: i64 = 0
+                        while hk < hdln { collect_pat_vars(js_ast.na(js_ast.nlist(hdst + hk)), senv, hfl); hk += 1 }
+                    } else if hsk == NK_CLASS && js_ast.nd(hs) == 1 {
+                        env_declare(senv, js_ast.nstr(hs), v_undef(), 2)
+                    } else if hsk == NK_FUNC && (js_ast.nd(hs) & 8) != 0 {
+                        let hfn = make_js_func(hs, senv)
+                        env_declare(senv, js_ast.nstr(hs), v_obj(hfn), 0)
+                    }
+                    hj += 1
+                }
+                hi += 1
+            }
             var ci = match_idx
             while ci < ln && VM_FLOW == FL_NONE {
                 let cn = js_ast.nlist(st + ci)
@@ -3219,6 +3243,7 @@ fn eval_class(id: i64, eid: i64) -> VmVal {
         let m = js_ast.nlist(st + i)
         if (js_ast.na(m) & 16) == 0 && str.eq(js_ast.nstr(m), "constructor") == 1 && js_ast.nc(m) >= 0 {
             ctor_fn = make_js_func(js_ast.nc(m), eid)
+            HO_AUX[ctor_fn] = HO_AUX[ctor_fn] & (~64) // class constructor IS a constructor!
             break
         }
         i += 1
@@ -4241,6 +4266,11 @@ fn eval_expr(id: i64, eid: i64) -> VmVal {
             if at[0] != VT_STR { return VmVal { tag: at[0], num: an[0], s: asv.get(0), id: ai[0] } }
             return eval_code_in_env(asv.get(0), eid, VM_STRICT)
         }
+        if callee.tag != VT_OBJ {
+            let cname = js_ast.nstr(cn)
+            if str.len(cname) > 0 { return throw_err(1, str.concat(cname, " is not a function")) }
+            return throw_err(1, "Value is not a function")
+        }
         return call_callable(callee, this_arg, at, an, asv, ai, is_new)
     }
     v_undef()
@@ -4706,6 +4736,58 @@ fn re_char_eq(a: i64, b: i64, icase: i64) -> i64 {
     0
 }
 
+fn re_is_word_ch(c: i64) -> i64 {
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { 1 } else { 0 }
+}
+
+fn re_match_escape(e: i64, c: i64, icase: i64) -> i64 {
+    if e == 100 { return if c >= 48 && c <= 57 { 1 } else { 0 } }
+    if e == 68  { return if !(c >= 48 && c <= 57) { 1 } else { 0 } }
+    if e == 119 { return re_is_word_ch(c) }
+    if e == 87  { return if re_is_word_ch(c) == 0 { 1 } else { 0 } }
+    if e == 115 { return js_stdlib.is_es_ws_cp(c) }
+    if e == 83  { return if js_stdlib.is_es_ws_cp(c) == 0 { 1 } else { 0 } }
+    if e == 110 { return if c == 10 { 1 } else { 0 } }
+    if e == 114 { return if c == 13 { 1 } else { 0 } }
+    if e == 116 { return if c == 9 { 1 } else { 0 } }
+    if e == 102 { return if c == 12 { 1 } else { 0 } }
+    if e == 118 { return if c == 11 { 1 } else { 0 } }
+    re_char_eq(e, c, icase)
+}
+
+fn re_hex_val(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+
+// Parse `\xHH` or `\uHHHH` starting at `idx` (right after `\`). Returns packed (extra_consumed << 24) | codepoint.
+fn re_parse_hex_esc(pat: str, idx: i64, pn: i64) -> i64 {
+    let e = str.byte_at(pat, idx)
+    if e == 120 && idx + 2 < pn { // \xHH
+        let h1 = re_hex_val(str.byte_at(pat, idx + 1))
+        let h2 = re_hex_val(str.byte_at(pat, idx + 2))
+        if h1 >= 0 && h2 >= 0 { return (3 << 24) | ((h1 << 4) | h2) }
+    }
+    if e == 117 && idx + 4 < pn { // \uHHHH
+        let h1 = re_hex_val(str.byte_at(pat, idx + 1))
+        let h2 = re_hex_val(str.byte_at(pat, idx + 2))
+        let h3 = re_hex_val(str.byte_at(pat, idx + 3))
+        let h4 = re_hex_val(str.byte_at(pat, idx + 4))
+        if h1 >= 0 && h2 >= 0 && h3 >= 0 && h4 >= 0 {
+            return (5 << 24) | ((h1 << 12) | (h2 << 8) | (h3 << 4) | h4)
+        }
+    }
+    if e == 110 { return (1 << 24) | 10 }
+    if e == 114 { return (1 << 24) | 13 }
+    if e == 116 { return (1 << 24) | 9 }
+    if e == 102 { return (1 << 24) | 12 }
+    if e == 118 { return (1 << 24) | 11 }
+    if e == 48  { return (1 << 24) | 0 }
+    (1 << 24) | e
+}
+
 fn re_match_atom(pat: str, pi: i64, c: i64, icase: i64) -> i64 {
     // Returns [consumed_pat_bytes, matched(0/1)] packed as (consumed << 1) | matched
     let pn = str.len(pat)
@@ -4715,29 +4797,38 @@ fn re_match_atom(pat: str, pi: i64, c: i64, icase: i64) -> i64 {
     }
     if pc == 92 && pi + 1 < pn {
         let e = str.byte_at(pat, pi + 1)
-        var m: i64 = 0
-        if e == 100 { m = if c >= 48 && c <= 57 { 1 } else { 0 } }
-        else if e == 68 { m = if !(c >= 48 && c <= 57) { 1 } else { 0 } }
-        else if e == 119 { m = if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { 1 } else { 0 } }
-        else if e == 87 { m = if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95) { 1 } else { 0 } }
-        else if e == 115 { m = js_stdlib.is_es_ws_cp(c) }
-        else if e == 83 { m = if js_stdlib.is_es_ws_cp(c) == 0 { 1 } else { 0 } }
-        else if e == 110 { m = if c == 10 { 1 } else { 0 } }
-        else if e == 114 { m = if c == 13 { 1 } else { 0 } }
-        else if e == 116 { m = if c == 9 { 1 } else { 0 } }
-        else { m = re_char_eq(e, c, icase) }
-        return (2 << 1) | m
+        if e == 120 || e == 117 {
+            let hx = re_parse_hex_esc(pat, pi + 1, pn)
+            let cons = (hx >> 24) + 1
+            let cp = hx & 0xffffff
+            return (cons << 1) | re_char_eq(cp, c, icase)
+        }
+        return (2 << 1) | re_match_escape(e, c, icase)
     }
-    if pc == 91 { // [...]
+    if pc == 91 { // [...] with full \d/\D/\w/\W/\s/\S and \xHH/\uHHHH range support!
         var j = pi + 1; var neg: i64 = 0
         if j < pn && str.byte_at(pat, j) == 94 { neg = 1; j += 1 }
         var matched: i64 = 0
         while j < pn && str.byte_at(pat, j) != 93 {
             var lo = str.byte_at(pat, j); j += 1
-            if lo == 92 && j < pn { lo = str.byte_at(pat, j); j += 1 }
+            if lo == 92 && j < pn {
+                let esc = str.byte_at(pat, j)
+                if esc == 100 || esc == 68 || esc == 119 || esc == 87 || esc == 115 || esc == 83 {
+                    j += 1
+                    if re_match_escape(esc, c, icase) == 1 { matched = 1 }
+                    continue
+                }
+                let hx = re_parse_hex_esc(pat, j, pn)
+                j += (hx >> 24)
+                lo = hx & 0xffffff
+            }
             if j + 1 < pn && str.byte_at(pat, j) == 45 && str.byte_at(pat, j + 1) != 93 {
                 j += 1; var hi = str.byte_at(pat, j); j += 1
-                if hi == 92 && j < pn { hi = str.byte_at(pat, j); j += 1 }
+                if hi == 92 && j < pn {
+                    let hx2 = re_parse_hex_esc(pat, j, pn)
+                    j += (hx2 >> 24)
+                    hi = hx2 & 0xffffff
+                }
                 if (c >= lo && c <= hi) || (icase == 1 && ((c >= 65 && c <= 90 && (c + 32) >= lo && (c + 32) <= hi) || (c >= 97 && c <= 122 && (c - 32) >= lo && (c - 32) <= hi))) {
                     matched = 1
                 }
@@ -4753,7 +4844,11 @@ fn re_match_atom(pat: str, pi: i64, c: i64, icase: i64) -> i64 {
 fn re_atom_len(pat: str, pi: i64) -> i64 {
     let pn = str.len(pat)
     let pc = str.byte_at(pat, pi)
-    if pc == 92 && pi + 1 < pn { return 2 }
+    if pc == 92 && pi + 1 < pn {
+        let e = str.byte_at(pat, pi + 1)
+        if e == 120 || e == 117 { return (re_parse_hex_esc(pat, pi + 1, pn) >> 24) + 1 }
+        return 2
+    }
     if pc == 91 {
         var j = pi + 1
         while j < pn && str.byte_at(pat, j) != 93 {
@@ -4765,75 +4860,276 @@ fn re_atom_len(pat: str, pi: i64) -> i64 {
     1
 }
 
-fn re_match_here(pat: str, pi: i64, pn: i64, s: str, si: i64, sn: i64, icase: i64, mline: i64, depth: i64) -> i64 {
-    if depth > 64 { return -1 }
+static mut RE_STEPS: i64 = 0
+
+// Zero-alloc quantifier parser at `qpos`.
+// Returns -1 if no quantifier; else packed: (qlen) | (lazy << 4) | (min_c << 8) | (max_c << 28)
+fn re_parse_quant_packed(pat: str, qpos: i64, pn: i64, max_lim_in: i64) -> i64 {
+    if qpos >= pn { return -1 }
+    let max_lim = if max_lim_in > 100000 { 100000 } else if max_lim_in < 0 { 0 } else { max_lim_in }
+    let q = str.byte_at(pat, qpos)
+    var qlen: i64 = 0; var min_c: i64 = 0; var max_c: i64 = 0
+    if q == 42 { qlen = 1; min_c = 0; max_c = max_lim }
+    else if q == 43 { qlen = 1; min_c = 1; max_c = max_lim }
+    else if q == 63 { qlen = 1; min_c = 0; max_c = 1 }
+    else if q == 123 { // {m} or {m,} or {m,n}
+        var p = qpos + 1; var m1: i64 = 0; var d1: i64 = 0
+        while p < pn && str.byte_at(pat, p) >= 48 && str.byte_at(pat, p) <= 57 {
+            if m1 < 100000 { m1 = m1 * 10 + (str.byte_at(pat, p) - 48) }
+            d1 = 1; p += 1
+        }
+        if d1 == 0 { return -1 }
+        if p < pn && str.byte_at(pat, p) == 125 {
+            qlen = p + 1 - qpos; min_c = m1; max_c = m1
+        } else if p < pn && str.byte_at(pat, p) == 44 {
+            p += 1
+            if p < pn && str.byte_at(pat, p) == 125 {
+                qlen = p + 1 - qpos; min_c = m1; max_c = max_lim
+            } else {
+                var m2: i64 = 0; var d2: i64 = 0
+                while p < pn && str.byte_at(pat, p) >= 48 && str.byte_at(pat, p) <= 57 {
+                    if m2 < 100000 { m2 = m2 * 10 + (str.byte_at(pat, p) - 48) }
+                    d2 = 1; p += 1
+                }
+                if d2 == 1 && p < pn && str.byte_at(pat, p) == 125 {
+                    qlen = p + 1 - qpos; min_c = m1; max_c = m2
+                } else { return -1 }
+            }
+        } else { return -1 }
+    } else { return -1 }
+    var lazy: i64 = 0
+    if qpos + qlen < pn && str.byte_at(pat, qpos + qlen) == 63 { lazy = 1; qlen += 1 }
+    if qlen > 15 { return -1 }
+    if min_c > 100000 { min_c = 100000 }
+    if max_c > 100000 { max_c = 100000 }
+    qlen | (lazy << 4) | (min_c << 8) | (max_c << 28)
+}
+
+fn re_count_caps(pat: str, a: i64, b: i64) -> i64 {
+    var cnt: i64 = 0; var i = a; var in_cls: i64 = 0
+    while i < b {
+        let c = str.byte_at(pat, i)
+        if c == 92 && i + 1 < b { i += 2; continue }
+        if c == 91 { in_cls = 1 } else if c == 93 { in_cls = 0 }
+        else if in_cls == 0 && c == 40 {
+            if !(i + 1 < b && str.byte_at(pat, i + 1) == 63) { cnt += 1 }
+        }
+        i += 1
+    }
+    cnt
+}
+
+fn re_match_seq(pat: str, pi: i64, pn: i64, s: str, si: i64, sn: i64, icase: i64, mline: i64,
+                cap_base: i64, caps_s: Vec, caps_e: Vec, depth: i64) -> i64 {
+    RE_STEPS += 1
+    if RE_STEPS > 60000 || depth > 80 { return -1 }
     if pi >= pn { return si }
     let pc = str.byte_at(pat, pi)
-    if pc == 36 && pi + 1 == pn { // '$'
-        if si == sn || (mline == 1 && si < sn && (str.byte_at(s, si) == 10 || str.byte_at(s, si) == 13)) { return si }
-        return -1
-    }
-    if pc == 40 { // simple group (...) skipping non-capturing (?:
-        var gp = pi + 1
-        if gp + 1 < pn && str.byte_at(pat, gp) == 63 && str.byte_at(pat, gp + 1) == 58 { gp += 2 }
-        var d: i64 = 1; var ge = gp
-        while ge < pn && d > 0 {
-            if str.byte_at(pat, ge) == 92 && ge + 1 < pn { ge += 2; continue }
-            if str.byte_at(pat, ge) == 40 { d += 1 }
-            else if str.byte_at(pat, ge) == 41 { d -= 1; if d == 0 { break } }
-            ge += 1
+    if pc == 94 { // '^'
+        if si == 0 || (mline == 1 && si > 0 && (str.byte_at(s, si - 1) == 10 || str.byte_at(s, si - 1) == 13)) {
+            return re_match_seq(pat, pi + 1, pn, s, si, sn, icase, mline, cap_base, caps_s, caps_e, depth + 1)
         }
-        let sub = str.slice(pat, gp, ge)
-        let after = if ge < pn { ge + 1 } else { pn }
-        let r = re_match_alt(sub, s, si, sn, icase, mline, depth + 1)
-        if r >= 0 { return re_match_here(pat, after, pn, s, r, sn, icase, mline, depth + 1) }
         return -1
     }
-    let al = re_atom_len(pat, pi)
-    let qpos = pi + al
-    if qpos < pn {
-        let q = str.byte_at(pat, qpos)
-        if q == 42 || q == 43 || q == 63 { // *, +, ?
-            let min_c: i64 = if q == 43 { 1 } else { 0 }
-            let max_c: i64 = if q == 63 { 1 } else { sn - si }
-            var cnt: i64 = 0
-            while cnt < max_c && si + cnt < sn {
-                let res = re_match_atom(pat, pi, str.byte_at(s, si + cnt), icase)
-                if (res & 1) == 0 { break }
-                cnt += 1
-            }
-            var try_c = cnt
-            while try_c >= min_c {
-                let r = re_match_here(pat, qpos + 1, pn, s, si + try_c, sn, icase, mline, depth + 1)
-                if r >= 0 { return r }
-                try_c -= 1
+    if pc == 36 { // '$'
+        if si == sn || (mline == 1 && si < sn && (str.byte_at(s, si) == 10 || str.byte_at(s, si) == 13)) {
+            return re_match_seq(pat, pi + 1, pn, s, si, sn, icase, mline, cap_base, caps_s, caps_e, depth + 1)
+        }
+        return -1
+    }
+    if pc == 92 && pi + 1 < pn {
+        let e2 = str.byte_at(pat, pi + 1)
+        if e2 == 98 || e2 == 66 { // \b / \B word boundary
+            let lw = if si > 0 { re_is_word_ch(str.byte_at(s, si - 1)) } else { 0 }
+            let rw = if si < sn { re_is_word_ch(str.byte_at(s, si)) } else { 0 }
+            let is_b = if lw != rw { 1 } else { 0 }
+            if (e2 == 98 && is_b == 1) || (e2 == 66 && is_b == 0) {
+                return re_match_seq(pat, pi + 2, pn, s, si, sn, icase, mline, cap_base, caps_s, caps_e, depth + 1)
             }
             return -1
         }
     }
+    if pc == 40 { // Group (...), (?:...), (?=...), (?!...)
+        var gp = pi + 1
+        var gkind: i64 = 0 // 0=capturing, 1=non-capturing, 2=pos-lookahead, 3=neg-lookahead
+        if gp + 1 < pn && str.byte_at(pat, gp) == 63 {
+            let nc = str.byte_at(pat, gp + 1)
+            if nc == 58 { gkind = 1; gp += 2 }
+            else if nc == 61 { gkind = 2; gp += 2 }
+            else if nc == 33 { gkind = 3; gp += 2 }
+            else if nc == 60 && gp + 2 < pn && str.byte_at(pat, gp + 2) != 61 && str.byte_at(pat, gp + 2) != 33 {
+                var gt = gp + 2
+                while gt < pn && str.byte_at(pat, gt) != 62 { gt += 1 }
+                if gt < pn { gp = gt + 1 }
+            }
+        }
+        var d: i64 = 1; var ge = gp; var in_cls: i64 = 0
+        while ge < pn && d > 0 {
+            let gc = str.byte_at(pat, ge)
+            if gc == 92 && ge + 1 < pn { ge += 2; continue }
+            if gc == 91 { in_cls = 1 } else if gc == 93 { in_cls = 0 }
+            else if in_cls == 0 {
+                if gc == 40 { d += 1 }
+                else if gc == 41 { d -= 1; if d == 0 { break } }
+            }
+            ge += 1
+        }
+        let after = if ge < pn { ge + 1 } else { pn }
+        let sub_caps = re_count_caps(pat, gp, ge)
+        let next_cap_base = cap_base + (if gkind == 0 { 1 } else { 0 }) + sub_caps
+        let inner_cap_base = cap_base + (if gkind == 0 { 1 } else { 0 })
+
+        if gkind == 2 || gkind == 3 {
+            let la = re_match_alt_range(pat, gp, ge, s, si, sn, icase, mline, inner_cap_base, caps_s, caps_e, depth + 1)
+            if (gkind == 2 && la >= 0) || (gkind == 3 && la < 0) {
+                return re_match_seq(pat, after, pn, s, si, sn, icase, mline, next_cap_base, caps_s, caps_e, depth + 1)
+            }
+            return -1
+        }
+
+        let qp = re_parse_quant_packed(pat, after, pn, sn - si + 1)
+        if qp >= 0 {
+            let qlen = qp & 15; let lazy = (qp >> 4) & 1; let min_c = (qp >> 8) & 0xfffff; let max_c = (qp >> 28) & 0xfffff
+            let rest_pi = after + qlen
+            var positions = Vec.with_capacity(16)
+            positions.push(si)
+            var cur_p = si; var cnt: i64 = 0
+            while cnt < max_c && RE_STEPS <= 60000 {
+                let r1 = re_match_alt_range(pat, gp, ge, s, cur_p, sn, icase, mline, inner_cap_base, caps_s, caps_e, depth + 1)
+                if r1 < 0 { break }
+                if gkind == 0 && cap_base < caps_s.len() { caps_s[cap_base] = cur_p; caps_e[cap_base] = r1 }
+                cnt += 1
+                positions.push(r1)
+                if r1 == cur_p { break }
+                cur_p = r1
+            }
+            if lazy == 1 {
+                var tc = min_c
+                while tc <= cnt && RE_STEPS <= 60000 {
+                    let r2 = re_match_seq(pat, rest_pi, pn, s, positions[tc], sn, icase, mline, next_cap_base, caps_s, caps_e, depth + 1)
+                    if r2 >= 0 { return r2 }
+                    tc += 1
+                }
+            } else {
+                var tc = cnt
+                while tc >= min_c && RE_STEPS <= 60000 {
+                    let r2 = re_match_seq(pat, rest_pi, pn, s, positions[tc], sn, icase, mline, next_cap_base, caps_s, caps_e, depth + 1)
+                    if r2 >= 0 { return r2 }
+                    tc -= 1
+                }
+            }
+            return -1
+        }
+
+        var a_start = gp; var ai = gp; var pd: i64 = 0; var ic2: i64 = 0
+        while ai <= ge && RE_STEPS <= 60000 {
+            if ai == ge || (pd == 0 && ic2 == 0 && str.byte_at(pat, ai) == 124) {
+                let sv_s = if gkind == 0 && cap_base < caps_s.len() { caps_s[cap_base] } else { -1 }
+                let sv_e = if gkind == 0 && cap_base < caps_e.len() { caps_e[cap_base] } else { -1 }
+                let r1 = re_match_group_alt(pat, a_start, ai, after, pn, s, si, sn, icase, mline,
+                                            gkind, cap_base, inner_cap_base, next_cap_base, caps_s, caps_e, depth + 1)
+                if r1 >= 0 { return r1 }
+                if gkind == 0 && cap_base < caps_s.len() { caps_s[cap_base] = sv_s; caps_e[cap_base] = sv_e }
+                a_start = ai + 1
+            } else {
+                let ch = str.byte_at(pat, ai)
+                if ch == 92 && ai + 1 < ge { ai += 2; continue }
+                if ch == 91 { ic2 = 1 } else if ch == 93 { ic2 = 0 }
+                else if ic2 == 0 && ch == 40 { pd += 1 } else if ic2 == 0 && ch == 41 { pd -= 1 }
+            }
+            ai += 1
+        }
+        return -1
+    }
+
+    let al = re_atom_len(pat, pi)
+    let qpos = pi + al
+    let qp = re_parse_quant_packed(pat, qpos, pn, sn - si)
+    if qp >= 0 {
+        let qlen = qp & 15; let lazy = (qp >> 4) & 1; let min_c = (qp >> 8) & 0xfffff; let max_c = (qp >> 28) & 0xfffff
+        let rest_pi = qpos + qlen
+        var cnt: i64 = 0
+        while cnt < max_c && si + cnt < sn {
+            let res = re_match_atom(pat, pi, str.byte_at(s, si + cnt), icase)
+            if (res & 1) == 0 { break }
+            cnt += 1
+        }
+        if lazy == 1 {
+            var try_c = min_c
+            while try_c <= cnt && RE_STEPS <= 60000 {
+                let r = re_match_seq(pat, rest_pi, pn, s, si + try_c, sn, icase, mline, cap_base, caps_s, caps_e, depth + 1)
+                if r >= 0 { return r }
+                try_c += 1
+            }
+        } else {
+            var try_c = cnt
+            while try_c >= min_c && RE_STEPS <= 60000 {
+                let r = re_match_seq(pat, rest_pi, pn, s, si + try_c, sn, icase, mline, cap_base, caps_s, caps_e, depth + 1)
+                if r >= 0 { return r }
+                try_c -= 1
+            }
+        }
+        return -1
+    }
     if si >= sn { return -1 }
     let res = re_match_atom(pat, pi, str.byte_at(s, si), icase)
     if (res & 1) == 0 { return -1 }
-    re_match_here(pat, pi + (res >> 1), pn, s, si + 1, sn, icase, mline, depth + 1)
+    re_match_seq(pat, pi + (res >> 1), pn, s, si + 1, sn, icase, mline, cap_base, caps_s, caps_e, depth + 1)
 }
 
-fn re_match_alt(pat: str, s: str, si: i64, sn: i64, icase: i64, mline: i64, depth: i64) -> i64 {
-    let pn = str.len(pat)
-    // Split top-level '|'
-    var start: i64 = 0; var i: i64 = 0; var pd: i64 = 0; var in_cls: i64 = 0
-    while i <= pn {
-        if i == pn || (pd == 0 && in_cls == 0 && str.byte_at(pat, i) == 124) {
-            var p0 = start; var p1 = i
-            var anchored: i64 = 0
-            if p0 < p1 && str.byte_at(pat, p0) == 94 { anchored = 1; p0 += 1 }
-            if anchored == 0 || si == 0 || (mline == 1 && si > 0 && (str.byte_at(s, si - 1) == 10 || str.byte_at(s, si - 1) == 13)) {
-                let r = re_match_here(pat, p0, p1, s, si, sn, icase, mline, depth + 1)
-                if r >= 0 { return r }
+fn re_match_group_alt(pat: str, a0: i64, a1: i64, after: i64, pn: i64, s: str, si: i64, sn: i64,
+                      icase: i64, mline: i64, gkind: i64, cap_idx: i64, inner_cap: i64, next_cap: i64,
+                      caps_s: Vec, caps_e: Vec, depth: i64) -> i64 {
+    if a0 < a1 && str.byte_at(pat, a0) != 40 && str.byte_at(pat, a0) != 94 && str.byte_at(pat, a0) != 36 {
+        let al = re_atom_len(pat, a0)
+        let qp = re_parse_quant_packed(pat, a0 + al, a1, sn - si)
+        if qp >= 0 && a0 + al + (qp & 15) == a1 {
+            let lazy = (qp >> 4) & 1; let min_c = (qp >> 8) & 0xfffff; let max_c = (qp >> 28) & 0xfffff
+            var cnt: i64 = 0
+            while cnt < max_c && si + cnt < sn {
+                let res = re_match_atom(pat, a0, str.byte_at(s, si + cnt), icase)
+                if (res & 1) == 0 { break }
+                cnt += 1
             }
+            if lazy == 1 {
+                var tc = min_c
+                while tc <= cnt && RE_STEPS <= 60000 {
+                    if gkind == 0 && cap_idx < caps_s.len() { caps_s[cap_idx] = si; caps_e[cap_idx] = si + tc }
+                    let r = re_match_seq(pat, after, pn, s, si + tc, sn, icase, mline, next_cap, caps_s, caps_e, depth + 1)
+                    if r >= 0 { return r }
+                    tc += 1
+                }
+            } else {
+                var tc = cnt
+                while tc >= min_c && RE_STEPS <= 60000 {
+                    if gkind == 0 && cap_idx < caps_s.len() { caps_s[cap_idx] = si; caps_e[cap_idx] = si + tc }
+                    let r = re_match_seq(pat, after, pn, s, si + tc, sn, icase, mline, next_cap, caps_s, caps_e, depth + 1)
+                    if r >= 0 { return r }
+                    tc -= 1
+                }
+            }
+            return -1
+        }
+    }
+    let r1 = re_match_seq(pat, a0, a1, s, si, sn, icase, mline, inner_cap, caps_s, caps_e, depth + 1)
+    if r1 < 0 { return -1 }
+    if gkind == 0 && cap_idx < caps_s.len() { caps_s[cap_idx] = si; caps_e[cap_idx] = r1 }
+    re_match_seq(pat, after, pn, s, r1, sn, icase, mline, next_cap, caps_s, caps_e, depth + 1)
+}
+
+fn re_match_alt_range(pat: str, p0: i64, p1: i64, s: str, si: i64, sn: i64, icase: i64, mline: i64,
+                      cap_base: i64, caps_s: Vec, caps_e: Vec, depth: i64) -> i64 {
+    var start = p0; var i = p0; var pd: i64 = 0; var in_cls: i64 = 0
+    var cur_cap = cap_base
+    while i <= p1 && RE_STEPS <= 60000 {
+        if i == p1 || (pd == 0 && in_cls == 0 && str.byte_at(pat, i) == 124) {
+            let r = re_match_seq(pat, start, i, s, si, sn, icase, mline, cur_cap, caps_s, caps_e, depth + 1)
+            if r >= 0 { return r }
+            cur_cap += re_count_caps(pat, start, i)
             start = i + 1
         } else {
             let c = str.byte_at(pat, i)
-            if c == 92 && i + 1 < pn { i += 2; continue }
+            if c == 92 && i + 1 < p1 { i += 2; continue }
             if c == 91 { in_cls = 1 } else if c == 93 { in_cls = 0 }
             else if in_cls == 0 && c == 40 { pd += 1 } else if in_cls == 0 && c == 41 { pd -= 1 }
         }
@@ -4842,19 +5138,66 @@ fn re_match_alt(pat: str, s: str, si: i64, sn: i64, icase: i64, mline: i64, dept
     return -1
 }
 
-// Returns Vec [match_start, match_end] or empty if no match
+// Returns Vec [match_start, match_end, cap1_start, cap1_end, ...] or empty if no match
 fn re_exec_raw(pat: str, flags: str, s: str, from: i64) -> Vec {
-    var out = Vec.with_capacity(2)
+    RE_STEPS = 0
+    let pn = str.len(pat)
+    let ncaps = re_count_caps(pat, 0, pn)
+    var out = Vec.with_capacity(2 + ncaps * 2)
     let icase = str.contains(flags, "i")
     let mline = str.contains(flags, "m")
     let sn = str.len(s)
+    var caps_s = Vec.with_capacity(ncaps + 1)
+    var caps_e = Vec.with_capacity(ncaps + 1)
+    var ci: i64 = 0
+    while ci < ncaps { caps_s.push(-1); caps_e.push(-1); ci += 1 }
     var pos = if from < 0 { 0 } else { from }
-    while pos <= sn {
-        let end = re_match_alt(pat, s, pos, sn, icase, mline, 0)
-        if end >= 0 { out.push(pos); out.push(end); return out }
+    // Fast-path: leading un-alternated '^' without multiline only needs pos==0!
+    let anchored_start = if mline == 0 && pn > 0 && str.byte_at(pat, 0) == 94 && str.contains(pat, "|") == 0 { 1 } else { 0 }
+    if anchored_start == 1 && pos > 0 { return out }
+    while pos <= sn && RE_STEPS <= 60000 {
+        ci = 0
+        while ci < ncaps { caps_s[ci] = -1; caps_e[ci] = -1; ci += 1 }
+        let end = re_match_alt_range(pat, 0, pn, s, pos, sn, icase, mline, 0, caps_s, caps_e, 0)
+        if end >= 0 {
+            out.push(pos); out.push(end)
+            ci = 0
+            while ci < ncaps { out.push(caps_s[ci]); out.push(caps_e[ci]); ci += 1 }
+            return out
+        }
+        if anchored_start == 1 { break }
         pos += 1
     }
     out
+}
+
+fn re_expand_replace(rep: str, s: str, m: Vec) -> str {
+    let rn = str.len(rep)
+    if str.contains(rep, "$") == 0 { return rep }
+    var sb = StringBuilder.with_capacity(rn + 16)
+    let ncaps = (m.len() - 2) / 2
+    var i: i64 = 0
+    while i < rn {
+        let c = str.byte_at(rep, i)
+        if c == 36 && i + 1 < rn {
+            let nxt = str.byte_at(rep, i + 1)
+            if nxt == 36 { sb.push_byte(36); i += 2; continue }
+            if nxt == 38 { sb.push_str(str.slice(s, m[0], m[1])); i += 2; continue }
+            if nxt == 96 { sb.push_str(str.slice(s, 0, m[0])); i += 2; continue }
+            if nxt == 39 { sb.push_str(str.slice(s, m[1], str.len(s))); i += 2; continue }
+            if nxt >= 49 && nxt <= 57 {
+                let gi = nxt - 48
+                if gi <= ncaps {
+                    let cs = m[gi * 2]; let ce = m[gi * 2 + 1]
+                    if cs >= 0 && ce >= cs { sb.push_str(str.slice(s, cs, ce)) }
+                    i += 2; continue
+                }
+            }
+        }
+        sb.push_byte(c)
+        i += 1
+    }
+    sb.finish()
 }
 
 // ===========================================================================
@@ -5275,14 +5618,22 @@ fn dispatch_string_proto(mid: i64, this_arg: VmVal, at: Vec, an: Vec[f64], asv: 
                 sb.push_str(str.slice(s, pos, m[0]))
                 let mstr = str.slice(s, m[0], m[1])
                 if rep_is_fn == 1 {
-                    var ct = Vec.with_capacity(3); var cn: Vec[f64] = Vec.with_capacity(3); var cs = StrVec.with_capacity(3); var ci = Vec.with_capacity(3)
+                    let ncaps = (m.len() - 2) / 2
+                    var ct = Vec.with_capacity(3 + ncaps); var cn: Vec[f64] = Vec.with_capacity(3 + ncaps); var cs = StrVec.with_capacity(3 + ncaps); var ci = Vec.with_capacity(3 + ncaps)
                     ct.push(VT_STR); cn.push(0.0); cs.push(mstr); ci.push(0)
+                    var gi: i64 = 1
+                    while gi <= ncaps {
+                        let gs = m[gi * 2]; let ge = m[gi * 2 + 1]
+                        if gs >= 0 && ge >= gs { ct.push(VT_STR); cn.push(0.0); cs.push(str.slice(s, gs, ge)); ci.push(0) }
+                        else { ct.push(VT_UNDEF); cn.push(0.0); cs.push(""); ci.push(0) }
+                        gi += 1
+                    }
                     ct.push(VT_NUM); cn.push(m[0] as f64); cs.push(""); ci.push(0)
                     ct.push(VT_STR); cn.push(0.0); cs.push(s); ci.push(0)
                     let rv = call_callable(a1, v_undef(), ct, cn, cs, ci, 0)
                     if VM_FLOW == FL_THROW { return v_undef() }
                     sb.push_str(to_string_val(rv))
-                } else { sb.push_str(rep) }
+                } else { sb.push_str(re_expand_replace(rep, s, m)) }
                 pos = m[1]
                 if glob == 0 { break }
                 if m[1] == m[0] {
@@ -5424,8 +5775,16 @@ fn dispatch_string_proto(mid: i64, this_arg: VmVal, at: Vec, an: Vec[f64], asv: 
         }
         let m = re_exec_raw(pat, fl, s, 0)
         if m.len() < 2 { return v_null() }
-        let arr = new_array(1)
+        let ncaps = (m.len() - 2) / 2
+        let arr = new_array(1 + ncaps)
         obj_def_data(arr, "0", v_str(str.slice(s, m[0], m[1])), PA_ALL)
+        var gi: i64 = 1
+        while gi <= ncaps {
+            let gs = m[gi * 2]; let ge = m[gi * 2 + 1]
+            let gv = if gs >= 0 && ge >= gs { v_str(str.slice(s, gs, ge)) } else { v_undef() }
+            obj_def_data(arr, str.from_i64(gi), gv, PA_ALL)
+            gi += 1
+        }
         obj_def_data(arr, "index", v_num(m[0] as f64), PA_ALL)
         obj_def_data(arr, "input", v_str(s), PA_ALL)
         return v_obj(arr)
@@ -6175,6 +6534,9 @@ fn dispatch_native(nfid: i64, fn_oid: i64, this_arg: VmVal, at: Vec, an: Vec[f64
             if has_s == 1 { let s0 = obj_get(d, "set", a2); sv = if s0.tag == VT_OBJ { s0.id } else { -1 } }
             if cur >= 0 { HP_ATTR[cur] = attr; HP_GET[cur] = gv; HP_SET[cur] = sv }
             else { let _ = add_prop_slot(oid, key, v_undef(), attr, gv, sv) }
+        } else if cur >= 0 && has_v == 0 && has_w == 0 && (HP_ATTR[cur] & PA_ACC) != 0 {
+            // ECMA-262 §10.1.6.3: Generic descriptor (e.g. {enumerable}) on existing accessor preserves getter/setter!
+            HP_ATTR[cur] = attr
         } else {
             attr = attr & (~PA_ACC)
             if has_w == 1 { attr = (attr & (~PA_W)) | (if to_boolean(obj_get(d, "writable", a2)) == 1 { PA_W } else { 0 }) }
@@ -6368,6 +6730,14 @@ fn dispatch_native(nfid: i64, fn_oid: i64, this_arg: VmVal, at: Vec, an: Vec[f64
     if nfid == NF_OBJ_P_HASOWN {
         let oid = to_object(this_arg); if VM_FLOW == FL_THROW { return v_undef() }
         let k = to_prop_key(a0); if VM_FLOW == FL_THROW { return v_undef() }
+        if HO_KIND[oid] == OK_PROXY {
+            var dt = Vec.with_capacity(2); var dn: Vec[f64] = Vec.with_capacity(2); var ds = StrVec.with_capacity(2); var di = Vec.with_capacity(2)
+            dt.push(VT_OBJ); dn.push(0.0); ds.push(""); di.push(oid)
+            let kv = key_to_vmval(k); dt.push(kv.tag); dn.push(kv.num); ds.push(kv.s); di.push(kv.id)
+            let d = dispatch_native(NF_OBJ_GOPD, -1, v_undef(), dt, dn, ds, di, 0)
+            if VM_FLOW == FL_THROW { return v_undef() }
+            return v_bool(if d.tag != VT_UNDEF { 1 } else { 0 })
+        }
         return v_bool(obj_has_own(oid, k))
     }
     if nfid == NF_OBJ_P_ISPROTO {
@@ -6971,8 +7341,16 @@ fn dispatch_native(nfid: i64, fn_oid: i64, this_arg: VmVal, at: Vec, an: Vec[f64
         }
         if is_g == 1 { let _ = obj_set(this_arg.id, "lastIndex", v_num(m[1] as f64), 0) }
         if nfid == NF_RE_TEST { return v_bool(1) }
-        let arr = new_array(1)
+        let ncaps = (m.len() - 2) / 2
+        let arr = new_array(1 + ncaps)
         obj_def_data(arr, "0", v_str(str.slice(s, m[0], m[1])), PA_ALL)
+        var gi: i64 = 1
+        while gi <= ncaps {
+            let gs = m[gi * 2]; let ge = m[gi * 2 + 1]
+            let gv = if gs >= 0 && ge >= gs { v_str(str.slice(s, gs, ge)) } else { v_undef() }
+            obj_def_data(arr, str.from_i64(gi), gv, PA_ALL)
+            gi += 1
+        }
         obj_def_data(arr, "index", v_num(m[0] as f64), PA_ALL)
         obj_def_data(arr, "input", v_str(s), PA_ALL)
         return v_obj(arr)
@@ -7046,14 +7424,22 @@ fn dispatch_native(nfid: i64, fn_oid: i64, this_arg: VmVal, at: Vec, an: Vec[f64
             sb.push_str(str.slice(s, pos, m[0]))
             let mstr = str.slice(s, m[0], m[1])
             if rep_is_fn == 1 {
-                var ct = Vec.with_capacity(3); var cn: Vec[f64] = Vec.with_capacity(3); var cs = StrVec.with_capacity(3); var ci = Vec.with_capacity(3)
+                let ncaps = (m.len() - 2) / 2
+                var ct = Vec.with_capacity(3 + ncaps); var cn: Vec[f64] = Vec.with_capacity(3 + ncaps); var cs = StrVec.with_capacity(3 + ncaps); var ci = Vec.with_capacity(3 + ncaps)
                 ct.push(VT_STR); cn.push(0.0); cs.push(mstr); ci.push(0)
+                var gi: i64 = 1
+                while gi <= ncaps {
+                    let gs = m[gi * 2]; let ge = m[gi * 2 + 1]
+                    if gs >= 0 && ge >= gs { ct.push(VT_STR); cn.push(0.0); cs.push(str.slice(s, gs, ge)); ci.push(0) }
+                    else { ct.push(VT_UNDEF); cn.push(0.0); cs.push(""); ci.push(0) }
+                    gi += 1
+                }
                 ct.push(VT_NUM); cn.push(m[0] as f64); cs.push(""); ci.push(0)
                 ct.push(VT_STR); cn.push(0.0); cs.push(s); ci.push(0)
                 let rv = call_callable(a1, v_undef(), ct, cn, cs, ci, 0)
                 if VM_FLOW == FL_THROW { return v_undef() }
                 sb.push_str(to_string_val(rv))
-            } else { sb.push_str(rep) }
+            } else { sb.push_str(re_expand_replace(rep, s, m)) }
             pos = m[1]
             if glob == 0 { break }
             if m[1] == m[0] {
@@ -9773,6 +10159,27 @@ pub fn exec_script(src: str, force_strict: i64) -> i64 {
     drain_microtasks()
     if VM_FLOW == FL_THROW { return 2 }
     0
+}
+
+pub fn eval_str(src: str) -> str {
+    clear_flow()
+    VM_STEPS = 0
+    let prog = js_ast.parse_script(src, 0)
+    if js_ast.has_error() == 1 { return "" }
+    VM_STRICT = if js_ast.nc(prog) == 1 { 1 } else { 0 }
+    hoist_vars(prog, 0, 1)
+    hoist_block_lex(prog, 0)
+    let st = js_ast.na(prog); let ln = js_ast.nb(prog)
+    var last = v_undef()
+    var i: i64 = 0
+    while i < ln && VM_FLOW == FL_NONE {
+        last = eval_stmt(js_ast.nlist(st + i), 0)
+        i += 1
+    }
+    if VM_FLOW == FL_THROW { return "" }
+    drain_microtasks()
+    if VM_FLOW == FL_THROW { return "" }
+    to_string_val(last)
 }
 
 pub fn last_error_name() -> str {

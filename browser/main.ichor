@@ -236,11 +236,12 @@ pub fn main() -> i64 {
     }
     let cmd = sys.arg(1)
     if str.eq(cmd, "--help") == 1 || str.eq(cmd, "-h") == 1 || str.eq(cmd, "help") == 1 {
-        println("Ichor Browser 0.8.6 — 100% Pure-Ichor Web Browser Engine (0% C, 0% Go, 0% JS, 0% Rust)")
+        println("Ichor Browser 0.8.7 — 100% Pure-Ichor Web Browser Engine (0% C, 0% Go, 0% JS, 0% Rust)")
         println("  ichor-browser open [url]                       Interactive macOS GUI (default: about:ichor)")
         println("  ichor-browser render <url> <out.png> [w] [h]   Render live webpage to PNG")
         println("  ichor-browser preview-ui <url> <out.png> [dark|light] [inspector]  Full UI Chrome PNG")
         println("  ichor-browser inspect <url>                    Inspect DOM, CSS, Layout & Text")
+        println("  ichor-browser run-spa <url> [steps...]         Execute SPA with live ES2025 JS/DOM/Events")
         println("  ichor-browser test-standards                   Run 12/12 Web Standards Suite")
         println("  ichor-browser run-wpt [wpt_dir] [out_dir]      Run REAL WPT + html5lib + Acid1/Acid2 + Wasm Spec")
         println("  ichor-browser verify-all [out_dir]             Verify Standards + 16 Live Websites")
@@ -317,6 +318,12 @@ pub fn main() -> i64 {
             str.concat(", Colors=", str.concat(str.from_i64(rep.visual_colors), str.concat(", bad=", str.concat(str.from_i64(rep.bad_boxes), ")")))))))))))))))))
         return if rep.ok == 1 && rep.bad_boxes == 0 { 0 } else { 1 }
     }
+    if str.eq(cmd, "run-spa") == 1 && argc >= 3 {
+        var steps = StrVec.with_capacity(16)
+        var si: i64 = 3
+        while si < argc { steps.push(sys.arg(si)); si += 1 }
+        return engine.run_spa_cli(sys.arg(2), steps)
+    }
     if str.eq(cmd, "inspect") == 1 && argc >= 3 {
         let u = sys.arg(2)
         let rep = engine.load_url_and_render(u, 1280, 800, 0.0, "", 1, 0)
@@ -328,6 +335,9 @@ pub fn main() -> i64 {
         println(str.concat("Boxes:    ", str.from_i64(rep.layout_boxes)))
         println(str.concat("Height:   ", str.from_i64(rep.doc_height as i64)))
         println(str.concat("Wasm32:   ", str.from_i64(rep.wasm_used)))
+        println(str.concat("LiveJS:   ", str.from_i64(engine.live_js_active())))
+        println(str.concat("JSErrs:   ", str.from_i64(engine.js_error_count())))
+        if str.len(engine.last_js_error()) > 0 { println(str.concat("LastJSErr:", engine.last_js_error())) }
         println(str.concat("BadBoxes: ", str.from_i64(rep.bad_boxes)))
         if argc >= 4 && str.eq(sys.arg(3), "--boxes") == 1 { layout.dump_boxes() }
         return if rep.ok == 1 { 0 } else { 1 }

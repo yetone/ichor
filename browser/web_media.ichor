@@ -6,15 +6,193 @@ use browser.media
 use browser.css
 use browser.font
 use browser.url
+use browser.dom
+use browser.html
+use browser.http
+use browser.spa_runtime
 
 static mut WM_WPT_ROOT: str = ""
 static mut WM_CUR_DIR: str = ""
 static mut WM_CUR_URL: str = ""
 
+// Live Browser SPA Host State (WM_LIVE_DOC < 0 in WPT mode -> zero impact on WPT tests!)
+static mut WM_LIVE_DOC: i64 = -1
+static mut WM_LIVE_VW: i64 = 1280
+static mut WM_LIVE_VH: i64 = 712
+static mut WM_DOM_DIRTY: i64 = 0
+static mut WM_CSS_DIRTY: i64 = 0
+static mut WM_TITLE_DIRTY: i64 = 0
+static mut WM_LIVE_TITLE: str = ""
+static mut WM_HIST_URL: str = ""
+static mut WM_HIST_MODE: i64 = 0
+static mut WM_PENDING_NAV: str = ""
+static mut WM_FOCUS_REQ: i64 = -1
+static mut WM_SCROLL_REQ: i64 = 0
+static mut WM_SCROLL_Y: f64 = 0.0
+static mut WM_STOR_READY: i64 = 0
+static mut WM_STOR_MAP: StrMap = 0
+static mut WM_STOR_KEYS: StrVec = 0
+static mut WM_STOR_VALS: StrVec = 0
+static mut WM_TMP_STR: str = ""
+static mut WM_LOG_READY: i64 = 0
+static mut WM_LOGS: StrVec = 0
+
 pub fn set_host_context(wpt_root: str, cur_dir: str, cur_url: str) {
     WM_WPT_ROOT = wpt_root
     WM_CUR_DIR = cur_dir
     WM_CUR_URL = cur_url
+    WM_LIVE_DOC = -1
+    WM_DOM_DIRTY = 0; WM_CSS_DIRTY = 0; WM_TITLE_DIRTY = 0
+    WM_HIST_URL = ""; WM_HIST_MODE = 0; WM_PENDING_NAV = ""; WM_FOCUS_REQ = -1; WM_SCROLL_REQ = 0
+}
+
+pub fn set_live_doc(doc: i64, cur_url: str, vw: i64, vh: i64) {
+    WM_LIVE_DOC = doc
+    WM_CUR_URL = cur_url
+    WM_LIVE_VW = vw
+    WM_LIVE_VH = vh
+    WM_DOM_DIRTY = 0; WM_CSS_DIRTY = 0; WM_TITLE_DIRTY = 0
+    WM_LIVE_TITLE = dom.get_title(doc)
+    WM_HIST_URL = ""; WM_HIST_MODE = 0; WM_PENDING_NAV = ""; WM_FOCUS_REQ = -1; WM_SCROLL_REQ = 0
+    if WM_LOG_READY == 0 { WM_LOGS = StrVec.with_capacity(64); WM_LOG_READY = 1 } else { WM_LOGS.clear() }
+}
+
+pub fn set_tmp_str(s: str) { WM_TMP_STR = s }
+pub fn live_log_count() -> i64 { if WM_LOG_READY == 0 { 0 } else { WM_LOGS.len() } }
+pub fn live_log_get(i: i64) -> str { WM_LOGS.get(i) }
+pub fn clear_live_logs() { if WM_LOG_READY == 1 { WM_LOGS.clear() } }
+pub fn has_css_dirty() -> i64 { WM_CSS_DIRTY }
+pub fn has_dom_dirty() -> i64 { WM_DOM_DIRTY }
+
+pub fn set_live_viewport(vw: i64, vh: i64) { WM_LIVE_VW = vw; WM_LIVE_VH = vh }
+pub fn is_live_doc() -> i64 { if WM_LIVE_DOC >= 0 { 1 } else { 0 } }
+pub fn take_dom_dirty() -> i64 { let v = WM_DOM_DIRTY; WM_DOM_DIRTY = 0; v }
+pub fn take_css_dirty() -> i64 { let v = WM_CSS_DIRTY; WM_CSS_DIRTY = 0; v }
+pub fn take_title_dirty() -> i64 { let v = WM_TITLE_DIRTY; WM_TITLE_DIRTY = 0; v }
+pub fn get_live_title() -> str { WM_LIVE_TITLE }
+pub fn take_hist_mode() -> i64 { let v = WM_HIST_MODE; WM_HIST_MODE = 0; v }
+pub fn take_hist_url() -> str { let v = WM_HIST_URL; WM_HIST_URL = ""; v }
+pub fn take_pending_nav() -> str { let v = WM_PENDING_NAV; WM_PENDING_NAV = ""; v }
+pub fn take_focus_req() -> i64 { let v = WM_FOCUS_REQ; WM_FOCUS_REQ = -1; v }
+pub fn has_scroll_req() -> i64 { let v = WM_SCROLL_REQ; WM_SCROLL_REQ = 0; v }
+pub fn live_scroll_y() -> f64 { WM_SCROLL_Y }
+
+fn wm_stor_ensure() {
+    if WM_STOR_READY == 1 { return }
+    WM_STOR_MAP = StrMap.with_capacity(256)
+    WM_STOR_KEYS = StrVec.with_capacity(256)
+    WM_STOR_VALS = StrVec.with_capacity(256)
+    WM_STOR_READY = 1
+}
+
+fn wm_ser_dom_node(sb: StringBuilder, nd: i64, depth: i64) {
+    if nd < 0 || depth > 96 { sb.push_str("null"); return }
+    let k = dom.kind(nd)
+    sb.push_str("{\"n\":"); sb.push_i64(nd)
+    sb.push_str(",\"k\":"); sb.push_i64(k)
+    if k == NODE_ELEM {
+        sb.push_str(",\"t\":"); wm_json_esc(sb, dom.tag(nd))
+        let ns = dom.ns(nd)
+        if str.len(ns) > 0 && str.eq(ns, "html") == 0 {
+            sb.push_str(",\"ns\":"); wm_json_esc(sb, ns)
+        }
+        sb.push_str(",\"a\":[")
+        var sl = dom.attr_head(nd)
+        var first_a: i64 = 1
+        while sl >= 0 {
+            if first_a == 0 { sb.push_byte(44) }
+            sb.push_byte(91)
+            wm_json_esc(sb, dom.attr_key(sl))
+            sb.push_byte(44)
+            wm_json_esc(sb, dom.attr_val(sl))
+            sb.push_byte(93)
+            first_a = 0
+            sl = dom.attr_next(sl)
+        }
+        sb.push_byte(93)
+    } else if k == NODE_TEXT || k == NODE_COMMENT {
+        sb.push_str(",\"v\":"); wm_json_esc(sb, dom.text(nd))
+    }
+    var ch = dom.first_child(nd)
+    if ch >= 0 {
+        sb.push_str(",\"c\":[")
+        var first_c: i64 = 1
+        while ch >= 0 {
+            if first_c == 0 { sb.push_byte(44) }
+            wm_ser_dom_node(sb, ch, depth + 1)
+            first_c = 0
+            ch = dom.next_sib(ch)
+        }
+        sb.push_byte(93)
+    }
+    sb.push_byte(125)
+}
+
+pub fn serialize_dom_tree(root: i64) -> str {
+    var sb = StringBuilder.with_capacity(4096)
+    wm_ser_dom_node(sb, root, 0)
+    sb.finish()
+}
+
+fn wm_html_esc(sb: StringBuilder, s: str, is_attr: i64) {
+    let n = str.len(s)
+    var i: i64 = 0
+    while i < n {
+        let c = str.byte_at(s, i)
+        if c == 38 { sb.push_str("&amp;") }
+        else if c == 60 { sb.push_str("&lt;") }
+        else if c == 62 { sb.push_str("&gt;") }
+        else if c == 34 && is_attr == 1 { sb.push_str("&quot;") }
+        else { sb.push_byte(c) }
+        i += 1
+    }
+}
+
+fn wm_is_void_tag(tg: str) -> i64 {
+    if str.eq(tg, "br") == 1 || str.eq(tg, "hr") == 1 || str.eq(tg, "img") == 1 ||
+       str.eq(tg, "input") == 1 || str.eq(tg, "meta") == 1 || str.eq(tg, "link") == 1 ||
+       str.eq(tg, "area") == 1 || str.eq(tg, "base") == 1 || str.eq(tg, "col") == 1 ||
+       str.eq(tg, "embed") == 1 || str.eq(tg, "source") == 1 || str.eq(tg, "track") == 1 || str.eq(tg, "wbr") == 1 {
+        return 1
+    }
+    0
+}
+
+fn wm_ser_html_node(sb: StringBuilder, nd: i64, depth: i64) {
+    if nd < 0 || depth > 96 { return }
+    let k = dom.kind(nd)
+    if k == NODE_TEXT {
+        wm_html_esc(sb, dom.text(nd), 0)
+        return
+    }
+    if k == NODE_COMMENT {
+        sb.push_str("<!--"); sb.push_str(dom.text(nd)); sb.push_str("-->")
+        return
+    }
+    if k == NODE_ELEM {
+        let tg = dom.tag(nd)
+        sb.push_byte(60); sb.push_str(tg)
+        var sl = dom.attr_head(nd)
+        while sl >= 0 {
+            sb.push_byte(32); sb.push_str(dom.attr_key(sl)); sb.push_str("=\"")
+            wm_html_esc(sb, dom.attr_val(sl), 1); sb.push_byte(34)
+            sl = dom.attr_next(sl)
+        }
+        sb.push_byte(62)
+        if wm_is_void_tag(tg) == 1 { return }
+        var ch = dom.first_child(nd)
+        while ch >= 0 { wm_ser_html_node(sb, ch, depth + 1); ch = dom.next_sib(ch) }
+        sb.push_str("</"); sb.push_str(tg); sb.push_byte(62)
+        return
+    }
+    var ch = dom.first_child(nd)
+    while ch >= 0 { wm_ser_html_node(sb, ch, depth + 1); ch = dom.next_sib(ch) }
+}
+
+fn wm_mark_css_if_style(nd: i64) {
+    if nd < 0 { return }
+    let tg = dom.tag(nd)
+    if str.eq(tg, "style") == 1 || str.eq(tg, "link") == 1 { WM_CSS_DIRTY = 1 }
 }
 
 fn wm_lower(s: str) -> str {
@@ -1237,6 +1415,311 @@ pub fn host_dispatch(op: str, a0: str, a1: str, a2: str) -> str {
     }
     if str.eq(op, "cur_url") == 1 {
         return WM_CUR_URL
+    }
+    if str.eq(op, "now_ms") == 1 {
+        return str.from_i64(time.now_ns() / 1000000)
+    }
+    if str.eq(op, "tmp_str") == 1 {
+        return WM_TMP_STR
+    }
+    if str.eq(op, "dom_initial_tree") == 1 {
+        if WM_LIVE_DOC < 0 { return "null" }
+        return serialize_dom_tree(WM_LIVE_DOC)
+    }
+    if str.eq(op, "console_log") == 1 {
+        if WM_LOG_READY == 0 { WM_LOGS = StrVec.with_capacity(64); WM_LOG_READY = 1 }
+        if WM_LOGS.len() < 256 { WM_LOGS.push(a0) }
+        return "1"
+    }
+
+    // === Live Browser SPA Host Ops (bidirectional dom.ichor / http.ichor / history / storage) ===
+    if str.eq(op, "dom_create_elem") == 1 {
+        if WM_LIVE_DOC < 0 { return "-1" }
+        let nid = if str.len(a1) > 0 && str.eq(a1, "html") == 0 { dom.new_elem_ns(a1, a0) } else { dom.new_elem(a0) }
+        return str.from_i64(nid)
+    }
+    if str.eq(op, "dom_create_text") == 1 {
+        if WM_LIVE_DOC < 0 { return "-1" }
+        return str.from_i64(dom.new_text(a0))
+    }
+    if str.eq(op, "dom_create_comment") == 1 {
+        if WM_LIVE_DOC < 0 { return "-1" }
+        return str.from_i64(dom.new_comment(a0))
+    }
+    if str.eq(op, "dom_create_frag") == 1 {
+        if WM_LIVE_DOC < 0 { return "-1" }
+        return str.from_i64(dom.new_frag())
+    }
+    if str.eq(op, "dom_append") == 1 {
+        if WM_LIVE_DOC < 0 { return "0" }
+        let p = str.to_i64(a0); let c = str.to_i64(a1)
+        if p >= 0 && c >= 0 {
+            dom.append(p, c)
+            WM_DOM_DIRTY = 1
+            wm_mark_css_if_style(c)
+            wm_mark_css_if_style(p)
+        }
+        return "1"
+    }
+    if str.eq(op, "dom_insert_before") == 1 {
+        if WM_LIVE_DOC < 0 { return "0" }
+        let p = str.to_i64(a0); let c = str.to_i64(a1); let rf = str.to_i64(a2)
+        if p >= 0 && c >= 0 {
+            if rf >= 0 { dom.insert_before(p, c, rf) } else { dom.append(p, c) }
+            WM_DOM_DIRTY = 1
+            wm_mark_css_if_style(c)
+            wm_mark_css_if_style(p)
+        }
+        return "1"
+    }
+    if str.eq(op, "dom_remove_child") == 1 {
+        if WM_LIVE_DOC < 0 { return "0" }
+        let p = str.to_i64(a0); let c = str.to_i64(a1)
+        if p >= 0 && c >= 0 {
+            dom.remove_child(p, c)
+            WM_DOM_DIRTY = 1
+            wm_mark_css_if_style(c)
+            wm_mark_css_if_style(p)
+        }
+        return "1"
+    }
+    if str.eq(op, "dom_clear_children") == 1 {
+        if WM_LIVE_DOC < 0 { return "0" }
+        let n = str.to_i64(a0)
+        if n >= 0 { dom.clear_children(n); WM_DOM_DIRTY = 1; wm_mark_css_if_style(n) }
+        return "1"
+    }
+    if str.eq(op, "dom_set_text") == 1 {
+        if WM_LIVE_DOC < 0 { return "0" }
+        let n = str.to_i64(a0)
+        if n >= 0 {
+            dom.set_text(n, a1)
+            WM_DOM_DIRTY = 1
+            let par = dom.parent(n)
+            if par >= 0 {
+                wm_mark_css_if_style(par)
+                if str.eq(dom.tag(par), "title") == 1 { WM_LIVE_TITLE = a1; WM_TITLE_DIRTY = 1 }
+            }
+        }
+        return "1"
+    }
+    if str.eq(op, "dom_set_attr") == 1 {
+        if WM_LIVE_DOC < 0 { return "0" }
+        let n = str.to_i64(a0)
+        if n >= 0 {
+            dom.set_attr(n, a1, a2)
+            WM_DOM_DIRTY = 1
+            if str.eq(dom.tag(n), "link") == 1 { WM_CSS_DIRTY = 1 }
+        }
+        return "1"
+    }
+    if str.eq(op, "dom_remove_attr") == 1 {
+        if WM_LIVE_DOC < 0 { return "0" }
+        let n = str.to_i64(a0)
+        if n >= 0 { dom.remove_attr(n, a1); WM_DOM_DIRTY = 1 }
+        return "1"
+    }
+    if str.eq(op, "dom_parse_inner_html") == 1 {
+        if WM_LIVE_DOC < 0 { return "[]" }
+        let n = str.to_i64(a0)
+        if n < 0 || n >= dom.node_count() { return "[]" }
+        dom.clear_children(n)
+        if str.len(a1) > 0 { html.parse_into(n, a1) }
+        WM_DOM_DIRTY = 1
+        if str.contains(wm_lower(a1), "<style") == 1 || str.eq(dom.tag(n), "style") == 1 { WM_CSS_DIRTY = 1 }
+        var sb = StringBuilder.with_capacity(512)
+        sb.push_byte(91)
+        var c2 = dom.first_child(n)
+        var first_c: i64 = 1
+        while c2 >= 0 {
+            if first_c == 0 { sb.push_byte(44) }
+            wm_ser_dom_node(sb, c2, 0)
+            first_c = 0
+            c2 = dom.next_sib(c2)
+        }
+        sb.push_byte(93)
+        return sb.finish()
+    }
+    if str.eq(op, "dom_serialize_html") == 1 {
+        if WM_LIVE_DOC < 0 { return "" }
+        let n = str.to_i64(a0)
+        if n < 0 { return "" }
+        var sb = StringBuilder.with_capacity(256)
+        if str.eq(a1, "1") == 1 {
+            wm_ser_html_node(sb, n, 0)
+        } else {
+            var ch = dom.first_child(n)
+            while ch >= 0 { wm_ser_html_node(sb, ch, 0); ch = dom.next_sib(ch) }
+        }
+        return sb.finish()
+    }
+    if str.eq(op, "dom_query_selector") == 1 {
+        if WM_LIVE_DOC < 0 { return "" }
+        let root = str.to_i64(a0)
+        let rnode = if root >= 0 { root } else { WM_LIVE_DOC }
+        let hits = css.query_selector_all(rnode, a1)
+        if hits.len() == 0 { return "" }
+        var sb = StringBuilder.with_capacity(hits.len() * 6 + 8)
+        let lim = if str.eq(a2, "1") == 1 { hits.len() } else { 1 }
+        var i: i64 = 0
+        while i < lim {
+            if i > 0 { sb.push_byte(44) }
+            sb.push_i64(hits[i])
+            i += 1
+        }
+        return sb.finish()
+    }
+    if str.eq(op, "dom_matches") == 1 {
+        if WM_LIVE_DOC < 0 { return "0" }
+        let n = str.to_i64(a0)
+        if n < 0 { return "0" }
+        return if css.match_selector_list(n, a1) == 1 { "1" } else { "0" }
+    }
+    if str.eq(op, "dom_set_title") == 1 {
+        WM_LIVE_TITLE = a0; WM_TITLE_DIRTY = 1
+        return "1"
+    }
+    if str.eq(op, "dom_focus") == 1 {
+        WM_FOCUS_REQ = str.to_i64(a0)
+        return "1"
+    }
+    if str.eq(op, "dom_scroll_to") == 1 {
+        WM_SCROLL_Y = str.to_f64(a1)
+        WM_SCROLL_REQ = 1
+        return "1"
+    }
+    if str.eq(op, "http_fetch") == 1 {
+        let abs_u = url.resolve(WM_CUR_URL, a0)
+        if str.starts_with(abs_u, "file://") == 1 {
+            let fp = str.slice(abs_u, 7, str.len(abs_u))
+            let fb = fs.read_bytes(fp)
+            let ok_f = if fb.len() > 0 { 1 } else { 0 }
+            var sb = StringBuilder.with_capacity(fb.len() + 128)
+            sb.push_str("{\"ok\":"); sb.push_i64(ok_f)
+            sb.push_str(",\"status\":"); sb.push_i64(if ok_f == 1 { 200 } else { 404 })
+            sb.push_str(",\"url\":"); wm_json_esc(sb, abs_u)
+            sb.push_str(",\"ct\":\"text/plain\",\"body\":"); wm_json_esc(sb, fb.to_str())
+            sb.push_byte(125)
+            return sb.finish()
+        }
+        let meth = if str.len(a1) > 0 { a1 } else { "GET" }
+        // a2 format: "ct\x01hdrs\x01body"
+        var ct = ""; var hdrs = ""; var body = ""
+        let an = str.len(a2)
+        var s1: i64 = -1; var s2: i64 = -1; var ai: i64 = 0
+        while ai < an {
+            if str.byte_at(a2, ai) == 1 {
+                if s1 < 0 { s1 = ai } else if s2 < 0 { s2 = ai; break }
+            }
+            ai += 1
+        }
+        if s1 >= 0 && s2 > s1 {
+            ct = str.slice(a2, 0, s1)
+            hdrs = str.slice(a2, s1 + 1, s2)
+            body = str.slice(a2, s2 + 1, an)
+        } else {
+            body = a2
+        }
+        let resp = if str.eq(meth, "GET") == 1 && str.len(hdrs) == 0 && str.len(body) == 0 {
+            http.fetch(abs_u)
+        } else {
+            http.fetch_request(abs_u, meth, ct, hdrs, body)
+        }
+        var sb = StringBuilder.with_capacity(resp.body.len() + 256)
+        sb.push_str("{\"ok\":"); sb.push_i64(if resp.ok == 1 && resp.status >= 200 && resp.status < 300 { 1 } else { 0 })
+        sb.push_str(",\"status\":"); sb.push_i64(resp.status)
+        sb.push_str(",\"url\":"); wm_json_esc(sb, resp.final_url)
+        sb.push_str(",\"ct\":"); wm_json_esc(sb, resp.content_type)
+        sb.push_str(",\"body\":"); wm_json_esc(sb, resp.body.to_str())
+        sb.push_byte(125)
+        return sb.finish()
+    }
+    if str.eq(op, "http_fetch_text") == 1 {
+        let abs_u = url.resolve(WM_CUR_URL, a0)
+        var raw_txt = ""
+        if str.starts_with(abs_u, "file://") == 1 {
+            raw_txt = fs.read_bytes(str.slice(abs_u, 7, str.len(abs_u))).to_str()
+        } else if str.starts_with(url.lower_ascii(abs_u), "data:") == 1 {
+            raw_txt = url.decode_data_uri(abs_u).to_str()
+        } else {
+            let resp = http.fetch(abs_u)
+            if resp.ok == 1 && resp.status >= 200 && resp.status < 300 { raw_txt = resp.body.to_str() }
+        }
+        if str.eq(a1, "module") == 1 && str.len(raw_txt) > 0 {
+            return spa_runtime.transform_es_module(raw_txt, abs_u)
+        }
+        return raw_txt
+    }
+    if str.eq(op, "history_push") == 1 {
+        let abs_u = url.resolve(WM_CUR_URL, a0)
+        WM_CUR_URL = abs_u; WM_HIST_URL = abs_u; WM_HIST_MODE = 1
+        return abs_u
+    }
+    if str.eq(op, "history_replace") == 1 {
+        let abs_u = url.resolve(WM_CUR_URL, a0)
+        WM_CUR_URL = abs_u; WM_HIST_URL = abs_u; WM_HIST_MODE = 2
+        return abs_u
+    }
+    if str.eq(op, "nav_goto") == 1 {
+        WM_PENDING_NAV = url.resolve(WM_CUR_URL, a0)
+        return WM_PENDING_NAV
+    }
+    if str.eq(op, "storage_op") == 1 {
+        wm_stor_ensure()
+        let pref = str.concat(a0, "\x01")
+        if str.eq(a1, "get") == 1 {
+            let fk = str.concat(pref, a2)
+            if WM_STOR_MAP.contains(fk) == 1 {
+                let idx = WM_STOR_MAP.get_or(fk, -1)
+                if idx >= 0 { return str.concat("1:", WM_STOR_VALS.get(idx)) }
+            }
+            return "0:"
+        }
+        if str.eq(a1, "set") == 1 {
+            var sep: i64 = -1; var si: i64 = 0
+            while si < str.len(a2) { if str.byte_at(a2, si) == 1 { sep = si; break }; si += 1 }
+            if sep < 0 { return "0" }
+            let k = str.slice(a2, 0, sep); let v = str.slice(a2, sep + 1, str.len(a2))
+            let fk = str.concat(pref, k)
+            if WM_STOR_MAP.contains(fk) == 1 {
+                let idx = WM_STOR_MAP.get_or(fk, -1)
+                if idx >= 0 { WM_STOR_VALS.set(idx, v); return "1" }
+            }
+            let idx = WM_STOR_KEYS.len()
+            WM_STOR_KEYS.push(fk); WM_STOR_VALS.push(v); WM_STOR_MAP.insert(fk, idx)
+            return "1"
+        }
+        if str.eq(a1, "del") == 1 {
+            let fk = str.concat(pref, a2)
+            if WM_STOR_MAP.contains(fk) == 1 { WM_STOR_MAP.insert(fk, -1) }
+            return "1"
+        }
+        if str.eq(a1, "clear") == 1 {
+            var i: i64 = 0
+            while i < WM_STOR_KEYS.len() {
+                let fk = WM_STOR_KEYS.get(i)
+                if str.starts_with(fk, pref) == 1 { WM_STOR_MAP.insert(fk, -1) }
+                i += 1
+            }
+            return "1"
+        }
+        if str.eq(a1, "keys") == 1 {
+            var sb = StringBuilder.with_capacity(128)
+            sb.push_byte(91)
+            var first: i64 = 1; var i: i64 = 0
+            let plen = str.len(pref)
+            while i < WM_STOR_KEYS.len() {
+                let fk = WM_STOR_KEYS.get(i)
+                if str.starts_with(fk, pref) == 1 && WM_STOR_MAP.get_or(fk, -1) >= 0 {
+                    if first == 0 { sb.push_byte(44) }
+                    wm_json_esc(sb, str.slice(fk, plen, str.len(fk)))
+                    first = 0
+                }
+                i += 1
+            }
+            sb.push_byte(93)
+            return sb.finish()
+        }
     }
     ""
 }
@@ -2918,7 +3401,7 @@ pub fn web_platform_prelude() -> str {
     sb.push_str("Object.defineProperty(Node.prototype,'lastChild',{get:function(){return this.childNodes[this.childNodes.length-1]||null;}});\n")
     sb.push_str("Object.defineProperty(Node.prototype,'nextSibling',{get:function(){if(!this.parentNode)return null; var i=this.parentNode.childNodes.indexOf(this); return this.parentNode.childNodes[i+1]||null;}});\n")
     sb.push_str("Object.defineProperty(Node.prototype,'previousSibling',{get:function(){if(!this.parentNode)return null; var i=this.parentNode.childNodes.indexOf(this); return i>0?this.parentNode.childNodes[i-1]:null;}});\n")
-    sb.push_str("Object.defineProperty(Node.prototype,'textContent',{get:function(){if(this.nodeType===3||this.nodeType===8)return this.nodeValue||''; var s=''; for(var i=0;i<this.childNodes.length;i++)s+=this.childNodes[i].textContent; return s;},set:function(v){this.childNodes=[]; if(v!==''&&v!==null&&v!==undefined){var tn=new Node(3,'#text'); tn.nodeValue=String(v); tn.parentNode=this; this.childNodes.push(tn);}}});\n")
+    sb.push_str("Object.defineProperty(Node.prototype,'textContent',{configurable:true,get:function(){if(this.nodeType===3||this.nodeType===8)return this.nodeValue||''; var s=''; for(var i=0;i<this.childNodes.length;i++)s+=this.childNodes[i].textContent; return s;},set:function(v){this.childNodes=[]; if(v!==''&&v!==null&&v!==undefined){var tn=new Node(3,'#text'); tn.nodeValue=String(v); tn.parentNode=this; this.childNodes.push(tn);}}});\n")
     sb.push_str("Node.prototype.appendChild=function(ch){if(ch.nodeType===11){var arr=ch.childNodes.slice(); for(var i=0;i<arr.length;i++)this.appendChild(arr[i]); return ch;} if(ch.parentNode)ch.parentNode.removeChild(ch); ch.parentNode=this; this.childNodes.push(ch); if(this._onChildAdded)this._onChildAdded(ch); return ch;};\n")
     sb.push_str("Node.prototype.insertBefore=function(ch,ref){if(!ref)return this.appendChild(ch); if(ch.parentNode)ch.parentNode.removeChild(ch); var idx=this.childNodes.indexOf(ref); if(idx<0)throw new DOMException('','NotFoundError'); ch.parentNode=this; this.childNodes.splice(idx,0,ch); return ch;};\n")
     sb.push_str("Node.prototype.removeChild=function(ch){var idx=this.childNodes.indexOf(ch); if(idx<0)throw new DOMException('','NotFoundError'); this.childNodes.splice(idx,1); ch.parentNode=null; return ch;};\n")
@@ -2955,7 +3438,7 @@ pub fn web_platform_prelude() -> str {
     sb.push_str("Element.prototype.querySelectorAll=function(sel){var out=[]; var list=String(sel||'').split(',').map(function(x){return x.trim();}); function walk(n){for(var i=0;i<n.childNodes.length;i++){var c=n.childNodes[i]; if(c.nodeType===1){for(var j=0;j<list.length;j++){var toks=list[j].split(/\\s+/); if(_matchSimple(c,toks[toks.length-1])){out.push(c); break;}} walk(c);}}} walk(this); return out;};\n")
     sb.push_str("Element.prototype.getElementsByTagName=function(t){return this.querySelectorAll(t);};\n")
     sb.push_str("Element.prototype.getElementsByClassName=function(c){return this.querySelectorAll('.'+c);};\n")
-    sb.push_str("Object.defineProperty(Element.prototype,'innerHTML',{get:function(){return this.textContent;},set:function(h){this.childNodes=[]; this._rawHtml=String(h||''); var tn=new Node(3,'#text'); tn.nodeValue=this._rawHtml.replace(/<[^>]*>/g,''); tn.parentNode=this; this.childNodes.push(tn);}});\n")
+    sb.push_str("Object.defineProperty(Element.prototype,'innerHTML',{configurable:true,get:function(){return this.textContent;},set:function(h){this.childNodes=[]; this._rawHtml=String(h||''); var tn=new Node(3,'#text'); tn.nodeValue=this._rawHtml.replace(/<[^>]*>/g,''); tn.parentNode=this; this.childNodes.push(tn);}});\n")
     sb.push_str("function HTMLElement(tag){Element.call(this,tag); this.offsetWidth=300; this.offsetHeight=150; this.offsetLeft=0; this.offsetTop=0;}\n")
     sb.push_str("HTMLElement.prototype=Object.create(Element.prototype); HTMLElement.prototype.constructor=HTMLElement;\n")
     sb.push_str("Object.defineProperty(HTMLElement.prototype,'innerText',{get:function(){return this.textContent;},set:function(v){this.textContent=v;}});\n")
@@ -3254,6 +3737,7 @@ pub fn web_platform_prelude() -> str {
     sb.push_str("  var self=this; G.setTimeout(function(){self._loadFrame();},0);\n")
     sb.push_str("};\n")
     sb.push_str("Object.defineProperty(HTMLIFrameElement.prototype,'contentWindow',{get:function(){if(this._detached)return null; if(!this.parentNode)return null; if(!this._cw)this._cw=this._mkCW(); return this._cw;}});\n")
+    sb.push_str("G.HTMLIFrameElement=HTMLIFrameElement; G.HTMLMediaElement=HTMLMediaElement; G.HTMLVideoElement=HTMLVideoElement; G.HTMLAudioElement=HTMLAudioElement;\n")
     sb.push_str("HTMLIFrameElement.prototype._onDetach=function(){this._detached=true; if(this._cw)this._cw._dead=true; this._cw=null; for(var i=0;i<this._childFrames.length;i++)this._childFrames[i]._onDetach(); for(var i=0;i<this._ctxs.length;i++){var c=this._ctxs[i]; c._detached=true; if(c.state!=='closed'){c.state='closed'; c._dispatchInFrame(new Event('statechange'));}}};\n")
     sb.push_str("function _onAttachNode(parent,ch){if(ch&&ch.localName==='iframe'){if(parent&&parent.ownerDocument&&parent.ownerDocument._hostFrame){ch._hostFrame=parent.ownerDocument._hostFrame; ch._parentWin=parent.ownerDocument._hostWin; ch._baseUrl=ch._parentWin.location.href;} G.setTimeout(function(){ch._loadFrame();},0);}}\n")
     sb.push_str("var _origApp=Node.prototype.appendChild; Node.prototype.appendChild=function(ch){var r=_origApp.call(this,ch); _onAttachNode(this,ch); return r;};\n")
@@ -3273,7 +3757,7 @@ pub fn web_platform_prelude() -> str {
     sb.push_str("Document.prototype.getElementsByTagName=function(t){return this.documentElement.querySelectorAll(t);};\n")
     sb.push_str("Document.prototype.getElementsByClassName=function(c){return this.documentElement.querySelectorAll('.'+c);};\n")
     sb.push_str("Document.prototype.getElementsByName=function(nm){return this.documentElement.querySelectorAll('[name=\"'+nm+'\"]');};\n")
-    sb.push_str("Object.defineProperty(Document.prototype,'title',{get:function(){var t=this.documentElement.querySelector('title'); return t?t.textContent:'';},set:function(v){var t=this.documentElement.querySelector('title'); if(!t){t=this.createElement('title'); this.head.appendChild(t);} t.textContent=String(v);}});\n")
+    sb.push_str("Object.defineProperty(Document.prototype,'title',{configurable:true,get:function(){var t=this.documentElement.querySelector('title'); return t?t.textContent:'';},set:function(v){var t=this.documentElement.querySelector('title'); if(!t){t=this.createElement('title'); this.head.appendChild(t);} t.textContent=String(v);}});\n")
     sb.push_str("G.Document=Document; G.document=new Document();\n")
 
     // WPT testharness.js faithful ES2025 harness (sequential promise_test + assert_array_approx_equals!)

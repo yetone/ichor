@@ -135,6 +135,10 @@ fn store_cookie(host: str, set_cookie: str) {
 }
 
 fn fetch_once_method(target_url: str, method: str, post_ct: str, post_body: str) -> HttpResponse {
+    fetch_once_full(target_url, method, post_ct, "", post_body)
+}
+
+fn fetch_once_full(target_url: str, method: str, post_ct: str, extra_hdrs: str, post_body: str) -> HttpResponse {
     let t0 = time.now_ns()
     let u = url.parse(target_url)
     let empty = Bytes.with_capacity(16)
@@ -170,9 +174,11 @@ fn fetch_once_method(target_url: str, method: str, post_ct: str, post_body: str)
     }
 
     let is_tls = if str.eq(u.scheme, "https") == 1 { 1 } else { 0 }
-    let is_post = if str.eq(method, "POST") == 1 { 1 } else { 0 }
-    var req = StringBuilder.with_capacity(512 + str.len(post_body))
-    req.push_str(if is_post == 1 { "POST " } else { "GET " })
+    let meth_s = if str.len(method) > 0 { method } else { "GET" }
+    let has_body = if str.len(post_body) > 0 || str.eq(meth_s, "POST") == 1 || str.eq(meth_s, "PUT") == 1 || str.eq(meth_s, "PATCH") == 1 { 1 } else { 0 }
+    var req = StringBuilder.with_capacity(512 + str.len(extra_hdrs) + str.len(post_body))
+    req.push_str(meth_s)
+    req.push_byte(32)
     req.push_str(url.request_target(u))
     req.push_str(" HTTP/1.1\r\nHost: ")
     req.push_str(u.host)
@@ -181,8 +187,10 @@ fn fetch_once_method(target_url: str, method: str, post_ct: str, post_body: str)
         req.push_str(":")
         req.push_str(str.from_i64(u.port))
     }
-    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.8.6\r\n")
-    req.push_str("Accept: text/html,application/xhtml+xml,application/xml;q=0.9,text/css,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.8\r\n")
+    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.8.7\r\n")
+    if str.contains(url.lower_ascii(extra_hdrs), "accept:") == 0 {
+        req.push_str("Accept: text/html,application/xhtml+xml,application/xml;q=0.9,application/json,text/css,application/javascript,*/*;q=0.8\r\n")
+    }
     req.push_str("Accept-Encoding: gzip, deflate, identity\r\n")
     req.push_str("Accept-Language: en-US,en;q=0.9,zh-CN;q=0.8\r\n")
     if HTTP_COOKIES.contains(u.host) == 1 {
@@ -190,15 +198,22 @@ fn fetch_once_method(target_url: str, method: str, post_ct: str, post_body: str)
         req.push_str(HTTP_COOKIE_VALS.get(HTTP_COOKIES.get_or(u.host, 0)))
         req.push_str("\r\n")
     }
-    if is_post == 1 {
-        req.push_str("Content-Type: ")
-        req.push_str(if str.len(post_ct) > 0 { post_ct } else { "application/x-www-form-urlencoded" })
-        req.push_str("\r\nContent-Length: ")
+    if str.len(extra_hdrs) > 0 {
+        req.push_str(extra_hdrs)
+        if str.byte_at(extra_hdrs, str.len(extra_hdrs) - 1) != 10 { req.push_str("\r\n") }
+    }
+    if has_body == 1 {
+        if str.contains(url.lower_ascii(extra_hdrs), "content-type:") == 0 {
+            req.push_str("Content-Type: ")
+            req.push_str(if str.len(post_ct) > 0 { post_ct } else { "application/x-www-form-urlencoded" })
+            req.push_str("\r\n")
+        }
+        req.push_str("Content-Length: ")
         req.push_str(str.from_i64(str.len(post_body)))
         req.push_str("\r\n")
     }
     req.push_str("Connection: close\r\n\r\n")
-    if is_post == 1 { req.push_str(post_body) }
+    if has_body == 1 && str.len(post_body) > 0 { req.push_str(post_body) }
     let req_bytes = Bytes.from_str(req.finish())
 
     var raw = Bytes.with_capacity(65536)
@@ -369,16 +384,16 @@ fn fetch_once(target_url: str) -> HttpResponse {
     fetch_once_method(target_url, "GET", "", "")
 }
 
-pub fn fetch_post(target_url: str, content_type: str, post_body: str) -> HttpResponse {
+pub fn fetch_request(target_url: str, method: str, content_type: str, extra_hdrs: str, post_body: str) -> HttpResponse {
     http_init_cache()
     var cur = target_url
     var total_ms: f64 = 0.0
     var hops: i64 = 0
     while hops < 10 {
         let resp = if hops == 0 {
-            fetch_once_method(cur, "POST", content_type, post_body)
+            fetch_once_full(cur, method, content_type, extra_hdrs, post_body)
         } else {
-            fetch_once_method(cur, "GET", "", "")
+            fetch_once_full(cur, "GET", "", "", "")
         }
         total_ms += resp.fetch_ms
         if resp.ok == 0 { return resp }
@@ -393,6 +408,10 @@ pub fn fetch_post(target_url: str, content_type: str, post_body: str) -> HttpRes
         }
     }
     HttpResponse { status: 0, final_url: cur, content_type: "", body: Bytes.with_capacity(16), fetch_ms: total_ms, tls_ver: 0, ok: 0 }
+}
+
+pub fn fetch_post(target_url: str, content_type: str, post_body: str) -> HttpResponse {
+    fetch_request(target_url, "POST", content_type, "", post_body)
 }
 
 pub fn fetch(target_url: str) -> HttpResponse {
