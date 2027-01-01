@@ -62,10 +62,21 @@ static mut g_active_win: i64 = 0
 static mut g_win_visible: i64 = 1
 static mut g_tray_item: i64 = 0
 static mut g_tray_ev: i64 = 0
+static mut g_proc_menu: i64 = 0
+static mut g_proc_menu_open: i64 = 0
 static mut g_hotkey_ev: i64 = 0
 static mut g_hotkey_win: i64 = 0
 static mut g_hotkey_ref: i64 = 0
 static mut g_prev_app_pid: i64 = 0
+static mut g_proc_modal: i64 = 0
+static mut g_proc_shortcuts: Vec = 0
+static mut g_proc_shortcut_count: i64 = 0
+static mut g_proc_grid: i64 = 0
+static mut g_proc_ratio_w: i64 = 1
+static mut g_proc_ratio_h: i64 = 1
+static mut g_proc_inset: i64 = 0
+static mut g_proc_fill: i64 = 0
+static mut g_proc_detail: i64 = 0
 static mut g_primary_input: i64 = 0
 static mut g_last_sel_wid: i64 = 0
 static mut g_last_sel_idx: i64 = -1
@@ -154,6 +165,7 @@ static mut g_col_keys: Vec = 0
 static mut g_col_ns: Vec = 0
 static mut g_col_cg: Vec = 0
 static mut g_app_icon_map: StrMap = 0
+static mut g_proc_image_cache: i64 = 0
 static mut g_sf_115: StrMap = 0
 static mut g_sf_130: StrMap = 0
 static mut g_sf_140: StrMap = 0
@@ -573,6 +585,48 @@ fn objc_can_key(self_p: i64, cmd_p: i64) -> i64 {
     1
 }
 
+// The currently visible command opts in to its exact key equivalents.
+// All other keys follow the normal HUD and AppKit responder paths.
+pub fn proc_shortcuts(keys: str) {
+    if g_mac_ready == 0 { return }
+    while g_proc_shortcuts.len() > 0 { let _ = g_proc_shortcuts.pop() }
+    g_proc_shortcut_count = 0
+    if str.len(keys) == 0 { return }
+    var value: i64 = 0
+    var i: i64 = 0
+    while i <= str.len(keys) {
+        let ch = if i == str.len(keys) { 44 } else { str.byte_at(keys, i) }
+        if ch >= 48 && ch <= 57 {
+            value = value * 10 + ch - 48
+        } else if ch == 44 {
+            if value >= 256 && value < 4096 { g_proc_shortcuts.push(value) }
+            value = 0
+        }
+        i += 1
+    }
+    g_proc_shortcut_count = g_proc_shortcuts.len()
+}
+
+fn proc_shortcut_key(flags: i64, keycode: i64, ch: str) -> i64 {
+    if g_proc_shortcut_count == 0 { return 0 }
+    var key = if str.len(ch) == 1 { str.byte_at(ch, 0) } else { 0 }
+    if key >= 65 && key <= 90 { key += 32 }
+    if keycode == 36 || keycode == 76 { key = 13 }
+    if keycode == 51 { key = 8 }
+    if keycode >= 123 && keycode <= 126 { key = 128 + keycode - 123 } // left, right, down, up
+    if key == 0 { return 0 }
+    if (flags & 0x100000) != 0 { key += 256 }
+    if (flags & 0x80000) != 0 { key += 512 }
+    if (flags & 0x40000) != 0 { key += 1024 }
+    if (flags & 0x20000) != 0 { key += 2048 }
+    var i: i64 = 0
+    while i < g_proc_shortcut_count {
+        if g_proc_shortcuts[i] == key { return key }
+        i += 1
+    }
+    0
+}
+
 fn objc_perform_key_eq(self_p: i64, cmd_p: i64, ev_p: i64) -> i64 {
     if ev_p == 0 { return 0 }
     let flags = msg0(ev_p, "modifierFlags")
@@ -583,6 +637,11 @@ fn objc_perform_key_eq(self_p: i64, cmd_p: i64, ev_p: i64) -> i64 {
     let keycode = msg0(ev_p, "keyCode")
     let tgt = if L.valid(g_primary_input) == 1 { g_primary_input } else { g_active_win }
     if L.valid(tgt) == 0 { return 0 }
+    let custom = proc_shortcut_key(flags, keycode, ch)
+    if custom != 0 {
+        emit_event(tgt, MAC_EV_KEY, L.get_ev_id(tgt), custom)
+        return 1
+    }
     var kc: i64 = 0
     if has_cmd == 1 {
         if str.eq(ch, "k") == 1 || str.eq(ch, "K") == 1 { kc = MAC_KEY_CMD_K }
@@ -619,8 +678,34 @@ fn objc_on_tray(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
     0
 }
 
+fn objc_proc_menu_open(self_p: i64, cmd_p: i64, menu: i64) -> i64 {
+    if menu == g_proc_menu { g_proc_menu_open = 1 }
+    0
+}
+
+fn objc_proc_menu_close(self_p: i64, cmd_p: i64, menu: i64) -> i64 {
+    if menu == g_proc_menu { g_proc_menu_open = 0 }
+    0
+}
+
+fn objc_proc_menu_action(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
+    if g_proc_menu == 0 || sender_p == 0 { return 0 }
+    // Ignore a callback from a superseded React commit.
+    var menu = msg0(sender_p, "menu")
+    while menu != 0 && menu != g_proc_menu { menu = msg0(menu, "supermenu") }
+    if menu == 0 { return 0 }
+    let ev = msg0(msg0(sender_p, "representedObject"), "integerValue")
+    let node = msg0(sender_p, "tag")
+    if ev != 0 { emit_event(g_active_win, MAC_EV_MENU, ev, node) }
+    0
+}
+
 fn objc_win_resign_key(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
-    if notif_p == 0 { return 0 }
+    if notif_p == 0 || g_proc_modal != 0 || g_proc_menu_open != 0 { return 0 }
+    if g_proc_menu != 0 {
+        let source = msg0(msg0(g_ns_app, "currentEvent"), "window")
+        if source != 0 && source == msg0(msg0(g_tray_item, "button"), "window") { return 0 }
+    }
     let nswin = msg0(notif_p, "object")
     let wid = L.find_by_native_h(nswin)
     if L.valid(wid) == 1 && L.get_hud(wid) == 1 {
@@ -647,6 +732,15 @@ fn capture_frontmost_pid() {
     if pid > 0 && pid != my_pid { g_prev_app_pid = pid }
 }
 
+// Preserve existing tags for small lists. For large lists, keep the row
+// and widget in separate fields so row 1000 cannot select the next widget.
+const MAC_WIDE_ROW_TAG: i64 = 0x4000000000000000
+
+fn mac_row_tag(wid: i64, idx: i64) -> i64 {
+    if idx < 1000 { return 1000000 + wid * 1000 + idx }
+    MAC_WIDE_ROW_TAG | (wid << 32) | idx
+}
+
 fn objc_on_action(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
     if sender_p == 0 { return 0 }
     let tag = msg0(sender_p, "tag")
@@ -656,11 +750,10 @@ fn objc_on_action(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
         emit_event(g_active_win, MAC_EV_MENU, mev, 0)
         return 0
     }
-    // List/Grid row click tags encode: 1000000 + wid * 1000 + row_idx
     if tag >= 1000000 {
         let rem = tag - 1000000
-        let lw = rem / 1000
-        let ridx = rem % 1000
+        let lw = if tag >= MAC_WIDE_ROW_TAG { (tag - MAC_WIDE_ROW_TAG) >> 32 } else { rem / 1000 }
+        let ridx = if tag >= MAC_WIDE_ROW_TAG { tag & 0xFFFFFFFF } else { rem % 1000 }
         let was_same = if g_last_sel_wid == lw && g_last_sel_idx == ridx { 1 } else { 0 }
         g_last_sel_wid = lw
         g_last_sel_idx = ridx
@@ -720,7 +813,7 @@ fn objc_tv_did_change(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     let obj = msg0(notif_p, "object")
     if obj == 0 { return 0 }
     let wid = L.find_by_native_h(obj)
-    if L.valid(wid) == 0 { return 0 }
+    if L.valid(wid) == 0 || wid == g_proc_detail { return 0 }
     let txt = from_nsstr(msg0(obj, "string"))
     L.set_text(wid, txt)
     emit_event(wid, MAC_EV_CHANGE, L.get_ev_id(wid), str.len(txt))
@@ -890,6 +983,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     if g_objc_msg == 0 || g_objc_alloc_cls == 0 { return 0 }
 
     g_timer_ptrs = Vec.with_capacity(16)
+    g_proc_shortcuts = Vec.with_capacity(16)
     g_timer_evs = Vec.with_capacity(16)
     g_timer_wins = Vec.with_capacity(16)
 
@@ -1070,6 +1164,9 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
         if tc != 0 {
             add_objc_method(tc, "onAction:", __raw.fn_ptr(objc_on_action), "v@:@")
             add_objc_method(tc, "onTray:", __raw.fn_ptr(objc_on_tray), "v@:@")
+            add_objc_method(tc, "onProcMenu:", __raw.fn_ptr(objc_proc_menu_action), "v@:@")
+            add_objc_method(tc, "menuWillOpen:", __raw.fn_ptr(objc_proc_menu_open), "v@:@")
+            add_objc_method(tc, "menuDidClose:", __raw.fn_ptr(objc_proc_menu_close), "v@:@")
             add_objc_method(tc, "controlTextDidChange:", __raw.fn_ptr(objc_text_did_change), "v@:@")
             add_objc_method(tc, "textDidChange:", __raw.fn_ptr(objc_tv_did_change), "v@:@")
             add_objc_method(tc, "tabView:didSelectTabViewItem:", __raw.fn_ptr(objc_tab_select), "v@:@@")
@@ -1230,6 +1327,7 @@ fn apply_satin_squircle(view: i64, base_rgb: i64, w: i64, h: i64, radius: i64) w
 }
 
 fn map_sf_symbol_name(token: str) -> str {
+    if str.starts_with(token, "@sf:") == 1 { return str.slice(token, 4, str.len(token)) }
     if str.eq(token, "@brand") == 1 { return "square.stack.3d.up.fill" }
     if str.eq(token, "@search") == 1 { return "magnifyingglass" }
     if str.eq(token, "@back") == 1 { return "arrow.left" }
@@ -1303,7 +1401,10 @@ fn sf_symbol_image(token: str, pt_size: f64, weight: f64) -> i64 with sys.Ffi {
     let sym = map_sf_symbol_name(token)
     if str.len(sym) == 0 { return 0 }
     let c_img = if g_c_img != 0 { g_c_img } else { cls("NSImage") }
-    let img = msg2(c_img, "imageWithSystemSymbolName:accessibilityDescription:", nsstr(sym), 0)
+    var img = msg2(c_img, "imageWithSystemSymbolName:accessibilityDescription:", nsstr(sym), 0)
+    if img == 0 && str.starts_with(token, "@sf:") == 1 {
+        img = msg2(c_img, "imageWithSystemSymbolName:accessibilityDescription:", nsstr("questionmark.square"), 0)
+    }
     if img == 0 { return 0 }
     var out = img
     let cfg_cls = if g_c_img_cfg != 0 { g_c_img_cfg } else { cls("NSImageSymbolConfiguration") }
@@ -1329,7 +1430,29 @@ fn cached_app_icon(ipath: str) -> i64 with sys.Ffi {
     if g_app_icon_map.contains(ipath) == 1 {
         return g_app_icon_map.get_or(ipath, 0)
     }
-    let img = fmsg1(g_ws, g_s_icon_file, nsstr(ipath))
+    let path = nsstr(ipath)
+    // An extension asset is the image itself, not the Finder document
+    // icon for its file type. Never fetch a remote URL on the main thread.
+    let ext = msg0(msg0(path, "pathExtension"), "lowercaseString")
+    if msg1(ext, "isEqualToString:", nsstr("app")) == 0 {
+        if g_proc_image_cache == 0 {
+            g_proc_image_cache = msg0(msg0(cls("NSCache"), "alloc"), "init")
+            let _ = msg1(g_proc_image_cache, "setCountLimit:", 128)
+        }
+        let cached = msg1(g_proc_image_cache, "objectForKey:", path)
+        if cached != 0 { return cached }
+        var asset: i64 = 0
+        if str.byte_at(ipath, 0) == 47 {
+            let uti = msg2(g_ws, "typeOfFile:error:", path, 0)
+            if uti != 0 && msg2(g_ws, "type:conformsToType:", uti, nsstr("public.image")) != 0 {
+                asset = msg0(msg1(msg0(g_c_img, "alloc"), "initWithContentsOfFile:", path), "autorelease")
+            }
+        }
+        if asset == 0 { asset = fmsg1(g_ws, g_s_icon_file, path) }
+        if asset != 0 { let _ = msg2(g_proc_image_cache, "setObject:forKey:", asset, path) }
+        return asset
+    }
+    let img = fmsg1(g_ws, g_s_icon_file, path)
     if img != 0 {
         let _ = fmsg0(img, g_s_retain)
         g_app_icon_map.insert(ipath, img)
@@ -2127,6 +2250,16 @@ fn alloc_hud_sec_slot(lv: i64, doc: i64) -> i64 {
     slot
 }
 
+fn proc_image_mask(view: i64, token: str, side: i64) {
+    if side > 0 { let _ = fmsg1(view, g_s_set_wants_lay, 1) }
+    let layer = fmsg0(view, g_s_layer)
+    if layer == 0 { return }
+    let diameter = side as f64
+    let radius = if str.eq(token, "@mask:circle") == 1 { diameter * 0.5 } else { diameter * 0.2 }
+    let _ = fmsg_f64(layer, g_s_set_cr, radius)
+    let _ = fmsg1(layer, g_s_set_mtb, if side > 0 { 1 } else { 0 })
+}
+
 fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w: i64, rh: i64, in_pop: i64, dark: i64, sel_idx: i64) with sys.Ffi {
     let txt = L.item_text(wid, idx)
     let icon = L.item_icon(wid, idx)
@@ -2184,6 +2317,8 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
     let is_sf = if str.len(icon) > 1 && str.byte_at(icon, 0) == 64 { 1 } else { 0 }
     var new_mode: i64 = 0
     var new_rgb: i64 = -1
+    // A recycled image view may previously have shown a masked avatar.
+    if g_hr_mode[slot] == 6 { proc_image_mask(raw_iv, "", 0) }
 
     if in_pop == 1 {
         if is_sf == 1 {
@@ -2207,6 +2342,10 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
             new_mode = 2
             let _ = fmsg1(ibox, g_s_set_hidden, 1)
             set_frame(raw_iv, 10, (rh - 20) / 2, 20, 20)
+            if str.starts_with(icon, "@mask:") == 1 {
+                proc_image_mask(raw_iv, icon, 20)
+                new_mode = 6
+            }
             let _ = fmsg1(raw_iv, g_s_set_tint, 0)
             let _ = fmsg1(raw_iv, g_s_set_img, img)
             let _ = fmsg1(raw_iv, g_s_set_hidden, 0)
@@ -2415,7 +2554,7 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
     }
 
     set_frame(hit, 0, 0, row_w, rh)
-    let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * 1000 + idx)
+    let _ = fmsg1(hit, g_s_set_tag, mac_row_tag(wid, idx))
 
     let is_sel = if idx == sel_idx { 1 } else { 0 }
     let want_s = is_sel * 2 + dark
@@ -2491,7 +2630,7 @@ fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64,
     let _ = msg1(hit, "setTransparent:", 1)
     let _ = msg1(hit, "setTarget:", g_target)
     let _ = msg1(hit, "setAction:", g_s_on_action)
-    let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * 1000 + idx)
+    let _ = fmsg1(hit, g_s_set_tag, mac_row_tag(wid, idx))
     add_subview_owned(card, hit)
     add_subview_owned(doc, card)
     card
@@ -2527,7 +2666,7 @@ fn sync_visible_list_rows(wid: i64, reset_scroll: i64) with sys.Ffi {
             let _ = fmsg1(rb, g_s_set_align, 0)
             let _ = msg1(rb, "setTarget:", g_target)
             let _ = msg1(rb, "setAction:", g_s_on_action)
-            let _ = fmsg1(rb, g_s_set_tag, 1000000 + wid * 1000 + i)
+            let _ = fmsg1(rb, g_s_set_tag, mac_row_tag(wid, i))
             add_subview_owned(doc, rb)
             cur_y += row_h + 2
             i += 1
@@ -2744,6 +2883,44 @@ fn rebuild_list_rows(wid: i64) {
     sync_visible_list_rows(wid, 1)
 }
 
+// Only the foreground extension grid uses Raycast's image sizing. The
+// built-in emoji and colour grids keep their original cell geometry.
+pub fn proc_grid_style(wid: i64, ratio: str, fit: str, inset: str) {
+    g_proc_grid = 0
+    if str.len(ratio) + str.len(fit) + str.len(inset) == 0 { return }
+    g_proc_grid = wid
+    g_proc_ratio_w = 1
+    g_proc_ratio_h = 1
+    if str.eq(ratio, "3/2") == 1 { g_proc_ratio_w = 3; g_proc_ratio_h = 2 }
+    else if str.eq(ratio, "2/3") == 1 { g_proc_ratio_w = 2; g_proc_ratio_h = 3 }
+    else if str.eq(ratio, "4/3") == 1 { g_proc_ratio_w = 4; g_proc_ratio_h = 3 }
+    else if str.eq(ratio, "3/4") == 1 { g_proc_ratio_w = 3; g_proc_ratio_h = 4 }
+    else if str.eq(ratio, "16/9") == 1 { g_proc_ratio_w = 16; g_proc_ratio_h = 9 }
+    else if str.eq(ratio, "9/16") == 1 { g_proc_ratio_w = 9; g_proc_ratio_h = 16 }
+    g_proc_fill = str.eq(fit, "fill")
+    g_proc_inset = if str.eq(inset, "lg") == 1 { 20 } else if str.eq(inset, "md") == 1 { 12 }
+        else if str.eq(inset, "sm") == 1 { 6 } else { 0 }
+}
+
+fn proc_grid_image(img: i64, x: i64, y: i64, width: i64, height: i64, fill: i64) -> i64 {
+    if fill != 0 {
+        let content = msg_f64(img, "layerContentsForContentsScale:", 2.0)
+        if content != 0 {
+            let box = alloc_init_frame(g_cls_flipped, x, y, width, height)
+            let _ = msg1(box, "setWantsLayer:", 1)
+            let layer = msg0(box, "layer")
+            let _ = msg1(layer, "setMasksToBounds:", 1)
+            let _ = msg1(layer, "setContentsGravity:", nsstr("resizeAspectFill"))
+            let _ = msg1(layer, "setContents:", content)
+            return box
+        }
+    }
+    let iv = alloc_init_frame(g_c_iv, x, y, width, height)
+    let _ = msg1(iv, "setImageScaling:", 3)
+    let _ = msg1(iv, "setImage:", img)
+    iv
+}
+
 fn rebuild_grid_cells(wid: i64) {
     let doc = L.get_aux_h(wid)
     if doc == 0 { return }
@@ -2765,8 +2942,15 @@ fn rebuild_grid_cells(wid: i64) {
     let pad: i64 = 12
     let gap: i64 = 8
     let avail_w = if L.rect_w(wid) > 40 { L.rect_w(wid) - pad * 2 - 12 } else { 680 }
-    let cell_w = (avail_w - gap * (cols - 1)) / cols
-    let cell_h: i64 = 74
+    let calculated_w = (avail_w - gap * (cols - 1)) / cols
+    let cell_w = if calculated_w > 8 { calculated_w } else { 9 }
+    let styled = if g_proc_grid == wid { 1 } else { 0 }
+    let content_h = if styled == 1 { cell_w * g_proc_ratio_h / g_proc_ratio_w } else { 50 }
+    let cell_h = content_h + 24
+    let side = if cell_w < content_h { cell_w } else { content_h }
+    let inset = if g_proc_inset * 2 >= side { side / 4 } else { g_proc_inset }
+    let dx = if styled == 1 { inset } else { 3 }
+    let dy = if styled == 1 { inset } else { 5 }
     // Record last grid width so layout passes don't redundantly rebuild unchanged grids
     var gi: i64 = 0
     var gfound: i64 = 0
@@ -2785,15 +2969,34 @@ fn rebuild_grid_cells(wid: i64) {
         let icon = L.item_icon(wid, i)
         let txt = L.item_text(wid, i)
         let col = L.item_color(wid, i)
-        if col >= 0 {
-            let sw = alloc_init_frame(g_cls_flipped, (cell_w - 34) / 2, 10, 34, 34)
+        let ipath = L.item_ipath(wid, i)
+        var image_h: i64 = 0
+        if str.len(ipath) > 0 { image_h = cached_app_icon(ipath) }
+        else if str.starts_with(icon, "@") == 1 { image_h = sf_symbol_image(icon, 26.0, 0.23) }
+        if image_h != 0 {
+            let circle = str.eq(icon, "@mask:circle")
+            let fill = if circle == 1 { 1 } else if styled == 1 && str.len(ipath) > 0 { g_proc_fill } else { 0 }
+            let width = cell_w - dx * 2
+            let height = content_h - dy * 2
+            let diameter = if width < height { width } else { height }
+            let image_view = if circle == 1 {
+                proc_grid_image(image_h, (cell_w - diameter) / 2, (content_h - diameter) / 2, diameter, diameter, fill)
+            } else { proc_grid_image(image_h, dx, dy, width, height, fill) }
+            if str.starts_with(icon, "@mask:") == 1 { proc_image_mask(image_view, icon, diameter) }
+            if str.len(ipath) == 0 && col >= 0 {
+                let _ = msg1(image_view, "setContentTintColor:", nscolor_rgb(col, 1.0))
+            }
+            add_subview_owned(cell, image_view)
+        } else if col >= 0 {
+            let sw = if styled == 1 { alloc_init_frame(g_cls_flipped, dx, dy, cell_w - dx * 2, content_h - dy * 2) }
+                else { alloc_init_frame(g_cls_flipped, (cell_w - 34) / 2, 10, 34, 34) }
             apply_layer_rgba(sw, col, 1.0, 9, 0xFFFFFF, 0.22)
             add_subview_owned(cell, sw)
         } else {
-            let gl = make_row_label(if str.len(icon) > 0 { icon } else { txt }, 2, 7, cell_w - 4, 36, 27.0, 0, 0xFFFFFF, 1.0, 1)
+            let gl = make_row_label(if str.len(icon) > 0 { icon } else { txt }, 2, (content_h - 36) / 2, cell_w - 4, 36, 27.0, 0, 0xFFFFFF, 1.0, 1)
             add_subview_owned(cell, gl)
         }
-        let tl = make_row_label(txt, 4, 49, cell_w - 8, 16, 10.5, 0, fg_sub, 0.90, 1)
+        let tl = make_row_label(txt, 4, content_h - 1, cell_w - 8, 16, 10.5, 0, fg_sub, 0.90, 1)
         add_subview_owned(cell, tl)
         let hit = alloc_init_frame(g_c_btn, 0, 0, cell_w, cell_h)
         let _ = msg1(hit, "setTitle:", nsstr(""))
@@ -2801,7 +3004,7 @@ fn rebuild_grid_cells(wid: i64) {
         let _ = msg1(hit, "setTransparent:", 1)
         let _ = msg1(hit, "setTarget:", g_target)
         let _ = msg1(hit, "setAction:", g_s_on_action)
-        let _ = fmsg1(hit, g_s_set_tag, 1000000 + wid * 1000 + i)
+        let _ = fmsg1(hit, g_s_set_tag, mac_row_tag(wid, i))
         add_subview_owned(cell, hit)
         add_subview_owned(doc, cell)
         i += 1
@@ -2973,7 +3176,7 @@ pub fn set_text(wid: i64, s: str) {
 }
 
 pub fn get_text(wid: i64) -> str {
-    if g_mac_ready == 0 { return L.get_text(wid) }
+    if g_mac_ready == 0 || wid == g_proc_detail { return L.get_text(wid) }
     let k = L.kind(wid)
     let h = L.get_native_h(wid)
     if h == 0 { return L.get_text(wid) }
@@ -3292,7 +3495,9 @@ pub fn open_file_dialog(win: i64, title: str) -> str {
     if g_mac_ready == 0 || g_headless == 1 { return "" }
     let p = msg0(cls("NSOpenPanel"), "openPanel")
     let _ = msg1(p, "setTitle:", nsstr(title))
+    g_proc_modal += 1
     let rc = msg0(p, "runModal")
+    g_proc_modal -= 1
     if rc == 1 {
         let u = msg0(p, "URL")
         if u != 0 { return from_nsstr(msg0(u, "path")) }
@@ -3699,4 +3904,384 @@ pub fn tile_window(layout_id: i64) -> str with sys.Ffi {
     }
     if g_cf_release != 0 { let _ = __raw.call_c1_i64(g_cf_release, app_ax) }
     "Window tiled via macOS Accessibility"
+}
+
+// Raycast services use Cocoa objects all the way to the final JSON
+// serialization, so quotes and newlines in filenames stay unambiguous.
+fn proc_json(obj: i64, fallback: str) -> str {
+    if obj == 0 { return fallback }
+    let data = msg3(cls("NSJSONSerialization"), "dataWithJSONObject:options:error:", obj, 0, 0)
+    if data == 0 { return fallback }
+    let text = msg2(msg0(cls("NSString"), "alloc"), "initWithData:encoding:", data, 4)
+    let result = from_nsstr(text)
+    release_obj(text)
+    result
+}
+
+pub fn confirm_alert(win: i64, title: str, msg: str, primary_title: str, destructive: i64) -> i64 {
+    if g_mac_ready == 0 || g_headless != 0 || g_proc_modal != 0 { return 0 }
+    let alert_obj = msg0(msg0(cls("NSAlert"), "alloc"), "init")
+    let _ = msg1(alert_obj, "setMessageText:", nsstr(title))
+    let _ = msg1(alert_obj, "setInformativeText:", nsstr(msg))
+    let primary = msg1(alert_obj, "addButtonWithTitle:", nsstr(primary_title))
+    let cancel = msg1(alert_obj, "addButtonWithTitle:", nsstr("Cancel"))
+    var escape = StringBuilder.with_capacity(1)
+    escape.push_byte(27)
+    let _ = msg1(cancel, "setKeyEquivalent:", nsstr(escape.finish()))
+    if destructive != 0 {
+        let _ = msg1(alert_obj, "setAlertStyle:", 2)
+        if msg1(primary, "respondsToSelector:", sel("setHasDestructiveAction:")) != 0 {
+            let _ = msg1(primary, "setHasDestructiveAction:", 1)
+        }
+    }
+    // Running a modal panel temporarily resigns the HUD's key status.
+    // A blur in this nested event loop must not cancel the calling worker.
+    g_proc_modal = 1
+    let answer = msg0(alert_obj, "runModal")
+    g_proc_modal = 0
+    release_obj(alert_obj)
+    if answer == 1000 { 1 } else { 0 }
+}
+
+pub fn proc_pick_files(title: str, files: i64, dirs: i64, multiple: i64, hidden: i64) -> str {
+    if g_mac_ready == 0 || g_headless != 0 || g_proc_modal != 0 { return "" }
+    let panel = msg0(cls("NSOpenPanel"), "openPanel")
+    let _ = msg1(panel, "setTitle:", nsstr(title))
+    let _ = msg1(panel, "setCanChooseFiles:", files)
+    let _ = msg1(panel, "setCanChooseDirectories:", dirs)
+    let _ = msg1(panel, "setAllowsMultipleSelection:", multiple)
+    let _ = msg1(panel, "setShowsHiddenFiles:", hidden)
+    g_proc_modal = 1
+    let answer = msg0(panel, "runModal")
+    g_proc_modal = 0
+    if answer != 1 { return "" }
+    let paths = msg1(msg0(panel, "URLs"), "valueForKey:", nsstr("path"))
+    from_nsstr(msg1(paths, "componentsJoinedByString:", nsstr(" | ")))
+}
+
+pub fn proc_pick_date(title: str, current: str, time: i64) -> str {
+    if g_mac_ready == 0 || g_headless != 0 || g_proc_modal != 0 { return "" }
+    let alert_obj = msg0(msg0(cls("NSAlert"), "alloc"), "init")
+    let _ = msg1(alert_obj, "setMessageText:", nsstr(title))
+    let _ = msg1(alert_obj, "addButtonWithTitle:", nsstr("Choose"))
+    let _ = msg1(alert_obj, "addButtonWithTitle:", nsstr("Cancel"))
+    let picker = alloc_init_frame(cls("NSDatePicker"), 0, 0, 340, 170)
+    let _ = msg1(picker, "setDatePickerStyle:", 1) // clock and calendar
+    let _ = msg1(picker, "setDatePickerElements:", if time == 1 { 0xEE } else { 0xE0 })
+    let _ = msg0(picker, "sizeToFit")
+    let fmt = msg0(msg0(cls("NSISO8601DateFormatter"), "alloc"), "init")
+    let internet = msg0(fmt, "formatOptions")
+    // Dates from JS include milliseconds. Manually entered dates may omit them.
+    let _ = msg1(fmt, "setFormatOptions:", internet | 0x800)
+    var date = msg1(fmt, "dateFromString:", nsstr(current))
+    let _ = msg1(fmt, "setFormatOptions:", internet)
+    if date == 0 { date = msg1(fmt, "dateFromString:", nsstr(current)) }
+    if date == 0 && str.len(current) == 10 {
+        let _ = msg1(fmt, "setTimeZone:", msg0(cls("NSTimeZone"), "localTimeZone"))
+        let _ = msg1(fmt, "setFormatOptions:", 0x113) // full date, local midnight
+        date = msg1(fmt, "dateFromString:", nsstr(current))
+        let _ = msg1(fmt, "setFormatOptions:", internet)
+    }
+    if date == 0 { date = msg0(cls("NSDate"), "date") }
+    let _ = msg1(picker, "setDateValue:", date)
+    let _ = msg1(alert_obj, "setAccessoryView:", picker)
+    g_proc_modal = 1
+    let answer = msg0(alert_obj, "runModal")
+    g_proc_modal = 0
+    var result = ""
+    if answer == 1000 {
+        var value = msg0(picker, "dateValue")
+        if time == 0 { value = msg1(msg0(cls("NSCalendar"), "currentCalendar"), "startOfDayForDate:", value) }
+        result = from_nsstr(msg1(fmt, "stringFromDate:", value))
+    }
+    release_obj(fmt)
+    release_obj(picker)
+    release_obj(alert_obj)
+    result
+}
+
+pub fn proc_frontmost_pid() -> i64 {
+    if g_mac_ready == 0 { return 0 }
+    capture_frontmost_pid()
+    g_prev_app_pid
+}
+
+fn proc_app_info(path: i64) -> i64 {
+    if path == 0 { return 0 }
+    let bundle = msg1(cls("NSBundle"), "bundleWithPath:", path)
+    let bundle_id = msg0(bundle, "bundleIdentifier")
+    let name = msg0(msg0(path, "lastPathComponent"), "stringByDeletingPathExtension")
+    let info = msg0(cls("NSMutableDictionary"), "dictionary")
+    let _ = msg2(info, "setObject:forKey:", name, nsstr("name"))
+    let _ = msg2(info, "setObject:forKey:", path, nsstr("path"))
+    let _ = msg2(info, "setObject:forKey:", if bundle_id == 0 { nsstr("") } else { bundle_id }, nsstr("bundleId"))
+    info
+}
+
+pub fn proc_frontmost_application() -> str {
+    let pid = proc_frontmost_pid()
+    if pid <= 0 { return "{}" }
+    let app = msg1(cls("NSRunningApplication"), "runningApplicationWithProcessIdentifier:", pid)
+    let path = msg0(msg0(app, "bundleURL"), "path")
+    proc_json(proc_app_info(path), "{}")
+}
+
+pub fn proc_default_application(path: str) -> str {
+    if g_mac_ready == 0 || str.len(path) == 0 { return "{}" }
+    let url = if str.starts_with(path, "/") == 1 { msg1(cls("NSURL"), "fileURLWithPath:", nsstr(path)) }
+        else { msg1(cls("NSURL"), "URLWithString:", nsstr(path)) }
+    if url == 0 { return "{}" }
+    let app = msg1(g_ws, "URLForApplicationToOpenURL:", url)
+    proc_json(proc_app_info(msg0(app, "path")), "{}")
+}
+
+fn proc_add_app_dir(apps: i64, dir: i64, depth: i64) {
+    let fm = msg0(cls("NSFileManager"), "defaultManager")
+    let entries = msg2(fm, "contentsOfDirectoryAtPath:error:", dir, 0)
+    let count = msg0(entries, "count")
+    let suffix = nsstr(".app")
+    var i: i64 = 0
+    while i < count {
+        let entry = msg1(entries, "objectAtIndex:", i)
+        let path = msg1(dir, "stringByAppendingPathComponent:", entry)
+        if msg1(entry, "hasSuffix:", suffix) != 0 {
+            let _ = msg1(apps, "addObject:", proc_app_info(path))
+        } else if depth == 0 && msg1(entry, "hasPrefix:", nsstr(".")) == 0 {
+            proc_add_app_dir(apps, path, 1)
+        }
+        i += 1
+    }
+}
+
+pub fn installed_apps_json() -> str {
+    if g_mac_ready == 0 { return "[]" }
+    let pool = msg0(msg0(cls("NSAutoreleasePool"), "alloc"), "init")
+    let apps = msg0(cls("NSMutableArray"), "array")
+    proc_add_app_dir(apps, nsstr("/Applications"), 0)
+    proc_add_app_dir(apps, nsstr("/System/Applications"), 0)
+    proc_add_app_dir(apps, msg0(nsstr("~/Applications"), "stringByExpandingTildeInPath"), 0)
+    let result = proc_json(apps, "[]")
+    let _ = msg0(pool, "drain")
+    result
+}
+
+pub fn selected_finder_items() -> str {
+    if g_mac_ready == 0 || g_headless != 0 { return "[]" }
+    let source = "tell application \"Finder\"\nset paths to {}\nrepeat with itemRef in (get selection)\nset end of paths to POSIX path of (itemRef as alias)\nend repeat\nreturn paths\nend tell"
+    let script = msg1(msg0(cls("NSAppleScript"), "alloc"), "initWithSource:", nsstr(source))
+    let items = msg1(script, "executeAndReturnError:", 0)
+    let count = msg0(items, "numberOfItems")
+    let selected = msg0(cls("NSMutableArray"), "array")
+    var i: i64 = 1
+    while i <= count {
+        let path = msg0(msg1(items, "descriptorAtIndex:", i), "stringValue")
+        if path != 0 {
+            let row = msg2(cls("NSDictionary"), "dictionaryWithObject:forKey:", path, nsstr("path"))
+            let _ = msg1(selected, "addObject:", row)
+        }
+        i += 1
+    }
+    release_obj(script)
+    proc_json(selected, "[]")
+}
+
+fn proc_ax_attr(element: i64, key: str) -> i64 with sys.Ffi {
+    if element == 0 { return 0 }
+    let value = __raw.stack_alloc(8)
+    __raw.store64(value, 0, 0)
+    let status = __raw.call_c3_i64(g_ax_copy_attr, element, nsstr(key), __raw.ptr_to_i64(value))
+    if status == 0 { __raw.load64(value, 0) } else { 0 }
+}
+
+pub fn selected_text() -> str with sys.Ffi {
+    if g_mac_ready == 0 || g_headless != 0 || g_ax_trusted == 0 || g_ax_create_app == 0 { return "" }
+    if g_ax_copy_attr == 0 || g_cf_release == 0 || __raw.call_c0_i64(g_ax_trusted) == 0 { return "" }
+    let pid = proc_frontmost_pid()
+    if pid <= 0 { return "" }
+    let app = __raw.call_c1_i64(g_ax_create_app, pid)
+    let focus_obj = proc_ax_attr(app, "AXFocusedUIElement")
+    let text = proc_ax_attr(focus_obj, "AXSelectedText")
+    let result = from_nsstr(text)
+    if text != 0 { let _ = __raw.call_c1_i64(g_cf_release, text) }
+    if focus_obj != 0 { let _ = __raw.call_c1_i64(g_cf_release, focus_obj) }
+    if app != 0 { let _ = __raw.call_c1_i64(g_cf_release, app) }
+    result
+}
+
+pub fn trash_path(path: str) -> i64 {
+    if g_mac_ready == 0 || str.len(path) <= 1 { return 0 }
+    let fm = msg0(cls("NSFileManager"), "defaultManager")
+    let url = msg1(cls("NSURL"), "fileURLWithPath:", nsstr(path))
+    if url == 0 { return 0 }
+    if msg3(fm, "trashItemAtURL:resultingItemURL:error:", url, 0, 0) != 0 { 1 } else { 0 }
+}
+
+// Dynamic MenuBarExtra. Status item -> menu -> menu items -> submenus
+// retain their children. The returned handles are borrowed for one frame.
+pub fn proc_menu_begin() -> i64 {
+    if g_mac_ready == 0 || g_headless != 0 || g_tray_item == 0 { return 0 }
+    let menu = msg0(msg0(cls("NSMenu"), "alloc"), "init")
+    if menu == 0 { return 0 }
+    let _ = msg1(menu, "setAutoenablesItems:", 0)
+    let _ = msg1(menu, "setDelegate:", g_target)
+    g_proc_menu_open = 0
+    g_proc_menu = menu
+    let _ = msg1(g_tray_item, "setMenu:", menu)
+    release_obj(menu)
+    menu
+}
+
+pub fn proc_menu_clear() {
+    if g_proc_menu == 0 { return }
+    g_proc_menu = 0
+    g_proc_menu_open = 0
+    let _ = msg1(g_tray_item, "setMenu:", 0)
+    let button = msg0(g_tray_item, "button")
+    let _ = msg1(button, "setTarget:", g_target)
+    let _ = msg1(button, "setAction:", sel("onTray:"))
+}
+
+pub fn proc_menu_add(menu: i64, kind: i64, title: str, ev: i64, node: i64) -> i64 {
+    if g_proc_menu == 0 || menu == 0 { return 0 }
+    let item_class = cls("NSMenuItem")
+    if kind == 3 {
+        let _ = msg1(menu, "addItem:", msg0(item_class, "separatorItem"))
+        return 0
+    }
+    let label = nsstr(title)
+    if kind == 1 && msg1(item_class, "respondsToSelector:", sel("sectionHeaderWithTitle:")) != 0 {
+        let _ = msg1(menu, "addItem:", msg1(item_class, "sectionHeaderWithTitle:", label))
+        return 0
+    }
+    let action = if kind == 0 && ev != 0 { sel("onProcMenu:") } else { 0 }
+    let item = msg3(msg0(item_class, "alloc"), "initWithTitle:action:keyEquivalent:", label, action, nsstr(""))
+    if item == 0 { return 0 }
+    var result: i64 = 0
+    if kind == 2 {
+        let sub = msg1(msg0(cls("NSMenu"), "alloc"), "initWithTitle:", label)
+        let _ = msg1(sub, "setAutoenablesItems:", 0)
+        let _ = msg1(item, "setSubmenu:", sub)
+        release_obj(sub)
+        result = sub
+    } else if action != 0 {
+        let _ = msg1(item, "setTarget:", g_target)
+        let _ = msg1(item, "setTag:", node)
+        let _ = msg1(item, "setRepresentedObject:", msg1(cls("NSNumber"), "numberWithInteger:", ev))
+        result = item
+    } else {
+        let _ = msg1(item, "setEnabled:", 0)
+    }
+    let _ = msg1(menu, "addItem:", item)
+    release_obj(item)
+    result
+}
+
+pub fn proc_menu_shortcut(item: i64, code: i64) {
+    if g_proc_menu == 0 || item == 0 || code < 256 || code >= 4096 { return }
+    let key = code & 255
+    var chars = StringBuilder.with_capacity(4)
+    if key >= 128 && key <= 131 {
+        // NSLeft/Right/Down/UpArrowFunctionKey = U+F702, F703, F701, F700.
+        chars.push_byte(239)
+        chars.push_byte(156)
+        chars.push_byte(if key < 130 { key + 2 } else { 259 - key })
+    } else if key > 0 && key < 128 {
+        chars.push_byte(key)
+    } else { return }
+    var flags: i64 = 0
+    if (code & 256) != 0 { flags += 0x100000 }
+    if (code & 512) != 0 { flags += 0x80000 }
+    if (code & 1024) != 0 { flags += 0x40000 }
+    if (code & 2048) != 0 { flags += 0x20000 }
+    let _ = msg1(item, "setKeyEquivalent:", nsstr(chars.finish()))
+    let _ = msg1(item, "setKeyEquivalentModifierMask:", flags)
+}
+
+// Foundation parses Markdown into semantic presentation intents. Convert
+// their UTF-16 ranges to AppKit font runs while keeping the link attributes.
+static mut g_proc_heading_key: i64 = 0
+static mut g_proc_inline_key: i64 = 0
+static mut g_proc_font_key: i64 = 0
+
+fn proc_attribute_key(lib: Ptr, name: str) -> i64 with sys.Ffi {
+    let symbol = __libc.dlsym(lib, name)
+    if __raw.is_null(symbol) == 1 { return 0 }
+    __raw.load64(symbol, 0)
+}
+
+fn proc_style_markdown(parsed: i64, storage: i64, size: i64) with sys.Ffi {
+    if g_proc_font_key == 0 {
+        let lib = __libc.dlopen(__raw.i64_to_ptr(0), 1)
+        if __raw.is_null(lib) == 1 { return }
+        g_proc_font_key = proc_attribute_key(lib, "NSFontAttributeName")
+        g_proc_heading_key = proc_attribute_key(lib, "NSPresentationIntentAttributeName")
+        g_proc_inline_key = proc_attribute_key(lib, "NSInlinePresentationIntentAttributeName")
+    }
+    if g_proc_font_key == 0 || g_proc_heading_key == 0 || g_proc_inline_key == 0 { return }
+    let count = msg0(parsed, "length")
+    let span = __raw.stack_alloc(16)
+    let add_attr = sel("addAttribute:value:range:")
+    var i: i64 = 0
+    while i < count {
+        let attrs = msg2(parsed, "attributesAtIndex:effectiveRange:", i, __raw.ptr_to_i64(span))
+        let start = __raw.load64(span, 0)
+        let length = __raw.load64(span, 8)
+        if start < 0 || length <= 0 || start + length <= i || start + length > count { break }
+        let block = msg1(attrs, "objectForKey:", g_proc_heading_key)
+        let kind = msg0(block, "intentKind")
+        let flags = msg0(msg1(attrs, "objectForKey:", g_proc_inline_key), "integerValue")
+        var font: i64 = 0
+        if kind == 1 {
+            let level = msg0(block, "headerLevel")
+            let scale = if level == 1 { 1.65 } else if level == 2 { 1.35 } else { 1.15 }
+            font = msg_f64(g_c_font, "boldSystemFontOfSize:", (size as f64) * scale)
+        } else if kind == 5 || (flags & 4) != 0 {
+            font = __raw.call_objc_f64_f64(g_objc_msg, g_c_font, sel("monospacedSystemFontOfSize:weight:"), size as f64, 0.0)
+        } else if (flags & 3) != 0 {
+            font = cached_font(size * 10, if (flags & 2) != 0 { 1 } else { 0 })
+            if (flags & 1) != 0 {
+                let manager = msg0(cls("NSFontManager"), "sharedFontManager")
+                font = msg2(manager, "convertFont:toHaveTrait:", font, 1)
+            }
+        }
+        if font != 0 {
+            // On arm64 the two NSUInteger fields of NSRange occupy x4/x5.
+            let _ = __raw.call_c6_i64(g_objc_msg, storage, add_attr, g_proc_font_key, font, start, length)
+        }
+        i = start + length
+    }
+}
+
+pub fn proc_markdown(wid: i64, text: str) with sys.Ffi {
+    if g_mac_ready == 0 || L.kind(wid) != WK_TEXTAREA { return }
+    let tv = L.get_aux_h(wid)
+    if tv == 0 { return }
+    g_proc_detail = wid
+    let _ = msg1(tv, "setEditable:", 0)
+    let _ = msg1(tv, "setSelectable:", 1)
+    let _ = msg1(tv, "setAllowsUndo:", 0)
+    let attributed = cls("NSAttributedString")
+    let parse = sel("initWithMarkdownString:options:baseURL:error:")
+    let source = nsstr(text)
+    var parsed: i64 = 0
+    // No URL base or external resource loader. Avoid synchronous parsing
+    // of oversized documents on the AppKit thread.
+    if source != 0 && str.len(text) > 0 && str.len(text) <= 524288 && msg1(attributed, "instancesRespondToSelector:", parse) != 0 {
+        parsed = __raw.call_c6_i64(g_objc_msg, msg0(attributed, "alloc"), parse, source, 0, 0, 0)
+    }
+    if parsed == 0 || msg0(parsed, "length") == 0 {
+        if parsed != 0 { release_obj(parsed) }
+        let _ = msg1(tv, "setRichText:", 0)
+        let _ = msg1(tv, "setString:", if source == 0 { nsstr("") } else { source })
+        set_style(wid)
+        return
+    }
+    let _ = msg1(tv, "setRichText:", 1)
+    let storage = msg0(tv, "textStorage")
+    let _ = msg1(storage, "setAttributedString:", parsed)
+    set_style(wid)
+    let _ = msg0(storage, "beginEditing")
+    proc_style_markdown(parsed, storage, L.get_font_sz(wid))
+    let _ = msg0(storage, "endEditing")
+    release_obj(parsed)
 }

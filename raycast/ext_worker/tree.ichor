@@ -1,0 +1,154 @@
+//! Read-only index of a validated NDJSON message. JsonDoc only exposes
+//! scalar top-level queries. Store byte offsets and the next sibling of each
+//! token so nested children, sections and props can be visited in linear time.
+//! Token 0 is missing, the document starts at 3. Reuse space across renders.
+static mut g_tree_tape: Vec = 0
+static mut g_tree_src: str = ""
+static mut g_tree_saved: Vec = 0
+static mut g_tree_saved_src: str = ""
+static mut g_tree_ready: i64 = 0
+
+pub fn index(s: str) -> i64 {
+    if g_tree_ready == 0 {
+        g_tree_tape = Vec.with_capacity(256)
+        g_tree_saved = Vec.with_capacity(256)
+        g_tree_ready = 1
+    }
+    let doc = json.parse(s)
+    if doc.is_valid() == 0 { return 0 }
+    g_tree_src = s
+    g_tree_tape.clear()
+    g_tree_tape.push(0); g_tree_tape.push(0); g_tree_tape.push(0)
+    let n = str.len(s)
+    var i: i64 = 0
+    var parent: i64 = 0
+    while i < n {
+        let c = str.byte_at(s, i)
+        if c <= 32 || c == 44 || c == 58 { i += 1; continue }
+        if c == 125 || c == 93 {
+            if parent == 0 { return 0 }
+            let prev = g_tree_tape[parent+2]
+            g_tree_tape[parent+1] = i + 1
+            g_tree_tape[parent+2] = g_tree_tape.len()
+            parent = prev
+            i += 1
+            continue
+        }
+        let p = g_tree_tape.len()
+        g_tree_tape.push(i)
+        i += 1
+        if c == 123 || c == 91 {
+            g_tree_tape.push(0); g_tree_tape.push(parent)
+            parent = p
+            continue
+        }
+        if c == 34 {
+            while i < n {
+                let ch = str.byte_at(s, i)
+                i += 1
+                if ch == 34 { break }
+                if ch == 92 { i += 1 }
+            }
+        } else {
+            while i < n {
+                let ch = str.byte_at(s, i)
+                if ch <= 32 || ch == 44 || ch == 125 || ch == 93 { break }
+                i += 1
+            }
+        }
+        g_tree_tape.push(i); g_tree_tape.push(p + 3)
+    }
+    if parent != 0 || g_tree_tape.len() < 6 { return 0 }
+    3
+}
+
+// Keep the last render tree alive while answering unrelated host calls.
+pub fn swap() {
+    let tmp = g_tree_tape; g_tree_tape = g_tree_saved; g_tree_saved = tmp
+    let ts = g_tree_src; g_tree_src = g_tree_saved_src; g_tree_saved_src = ts
+}
+
+pub fn kind(p: i64) -> i64 {
+    if p <= 0 || p >= g_tree_tape.len() { return 0 }
+    str.byte_at(g_tree_src, g_tree_tape[p])
+}
+
+pub fn end(p: i64) -> i64 { if p == 0 { 0 } else { g_tree_tape[p+2] } }
+pub fn first(p: i64) -> i64 { if p == 0 { 0 } else { p + 3 } }
+
+fn matches(p: i64, name: str) -> i64 {
+    let start = g_tree_tape[p] + 1
+    let n = str.len(name)
+    if g_tree_tape[p+1] != start + n + 1 { return 0 }
+    var i: i64 = 0
+    while i < n {
+        if str.byte_at(g_tree_src, start+i) != str.byte_at(name,i) { return 0 }
+        i += 1
+    }
+    1
+}
+
+pub fn get(p: i64, key: str) -> i64 {
+    if kind(p) != 123 { return 0 }
+    var j = first(p)
+    while j < end(p) {
+        if matches(j, key) == 1 { return j+3 }
+        j = end(j+3)
+    }
+    0
+}
+
+pub fn raw(p: i64) -> str {
+    if p == 0 { return "null" }
+    str.slice(g_tree_src, g_tree_tape[p], g_tree_tape[p+1])
+}
+
+pub fn value(p: i64) -> str {
+    let c = kind(p)
+    if c == 0 || c == 110 { return "" }
+    if c == 123 { return value(get(p, "value")) }
+    if c == 91 { return "" }
+    if c != 34 { return raw(p) }
+    let a = g_tree_tape[p]+1
+    let b = g_tree_tape[p+1]-1
+    var i = a
+    while i < b {
+        if str.byte_at(g_tree_src, i) == 92 {
+            let doc = json.parse(str.concat("{\"v\":", str.concat(raw(p), "}")))
+            return doc.get_str("v")
+        }
+        i += 1
+    }
+    str.slice(g_tree_src, a, b)
+}
+
+pub fn field(p: i64, key: str) -> str { value(get(p, key)) }
+pub fn num(p: i64, key: str) -> i64 { str.to_i64(field(p, key)) }
+pub fn yes(p: i64, key: str) -> i64 { if kind(get(p,key)) == 116 { 1 } else { 0 } }
+pub fn props(p: i64) -> i64 { get(p, "props") }
+pub fn prop(p: i64, key: str) -> str { field(props(p), key) }
+pub fn children(p: i64) -> i64 { get(p, "children") }
+pub fn is(p: i64, name: str) -> i64 {
+    let k = get(p, "type")
+    if k == 0 { return 0 }
+    matches(k, name)
+}
+
+pub fn quote(s: str) -> str {
+    let hex = "0123456789abcdef"
+    var b = StringBuilder.with_capacity(str.len(s)+4)
+    b.push_byte(34)
+    var i: i64 = 0
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c == 34 || c == 92 { b.push_byte(92); b.push_byte(c) }
+        else if c < 32 {
+            b.push_str("\\u00")
+            b.push_byte(str.byte_at(hex, c / 16))
+            b.push_byte(str.byte_at(hex, c % 16))
+        } else { b.push_byte(c) }
+        i += 1
+    }
+    b.push_byte(34)
+    b.finish()
+}

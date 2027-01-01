@@ -1857,15 +1857,18 @@ pub fn run(win: i64, handler: fn(i64, i64, i64)) -> i64 {
     g_user_handler = handler
     g_has_handler = 1
     relayout(win)
-    if g_backend_ok == 0 { return 0 }
+    if g_backend_ok == 0 { proc_cleanup(); return 0 }
     let os_id = nui_target_os()
-    if os_id == 1 { return mac.run(win) }
-    if os_id == 2 { return lin.run(win) }
-    if os_id == 3 { return win32.run(win) }
-    0
+    var code: i64 = 0
+    if os_id == 1 { code = mac.run(win) }
+    else if os_id == 2 { code = lin.run(win) }
+    else if os_id == 3 { code = win32.run(win) }
+    proc_cleanup()
+    code
 }
 
 pub fn quit(win: i64) {
+    proc_cleanup()
     if g_backend_ok == 0 { return }
     let os_id = nui_target_os()
     L.drop_layout(win)
@@ -2026,4 +2029,461 @@ pub fn tile_window(layout_id: i64) -> str {
     if os_id == 2 { return lin.tile_window(layout_id) }
     if os_id == 3 { return win32.tile_window(layout_id) }
     "Window tiled"
+}
+
+// Line-oriented POSIX subprocesses. Only the UI thread owns the descriptor
+// table and byte queues. A detached waiter per live process owns waitpid,
+// including when an extension dies between timer ticks or the timer stops.
+static mut g_processes: Vec = 0
+static mut g_proc_group: i64 = 0
+static mut g_proc_detach: i64 = 0
+static mut g_proc_errno: i64 = 0
+static mut g_proc_memchr: i64 = 0
+
+// A slot has the child identity, then two queues (fd, buffer, capacity,
+// start, end) and the index of the first unread byte to scan for a newline.
+const PR_PID: i64 = 0
+const PR_STATE: i64 = 1
+const PR_IN: i64 = 2
+const PR_OUT: i64 = 7
+const PR_SCAN: i64 = 12
+const PR_WIDTH: i64 = 13
+const PR_LIMIT: i64 = 33554432
+
+fn proc_init() -> i64 with sys.Ffi {
+    if g_proc_group != 0 { return 1 }
+    let h = __libc.dlopen(__raw.i64_to_ptr(0), 1)
+    if __raw.is_null(h) == 1 { return 0 }
+    let group = __raw.ptr_to_i64(__libc.dlsym(h, "setpgid"))
+    let sig = __raw.ptr_to_i64(__libc.dlsym(h, "signal"))
+    g_proc_detach = __raw.ptr_to_i64(__libc.dlsym(h, "pthread_detach"))
+    g_proc_memchr = __raw.ptr_to_i64(__libc.dlsym(h, "memchr"))
+    let err_sym = if __raw.target_os() == 1 { "__error" } else { "__errno_location" }
+    g_proc_errno = __raw.ptr_to_i64(__libc.dlsym(h, err_sym))
+    if group == 0 || sig == 0 || g_proc_detach == 0 || g_proc_memchr == 0 || g_proc_errno == 0 { return 0 }
+    // Linux pipes lack Darwin's per-descriptor F_SETNOSIGPIPE.
+    if __raw.target_os() == 2 { let _ = __raw.call_c2_i64(sig, 13, 1) }
+    g_processes = Vec.with_capacity(PR_WIDTH * 2)
+    g_proc_group = group
+    1
+}
+
+// +pid while owned, -pid after proc_kill, 0 after waitpid. The last
+// participant to release its reference frees the shared atomic.
+fn proc_waiter(state: i64) -> i64 with sys.Ffi {
+    let _ = __raw.call_c1_i32(g_proc_detach, __libc.pthread_self())
+    let val = sync.atomic_load(state)
+    let pid = if val < 0 { 0 - val } else { val }
+    let st = __raw.stack_alloc(8)
+    var reaped = __libc.waitpid(pid, st, 0)
+    while reaped < 0 {
+        if __raw.load32(__raw.i64_to_ptr(__raw.call_c0_i64(g_proc_errno)), 0) != 4 { break } // EINTR
+        reaped = __libc.waitpid(pid, st, 0)
+    }
+    // A crashing worker may leave subprocesses holding its pipes open.
+    if reaped == pid { let _ = __libc.kill(0 - pid, 9) }
+    if sync.atomic_xchg(state, 0) < 0 { sync.atomic_free(state) }
+    0
+}
+
+fn proc_slot(pid: i64) -> i64 {
+    if pid <= 0 || g_proc_group == 0 { return -1 }
+    var i: i64 = 0
+    while i < g_processes.len() {
+        if g_processes[i + PR_PID] == pid { return i }
+        i += PR_WIDTH
+    }
+    return -1
+}
+
+fn proc_queue_close(q: i64) with sys.Ffi {
+    let fd = g_processes[q]
+    if fd >= 0 { let _ = __libc.close_fd(fd) }
+    if g_processes[q + 1] != 0 { __raw.free(__raw.i64_to_ptr(g_processes[q + 1])) }
+    var k = q
+    while k < q + 5 { g_processes[k] = 0; k += 1 }
+}
+
+pub fn proc_kill(pid: i64) with sys.Ffi, sys.Exec {
+    let i = proc_slot(pid)
+    if i < 0 { return }
+    let state = g_processes[i + PR_STATE]
+    if sync.atomic_xchg(state, 0 - pid) == 0 {
+        sync.atomic_free(state)
+    } else {
+        // The shell and its descendants run in their own process group.
+        let _ = __libc.kill(0 - pid, 9)
+    }
+    proc_queue_close(i + PR_IN)
+    proc_queue_close(i + PR_OUT)
+    g_processes[i + PR_PID] = 0
+    g_processes[i + PR_SCAN] = 0
+}
+
+fn proc_cleanup() {
+    if g_proc_group == 0 { return }
+    var i: i64 = 0
+    while i < g_processes.len() {
+        proc_kill(g_processes[i + PR_PID])
+        i += PR_WIDTH
+    }
+}
+
+// The caller supplies a trusted shell command. Quote dynamic arguments
+// individually. Stderr inherits the host log and cannot corrupt NDJSON.
+pub fn proc_spawn(cmd: str) -> i64 with sys.Ffi, sys.Exec {
+    if __raw.target_os() == 3 || str.len(cmd) == 0 { return 0 }
+    if proc_init() == 0 { return 0 }
+    let pipes = __raw.stack_alloc(16)
+    if __libc.pipe(pipes) != 0 { return 0 }
+    if __libc.pipe(__raw.add(pipes, 8)) != 0 {
+        let _ = __libc.close_fd(__raw.load32(pipes, 0))
+        let _ = __libc.close_fd(__raw.load32(pipes, 4))
+        return 0
+    }
+    // Keep the child ends blocking, even if the parent launched without
+    // standard descriptors. Never leak an older worker's pipes across exec.
+    var ok: i64 = 1
+    var k: i64 = 0
+    while k < 16 {
+        let fd = __raw.load32(pipes, k)
+        if fd < 3 {
+            let high = __libc.fcntl(fd, 0, 3) // F_DUPFD
+            let _ = __libc.close_fd(fd)
+            __raw.store32(pipes, k, high)
+            if high < 0 { ok = 0 }
+        }
+        if __libc.fcntl(__raw.load32(pipes, k), 2, 1) < 0 { ok = 0 } // FD_CLOEXEC
+        k += 4
+    }
+    let in_r = __raw.load32(pipes, 0)
+    let in_w = __raw.load32(pipes, 4)
+    let out_r = __raw.load32(pipes, 8)
+    let out_w = __raw.load32(pipes, 12)
+    if os.set_nonblock(in_w, 1) < 0 || os.set_nonblock(out_r, 1) < 0 { ok = 0 }
+    if __raw.target_os() == 1 && __libc.fcntl(in_w, 73, 1) < 0 { ok = 0 } // F_SETNOSIGPIPE
+    let argv = __raw.stack_alloc(32)
+    __raw.store_ptr(argv, 0, "/bin/sh")
+    __raw.store_ptr(argv, 8, "-c")
+    __raw.store_ptr(argv, 16, cmd)
+    __raw.store64(argv, 24, 0)
+    let pid = if ok == 1 { __libc.fork() } else { -1 }
+    if pid == 0 {
+        // No allocation, AppKit calls or dynamic symbol lookups after fork.
+        if __raw.call_c2_i32(g_proc_group, 0, 0) < 0 { __libc._exit(126) }
+        if __libc.dup2(in_r, 0) < 0 || __libc.dup2(out_w, 1) < 0 { __libc._exit(126) }
+        let _ = __libc.execvp("/bin/sh", argv)
+        __libc._exit(127)
+    }
+    let _ = __libc.close_fd(in_r)
+    let _ = __libc.close_fd(out_w)
+    if pid < 0 {
+        let _ = __libc.close_fd(in_w)
+        let _ = __libc.close_fd(out_r)
+        return 0
+    }
+    // Also set the group here so cancellation can follow spawn immediately.
+    let _ = __raw.call_c2_i32(g_proc_group, pid, pid)
+    let state = sync.atomic_new(pid)
+    let tid = __raw.stack_alloc(8)
+    if __libc.pthread_create(tid, __raw.i64_to_ptr(0), __raw.fn_ptr(proc_waiter), __raw.i64_to_ptr(state)) != 0 {
+        sync.atomic_free(state)
+        let _ = __libc.close_fd(in_w)
+        let _ = __libc.close_fd(out_r)
+        let _ = __libc.kill(0 - pid, 9)
+        let _ = __libc.waitpid(pid, tid, 0)
+        return 0
+    }
+    // A previous process with this PID may still have buffered output.
+    if proc_slot(pid) >= 0 { proc_kill(pid) }
+    var i: i64 = 0
+    while i < g_processes.len() && g_processes[i + PR_PID] != 0 { i += PR_WIDTH }
+    while g_processes.len() < i + PR_WIDTH { g_processes.push(0) }
+    g_processes[i + PR_PID] = pid
+    g_processes[i + PR_STATE] = state
+    g_processes[i + PR_IN] = in_w
+    g_processes[i + PR_OUT] = out_r
+    pid
+}
+
+fn proc_reserve(q: i64, additional: i64) -> i64 with sys.Ffi {
+    let first = g_processes[q + 3]
+    let last = g_processes[q + 4]
+    let used = last - first
+    if used + additional > PR_LIMIT { return 0 }
+    var cap = g_processes[q + 2]
+    if last + additional <= cap { return 1 }
+    let p = __raw.i64_to_ptr(g_processes[q + 1])
+    if first > 0 {
+        if used > 0 { __raw.memmove(p, __raw.add(p, first), used) }
+        g_processes[q + 3] = 0
+        g_processes[q + 4] = used
+    }
+    if used + additional <= cap { return 1 }
+    if cap == 0 { cap = 4096 }
+    while cap < used + additional { cap *= 2 }
+    let larger = __raw.realloc(p, cap)
+    if __raw.is_null(larger) == 1 { return 0 }
+    g_processes[q + 1] = __raw.ptr_to_i64(larger)
+    g_processes[q + 2] = cap
+    1
+}
+
+// A non-blocking write can accept a prefix even if the next write fails
+// with EAGAIN. Keep that offset across timer ticks and retry the suffix.
+fn proc_flush(q: i64) with sys.Ffi {
+    let last = g_processes[q + 4]
+    var first = g_processes[q + 3]
+    if first >= last { return }
+    let p = __raw.i64_to_ptr(g_processes[q + 1])
+    let limit = first + 1048576
+    while first < last && first < limit {
+        let n = __libc.write_fd(g_processes[q], __raw.add(p, first), last - first)
+        if n <= 0 { break }
+        first += n
+    }
+    if first == last {
+        g_processes[q + 3] = 0
+        g_processes[q + 4] = 0
+    } else {
+        g_processes[q + 3] = first
+    }
+}
+
+pub fn proc_is_alive(pid: i64) -> i64 {
+    let i = proc_slot(pid)
+    if i < 0 || sync.atomic_load(g_processes[i + PR_STATE]) == 0 { return 0 }
+    proc_flush(i + PR_IN)
+    1
+}
+
+pub fn proc_write_line(pid: i64, line: str) -> i64 with sys.Ffi, sys.Exec {
+    if proc_is_alive(pid) == 0 { return 0 }
+    let q = proc_slot(pid) + PR_IN
+    let n = str.len(line)
+    if proc_reserve(q, n + 1) == 0 { return 0 }
+    let off = g_processes[q + 4]
+    let buf = __raw.i64_to_ptr(g_processes[q + 1])
+    __raw.memcpy(__raw.add(buf, off), line, n)
+    __raw.store8(buf, off + n, 10)
+    g_processes[q + 4] = off + n + 1
+    proc_flush(q)
+    1
+}
+
+// Returns an owned string (release with proc_release_line). Empty means
+// no complete frame. Drain buffered lines even after waitpid reports exit.
+pub fn proc_read_line(pid: i64) -> str with sys.Ffi, sys.Exec {
+    let i = proc_slot(pid)
+    if i < 0 { return "" }
+    proc_flush(i + PR_IN)
+    let q = i + PR_OUT
+    var budget: i64 = 1048576
+    while 1 == 1 {
+        let first = g_processes[q + 3]
+        let used = g_processes[q + 4] - first
+        let scan = g_processes[i + PR_SCAN]
+        if used > scan {
+            let start = g_processes[q + 1] + first
+            let nl = __raw.call_c3_i64(g_proc_memchr, start + scan, 10, used - scan)
+            if nl != 0 {
+                g_processes[q + 3] = nl - g_processes[q + 1] + 1
+                g_processes[i + PR_SCAN] = 0
+                var n = nl - start
+                if n > 0 && __raw.load8(__raw.i64_to_ptr(nl), -1) == 13 { n -= 1 }
+                if n == 0 { continue }
+                let line = Bytes.with_capacity(n)
+                __raw.memcpy(__raw.load_ptr(line, 0), __raw.i64_to_ptr(start), n)
+                __raw.store64(line, 8, n)
+                return line.to_str()
+            }
+            g_processes[i + PR_SCAN] = used
+        }
+        if budget <= 0 { break }
+        let chunk = if PR_LIMIT - used < 65536 { PR_LIMIT - used } else { 65536 }
+        if chunk <= 0 || proc_reserve(q, chunk) == 0 {
+            proc_kill(pid)
+            break
+        }
+        let at = g_processes[q + 1] + g_processes[q + 4]
+        let nread = __libc.read_fd(g_processes[q], __raw.i64_to_ptr(at), chunk)
+        if nread <= 0 { break }
+        g_processes[q + 4] = g_processes[q + 4] + nread
+        budget -= nread
+    }
+    ""
+}
+
+pub fn proc_release_line(line: str) with sys.Ffi {
+    if str.len(line) > 0 { __raw.free(__raw.add(line, -16)) }
+}
+
+// Extension system services. Unsupported operations fail closed.
+pub fn confirm_alert(win: i64, title: str, msg: str, primary_title: str, destructive: i64) -> i64 {
+    ensure_runtime()
+    if g_backend_ok == 0 { return 0 }
+    let label = if str.len(primary_title) == 0 { "OK" } else { primary_title }
+    let platform_id = nui_target_os()
+    if platform_id == 1 { return mac.confirm_alert(win, title, msg, label, destructive) }
+    if platform_id == 2 { return lin.confirm_alert(win, title, msg, label, destructive) }
+    if platform_id == 3 { return win32.confirm_alert(win, title, msg, label, destructive) }
+    0
+}
+
+pub fn proc_pick_files(win: i64, title: str, files: i64, dirs: i64, multiple: i64, hidden: i64) -> str {
+    if g_backend_ok == 0 { return "" }
+    if nui_target_os() != 1 { return open_file_dialog(win, title) }
+    let upd = L.suspend_updates()
+    let paths = mac.proc_pick_files(title, files, dirs, multiple, hidden)
+    L.resume_updates(upd)
+    paths
+}
+
+pub fn proc_pick_date(title: str, current: str, time: i64) -> str {
+    if g_backend_ok == 0 || nui_target_os() != 1 { return "" }
+    let upd = L.suspend_updates()
+    let date = mac.proc_pick_date(title, current, time)
+    L.resume_updates(upd)
+    date
+}
+
+pub fn proc_shortcuts(keys: str) {
+    if nui_target_os() == 1 { mac.proc_shortcuts(keys) }
+}
+
+pub fn proc_frontmost_pid() -> i64 {
+    if nui_target_os() == 1 { ensure_runtime(); return mac.proc_frontmost_pid() }
+    0
+}
+
+pub fn proc_frontmost_application() -> str {
+    if nui_target_os() == 1 { ensure_runtime(); return mac.proc_frontmost_application() }
+    "{}"
+}
+
+pub fn proc_default_application(path: str) -> str {
+    if nui_target_os() == 1 { ensure_runtime(); return mac.proc_default_application(path) }
+    "{}"
+}
+
+pub fn selected_finder_items() -> str {
+    if nui_target_os() == 1 { ensure_runtime(); return mac.selected_finder_items() }
+    "[]"
+}
+
+pub fn selected_text() -> str {
+    if nui_target_os() == 1 { ensure_runtime(); return mac.selected_text() }
+    ""
+}
+
+fn proc_quote_json(sb: StringBuilder, text: str) {
+    sb.push_byte(34)
+    var i: i64 = 0
+    while i < str.len(text) {
+        let ch = str.byte_at(text, i)
+        if ch < 32 {
+            sb.push_str("\\u00")
+            sb.push_byte(str.byte_at("0123456789abcdef", ch >> 4))
+            sb.push_byte(str.byte_at("0123456789abcdef", ch & 15))
+        } else {
+            if ch == 34 || ch == 92 { sb.push_byte(92) }
+            sb.push_byte(ch)
+        }
+        i += 1
+    }
+    sb.push_byte(34)
+}
+
+static mut g_proc_names: i64 = -1
+static mut g_proc_paths: i64 = -1
+
+pub fn installed_apps_json() -> str {
+    ensure_runtime()
+    if nui_target_os() == 1 { return mac.installed_apps_json() }
+    if g_proc_names < 0 {
+        g_proc_names = sarr_new(2048)
+        g_proc_paths = sarr_new(2048)
+    }
+    let count = discover_apps(g_proc_names, g_proc_paths, 2048)
+    var sb = StringBuilder.with_capacity(4096)
+    sb.push_byte(91)
+    var i: i64 = 0
+    while i < count {
+        if i > 0 { sb.push_byte(44) }
+        sb.push_str("{\"name\":")
+        proc_quote_json(sb, sarr_get(g_proc_names, i))
+        sb.push_str(",\"path\":")
+        proc_quote_json(sb, sarr_get(g_proc_paths, i))
+        sb.push_str(",\"bundleId\":\"\"}")
+        i += 1
+    }
+    sb.push_byte(93)
+    sb.finish()
+}
+
+pub fn trash_path(path: str) -> i64 {
+    if str.len(path) <= 1 { return 0 }
+    let platform_id = nui_target_os()
+    if platform_id == 1 { ensure_runtime(); return mac.trash_path(path) }
+    if platform_id == 2 {
+        let result = os.exec_capture(str.concat("gio trash -- ", shell_safe_quote(path)), "")
+        if result.len() > 0 && str.eq(result.get(0), "0") == 1 { return 1 }
+    }
+    0
+}
+
+fn proc_worker_valid(dir: str) -> i64 {
+    if str.len(dir) == 0 { return 0 }
+    if os.stat_kind(str.concat(dir, "/worker.mjs")) == 1 { return 1 }
+    0
+}
+
+pub fn ext_worker_dir() -> str {
+    if nui_target_os() == 3 { return "" }
+    let env = os.getenv("ICHORCAST_WORKER_DIR")
+    if proc_worker_valid(env) == 1 { return os.realpath(env) }
+    // Prefer the checkout containing the executable over the launch CWD.
+    let exe = os.realpath(sys.arg(0))
+    var k = str.len(exe) - 1
+    while k > 0 && str.byte_at(exe, k) != 47 { k -= 1 }
+    if k > 0 {
+        let dir = str.slice(exe, 0, k)
+        let source = str.concat(dir, "/../raycast/ext_worker")
+        if proc_worker_valid(source) == 1 { return os.realpath(source) }
+        let bundled = str.concat(dir, "/../Resources/ext_worker")
+        if proc_worker_valid(bundled) == 1 { return os.realpath(bundled) }
+    }
+    let data = str.concat(home_dir(), "/.ichorcast/ext_worker")
+    if proc_worker_valid(data) == 1 { return os.realpath(data) }
+    if proc_worker_valid("raycast/ext_worker") == 1 { return os.realpath("raycast/ext_worker") }
+    ""
+}
+
+pub fn proc_menu_begin() -> i64 {
+    if nui_target_os() == 1 { return mac.proc_menu_begin() }
+    0
+}
+
+pub fn proc_menu_add(menu: i64, kind: i64, title: str, ev: i64, node: i64) -> i64 {
+    if nui_target_os() == 1 { return mac.proc_menu_add(menu, kind, title, ev, node) }
+    0
+}
+
+pub fn proc_menu_shortcut(item: i64, code: i64) {
+    if nui_target_os() == 1 { mac.proc_menu_shortcut(item, code) }
+}
+
+pub fn proc_menu_clear() {
+    if nui_target_os() == 1 { mac.proc_menu_clear() }
+}
+
+pub fn proc_grid_style(wid: i64, ratio: str, fit: str, inset: str) {
+    if nui_target_os() == 1 { mac.proc_grid_style(wid, ratio, fit, inset) }
+}
+
+pub fn proc_markdown(wid: i64, text: str) {
+    if nui_target_os() == 1 && g_backend_ok == 1 && L.kind(wid) == WK_TEXTAREA {
+        L.set_text(wid, text)
+        mac.proc_markdown(wid, text)
+    } else { set_text(wid, text) }
 }

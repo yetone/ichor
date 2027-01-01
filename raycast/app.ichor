@@ -20,6 +20,7 @@ use raycast.tools as tools
 use raycast.emoji as emoji
 use raycast.store as store
 use raycast.plugins as plugins
+use raycast.ext_bridge as ext
 
 // ===========================================================================
 // Event IDs (RC_-prefixed)
@@ -80,6 +81,16 @@ pub const VIEW_FORM_EVENT: i64    = 23
 pub const VIEW_FORM_EXT: i64      = 24
 pub const VIEW_FORM_AI_CFG: i64   = 25
 pub const VIEW_FX_RATES: i64      = 26
+
+// External workers have their own render tree. React owns the inner stack.
+pub const VIEW_EXT_FORM: i64 = 35
+pub const VIEW_EXT_PREFS: i64 = 36
+pub const VIEW_EXT_WORKER: i64 = 37
+pub const VIEW_EXT_STORE: i64 = 38
+pub const CMD_RAYCAST_STORE: i64 = 50
+pub const CMD_RAYCAST_EXTENSION: i64 = 51
+const ST_EXT_BODY: i64 = 160
+const ST_EXT_COMMAND: i64 = 161
 
 // Root Item Kinds
 const IK_SECTION: i64  = 0
@@ -435,7 +446,12 @@ fn reg_cmd(name: str, sub: str, keys: str, icon: str, col: i64, act: i64, alias_
 // Navigation Stack Push / Pop & Layout Mode Switcher
 // ===========================================================================
 
+fn external(v: i64) -> i64 {
+    if v == VIEW_EXT_WORKER || v == VIEW_EXT_FORM || v == VIEW_EXT_PREFS || v == VIEW_EXT_STORE { 1 } else { 0 }
+}
+
 fn view_uses_layout(v: i64) -> i64 {
+    if external(v) == 1 { return 4 }
     // 0 = single list, 1 = split list+detail, 2 = 8-col grid, 3 = form/prefs
     if v == VIEW_CLIPBOARD || v == VIEW_SNIPPETS || v == VIEW_FILE_SEARCH || v == VIEW_STORE || v == VIEW_DEV_TOOLS || v == VIEW_NOTES || v == VIEW_FOCUS || v == VIEW_OUTPUT || v == VIEW_AI_CHAT || v == VIEW_FX_RATES {
         return 1
@@ -680,6 +696,11 @@ pub fn state_slot(slot: i64) -> i64 { ui.state_get(slot) }
 
 pub fn push_view(new_v: i64) {
     close_popover()
+    if external(ui.state_get(ST_CUR_VIEW)) == 1 && external(new_v) == 0 {
+        ext.close()
+        ui.state_set(ST_NAV_DEPTH,0)
+        ui.state_set(ST_CUR_VIEW,VIEW_ROOT)
+    }
     let cur = ui.state_get(ST_CUR_VIEW)
     if cur != new_v {
         let stk = ui.state_get(ST_NAV_STACK)
@@ -708,6 +729,10 @@ pub fn push_view(new_v: i64) {
 
 fn pop_view() {
     close_popover()
+    if external(ui.state_get(ST_CUR_VIEW)) == 1 {
+        if ext.back() == 1 { return }
+        ext.close()
+    }
     let dep = ui.state_get(ST_NAV_DEPTH)
     if dep <= 0 {
         if ui.state_get(ST_CUR_VIEW) != VIEW_ROOT {
@@ -899,6 +924,21 @@ fn rebuild_root(q: str) {
                 }
                 let ip = ui.sarr_get(a_ic, i)
                 row_push(lw, NUI_RITEM_ROW, IK_APP, i, ui.sarr_get(a_bdg, i), nm, "", "Application", ip, if str.len(ip) == 0 { 0x3B82F6 } else { -1 })
+                shown += 1
+            }
+            i += 1
+        }
+    }
+
+    if flt == 0 || flt == 3 {
+        var shown: i64 = 0
+        var i: i64 = 0
+        while i < ext.command_count() && shown < 40 {
+            let title = ext.command(i,2)
+            let sub = ext.command(i,3)
+            if has_q == 0 || tools.fuzzy_score(ql,title,ext.command(i,6)) > 0 || tools.fuzzy_match(ql,sub) > 0 {
+                if shown == 0 { row_push(lw,NUI_RITEM_SECTION,IK_SECTION,0,"","Raycast Extensions","","","",-1) }
+                row_push(lw,NUI_RITEM_ROW,CMD_RAYCAST_EXTENSION,i,"@store",title,sub,ext.command(i,5),ext.command(i,4),-1)
                 shown += 1
             }
             i += 1
@@ -1575,7 +1615,7 @@ fn rebuild_fx_rates(q: str) {
 
 fn rebuild_active_view() {
     let v = ui.state_get(ST_CUR_VIEW)
-    if view_uses_layout(v) == 3 { return }
+    if external(v) == 1 || view_uses_layout(v) == 3 { return }
     let q = ui.get_text(ui.state_get(ST_SEARCH))
     ui.begin_update()
     row_reset()
@@ -1678,7 +1718,7 @@ fn update_selection_detail() {
     if v == VIEW_ROOT {
         if ik == IK_CALC { set_pri_label("Copy Answer") }
         else if ik == IK_APP { set_pri_label("Open Application") }
-        else if ik == IK_EXT { set_pri_label("Open Extension") }
+        else if ik == IK_EXT || ik == CMD_RAYCAST_EXTENSION { set_pri_label("Open Extension") }
         else if ik == IK_SCRIPT { set_pri_label("Run Script") }
         else if ik == IK_QLINK { set_pri_label("Open Quicklink") }
         else if ik == IK_SNIP { set_pri_label("Copy Snippet") }
@@ -1894,6 +1934,7 @@ fn execute_builtin_cmd(act: i64) {
     if act == CMD_FOCUS { push_view(VIEW_FOCUS); return }
     if act == CMD_SCRIPTS { push_view(VIEW_SCRIPTS); return }
     if act == CMD_CREATE_SCR { push_view(VIEW_FORM_SCRIPT); return }
+    if act == CMD_RAYCAST_STORE { launch_worker(-1,0); return }
     if act == CMD_STORE { push_view(VIEW_STORE); return }
     if act == CMD_PREFS { push_view(VIEW_PREFS); return }
     if act == CMD_AI_CHAT { push_view(VIEW_AI_CHAT); return }
@@ -1944,6 +1985,7 @@ fn execute_script_idx(idx: i64) {
 
 fn execute_selected(secondary: i64) {
     let v = ui.state_get(ST_CUR_VIEW)
+    if external(v) == 1 { worker_action(ext.execute(secondary,0)); return }
     if view_uses_layout(v) == 3 {
         if v == VIEW_PREFS { pop_view() } else { submit_active_form() }
         return
@@ -1974,6 +2016,8 @@ fn execute_selected(secondary: i64) {
                 let _ = ui.launch_app(tgt)
                 show_toast(0, ui.str_concat("Launched ", nm))
             }
+        } else if ik == CMD_RAYCAST_EXTENSION {
+            launch_worker(idx,secondary)
         } else if ik == IK_EXT {
             ui.state_set(ST_ACTIVE_EXT, idx)
             push_view(VIEW_EXT_RUN)
@@ -2314,6 +2358,7 @@ fn selected_context_title() -> str {
         let idx = ui.arr_get(ui.state_get(ST_ROW_IDX), sel)
         if ik == IK_CMD { return ui.sarr_get(ui.state_get(ST_CMD_NAMES), idx) }
         if ik == IK_APP { return ui.sarr_get(ui.state_get(ST_APP_NAMES), idx) }
+        if ik == CMD_RAYCAST_EXTENSION { return ext.command(idx,2) }
         if ik == IK_EXT { return plugins.ext_get_title(ui.state_get(ST_PLUG_H), idx) }
         if ik == IK_SCRIPT { return plugins.script_title(ui.state_get(ST_PLUG_H), idx) }
         if ik == IK_QLINK { return ui.sarr_get(ui.state_get(ST_QL_NAME), idx) }
@@ -2335,6 +2380,12 @@ fn rebuild_action_panel() {
     ui.state_set(ST_ACT_CNT, 0)
     let v = ui.state_get(ST_CUR_VIEW)
 
+    if external(v) == 1 {
+        ui.state_set(ST_ACT_CNT,ext.panel(al,fq))
+        size_popover(al)
+        ui.end_update()
+        return
+    }
     pop_push(al, ACT_RUN_PRIMARY, "@return", ui.get_text(ui.state_get(ST_PRI_BTN)), "↵", 0x5E6AD2, fq)
     if v == VIEW_CLIPBOARD {
         pop_push(al, ACT_PIN_TOGGLE, "@pin", "Pin / Unpin Entry", "⌘ P", 0xF59E0B, fq)
@@ -2380,6 +2431,11 @@ fn rebuild_action_panel() {
     pop_push(al, ACT_OPEN_PREFS, "@settings", "IchorCast Preferences", "⌘ ,", 0x9CA3AF, fq)
     pop_push(al, ACT_HIDE_HUD, "@eye-off", "Hide IchorCast", "Esc", 0x9CA3AF, fq)
 
+    size_popover(al)
+    ui.end_update()
+}
+
+fn size_popover(al: i64) {
     ui.state_set(ST_ACT_SEL, 0)
     let ac = ui.state_get(ST_ACT_CNT)
     var ph = 22 + ac * 35 + 60
@@ -2387,7 +2443,6 @@ fn rebuild_action_panel() {
     if ph > 312 { ph = 312 }
     ui.set_size(ui.state_get(ST_POPOVER), 316, ph)
     if ac > 0 { ui.set_selected(al, 0) }
-    ui.end_update()
 }
 
 fn open_popover() {
@@ -2402,6 +2457,7 @@ fn open_popover() {
 
 fn close_popover() {
     if ui.state_get(ST_POP_OPEN) == 0 { return }
+    if external(ui.state_get(ST_CUR_VIEW)) == 1 { ext.panel_close() }
     ui.state_set(ST_POP_OPEN, 0)
     ui.set_visible(ui.state_get(ST_POPOVER), 0)
     ui.focus(ui.state_get(ST_SEARCH))
@@ -2410,6 +2466,7 @@ fn close_popover() {
 fn run_popover_action(idx: i64) {
     let cnt = ui.state_get(ST_ACT_CNT)
     if idx < 0 || idx >= cnt { return }
+    if external(ui.state_get(ST_CUR_VIEW)) == 1 { worker_action(ext.execute(idx,1)); return }
     let aid = ui.arr_get(ui.state_get(ST_ACT_IDS), idx)
     close_popover()
     let v = ui.state_get(ST_CUR_VIEW)
@@ -2468,13 +2525,108 @@ fn run_popover_action(idx: i64) {
 // Unified Event Dispatcher (All 5 Targets!)
 // ===========================================================================
 
+fn leave_worker() {
+    ext.close()
+    pop_view()
+}
+
+fn launch_worker(idx: i64,prefs: i64) {
+    ui.state_set(ST_EXT_COMMAND,idx)
+    if external(ui.state_get(ST_CUR_VIEW)) == 0 {
+        push_view(if idx < 0 { VIEW_EXT_STORE } else { VIEW_EXT_WORKER })
+    }
+    ext.attach(ui.state_get(ST_EXT_BODY),ui.state_get(ST_WIN),ui.state_get(ST_SEARCH),
+        ui.state_get(ST_FILTER),ui.state_get(ST_FOOT_CTX),ui.state_get(ST_PRI_BTN),RC_EV_TRAY)
+    if ext.launch(idx,prefs) == 0 { leave_worker(); show_toast(2,ext.message()) }
+}
+
+fn worker_panel_back() {
+    if ext.panel_back() == 1 { open_popover() } else { close_popover() }
+}
+
+fn worker_action(result: i64) {
+    if result == 1 { open_popover(); return }
+    close_popover()
+    if result == 2 { pop_view() }
+    if result == 3 && ui.state_get(ST_EXT_COMMAND) >= 0 { launch_worker(ui.state_get(ST_EXT_COMMAND),1) }
+}
+
+fn poll_worker() {
+    ui.begin_update()
+    var i: i64 = 0
+    while i < 8 {
+        i += 1
+        let signal = ext.poll()
+        if signal == 0 { break }
+        if signal == EXT_RENDER {
+            let ty = ext.view_type()
+            let v = if ext.store_open() == 1 { VIEW_EXT_STORE } else if ui.str_eq(ty,"Preferences") == 1 { VIEW_EXT_PREFS } else if ui.str_eq(ty,"Form") == 1 { VIEW_EXT_FORM } else { VIEW_EXT_WORKER }
+            ui.state_set(ST_CUR_VIEW,v)
+            if ui.state_get(ST_POP_OPEN) == 1 { rebuild_action_panel() }
+        } else if signal == EXT_TOAST { show_toast(ext.toast_style(),ext.message()) }
+        else if signal == EXT_HIDE { clear_toast() }
+        else if signal == EXT_LINK {
+            let cnt = ui.state_get(ST_QL_CNT)
+            if cnt < 48 {
+                ui.sarr_set(ui.state_get(ST_QL_NAME),cnt,ext.message())
+                ui.sarr_set(ui.state_get(ST_QL_URL),cnt,ext.link_url())
+                ui.state_set(ST_QL_CNT,cnt+1)
+                store.save_quicklinks(ui.state_get(ST_QL_NAME),ui.state_get(ST_QL_URL),cnt+1)
+                show_toast(0,"Quicklink created")
+            }
+        } else {
+            ext.close()
+            if signal == EXT_INSTALLED { ext.discover() }
+            pop_view()
+            if signal == EXT_CLOSE { ui.hide_window(ui.state_get(ST_WIN)) }
+            if signal == EXT_INSTALLED { show_toast(0,ext.message()) }
+            if signal == EXT_ERROR { show_toast(2,ext.message()) }
+            break
+        }
+    }
+    ui.end_update()
+}
+
 pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     let evk = ui.last_event_kind()
+    let running = external(ui.state_get(ST_CUR_VIEW))
+    if ev_id == RC_EV_EXT_TICK {
+        if running == 1 && ext.is_busy() == 0 { poll_worker() }
+        return
+    }
+    if running == 1 {
+        if ext.is_busy() == 1 { return }
+        if evk == NUI_EV_CLOSE || ev_id == RC_EV_MNU_QUIT { ext.close() }
+        if ev_id == RC_EV_EXT_ROW || ev_id == RC_EV_EXT_FIELD || ev_id == RC_EV_EXT_PICK || ev_id == RC_EV_EXT_LINK || ev_id == RC_EV_EXT_MENU {
+            if evk == NUI_EV_SUBMIT { execute_selected(0); return }
+            if evk == NUI_EV_KEY {
+                if val == NUI_KEY_ESC { pop_view() }
+                else if val == NUI_KEY_CMD_K { open_popover() }
+                else { worker_action(ext.key(val)) }
+                return
+            }
+            ext.event(ev_id,wid,val)
+            if evk == NUI_EV_ACTIVATE && ev_id == RC_EV_EXT_ROW { execute_selected(0) }
+            return
+        }
+        if ev_id == RC_EV_FILTER { ext.dropdown_changed(val); return }
+        if ev_id == RC_EV_SEARCH && ui.state_get(ST_IN_SUPPRESS) == 0 {
+            if evk == NUI_EV_KEY && val != NUI_KEY_CMD_K {
+                if val == NUI_KEY_ESC || val == NUI_KEY_BKSP_EMPTY {
+                    if ui.state_get(ST_POP_OPEN) == 1 { worker_panel_back() }
+                    else { pop_view() }
+                } else { worker_action(ext.key(val)) }
+                return
+            }
+            if evk == NUI_EV_CHANGE { ext.search_changed(ui.get_text(wid)); return }
+        }
+    }
 
     // Global Hotkey or Menu Bar Tray Click: toggle HUD smoothly!
     if ev_id == RC_EV_HOTKEY || ev_id == RC_EV_TRAY || evk == NUI_EV_HOTKEY || evk == NUI_EV_TRAY {
         let win = ui.state_get(ST_WIN)
         if ui.is_window_visible(win) == 1 {
+            if running == 1 { leave_worker() }
             ui.hide_window(win)
         } else {
             ui.show_window(win)
@@ -2486,6 +2638,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     // Hide-on-Blur (when enabled in Preferences)
     if evk == NUI_EV_BLUR {
         if ui.state_get(ST_HIDE_BLUR) == 1 && ui.state_get(ST_POP_OPEN) == 0 {
+            if running == 1 { leave_worker() }
             ui.hide_window(ui.state_get(ST_WIN))
         }
         return
@@ -2568,7 +2721,8 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
             run_popover_action(ui.state_get(ST_ACT_SEL))
         } else if evk == NUI_EV_KEY {
             let ac = ui.state_get(ST_ACT_CNT)
-            if val == NUI_KEY_ESC || val == NUI_KEY_CMD_K { close_popover() }
+            if val == NUI_KEY_ESC && running == 1 { worker_panel_back() }
+            else if val == NUI_KEY_ESC || val == NUI_KEY_CMD_K { close_popover() }
             else if val == NUI_KEY_UP && ac > 0 {
                 let ns = (ui.state_get(ST_ACT_SEL) + ac - 1) % ac
                 ui.state_set(ST_ACT_SEL, ns); ui.set_selected(ui.state_get(ST_ACT_LIST), ns)
@@ -2855,7 +3009,7 @@ pub fn build_app() -> i64 {
     ui.set_theme(win, dark_pref)
 
     var si: i64 = 0
-    while si <= 128 { let _ = ui.state_new(0); si += 1 }
+    while si <= ST_EXT_COMMAND { let _ = ui.state_new(0); si += 1 }
     var ss: i64 = 0
     while ss <= 6 { let _ = ui.str_state_new(""); ss += 1 }
 
@@ -2969,6 +3123,9 @@ pub fn build_app() -> i64 {
     reg_cmd("My Schedule", "Upcoming meetings, calendar & 1-click Join", "calendar schedule meeting event zoom meet", "@calendar", 0xD94E5C, CMD_SCHEDULE, "cal")
     reg_cmd("Search Files", "Spotlight & fast local filesystem search", "file search folder finder mdfind path", "@folder", 0x2F80ED, CMD_FILE_SEARCH, "fs")
     reg_cmd("IchorCast Store", "Browse & install @raycast/api extensions", "store plugin extension install market", "@store", 0x5E6AD2, CMD_STORE, "st")
+    if ext.supported() == 1 {
+        reg_cmd("Raycast Store","Install a Raycast extension from GitHub or a folder","raycast extensions plugins import","@download",0x5E6AD2,CMD_RAYCAST_STORE,"rs")
+    }
     reg_cmd("Search Snippets", "Dynamic text expansion ({date}, {uuid})", "snippet macro template expand", "@scissors", 0x1D9A7C, CMD_SNIPPETS, "sn")
     reg_cmd("Quicklinks", "Parameterized web search & links", "quicklink browser search url", "@link", 0x3B82F6, CMD_QUICKLINKS, "ql")
     reg_cmd("Floating Notes", "Multi-note persistent scratchpad", "notes memo scratchpad write", "@note", 0xD9822B, CMD_NOTES, "nt")
@@ -3116,6 +3273,7 @@ pub fn build_app() -> i64 {
 
     // ---- ZONE 2: Dynamic Body Container (Switches 1 of 4 Studio View Layouts) ----
     let body_wrap = ui.vstack(root)
+    ui.state_set(ST_EXT_BODY,body_wrap)
     ui.set_flex(body_wrap, 1)
     ui.set_padding(body_wrap, 0)
     ui.set_gap(body_wrap, 0)
@@ -3378,5 +3536,7 @@ pub fn build_app() -> i64 {
 
 pub fn run_app() -> i64 {
     let win = build_app()
-    ui.run(win, on_event)
+    let result = ui.run(win, on_event)
+    ext.close()
+    result
 }
