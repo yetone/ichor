@@ -7,6 +7,7 @@
 // Win32 native controls with Windows 11 Immersive Dark Mode titlebar and Segoe UI typography.
 
 use ui.layout as L
+use std.nui as win_nui
 
 const WIN_EV_CLICK: i64  = 1
 const WIN_EV_CHANGE: i64 = 2
@@ -28,6 +29,16 @@ const WIN_EV_CTX_MENU: i64 = 17
 const WIN_EV_POST: i64 = 18
 const WIN_EV_CANVAS_CLICK: i64 = 21
 
+const WM_SETCURSOR: i64 = 0x0020
+const WM_KEYDOWN: i64 = 0x0100
+const WM_VSCROLL: i64 = 0x0115
+const WM_MOUSEMOVE: i64 = 0x0200
+const WM_LBUTTONDOWN: i64 = 0x0201
+const WM_LBUTTONUP: i64 = 0x0202
+const WM_LBUTTONDBLCLK: i64 = 0x0203
+const WM_MOUSEWHEEL: i64 = 0x020A
+const WM_CAPTURECHANGED: i64 = 0x0215
+const ANIM_TIMER_ID: i64 = 0x4E554941
 const WM_PAINT: i64 = 0x000F
 const WM_ERASEBKGND: i64 = 0x0014
 const WM_DRAWITEM: i64 = 0x002B
@@ -70,6 +81,8 @@ const WS_CHILD: i64            = 0x40000000
 const WS_VISIBLE: i64          = 0x10000000
 const WS_TABSTOP: i64          = 0x00010000
 const WS_BORDER: i64           = 0x00800000
+const WS_HSCROLL: i64          = 0x00100000
+const WS_EX_LAYERED: i64       = 0x00080000
 const WS_VSCROLL: i64          = 0x00200000
 const WS_CLIPCHILDREN: i64     = 0x02000000
 const WS_EX_TOPMOST: i64       = 0x00000008
@@ -118,6 +131,21 @@ static mut g_prev_hwnd: i64 = 0
 static mut g_hinst: i64 = 0
 static mut g_in_sync: i64 = 0
 static mut g_post_msg: i64 = 0
+static mut g_set_cursor: i64 = 0
+static mut g_cursor_pos: i64 = 0
+static mut g_to_client: i64 = 0
+static mut g_capture: i64 = 0
+static mut g_get_capture: i64 = 0
+static mut g_release_capture: i64 = 0
+static mut g_get_dc: i64 = 0
+static mut g_release_dc: i64 = 0
+static mut g_get_long: i64 = 0
+static mut g_set_long: i64 = 0
+static mut g_set_layered: i64 = 0
+static mut g_show_scroll: i64 = 0
+static mut g_ticks: i64 = 0
+static mut g_text_metrics: i64 = 0
+static mut g_extent_ex: i64 = 0
 static mut g_get_dpi: i64 = 0
 static mut g_begin_paint: i64 = 0
 static mut g_end_paint: i64 = 0
@@ -226,8 +254,14 @@ static mut g_timer_wins: Vec = 0
 // ===========================================================================
 
 fn utf16_alloc(s: str) -> i64 with sys.Ffi {
+    let p = __raw.alloc((str.len(s) + 2) * 2)
+    let _ = utf16_write(s, p)
+    __raw.ptr_to_i64(p)
+}
+
+// Return the actual number of UTF-16 units written, excluding the NUL.
+fn utf16_write(s: str, p: Ptr) -> i64 with sys.Ffi {
     let n = str.len(s)
-    let p = __raw.alloc((n + 2) * 2)
     var i: i64 = 0
     var o: i64 = 0
     while i < n {
@@ -270,7 +304,7 @@ fn utf16_alloc(s: str) -> i64 with sys.Ffi {
     }
     __raw.store8(p, o, 0)
     __raw.store8(p, o + 1, 0)
-    __raw.ptr_to_i64(p)
+    o / 2
 }
 
 fn utf16_free(addr: i64) with sys.Ffi {
@@ -481,6 +515,7 @@ fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
         return 0
     }
     if m32 == WM_TIMER {
+        if wparam == ANIM_TIMER_ID { animation_tick(hwnd); return 0 }
         let slot = wparam - 1
         if slot >= 0 && slot < g_timer_evs.len() && L.get_native_h(g_timer_wins[slot]) == hwnd {
             emit_event(g_timer_wins[slot], WIN_EV_TIMER, g_timer_evs[slot], slot + 1)
@@ -490,8 +525,10 @@ fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
     if m32 == WM_CTLCOLORSTATIC || m32 == WM_CTLCOLORBTN || m32 == WM_CTLCOLOREDIT || m32 == 0x0134 {
         let hdc = wparam
         let wid = L.find_by_native_h(lparam)
-        let fg = if L.get_fg(wid) >= 0 { L.get_fg(wid) } else { palette(wid, 1) }
-        let bg = if L.get_bg(wid) >= 0 { L.get_bg(wid) } else { palette(wid, 0) }
+        let ink = if L.get_fg(wid) >= 0 { L.get_fg(wid) } else { palette(wid, 1) }
+        let paper = if L.get_bg(wid) >= 0 { L.get_bg(wid) } else { palette(wid, 0) }
+        let fg = dim_color(wid, ink)
+        let bg = dim_color(wid, paper)
         let _ = ffi_c2_i64(g_set_txt_col, hdc, rgb_to_bgr(fg))
         let _ = ffi_c2_i64(g_set_bk_col, hdc, rgb_to_bgr(bg))
         let _ = ffi_c2_i64(g_set_bk_mode, hdc, 2) // OPAQUE
@@ -565,6 +602,21 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     }
 
     g_post_msg = wproc(h_u32, "PostMessageW")
+    g_set_cursor = wproc(h_u32, "SetCursor")
+    g_cursor_pos = wproc(h_u32, "GetCursorPos")
+    g_to_client = wproc(h_u32, "ScreenToClient")
+    g_capture = wproc(h_u32, "SetCapture")
+    g_get_capture = wproc(h_u32, "GetCapture")
+    g_release_capture = wproc(h_u32, "ReleaseCapture")
+    g_get_dc = wproc(h_u32, "GetDC")
+    g_release_dc = wproc(h_u32, "ReleaseDC")
+    g_get_long = wproc(h_u32, "GetWindowLongW")
+    g_set_long = wproc(h_u32, "SetWindowLongW")
+    g_set_layered = wproc(h_u32, "SetLayeredWindowAttributes")
+    g_show_scroll = wproc(h_u32, "ShowScrollBar")
+    g_ticks = wproc(h_k32, "GetTickCount64")
+    g_text_metrics = wproc(h_gdi, "GetTextMetricsW")
+    g_extent_ex = wproc(h_gdi, "GetTextExtentExPointW")
     g_get_dpi = wproc(h_u32, "GetDpiForWindow")
     g_begin_paint = wproc(h_u32, "BeginPaint")
     g_end_paint = wproc(h_u32, "EndPaint")
@@ -671,6 +723,10 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
 
     if g_begin_paint == 0 || g_end_paint == 0 || g_select_obj == 0 || g_get_stock == 0 || g_set_brush_color == 0 ||
        g_draw_text == 0 || g_fill_rect == 0 || g_get_cli_rect == 0 || g_get_ctl_id == 0 { return 0 }
+    if g_set_cursor == 0 || g_cursor_pos == 0 || g_to_client == 0 || g_capture == 0 || g_get_capture == 0 ||
+       g_release_capture == 0 || g_get_dc == 0 || g_release_dc == 0 || g_get_long == 0 || g_set_long == 0 ||
+       g_set_layered == 0 || g_show_scroll == 0 || g_ticks == 0 || g_text_metrics == 0 || g_extent_ex == 0 || g_set_timer == 0 ||
+       g_kill_timer == 0 || g_set_subclass == 0 || g_def_subclass == 0 { return 0 }
     init_views(h_u32)
     g_a11y_name_key = utf16_alloc("Ichor.AccessibleName")
     g_a11y_role_key = utf16_alloc("Ichor.AccessibleRole")
@@ -703,6 +759,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     __raw.store64(wc, 40, cur)
     __raw.store64(wc, 64, wcls_name)
     let top_class = __raw.call_c1_i64(g_reg_cls, __raw.ptr_to_i64(wc))
+    __raw.store32(wc, 4, 11) // CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS
     let view_name = utf16_alloc("IchorNuiSurface")
     __raw.store64(wc, 8, __raw.ptr_to_i64(__raw.fn_ptr(surface_wndproc)))
     __raw.store64(wc, 64, view_name)
@@ -774,6 +831,7 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         L.set_native_h(wid, hwnd)
         g_active_win = wid
         attach_window(wid, hwnd)
+        if win_nui.anim_active_count() > 0 { set_anim_running(1) }
         init_gdiplus()
         var dpi: i64 = 96
         if g_get_dpi != 0 {
@@ -796,8 +854,7 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         return
     }
 
-    let win = L.window_of(wid)
-    let p_hwnd = if win > 0 { L.get_native_h(win) } else { 0 }
+    let p_hwnd = L.get_native_h(native_parent(wid))
     if p_hwnd == 0 { return }
 
     if k == WK_TAB_PAGE {
@@ -818,7 +875,7 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         return
     }
 
-    if k == WK_VSTACK || k == WK_HSTACK || k == WK_SCROLL || k == WK_HSPLIT || k == WK_VSPLIT || k == WK_SPACER {
+    if k == WK_VSTACK || k == WK_HSTACK || k == WK_HSPLIT || k == WK_VSPLIT || k == WK_SPACER {
         return
     }
 
@@ -836,13 +893,16 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         return
     }
 
-    if k == WK_IMAGE || k == WK_CANVAS || k == WK_TABLE || k == WK_TREE {
+    if k == WK_IMAGE || k == WK_CANVAS || k == WK_TABLE || k == WK_TREE || k == WK_RICHTEXT || k == WK_SCROLL {
         let scroll = if k == WK_TABLE || k == WK_TREE { WS_VSCROLL } else { 0 }
         let tabstop = if k == WK_IMAGE { 0 } else { WS_TABSTOP }
-        let hwnd = create_ctl(0, "IchorNuiSurface", "", WS_CHILD | WS_VISIBLE | scroll | tabstop, 0, 0, 160, 100, p_hwnd, wid)
+        let clip = if k == WK_TABLE || k == WK_SCROLL { WS_CLIPCHILDREN } else { 0 }
+        let hwnd = create_ctl(0, "IchorNuiSurface", "", WS_CHILD | WS_VISIBLE | scroll | tabstop | clip, 0, 0, 160, 100, p_hwnd, wid)
         L.set_native_h(wid, hwnd)
         if hwnd != 0 {
             if k == WK_IMAGE { load_image(wid, txt) }
+            if k == WK_TABLE { init_table_state(wid) }
+            if k == WK_RICHTEXT { init_richtext(wid) }
             if scroll != 0 { update_view(wid) }
         }
         return
@@ -972,6 +1032,14 @@ pub fn sync_items(wid: i64) with sys.Ffi {
     if h != 0 { let _ = __raw.call_c3_i64(g_inval_rect, h, 0, 1) }
 }
 
+// Only scroll viewports change the native parent. The other layout nodes
+// use coordinates relative to the nearest viewport or the top-level window.
+fn native_parent(wid: i64) -> i64 {
+    var p = L.parent(wid)
+    while p != 0 && L.kind(p) != WK_WINDOW && L.kind(p) != WK_SCROLL { p = L.parent(p) }
+    p
+}
+
 fn apply_layout_rec(wid: i64) with sys.Ffi {
     if L.valid(wid) == 0 { return }
     let k = L.kind(wid)
@@ -980,15 +1048,28 @@ fn apply_layout_rec(wid: i64) with sys.Ffi {
         let vis = L.is_effectively_visible(wid)
         let _ = __raw.call_c2_i64(g_show_win, h, if vis == 1 { 5 } else { 0 })
         if vis == 1 {
-            let rh = if k == WK_TABS { 32 } else if k == WK_SELECT { 200 } else { L.rect_h(wid) }
-            let x = L.abs_x(wid)
-            let y = L.abs_y(wid)
+            var rh = if k == WK_TABS { 32 } else if k == WK_SELECT { 200 } else { L.rect_h(wid) }
+            var rw = L.rect_w(wid)
+            var x = L.abs_x(wid)
+            var y = L.abs_y(wid)
+            if k == WK_HSPLIT || k == WK_VSPLIT {
+                x += L.split_divider_x(wid)
+                y += L.split_divider_y(wid)
+                rw = L.split_divider_w(wid)
+                rh = L.split_divider_h(wid)
+            }
             let dpi = dpi_of(wid)
-            let left = x * dpi / 96
-            let top = y * dpi / 96
-            let width = (x + L.rect_w(wid)) * dpi / 96 - left
+            var left = x * dpi / 96
+            var top = y * dpi / 96
+            let width = (x + rw) * dpi / 96 - left
             let height = (y + rh) * dpi / 96 - top
+            let p = native_parent(wid)
+            if L.kind(p) == WK_SCROLL {
+                left -= L.abs_x(p) * dpi / 96 + L.get_aux2_h(p)
+                top -= L.abs_y(p) * dpi / 96 + L.get_aux_h(p)
+            }
             let _ = __raw.call_c6_i64(g_move_win, h, left, top, width, height, 1)
+            if k == WK_SCROLL { update_viewport(wid) }
         }
     }
     var ch = L.first_child(wid)
@@ -1102,6 +1183,7 @@ pub fn set_style(wid: i64) with sys.Ffi {
     if g_win_ready == 0 { return }
     let h = L.get_native_h(wid)
     if h == 0 { return }
+    if L.kind(wid) == WK_RICHTEXT { reset_richtext(wid); return }
     apply_ctl_font(h, wid)
     let _ = __raw.call_c3_i64(g_inval_rect, h, 0, 1)
 }
@@ -1657,6 +1739,7 @@ fn refresh_controls(wid: i64, fonts: i64) with sys.Ffi {
     if h != 0 {
         if fonts == 1 && k != WK_WINDOW {
             if k == WK_TREE || k == WK_TABLE { update_view(wid) }
+            else if k == WK_RICHTEXT { reset_richtext(wid) }
             else if k != WK_CANVAS && k != WK_IMAGE { apply_ctl_font(h, wid) }
         }
         let _ = __raw.call_c3_i64(g_inval_rect, h, 0, 1)
@@ -2046,21 +2129,11 @@ fn view_scroll(wid: i64, target: i64) with sys.Ffi {
     if hwnd == 0 { return }
     let count = view_count(wid)
     let page = view_page(wid)
-    var top = target
-    if top > count - page { top = count - page }
-    if top < 0 { top = 0 }
+    let top = scroll_position(target, count, page)
     L.set_aux_h(wid, top)
-    if g_view_set_scroll != 0 {
-        let si = __raw.stack_alloc(28)
-        __raw.memset(si, 0, 28)
-        __raw.store32(si, 0, 28)
-        __raw.store32(si, 4, 7) // SIF_RANGE | SIF_PAGE | SIF_POS
-        if count > 0 { __raw.store32(si, 12, count - 1) }
-        __raw.store32(si, 16, page)
-        __raw.store32(si, 20, top)
-        let _ = __raw.call_c4_i64(g_view_set_scroll, hwnd, 1, __raw.ptr_to_i64(si), 1)
-    }
-    if g_inval_rect != 0 { let _ = __raw.call_c3_i64(g_inval_rect, hwnd, 0, 0) }
+    set_scroll_range(wid, 1, count, page, top)
+    if L.kind(wid) == WK_TABLE { position_editor(wid) }
+    invalidate(hwnd)
 }
 
 fn update_view(wid: i64) { view_scroll(wid, L.get_aux_h(wid)) }
@@ -2143,7 +2216,7 @@ fn paint_table(wid: i64, dc: i64, w: i64, h: i64) {
     var row = L.get_aux_h(wid)
     var y = head
     while row < n && y < h {
-        let selected = if L.get_selected(wid) == row { 1 } else { 0 }
+        let selected = L.table_is_selected(wid, row)
         if selected == 1 {
             fill_rect(dc, 0, y, w, rh, palette(wid, 4))
             fill_rect(dc, 0, y, scaled(wid, 3), rh, accent)
@@ -2216,6 +2289,10 @@ fn select_view_row(wid: i64, row: i64) {
         value = L.tree_vis_node(wid, row)
         L.tree_set_selected_node(wid, value)
     }
+    if L.kind(wid) == WK_TABLE {
+        L.table_clear_selection(wid)
+        table_store(wid, T_ANCHOR, row)
+    }
     L.set_selected(wid, row)
     reveal_selection(wid)
     emit_event(wid, WIN_EV_SELECT, L.get_ev_id(wid), value)
@@ -2229,26 +2306,54 @@ fn toggle_view_node(wid: i64, row: i64, node: i64) {
     emit_event(wid, WIN_EV_TREE_TOGGLE, L.get_ev2_id(wid), node)
 }
 
-fn view_click(wid: i64, hwnd: i64, x: i64, y: i64) {
+fn table_column_at(id: i64, hwnd: i64, x: i64) -> i64 {
+    let cols = L.table_col_count(id)
+    let edges = Vec.with_capacity(cols + 1)
+    view_column_edges(id, view_extent(hwnd, 8), cols, edges)
+    var c: i64 = 0
+    while c < cols {
+        if x >= edges[c] && x < edges[c + 1] { return c }
+        c += 1
+    }
+    return -1
+}
+
+fn view_click(wid: i64, hwnd: i64, x: i64, y: i64, mods: i64, msg: i64) {
     let head = view_header(wid)
     if y < head {
-        let cols = L.table_col_count(wid)
-        let edges = Vec.with_capacity(cols + 1)
-        view_column_edges(wid, view_extent(hwnd, 8), cols, edges)
-        var c: i64 = 0
-        while c < cols {
-            if x < edges[c + 1] {
-                let asc = if L.table_sort_col(wid) == c { 1 - L.table_sort_asc(wid) } else { 1 }
-                L.table_sort(wid, c, asc)
-                view_scroll(wid, 0)
-                emit_event(wid, WIN_EV_TABLE_SORT, L.get_ev2_id(wid), c)
-                return
-            }
-            c += 1
+        let c = table_column_at(wid, hwnd, x)
+        if c >= 0 && msg == WM_LBUTTONDOWN {
+            let asc = if L.table_sort_col(wid) == c { 1 - L.table_sort_asc(wid) } else { 1 }
+            win_nui.table_sort(wid, c, asc)
+            view_scroll(wid, 0)
+            emit_event(wid, WIN_EV_TABLE_SORT, L.get_ev2_id(wid), c)
         }
         return
     }
     let row = L.get_aux_h(wid) + (y - head) / view_row_height(wid)
+    if row >= view_count(wid) { return }
+    if L.kind(wid) == WK_TABLE {
+        let col = table_column_at(wid, hwnd, x)
+        table_store(wid, T_COLUMN, col)
+        if msg == WM_LBUTTONDBLCLK {
+            let _ = win_nui.table_begin_edit(wid, row, col)
+            return
+        }
+        if L.table_is_multi_select(wid) == 1 && (mods & 12) != 0 {
+            let anchor = table_value(wid, T_ANCHOR)
+            if (mods & 4) != 0 && anchor >= 0 {
+                if (mods & 8) == 0 { L.table_clear_selection(wid) }
+                L.table_select_range(wid, anchor, row)
+                L.table_select_row(wid, row, 1)
+            } else {
+                L.table_toggle_row(wid, row)
+                table_store(wid, T_ANCHOR, row)
+            }
+            invalidate(hwnd)
+            emit_event(wid, WIN_EV_SELECT, L.get_ev_id(wid), row)
+            return
+        }
+    }
     if L.kind(wid) == WK_TREE {
         let node = L.tree_vis_node(wid, row)
         let left = tree_indent(wid, node)
@@ -2264,6 +2369,21 @@ fn view_key(wid: i64, key: i64) -> i64 {
     let n = view_count(wid)
     if n == 0 { return 0 }
     var row = selected_view_row(wid)
+    if L.kind(wid) == WK_TABLE {
+        if key == 0x41 && L.table_is_multi_select(wid) == 1 && g_get_key_st != 0 && (ffi_c1_i64(g_get_key_st, 0x11) & 0x8000) != 0 {
+            win_nui.table_select_all(wid)
+            emit_event(wid, WIN_EV_SELECT, L.get_ev_id(wid), L.get_selected(wid))
+            return 1
+        }
+        if key == 0x71 && row >= 0 { // F2
+            var col = table_value(wid, T_COLUMN)
+            if col < 0 {
+                col = 0
+                while col < L.table_col_count(wid) && L.table_is_col_editable(wid, col) == 0 { col += 1 }
+            }
+            return win_nui.table_begin_edit(wid, row, col)
+        }
+    }
     if L.kind(wid) == WK_TREE && row >= 0 {
         let node = L.tree_selected_node(wid)
         if (key == 0x25 || key == 0x27) && L.tree_node_expandable(wid, node) == 1 {
@@ -2286,10 +2406,10 @@ fn view_key(wid: i64, key: i64) -> i64 {
 }
 
 fn view_message(wid: i64, hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64 {
-    if msg == WM_SIZE { update_view(wid); return 1 }
+    if msg == WM_SIZE { if g_scroll_sync != hwnd { update_view(wid) }; return 1 }
     if msg == WM_NUI_SELECT { select_view_row(wid, wp); return 1 }
-    if msg == 0x0201 { // WM_LBUTTONDOWN
-        view_click(wid, hwnd, lp & 65535, (lp >> 16) & 65535)
+    if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
+        view_click(wid, hwnd, lp & 65535, (lp >> 16) & 65535, wp, msg)
         return 1
     }
     if msg == 0x0100 { return view_key(wid, wp & 65535) }
@@ -2302,34 +2422,15 @@ fn scroll_message(wid: i64, hwnd: i64, msg: i64, wp: i64) -> i64 with sys.Ffi {
     if msg == 0x020A { // WM_MOUSEWHEEL
         var delta = (wp >> 16) & 65535
         if delta >= 32768 { delta -= 65536 }
-        delta += L.get_aux2_h(wid)
+        let table = L.kind(wid) == WK_TABLE
+        delta += if table { table_value(wid, T_WHEEL) } else { L.get_aux2_h(wid) }
         let steps = delta / 120
-        L.set_aux2_h(wid, delta - steps * 120)
+        if table { table_store(wid, T_WHEEL, delta - steps * 120) }
+        else { L.set_aux2_h(wid, delta - steps * 120) }
         if steps != 0 { view_scroll(wid, top - steps * 3) }
         return 1
     }
-    // WM_VSCROLL
-    let cmd = wp & 65535
-    if cmd == 0 { top -= 1 }
-    else if cmd == 1 { top += 1 }
-    else if cmd == 2 { top -= view_page(wid) }
-    else if cmd == 3 { top += view_page(wid) }
-    else if cmd == 4 || cmd == 5 {
-        // WM_VSCROLL truncates thumb positions to 16 bits. Ask for nTrackPos.
-        top = (wp >> 16) & 65535
-        if g_view_get_scroll != 0 {
-            let si = __raw.stack_alloc(28)
-            __raw.memset(si, 0, 28)
-            __raw.store32(si, 0, 28)
-            __raw.store32(si, 4, 16)
-            if __raw.call_c3_i64(g_view_get_scroll, hwnd, 1, __raw.ptr_to_i64(si)) != 0 {
-                top = __raw.load32(si, 24)
-            }
-        }
-    } else if cmd == 6 { top = 0 }
-    else if cmd == 7 { top = view_count(wid) }
-    else { return 1 }
-    view_scroll(wid, top)
+    view_scroll(wid, scroll_target(hwnd, 1, wp, top, 1, view_page(wid), view_count(wid)))
     1
 }
 
@@ -2432,6 +2533,7 @@ fn draw_list(info: i64) -> i64 with sys.Ffi {
     let title = L.item_text(wid, idx)
     if L.item_kind(wid, idx) == RITEM_SECTION {
         draw_text(dc, title, x + pad, y, w - pad * 2, h, bold, palette(wid, 7), 0)
+        dim_surface(wid, dc, x, y, w, h)
         return 1
     }
     var left = x + pad
@@ -2462,6 +2564,7 @@ fn draw_list(info: i64) -> i64 with sys.Ffi {
     let th = if str.len(sub) == 0 { h } else { h / 2 }
     draw_text(dc, title, left, y, right - left, th, bold, palette(wid, 1), 0)
     draw_text(dc, sub, left, y + th, right - left, h - th, small, palette(wid, 2), 0)
+    dim_surface(wid, dc, x, y, w, h)
     1
 }
 
@@ -2485,8 +2588,15 @@ fn paint_surface(wid: i64, hwnd: i64, target: i64) with sys.Ffi {
     else {
         fill_rect(dc, 0, 0, w, h, palette(wid, 0))
         if k == WK_IMAGE { paint_image(wid, dc, w, h) }
-        else { paint_view(wid, dc, w, h) }
+        else if k == WK_RICHTEXT { paint_richtext(wid, dc, h) }
+        else if k == WK_HSPLIT || k == WK_VSPLIT {
+            let color = palette(wid, if g_drag_hwnd == hwnd { 3 } else { 2 })
+            if k == WK_HSPLIT { fill_rect(dc, w / 2, 0, scaled(wid, 1), h, color) }
+            else { fill_rect(dc, 0, h / 2, w, scaled(wid, 1), color) }
+        }
+        else if k == WK_TABLE || k == WK_TREE { paint_view(wid, dc, w, h) }
     }
+    dim_surface(wid, dc, 0, 0, w, h)
     if old != 0 {
         let _ = __raw.call_c9_i64(g_bitblt, target, 0, 0, w, h, dc, 0, 0, 0x00CC0020) // SRCCOPY
         let _ = __raw.call_c2_i64(g_select_obj, dc, old)
@@ -2515,7 +2625,21 @@ fn surface_wndproc(hwnd: i64, message: i64, wp: i64, lp: i64) -> i64 {
         if msg == WM_DROPFILES { handle_drop(wid, wp); return 0 }
         if msg == 7 { L.set_focused_wid(L.window_of(wid), wid) }
         let k = L.kind(wid)
-        if msg == 0x0201 && k != WK_IMAGE {
+        if k == WK_HSPLIT || k == WK_VSPLIT {
+            if divider_message(wid, hwnd, msg, wp, lp) == 1 { return 1 }
+        }
+        if k == WK_RICHTEXT && rich_message(wid, hwnd, msg, wp, lp) == 1 { return 1 }
+        if k == WK_SCROLL {
+            if msg == WM_COMMAND || msg == WM_NOTIFY || msg == WM_MEASUREITEM || msg == WM_DRAWITEM ||
+               (msg >= WM_CTLCOLOREDIT && msg <= WM_CTLCOLORSTATIC) || (msg == WM_HSCROLL && lp != 0) {
+                return ffi_c4_i64(g_send_msg, L.get_native_h(L.window_of(wid)), msg, wp, lp)
+            }
+            if msg == WM_VSCROLL || msg == WM_HSCROLL || msg == WM_MOUSEWHEEL {
+                viewport_scroll(wid, hwnd, msg, wp)
+                return 0
+            }
+        }
+        if msg == WM_LBUTTONDOWN && k != WK_IMAGE {
             let _ = ffi_c1_i64(g_set_focus, hwnd)
             if L.get_native_h(wid) != hwnd { return 0 }
             if k == WK_CANVAS {
@@ -2530,8 +2654,8 @@ fn surface_wndproc(hwnd: i64, message: i64, wp: i64, lp: i64) -> i64 {
     ffi_c4_i64(g_def_wndproc, hwnd, msg, wp, lp)
 }
 
-pub fn sync_table(wid: i64) { update_view(wid) }
-pub fn sync_tree(wid: i64) { update_view(wid) }
+pub fn sync_table(wid: i64) { if L.kind(wid) == WK_TABLE { update_view(wid) } }
+pub fn sync_tree(wid: i64) { if L.kind(wid) == WK_TREE { update_view(wid) } }
 pub fn sync_canvas(wid: i64) with sys.Ffi {
     let h = L.get_native_h(wid)
     if h != 0 { let _ = __raw.call_c3_i64(g_inval_rect, h, 0, 0) }
@@ -2557,6 +2681,7 @@ pub fn is_ime_composing(wid: i64) -> i64 with sys.Ffi {
 }
 
 fn edit_changed(wid: i64, hwnd: i64) {
+    if L.kind(wid) == WK_TEXTAREA { native_scrollbars(wid, hwnd) }
     let txt = read_hwnd_text(hwnd)
     if str.eq(txt, L.get_text(wid)) == 1 { return }
     L.set_text(wid, txt)
@@ -2566,6 +2691,14 @@ fn edit_changed(wid: i64, hwnd: i64) {
 
 fn control_proc(hwnd: i64, message: i64, wp: i64, lp: i64, subclass: i64, data: i64) -> i64 {
     let msg = message & 0xFFFFFFFF
+    if g_scroll_sync != hwnd && (msg == WM_SIZE || msg == 12 || msg == 0xC2 || msg == LB_ADDSTRING || msg == LB_RESETCONTENT || msg == WM_SETFONT) {
+        let wid = ffi_c1_i64(g_get_ctl_id, hwnd)
+        if L.get_native_h(wid) == hwnd && (L.kind(wid) == WK_LIST || L.kind(wid) == WK_TEXTAREA) {
+            let result = ffi_c4_i64(g_def_subclass, hwnd, msg, wp, lp)
+            if L.get_native_h(wid) == hwnd { native_scrollbars(wid, hwnd) }
+            return result
+        }
+    }
     if msg == 7 || msg == WM_DROPFILES || msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_ENDCOMPOSITION {
         let wid = ffi_c1_i64(g_get_ctl_id, hwnd)
         if wid > 0 && L.get_native_h(wid) == hwnd {
@@ -2735,6 +2868,7 @@ pub fn set_tray(win: i64, title: str, ev_id: i64) with sys.Ffi {
 // std.nui owns the layout slots. Release native resources before it unlinks
 // the subtree. WM_DESTROY also covers a system close or owner destruction.
 fn remove_controls(wid: i64, destroy_hwnd: i64) with sys.Ffi {
+    if win_nui.anim_active_count() > 0 { win_nui.anim_cancel_widget(wid) }
     var ch = L.first_child(wid)
     while ch != 0 {
         let next = L.next_sibling(ch)
@@ -2746,6 +2880,9 @@ fn remove_controls(wid: i64, destroy_hwnd: i64) with sys.Ffi {
     let win = L.window_of(wid)
     if L.get_focused_wid(win) == wid { L.set_focused_wid(win, 0) }
     if wid == g_clip_search { g_clip_search = 0; clip_replace_query("") }
+    if L.kind(wid) == WK_RICHTEXT { dispose_richtext(wid) }
+    if L.kind(wid) == WK_TABLE { dispose_table(wid) }
+    if L.kind(wid) == WK_HSPLIT || L.kind(wid) == WK_VSPLIT { stop_drag(hwnd) }
     if L.kind(wid) == WK_IMAGE {
         dispose_image(wid)
         if destroy_hwnd == 1 {
@@ -2809,6 +2946,10 @@ fn window_destroyed(win: i64, hwnd: i64) {
             i += 1
         }
     }
+    if g_anim_hwnd == hwnd {
+        set_anim_running(0)
+        if g_active_win != 0 { set_anim_running(win_nui.anim_active_count()) }
+    }
     emit_event(win, WIN_EV_CLOSE, L.get_ev_id(win), 0)
     if L.open_window_count() <= 0 {
         shutdown_gdiplus()
@@ -2851,12 +2992,675 @@ fn erase_window(hwnd: i64, dc: i64) -> i64 with sys.Ffi {
     1
 }
 
-// Wave 2 native rendering and input hooks.
-pub fn commit_richtext(id: i64) with sys.Ffi {}
-pub fn update_split_config(id: i64) with sys.Ffi {}
-pub fn update_table_selection(id: i64) with sys.Ffi {}
-pub fn begin_table_edit(id: i64, row: i64, col: i64) with sys.Ffi {}
-pub fn end_table_edit(id: i64, committed: i64) with sys.Ffi {}
-pub fn set_widget_opacity(id: i64, permille: i64) with sys.Ffi {}
-pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {}
-pub fn set_anim_running(active: i64) with sys.Ffi {}
+// A single UI-thread animation clock serves all windows. Ignore stale
+// WM_TIMERs left in the queue after cancellation or a change of owner.
+static mut g_anim_hwnd: i64 = 0
+static mut g_last_tick: i64 = 0
+
+pub fn set_anim_running(active: i64) with sys.Ffi {
+    if active <= 0 {
+        if g_anim_hwnd != 0 {
+            let _ = __raw.call_c2_i64(g_kill_timer, g_anim_hwnd, ANIM_TIMER_ID)
+            g_anim_hwnd = 0
+        }
+        return
+    }
+    if g_anim_hwnd != 0 { return }
+    let hwnd = L.get_native_h(g_active_win)
+    if hwnd == 0 { return }
+    g_last_tick = __raw.call_c0_i64(g_ticks)
+    if __raw.call_c4_i64(g_set_timer, hwnd, ANIM_TIMER_ID, 16, 0) != 0 { g_anim_hwnd = hwnd }
+}
+
+fn animation_tick(hwnd: i64) {
+    if hwnd != g_anim_hwnd { return }
+    let now = ffi_c0_i64(g_ticks)
+    let dt = now - g_last_tick
+    if dt <= 0 { return }
+    g_last_tick = now
+    let _ = win_nui.anim_step(dt)
+}
+
+pub fn set_widget_opacity(id: i64, permille: i64) with sys.Ffi {
+    L.set_opacity(id, permille)
+    let hwnd = L.get_native_h(id)
+    if hwnd == 0 { return }
+    if L.kind(id) == WK_WINDOW {
+        let style = __raw.call_c2_i64(g_get_long, hwnd, -20)
+        if (style & WS_EX_LAYERED) == 0 {
+            let _ = __raw.call_c3_i64(g_set_long, hwnd, -20, style | WS_EX_LAYERED)
+        }
+        let _ = __raw.call_c4_i64(g_set_layered, hwnd, 0, (L.get_opacity(id) * 255 + 500) / 1000, 2)
+    }
+    let _ = __raw.call_c3_i64(g_inval_rect, hwnd, 0, 1)
+}
+
+fn dim_color(id: i64, rgb: i64) -> i64 {
+    let a = L.get_opacity(id)
+    if a == 1000 { return rgb }
+    let bg = palette(id, 0)
+    var shift: i64 = 0
+    var result: i64 = 0
+    while shift < 24 {
+        let c = ((rgb >> shift) & 255) * a + ((bg >> shift) & 255) * (1000 - a)
+        result = result | ((c / 1000) << shift)
+        shift += 8
+    }
+    result
+}
+
+// Composite the completed frame once, so text, layers and images all fade
+// together and overlapping primitives do not accumulate extra opacity.
+fn dim_surface(id: i64, dc: i64, x: i64, y: i64, w: i64, h: i64) with sys.Ffi {
+    let alpha = L.get_opacity(id)
+    if alpha >= 1000 { return }
+    let bg = palette(id, 0)
+    if alpha == 0 { fill_rect(dc, x, y, w, h, bg); return }
+    let gfx = gp_graphics(dc)
+    if gfx != 0 {
+        let mask = ((1000 - alpha) * 255 + 500) / 1000
+        let _ = canvas_shape(gfx, CANVAS_RECT, x, y, w, h, 0, (mask << 24) | bg)
+        let _ = __raw.call_c1_i32(gp_delete_graphics, gfx)
+    }
+}
+
+fn signed_word(v: i64) -> i64 { ((v & 65535) ^ 32768) - 32768 }
+
+fn use_cursor(resource: i64) -> i64 {
+    let cursor = ffi_c2_i64(g_load_cursor, 0, resource)
+    if cursor == 0 { return 0 }
+    let _ = ffi_c1_i64(g_set_cursor, cursor)
+    1
+}
+
+// Capture belongs to one divider at a time. Mouse coordinates are local to
+// the moving HWND, so keep only the grab offset within the six-DIP band.
+static mut g_drag_hwnd: i64 = 0
+static mut g_grab: i64 = 0
+
+fn stop_drag(hwnd: i64) {
+    if hwnd == 0 || g_drag_hwnd != hwnd { return }
+    g_drag_hwnd = 0
+    if ffi_c0_i64(g_get_capture) == hwnd { let _ = ffi_c0_i64(g_release_capture) }
+    invalidate(hwnd)
+}
+
+fn divider_message(id: i64, hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64 {
+    let horizontal = L.kind(id) == WK_HSPLIT
+    if msg == WM_SETCURSOR && wp == hwnd { return use_cursor(if horizontal { 32644 } else { 32645 }) }
+    let pos = if horizontal { signed_word(lp) } else { signed_word(lp >> 16) }
+    if msg == WM_LBUTTONDOWN {
+        let _ = ffi_c1_i64(g_capture, hwnd)
+        if ffi_c0_i64(g_get_capture) == hwnd {
+            g_drag_hwnd = hwnd
+            g_grab = pos
+            invalidate(hwnd)
+        }
+    } else if msg == WM_MOUSEMOVE && g_drag_hwnd == hwnd {
+        let span = if horizontal { L.rect_w(id) - L.split_divider_w(id) } else { L.rect_h(id) - L.split_divider_h(id) }
+        let first = if horizontal { L.split_divider_x(id) } else { L.split_divider_y(id) }
+        let extent = scaled(id, span)
+        if extent > 0 && pos != g_grab {
+            let bp = ((scaled(id, first) + pos - g_grab) * 10000 + extent - 1) / extent
+            win_nui.split_drag_to(id, bp)
+        }
+    } else if msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED {
+        stop_drag(hwnd)
+    } else if msg == WM_LBUTTONDBLCLK {
+        stop_drag(hwnd)
+        win_nui.split_drag_to(id, 5000)
+    } else { return 0 }
+    1
+}
+
+pub fn update_split_config(id: i64) with sys.Ffi {
+    if L.kind(id) != WK_HSPLIT && L.kind(id) != WK_VSPLIT { return }
+    let hwnd = L.get_native_h(id)
+    if L.split_is_resizable(id) == 0 {
+        if hwnd != 0 {
+            stop_drag(hwnd)
+            set_metadata(hwnd, g_a11y_name_key, "")
+            set_metadata(hwnd, g_a11y_role_key, "")
+            L.set_native_h(id, 0)
+            let _ = __raw.call_c1_i64(g_destroy_win, hwnd)
+        }
+    } else if hwnd == 0 {
+        let parent = L.get_native_h(native_parent(id))
+        if parent == 0 { return }
+        let band = create_ctl(0, "IchorNuiSurface", "", WS_CHILD, 0, 0, 0, 0, parent, id)
+        L.set_native_h(id, band)
+        apply_layout_rec(id)
+    }
+}
+
+fn invalidate(hwnd: i64) with sys.Ffi {
+    if hwnd != 0 { let _ = __raw.call_c3_i64(g_inval_rect, hwnd, 0, 0) }
+}
+
+// aux_h remains the virtual view's first row. The other slot owns the
+// native editor, the Shift anchor, current column and partial wheel delta.
+const T_EDITOR: i64 = 0
+const T_ANCHOR: i64 = 8
+const T_COLUMN: i64 = 16
+const T_WHEEL: i64 = 24
+
+fn table_value(id: i64, offset: i64) -> i64 {
+    let state = L.get_aux2_h(id)
+    if state == 0 { return 0 }
+    ffi_load64_addr(state, offset)
+}
+
+fn table_store(id: i64, offset: i64, value: i64) with sys.Ffi {
+    let state = L.get_aux2_h(id)
+    if state != 0 { __raw.store64(__raw.i64_to_ptr(state), offset, value) }
+}
+
+fn init_table_state(id: i64) with sys.Ffi {
+    let state = __raw.alloc(32)
+    __raw.memset(state, 0, 32)
+    L.set_aux2_h(id, __raw.ptr_to_i64(state))
+    table_store(id, T_ANCHOR, -1)
+    table_store(id, T_COLUMN, -1)
+}
+
+fn dispose_table(id: i64) {
+    let state = L.get_aux2_h(id)
+    if state == 0 { return }
+    L.table_cancel_edit(id)
+    end_table_edit(id, 0)
+    L.set_aux2_h(id, 0)
+    free_buffer(state)
+}
+
+pub fn update_table_selection(id: i64) with sys.Ffi {
+    if L.kind(id) != WK_TABLE { return }
+    table_store(id, T_ANCHOR, L.get_selected(id))
+    invalidate(L.get_native_h(id))
+}
+
+fn position_editor(id: i64) with sys.Ffi {
+    let edit = table_value(id, T_EDITOR)
+    if edit == 0 { return }
+    let hwnd = L.get_native_h(id)
+    let row = L.table_editing_row(id) - L.get_aux_h(id)
+    let col = L.table_editing_col(id)
+    let cols = L.table_col_count(id)
+    if row < 0 || row >= view_page(id) || col < 0 || col >= cols {
+        L.table_cancel_edit(id)
+        end_table_edit(id, 0)
+        return
+    }
+    let edges = Vec.with_capacity(cols + 1)
+    view_column_edges(id, view_extent(hwnd, 8), cols, edges)
+    let rh = view_row_height(id)
+    let _ = __raw.call_c4_i64(g_send_msg, edit, WM_SETFONT, ui_font(id, 0), 0)
+    let _ = __raw.call_c6_i64(g_move_win, edit, edges[col], view_header(id) + row * rh, edges[col + 1] - edges[col], rh, 1)
+}
+
+fn cell_editor_proc(hwnd: i64, message: i64, wp: i64, lp: i64, subclass: i64, id: i64) -> i64 {
+    let msg = message & 0xFFFFFFFF
+    if L.kind(id) == WK_TABLE && table_value(id, T_EDITOR) == hwnd {
+        if msg == 8 { // WM_KILLFOCUS
+            win_nui.table_cancel_edit(id)
+            return 0
+        }
+        if msg == WM_KEYDOWN && (wp == 13 || wp == 27) {
+            if wp == 13 {
+                let text = read_hwnd_text(hwnd)
+                let _ = win_nui.table_commit_edit(id, text)
+                free_edit_text(text)
+            } else { win_nui.table_cancel_edit(id) }
+            return 0
+        }
+    }
+    ffi_c4_i64(g_def_subclass, hwnd, msg, wp, lp)
+}
+
+fn free_edit_text(text: str) with sys.Ffi {
+    if str.len(text) > 0 { __raw.free(__raw.add(text, -16)) }
+}
+
+pub fn begin_table_edit(id: i64, row: i64, col: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(id)
+    if hwnd == 0 || L.table_editing_row(id) != row || L.table_editing_col(id) != col { return }
+    let top = L.get_aux_h(id)
+    let page = view_page(id)
+    if row < top { view_scroll(id, row) }
+    else if row >= top + page { view_scroll(id, row - page + 1) }
+    let cell = L.table_cell(id, row, col)
+    let edit = create_ctl(WS_EX_CLIENTEDGE, "EDIT", cell, WS_CHILD | WS_TABSTOP | 0x80, 0, 0, 0, 0, hwnd, 0)
+    if edit == 0 { L.table_cancel_edit(id); return }
+    let proc = __raw.ptr_to_i64(__raw.fn_ptr(cell_editor_proc))
+    if __raw.call_c4_i64(g_set_subclass, edit, proc, 1, id) == 0 {
+        let _ = __raw.call_c1_i64(g_destroy_win, edit)
+        L.table_cancel_edit(id)
+        return
+    }
+    table_store(id, T_COLUMN, col)
+    table_store(id, T_EDITOR, edit)
+    position_editor(id)
+    let _ = __raw.call_c2_i64(g_show_win, edit, 5)
+    let _ = __raw.call_c4_i64(g_send_msg, edit, 0xB1, 0, -1) // EM_SETSEL
+    let _ = __raw.call_c1_i64(g_set_focus, edit)
+}
+
+pub fn end_table_edit(id: i64, committed: i64) with sys.Ffi {
+    let edit = table_value(id, T_EDITOR)
+    if edit == 0 { return }
+    // DestroyWindow can synchronously send WM_KILLFOCUS. Detach first.
+    table_store(id, T_EDITOR, 0)
+    let _ = __raw.call_c1_i64(g_destroy_win, edit)
+    let hwnd = L.get_native_h(id)
+    if committed != 0 && hwnd != 0 { let _ = __raw.call_c1_i64(g_set_focus, hwnd) }
+    invalidate(hwnd)
+}
+
+// ShowScrollBar can synchronously send WM_SIZE. The caller updates the
+// range using the final client area. THIN uses the OS auto-hide policy.
+static mut g_scroll_sync: i64 = 0
+
+fn show_bar(id: i64, axis: i64, overflow: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(id)
+    let style = L.scrollbar_style(id)
+    let visible = style == NUI_SCROLL_ALWAYS || (style != NUI_SCROLL_HIDDEN && overflow)
+    let flag = if axis == 1 { WS_VSCROLL } else { WS_HSCROLL }
+    let shown = (__raw.call_c2_i64(g_get_long, hwnd, -16) & flag) != 0
+    if shown == visible { return }
+    let prev = g_scroll_sync
+    g_scroll_sync = hwnd
+    let _ = __raw.call_c3_i64(g_show_scroll, hwnd, axis, if visible { 1 } else { 0 })
+    g_scroll_sync = prev
+}
+
+fn scroll_position(pos: i64, extent: i64, page: i64) -> i64 {
+    if pos < 0 || extent <= page { return 0 }
+    if pos > extent - page { return extent - page }
+    pos
+}
+
+fn set_scroll_range(id: i64, axis: i64, extent: i64, page: i64, pos: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(id)
+    let style = L.scrollbar_style(id)
+    show_bar(id, axis, extent > page)
+    if style == NUI_SCROLL_HIDDEN || g_view_set_scroll == 0 || page <= 0 { return }
+    let si = __raw.stack_alloc(28)
+    __raw.memset(si, 0, 28)
+    __raw.store32(si, 0, 28)
+    // SIF_RANGE | SIF_PAGE | SIF_POS, plus SIF_DISABLENOSCROLL for ALWAYS.
+    __raw.store32(si, 4, if style == NUI_SCROLL_ALWAYS { 15 } else { 7 })
+    if extent > 0 { __raw.store32(si, 12, extent - 1) }
+    __raw.store32(si, 16, page)
+    __raw.store32(si, 20, pos)
+    let prev = g_scroll_sync
+    g_scroll_sync = hwnd
+    let _ = __raw.call_c4_i64(g_view_set_scroll, hwnd, axis, __raw.ptr_to_i64(si), 1)
+    g_scroll_sync = prev
+}
+
+fn scroll_target(hwnd: i64, axis: i64, wp: i64, pos: i64, step: i64, page: i64, extent: i64) -> i64 with sys.Ffi {
+    let cmd = wp & 65535
+    if cmd == 0 { return pos - step }
+    if cmd == 1 { return pos + step }
+    if cmd == 2 { return pos - page }
+    if cmd == 3 { return pos + page }
+    if cmd == 4 || cmd == 5 {
+        // WM_VSCROLL truncates thumb positions to 16 bits.
+        if g_view_get_scroll != 0 {
+            let si = __raw.stack_alloc(28)
+            __raw.memset(si, 0, 28)
+            __raw.store32(si, 0, 28)
+            __raw.store32(si, 4, 16) // SIF_TRACKPOS
+            if __raw.call_c3_i64(g_view_get_scroll, hwnd, axis, __raw.ptr_to_i64(si)) != 0 {
+                return __raw.load32(si, 24)
+            }
+        }
+        return (wp >> 16) & 65535
+    }
+    if cmd == 6 { return 0 }
+    if cmd == 7 { return extent }
+    pos
+}
+
+fn native_scrollbars(id: i64, hwnd: i64) with sys.Ffi {
+    if g_scroll_sync == hwnd { return }
+    let height = view_extent(hwnd, 12)
+    if L.kind(id) == WK_LIST {
+        show_bar(id, 1, L.item_count(id) * row_height(id) > height)
+    } else {
+        let lines = __raw.call_c4_i64(g_send_msg, hwnd, 0xBA, 0, 0) // EM_GETLINECOUNT
+        let dc = __raw.call_c1_i64(g_get_dc, hwnd)
+        if dc == 0 { return }
+        let font = __raw.call_c4_i64(g_send_msg, hwnd, 0x31, 0, 0)
+        let old = __raw.call_c2_i64(g_select_obj, dc, font)
+        let tm = __raw.stack_alloc(64)
+        var line = scaled(id, 19)
+        if __raw.call_c2_i64(g_text_metrics, dc, __raw.ptr_to_i64(tm)) != 0 { line = __raw.load32(tm, 0) }
+        if old != 0 { let _ = __raw.call_c2_i64(g_select_obj, dc, old) }
+        let _ = __raw.call_c2_i64(g_release_dc, hwnd, dc)
+        show_bar(id, 1, lines * line > height)
+    }
+}
+
+fn update_viewport(id: i64) {
+    let hwnd = L.get_native_h(id)
+    let child = L.first_child(id)
+    // The solver sizes the content to at least the nominal viewport on
+    // both axes. When one bar becomes necessary the second consumes space
+    // too. Settle both before computing either page or clamping offsets.
+    let visible = L.get_visible(child) == 1
+    let overflow = visible && (L.rect_w(child) > L.rect_w(id) || L.rect_h(child) > L.rect_h(id))
+    show_bar(id, 0, overflow)
+    show_bar(id, 1, overflow)
+    let w = if visible { scaled(id, L.abs_x(child) + L.rect_w(child)) - scaled(id, L.abs_x(child)) } else { 0 }
+    let h = if visible { scaled(id, L.abs_y(child) + L.rect_h(child)) - scaled(id, L.abs_y(child)) } else { 0 }
+    let width = view_extent(hwnd, 8)
+    let height = view_extent(hwnd, 12)
+    let x = scroll_position(L.get_aux2_h(id), w, width)
+    let y = scroll_position(L.get_aux_h(id), h, height)
+    L.set_aux_h(id, y)
+    L.set_aux2_h(id, x)
+    set_scroll_range(id, 0, w, width, x)
+    set_scroll_range(id, 1, h, height, y)
+}
+
+fn viewport_scroll(id: i64, hwnd: i64, msg: i64, wp: i64) {
+    let child = L.first_child(id)
+    let step = scaled(id, 22)
+    if msg == WM_HSCROLL {
+        let x = scroll_target(hwnd, 0, wp, L.get_aux2_h(id), step, view_extent(hwnd, 8), scaled(id, L.rect_w(child)))
+        L.set_aux2_h(id, x)
+    } else {
+        var y = L.get_aux_h(id)
+        if msg == WM_MOUSEWHEEL { y -= signed_word(wp >> 16) * step / 40 }
+        else { y = scroll_target(hwnd, 1, wp, y, step, view_extent(hwnd, 12), scaled(id, L.rect_h(child))) }
+        L.set_aux_h(id, y)
+    }
+    update_viewport(id)
+    apply_layout_rec(child)
+}
+
+pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(id)
+    if hwnd == 0 { return }
+    let k = L.kind(id)
+    if k == WK_SCROLL { update_viewport(id); apply_layout_rec(L.first_child(id)) }
+    else if k == WK_TABLE || k == WK_TREE { update_view(id) }
+    else if k == WK_RICHTEXT { reflow_richtext(id) }
+    else if k == WK_LIST || k == WK_TEXTAREA { native_scrollbars(id, hwnd) }
+    else { return }
+    invalidate(hwnd)
+}
+
+// Rich text owns a UTF-16 buffer and a run list shared by paint and hit
+// testing. Each run is one visual fragment of one span. Coordinates stay
+// in device pixels relative to the document, independent of scrolling.
+const RT_TEXT: i64 = 0
+const RT_HEIGHT: i64 = 8
+const RT_RUNS: i64 = 16
+const RT_COUNT: i64 = 24
+const RT_CAP: i64 = 32
+const RT_FONTS: i64 = 40
+const RT_STATE_BYTES: i64 = 296 // 32 combinations of the five font flags
+const RT_RUN_BYTES: i64 = 40
+
+fn init_richtext(id: i64) with sys.Ffi {
+    let state = __raw.alloc(RT_STATE_BYTES)
+    __raw.memset(state, 0, RT_STATE_BYTES)
+    L.set_aux_h(id, __raw.ptr_to_i64(state))
+}
+
+fn dispose_richtext(id: i64) with sys.Ffi {
+    let addr = L.get_aux_h(id)
+    if addr == 0 { return }
+    let state = __raw.i64_to_ptr(addr)
+    L.set_aux_h(id, 0)
+    var offset = RT_FONTS
+    while offset < RT_STATE_BYTES {
+        let font = __raw.load64(state, offset)
+        if font != 0 { let _ = __raw.call_c1_i64(g_del_obj, font) }
+        offset += 8
+    }
+    utf16_free(__raw.load64(state, RT_TEXT))
+    let runs = __raw.load64(state, RT_RUNS)
+    if runs != 0 { free_buffer(runs) }
+    __raw.free(state)
+}
+
+fn reset_richtext(id: i64) {
+    dispose_richtext(id)
+    init_richtext(id)
+    commit_richtext(id)
+}
+
+fn rich_font(id: i64, flags: i64) -> i64 with sys.Ffi {
+    var bits = flags & 31
+    if (flags & NUI_RT_CODE) != 0 { bits = bits | NUI_RT_MONO }
+    if (flags & NUI_RT_LINK) != 0 { bits = bits | NUI_RT_UNDERLINE }
+    let state = __raw.i64_to_ptr(L.get_aux_h(id))
+    let offset = RT_FONTS + bits * 8
+    let cached = __raw.load64(state, offset)
+    if cached != 0 { return cached }
+    let size = scaled(id, L.get_font_sz(id) + 2)
+    let weight = if (bits & NUI_RT_BOLD) != 0 { 700 } else { 400 }
+    let face = utf16_alloc(if (bits & NUI_RT_MONO) != 0 { "Consolas" } else { "Segoe UI" })
+    let font = __raw.call_c14_i64(g_create_font, 0 - size, 0, 0, 0, weight, bits & NUI_RT_ITALIC,
+        bits & NUI_RT_UNDERLINE, bits & NUI_RT_STRIKE, 1, 0, 0, 5, 0, face)
+    utf16_free(face)
+    __raw.store64(state, offset, font)
+    font
+}
+
+fn rich_line(id: i64) -> i64 {
+    let line = L.get_font_sz(id) + 8
+    scaled(id, if line < 20 { 20 } else { line })
+}
+
+fn rich_run(state: Ptr, idx: i64, text: i64, units: i64, x: i64, y: i64, w: i64, pad: i64) with sys.Ffi {
+    let n = __raw.load64(state, RT_COUNT)
+    var runs = __raw.load64(state, RT_RUNS)
+    if n == __raw.load64(state, RT_CAP) {
+        let cap = 16 + n * 2
+        if runs == 0 { runs = __raw.ptr_to_i64(__raw.alloc(cap * RT_RUN_BYTES)) }
+        else { runs = __raw.ptr_to_i64(__raw.realloc(__raw.i64_to_ptr(runs), cap * RT_RUN_BYTES)) }
+        if runs == 0 { return }
+        __raw.store64(state, RT_CAP, cap)
+        __raw.store64(state, RT_RUNS, runs)
+    }
+    let run = __raw.i64_to_ptr(runs + n * RT_RUN_BYTES)
+    __raw.store32(run, 0, x)
+    __raw.store32(run, 4, y)
+    __raw.store32(run, 8, w)
+    __raw.store32(run, 12, pad)
+    __raw.store64(run, 16, text)
+    __raw.store64(run, 24, units)
+    __raw.store64(run, 32, idx)
+    __raw.store64(state, RT_COUNT, n + 1)
+}
+
+fn wide_unit(addr: i64, pos: i64) -> i64 with sys.Ffi {
+    let p = __raw.i64_to_ptr(addr + pos * 2)
+    return (__raw.load8(p, 0) & 255) | ((__raw.load8(p, 1) & 255) << 8)
+}
+
+// Ask GDI how many UTF-16 units fit. Prefer a word break and split a long
+// word only on a fresh line, never between the halves of a surrogate pair.
+fn rich_fit(dc: i64, text: i64, count: i64, room: i64, fresh: i64, size: Ptr) -> i64 with sys.Ffi {
+    let fit = __raw.stack_alloc(8)
+    __raw.store32(fit, 0, 0)
+    __raw.store32(size, 0, 0)
+    let _ = __raw.call_c7_i64(g_extent_ex, dc, text, count, if room > 0 { room } else { 0 },
+        __raw.ptr_to_i64(fit), 0, __raw.ptr_to_i64(size))
+    var fitted = __raw.load32(fit, 0)
+    if fitted == count { return count }
+    if fitted > 0 && (wide_unit(text, fitted) & 0xFC00) == 0xDC00 { fitted -= 1 }
+    var word = fitted
+    while word > 0 && wide_unit(text, word - 1) != 32 { word -= 1 }
+    if word > 0 { fitted = word }
+    else if fresh == 0 { return 0 }
+    if fitted == 0 {
+        fitted = 1
+        if count > 1 && (wide_unit(text, 0) & 0xFC00) == 0xD800 { fitted = 2 }
+    }
+    let _ = __raw.call_c7_i64(g_extent_ex, dc, text, fitted, 0x7FFFFFFF, 0, 0, __raw.ptr_to_i64(size))
+    fitted
+}
+
+fn layout_rich_runs(id: i64, dc: i64, width: i64) -> i64 with sys.Ffi {
+    let state = __raw.i64_to_ptr(L.get_aux_h(id))
+    __raw.store64(state, RT_COUNT, 0)
+    var text = __raw.load64(state, RT_TEXT)
+    let left = scaled(id, 4)
+    let line = rich_line(id)
+    let size = __raw.stack_alloc(8)
+    var x = left
+    var y = scaled(id, 2)
+    var idx: i64 = 0
+    while idx < L.richtext_span_count(id) {
+        let flags = L.richtext_span_flags(id, idx)
+        let pad = if (flags & NUI_RT_CODE) != 0 { scaled(id, 3) } else { 0 }
+        let old = __raw.call_c2_i64(g_select_obj, dc, rich_font(id, flags))
+        let units = utf16_write(L.richtext_span_text(id, idx), __raw.i64_to_ptr(text))
+        var pos: i64 = 0
+        while pos < units {
+            var stop = pos
+            while stop < units && wide_unit(text, stop) != 10 && wide_unit(text, stop) != 13 { stop += 1 }
+            while pos < stop {
+                let room = width - left - x - pad * 2
+                let ptr = text + 2 * pos
+                let fitted = rich_fit(dc, ptr, stop - pos, room, x == left, size)
+                if fitted > 0 {
+                    let w = __raw.load32(size, 0) + pad * 2
+                    rich_run(state, idx, ptr, fitted, x, y, w, pad)
+                    x += w
+                    pos += fitted
+                }
+                if pos < stop { x = left; y += line }
+            }
+            if pos < units {
+                if wide_unit(text, pos) == 10 { x = left; y += line }
+                pos += 1
+            }
+        }
+        if old != 0 { let _ = __raw.call_c2_i64(g_select_obj, dc, old) }
+        text += units * 2
+        idx += 1
+    }
+    if idx == 0 { return 0 }
+    y + line + scaled(id, 2)
+}
+
+fn reflow_richtext(id: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(id)
+    let addr = L.get_aux_h(id)
+    if hwnd == 0 || addr == 0 { return }
+    let state = __raw.i64_to_ptr(addr)
+    __raw.store64(state, RT_COUNT, 0)
+    utf16_free(__raw.load64(state, RT_TEXT))
+    let bytes = (str.len(L.richtext_plain_text(id)) + 2) * 2
+    __raw.store64(state, RT_TEXT, __raw.ptr_to_i64(__raw.alloc(bytes)))
+    let dc = __raw.call_c1_i64(g_get_dc, hwnd)
+    if dc == 0 { return }
+    let page = view_extent(hwnd, 12)
+    let width = view_extent(hwnd, 8)
+    var extent = layout_rich_runs(id, dc, width)
+    show_bar(id, 1, extent > page)
+    let actual = view_extent(hwnd, 8)
+    if actual != width { extent = layout_rich_runs(id, dc, actual) }
+    let _ = __raw.call_c2_i64(g_release_dc, hwnd, dc)
+    __raw.store64(state, RT_HEIGHT, extent)
+    let y = scroll_position(L.get_aux2_h(id), extent, page)
+    L.set_aux2_h(id, y)
+    set_scroll_range(id, 1, extent, page, y)
+    invalidate(hwnd)
+}
+
+pub fn commit_richtext(id: i64) with sys.Ffi {
+    reflow_richtext(id)
+}
+
+fn paint_richtext(id: i64, dc: i64, height: i64) with sys.Ffi {
+    let state = __raw.i64_to_ptr(L.get_aux_h(id))
+    let runs = __raw.load64(state, RT_RUNS)
+    let line = rich_line(id)
+    let rc = __raw.stack_alloc(16)
+    let mode = __raw.call_c2_i64(g_set_bk_mode, dc, 1)
+    var n: i64 = 0
+    while n < __raw.load64(state, RT_COUNT) {
+        let run = __raw.i64_to_ptr(runs + n * RT_RUN_BYTES)
+        let y = __raw.load32(run, 4) - L.get_aux2_h(id)
+        if y >= height { break }
+        if y + line > 0 {
+            let idx = __raw.load64(run, 32)
+            let flags = L.richtext_span_flags(id, idx)
+            let x = __raw.load32(run, 0)
+            let w = __raw.load32(run, 8)
+            let pad = __raw.load32(run, 12)
+            let bg = L.richtext_span_bg(id, idx)
+            if bg >= 0 { fill_rect(dc, x, y, w, line, bg) }
+            else if pad > 0 { canvas_gdi(dc, CANVAS_RRECT, x, y + 1, w, line - 2, scaled(id, 7), palette(id, 5)) }
+            var fg = L.richtext_span_fg(id, idx)
+            if (flags & NUI_RT_LINK) != 0 { fg = palette(id, 3) }
+            else if fg < 0 { fg = palette(id, 1) }
+            let font = __raw.call_c2_i64(g_select_obj, dc, rich_font(id, flags))
+            let color = __raw.call_c2_i64(g_set_txt_col, dc, rgb_to_bgr(fg))
+            __raw.store32(rc, 0, x + pad)
+            __raw.store32(rc, 4, y)
+            __raw.store32(rc, 8, x + w - pad)
+            __raw.store32(rc, 12, y + line)
+            let _ = __raw.call_c5_i64(g_draw_text, dc, __raw.load64(run, 16), __raw.load64(run, 24), __raw.ptr_to_i64(rc), 0x824)
+            let _ = __raw.call_c2_i64(g_set_txt_col, dc, color)
+            if font != 0 { let _ = __raw.call_c2_i64(g_select_obj, dc, font) }
+        }
+        n += 1
+    }
+    let _ = __raw.call_c2_i64(g_set_bk_mode, dc, mode)
+}
+
+fn link_at(id: i64, x: i64, y: i64) -> i64 with sys.Ffi {
+    let state = __raw.i64_to_ptr(L.get_aux_h(id))
+    let runs = __raw.load64(state, RT_RUNS)
+    let line = rich_line(id)
+    let doc_y = y + L.get_aux2_h(id)
+    var n: i64 = 0
+    while n < __raw.load64(state, RT_COUNT) {
+        let run = __raw.i64_to_ptr(runs + n * RT_RUN_BYTES)
+        let top = __raw.load32(run, 4)
+        if top > doc_y { break }
+        let left = __raw.load32(run, 0)
+        if doc_y < top + line && x >= left && x < left + __raw.load32(run, 8) {
+            return L.richtext_span_link(id, __raw.load64(run, 32))
+        }
+        n += 1
+    }
+    0
+}
+
+fn link_cursor(id: i64, hwnd: i64) -> i64 with sys.Ffi {
+    let point = __raw.stack_alloc(8)
+    let addr = __raw.ptr_to_i64(point)
+    if __raw.call_c1_i64(g_cursor_pos, addr) == 0 || __raw.call_c2_i64(g_to_client, hwnd, addr) == 0 { return 0 }
+    if link_at(id, __raw.load32(point, 0), __raw.load32(point, 4)) > 0 { return use_cursor(32649) }
+    0
+}
+
+fn rich_message(id: i64, hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64 {
+    if msg == WM_SIZE {
+        if g_scroll_sync != hwnd { reflow_richtext(id) }
+    } else if msg == WM_SETCURSOR && (lp & 65535) == 1 {
+        return link_cursor(id, hwnd)
+    } else if msg == WM_LBUTTONUP {
+        let link = link_at(id, signed_word(lp), signed_word(lp >> 16))
+        if link > 0 { win_nui.richtext_click_link(id, link) }
+    } else if msg == WM_VSCROLL || msg == WM_MOUSEWHEEL {
+        let extent = ffi_load64_addr(L.get_aux_h(id), RT_HEIGHT)
+        let page = view_extent(hwnd, 12)
+        var y = L.get_aux2_h(id)
+        if msg == WM_MOUSEWHEEL { y -= signed_word(wp >> 16) * rich_line(id) / 40 }
+        else { y = scroll_target(hwnd, 1, wp, y, rich_line(id), page, extent) }
+        y = scroll_position(y, extent, page)
+        L.set_aux2_h(id, y)
+        set_scroll_range(id, 1, extent, page, y)
+        invalidate(hwnd)
+    } else { return 0 }
+    1
+}
