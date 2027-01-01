@@ -1177,6 +1177,66 @@ pub fn parse_stylesheet(raw_css: str, origin: i64) {
 // ===========================================================================
 // Selectors Level 4 Matcher (compound + combinators ' ', '>', '+', '~', attrs, :not, :nth-child)
 // ===========================================================================
+// Parse the unsigned part of a coefficient or offset without accepting a
+// numeric prefix of a malformed token. A negative result signals failure.
+fn nth_digits(s: str, start: i64, end: i64) -> i64 {
+    if start >= end { return -1 }
+    var value: i64 = 0
+    var i = start
+    while i < end {
+        let d = str.byte_at(s, i) - 48
+        if d < 0 || d > 9 { return -1 }
+        if value > (9223372036854775807 - d) / 10 { return -1 }
+        value = value * 10 + d
+        i += 1
+    }
+    return value
+}
+
+fn nth_skip_ws(s: str, start: i64) -> i64 {
+    var i = start
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c != 32 && c != 9 && c != 10 && c != 12 && c != 13 { break }
+        i += 1
+    }
+    return i
+}
+
+fn match_nth_child(idx: i64, arg: str) -> i64 {
+    let s = url.lower_ascii(arg)
+    if str.eq(s, "odd") == 1 { return idx & 1 }
+    if str.eq(s, "even") == 1 { return 1 - (idx & 1) }
+    let size = str.len(s)
+    if size == 0 { return 0 }
+    let sign = str.byte_at(s, 0)
+    let start = if sign == 43 || sign == 45 { 1 } else { 0 }
+    var pos = start
+    while pos < size && str.byte_at(s, pos) != 110 { pos += 1 }
+    if pos == size {
+        return if sign != 45 && nth_digits(s, start, size) == idx { 1 } else { 0 }
+    }
+    let step = if pos == start { 1 } else { nth_digits(s, start, pos) }
+    if step < 0 { return 0 }
+    var off: i64 = 0
+    pos = nth_skip_ws(s, pos + 1)
+    if pos < size {
+        let op = str.byte_at(s, pos)
+        if op != 43 && op != 45 { return 0 }
+        off = nth_digits(s, nth_skip_ws(s, pos + 1), size)
+        if off < 0 { return 0 }
+        if op == 45 { off = -off }
+    }
+    // An+B starts at B for n=0. Check direction before comparing residues
+    // so a large negative offset never overflows idx - B.
+    if step == 0 { return if idx == off { 1 } else { 0 } }
+    if sign == 45 { if idx > off { return 0 } }
+    else if idx < off { return 0 }
+    var residue = off % step
+    if residue < 0 { residue += step }
+    return if idx % step == residue { 1 } else { 0 }
+}
+
 fn match_simple_compound(node: i64, comp: str) -> i64 {
     if node < 0 || dom.kind(node) != NODE_ELEM { return 0 }
     let n = str.len(comp)
@@ -1328,23 +1388,7 @@ fn match_simple_compound(node: i64, comp: str) -> i64 {
                 var idx: i64 = 1
                 var pr = dom.prev_sib(node)
                 while pr >= 0 { if dom.kind(pr) == NODE_ELEM { idx += 1 }; pr = dom.prev_sib(pr) }
-                let pa = url.lower_ascii(parg)
-                if str.eq(pa, "odd") == 1 { if (idx & 1) == 0 { return 0 } }
-                else if str.eq(pa, "even") == 1 { if (idx & 1) == 1 { return 0 } }
-                else if str.contains(pa, "n") == 1 {
-                    var step: i64 = 1; var off: i64 = 0
-                    var np: i64 = 0
-                    while np < str.len(pa) && str.byte_at(pa, np) != 110 { np += 1 }
-                    if np > 0 {
-                        let pre = str.slice(pa, 0, np)
-                        if str.eq(pre, "-") == 1 { step = -1 } else if str.eq(pre, "+") == 1 { step = 1 } else { step = str.to_i64(pre) }
-                    }
-                    if np + 1 < str.len(pa) { off = str.to_i64(str.slice(pa, np + 1, str.len(pa))) }
-                    if step == 0 { if idx != off { return 0 } }
-                    else if step > 0 { if idx < off || ((idx - off) % step) != 0 { return 0 } }
-                } else {
-                    if idx != str.to_i64(pa) { return 0 }
-                }
+                if match_nth_child(idx, parg) == 0 { return 0 }
             } else if str.eq(pname, "link") == 1 {
                 if str.eq(dom.tag(node), "a") == 0 || dom.has_attr(node, "href") == 0 { return 0 }
             } else if str.eq(pname, "disabled") == 1 {
