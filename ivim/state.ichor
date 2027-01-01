@@ -409,11 +409,21 @@ static mut g_buf_mod: Vec[i64] = 0
 static mut g_buf_tick: Vec[i64] = 0
 static mut g_buf_name: StrVec = 0
 static mut g_buf_dir: StrVec = 0        // v0.13.0 :bcd buffer-local dir
-static mut g_buf_lines_vid: Vec[i64] = 0 // V.mk_list of V.mk_str
+const BPG_CAP: i64 = 512
+static mut g_bpg_vids: Vec[i64] = 0     // flat 512-slot line-vid pages: pid*512 + idx
+static mut g_bpg_len: Vec[i64] = 0      // line count per page (0..512)
+static mut g_bpg_free: Vec[i64] = 0     // free page id stack
+static mut g_bdir_pids: Vec[i64] = 0    // per-buffer contiguous page-id directories
+static mut g_buf_dir_off: Vec[i64] = 0  // buffer dir start in g_bdir_pids
+static mut g_buf_dir_len: Vec[i64] = 0  // number of pages in buffer
+static mut g_buf_dir_cap: Vec[i64] = 0  // allocated dir slots for buffer
+static mut g_buf_cpg: Vec[i64] = 0      // cached dir slot for O(1) sequential access
+static mut g_buf_cbase: Vec[i64] = 0    // cached 0-based start row of g_buf_cpg
 static mut g_buf_lcnt: Vec[i64] = 0
 static mut g_buf_vars: Vec[i64] = 0     // b: dict vid
 static mut g_buf_opts: Vec[i64] = 0     // bo: dict vid
 static mut g_buf_marks: Vec[i64] = 0    // local marks dict vid
+static mut g_buf_has_alpha_marks: Vec[i64] = 0 // 1 if any 'a'..'z' mark set (avoids deepcopy/26-scan on normal edits!)
 static mut g_buf_mark_voff: Vec[i64] = 0 // local mark view offsets dict vid
 static mut g_buf_undo_cur: Vec[i64] = 0 // current undo node id (-1 = root)
 static mut g_buf_undo_last: Vec[i64] = 0
@@ -718,7 +728,8 @@ static mut g_em_ecol: Vec[i64] = 0
 static mut g_em_has_end: Vec[i64] = 0
 static mut g_em_rgrav: Vec[i64] = 0
 static mut g_em_ergrav: Vec[i64] = 0
-static mut g_em_opts: Vec[i64] = 0 // dict vid storing hl_group, virt_text, virt_lines, sign_text, conceal, priority, gravity...
+static mut g_em_opts: Vec[i64] = 0 // dict vid (0 = lazy fast-path with g_em_hl_vid only!)
+static mut g_em_hl_vid: Vec[i64] = 0 // direct hl_group vid for zero-dict fast path
 static mut g_em_dead: Vec[i64] = 0
 static mut g_em_invalid: Vec[i64] = 0
 static mut g_em_invalidate: Vec[i64] = 0
@@ -731,6 +742,17 @@ static mut g_ts_query_parse_count: i64 = 0
 static mut g_em_ns_max_id: StrMap = 0
 static mut g_em_next_id: i64 = 1
 static mut g_em_suppress_row_adj: i64 = 0
+static mut g_em_last_b: i64 = -1
+static mut g_em_last_ns: i64 = -1
+static mut g_em_last_max: i64 = 0
+static mut g_em_idx_dirty: i64 = 1
+static mut g_em_idx_buf: i64 = -1
+static mut g_em_bkt_head: Vec[i64] = 0  // row>>4 -> head extmark idx
+static mut g_em_bkt_next: Vec[i64] = 0  // extmark idx -> next idx in bucket
+static mut g_em_multi: Vec[i64] = 0     // multiline extmarks (has_end==1 && erow>row) for indexed buf
+static mut g_em_sorted: Vec[i64] = 0    // sorted extmark indices for indexed buf (binary search!)
+static mut g_em_idx_single_ns: i64 = -2 // >=0 if all indexed marks live non-ephemeral in single ns
+static mut g_colors_inited: i64 = 0     // lazy-init flag for 707 X11 colors
 
 // Highlights (keyed by "<ns>:<name>" -> dict vid; id table 1..N)
 static mut g_hl_map: StrMap = 0       // "<ns>:<name>" -> dict vid
@@ -1138,12 +1160,21 @@ pub fn init() {
     g_buf_tick = Vec.with_capacity(32)
     g_buf_name = StrVec.with_capacity(32)
     g_buf_dir = StrVec.with_capacity(32)
-    g_buf_lines_vid = Vec.with_capacity(32)
+    g_bpg_vids = Vec.with_capacity(2048)
+    g_bpg_len = Vec.with_capacity(16)
+    g_bpg_free = Vec.with_capacity(16)
+    g_bdir_pids = Vec.with_capacity(128)
+    g_buf_dir_off = Vec.with_capacity(32)
+    g_buf_dir_len = Vec.with_capacity(32)
+    g_buf_dir_cap = Vec.with_capacity(32)
+    g_buf_cpg = Vec.with_capacity(32)
+    g_buf_cbase = Vec.with_capacity(32)
     g_buf_lcnt = Vec.with_capacity(32)
     g_buf_vars = Vec.with_capacity(32)
     g_buf_opts = Vec.with_capacity(32)
     g_buf_did_filetype = Vec.with_capacity(32)
     g_buf_marks = Vec.with_capacity(32)
+    g_buf_has_alpha_marks = Vec.with_capacity(32)
     g_buf_mark_voff = Vec.with_capacity(32)
     g_buf_undo_cur = Vec.with_capacity(32)
     g_buf_undo_last = Vec.with_capacity(32)
@@ -1404,6 +1435,7 @@ pub fn init() {
     g_em_rgrav = Vec.with_capacity(128)
     g_em_ergrav = Vec.with_capacity(128)
     g_em_opts = Vec.with_capacity(128)
+    g_em_hl_vid = Vec.with_capacity(128)
     g_em_dead = Vec.with_capacity(128)
     g_em_invalid = Vec.with_capacity(128)
     g_em_invalidate = Vec.with_capacity(128)
@@ -1414,6 +1446,17 @@ pub fn init() {
     g_dp_tick = 0
     g_ts_query_parse_count = 0
     g_em_ns_max_id = StrMap.with_capacity(64)
+    g_em_last_b = -1
+    g_em_last_ns = -1
+    g_em_last_max = 0
+    g_em_idx_dirty = 1
+    g_em_idx_buf = -1
+    g_em_bkt_head = Vec.with_capacity(64)
+    g_em_bkt_next = Vec.with_capacity(128)
+    g_em_multi = Vec.with_capacity(32)
+    g_em_sorted = Vec.with_capacity(128)
+    g_em_idx_single_ns = -2
+    g_colors_inited = 0
 
     g_hl_map = StrMap.with_capacity(256)
     g_hl_id_by_name = StrMap.with_capacity(256)
@@ -1423,11 +1466,11 @@ pub fn init() {
     g_hl_bg_raw = StrMap.with_capacity(64)
     g_hl_last_file = StrMap.with_capacity(64)
     g_hl_last_line = StrMap.with_capacity(64)
-    g_color_map = StrMap.with_capacity(512)
-    g_color_map_lc = StrMap.with_capacity(512)
-    g_color_canon_lc = StrMap.with_capacity(512)
-    g_color_names = StrVec.with_capacity(512)
-    g_color_rgbs = Vec.with_capacity(512)
+    g_color_map = StrMap.with_capacity(16)
+    g_color_map_lc = StrMap.with_capacity(16)
+    g_color_canon_lc = StrMap.with_capacity(16)
+    g_color_names = StrVec.with_capacity(16)
+    g_color_rgbs = Vec.with_capacity(16)
     init_default_colors_and_hls()
 
     g_km_buf = Vec.with_capacity(128)
@@ -1664,7 +1707,9 @@ fn split_comma_simple(s: str) -> StrVec {
     out
 }
 
-fn init_default_colors_and_hls() {
+fn ensure_colors_init() {
+    if g_colors_inited == 1 { return }
+    g_colors_inited = 1
     // Standard X11 / Neovim named colors (matches Neovim v_color_map!)
     reg_color("Black", 0x000000); reg_color("White", 0xffffff); reg_color("Red", 0xff0000); reg_color("Red1", 0xff0000)
     reg_color("Green", 0x008000); reg_color("Green1", 0x00ff00); reg_color("Lime", 0x00ff00)
@@ -1690,6 +1735,10 @@ fn init_default_colors_and_hls() {
     reg_color("Pink", 0xffc0cb); reg_color("LightPink", 0xffb6c1); reg_color("HotPink", 0xff69b4); reg_color("DeepPink", 0xff1493)
     reg_color("Gold", 0xffd700); reg_color("Silver", 0xc0c0c0); reg_color("Khaki", 0xf0e68c); reg_color("Wheat", 0xf5deb3)
     reg_color("Navy", 0x000080); reg_color("Teal", 0x008080); reg_color("Olive", 0x808000); reg_color("Maroon", 0x800000)
+    init_x11_colors_tail()
+}
+
+fn init_default_colors_and_hls() {
     // Pre-register canonical Neovim built-in highlight group IDs in exact hlf_value + highlight_init_both order
     // (TermCursor=3, Cursor=67, lCursor=82)
     let hlf_init = "SpecialKey,EndOfBuffer,TermCursor,NonText,Directory,ErrorMsg,IncSearch,Search,CurSearch,MoreMsg,ModeMsg,LineNr,LineNrAbove,LineNrBelow,CursorLineNr,CursorLineSign,CursorLineFold,Question,StatusLine,StatusLineNC,WinSeparator,VertSplit,Title,Visual,VisualNC,WarningMsg,WildMenu,Folded,FoldColumn,DiffAdd,DiffChange,DiffDelete,DiffText,DiffTextAdd,SignColumn,Conceal,SpellBad,SpellCap,SpellRare,SpellLocal,Pmenu,PmenuSel,PmenuMatch,PmenuMatchSel,PmenuKind,PmenuKindSel,PmenuExtra,PmenuExtraSel,PmenuSbar,PmenuThumb,PmenuBorder,TabLine,TabLineSel,TabLineFill,CursorColumn,CursorLine,ColorColumn,QuickFixLine,Whitespace,NormalNC,MsgSeparator,NormalFloat,MsgArea,FloatBorder,WinBar,WinBarNC,Cursor,FloatTitle,FloatFooter,StatusLineTerm,StatusLineTermNC,StderrMsg,StdoutMsg,OkMsg,PreInsert,Ignore,RedrawDebugNormal,Underlined,Bold,Italic,BoldItalic,lCursor"
@@ -1738,6 +1787,10 @@ fn init_default_colors_and_hls() {
         hl_set(0, str.concat("DiagnosticUnderline", sn), ud)
         ui_d += 1
     }
+    init_default_colorscheme_hls()
+}
+
+fn init_x11_colors_tail() {
     reg_color("Violet", 0xee82ee); reg_color("Plum", 0xdda0dd); reg_color("Orchid", 0xda70d6); reg_color("Indigo", 0x4b0082)
     reg_color("Coral", 0xff7f50); reg_color("Salmon", 0xfa8072); reg_color("Tomato", 0xff6347); reg_color("Crimson", 0xdc143c)
     reg_color("Chocolate", 0xd2691e); reg_color("Sienna", 0xa0522d); reg_color("Tan", 0xd2b48c); reg_color("Beige", 0xf5f5dc)
@@ -1841,7 +1894,9 @@ fn init_default_colors_and_hls() {
     reg_color("NvimLightRed", 0xffc0b9); reg_color("NvimLightGreen", 0xb3f6c0)
     reg_color("NvimLightYellow", 0xfce094); reg_color("NvimLightBlue", 0xa6dbff)
     reg_color("NvimLightCyan", 0x8cf8f7); reg_color("NvimLightMagenta", 0xffcaff)
+}
 
+fn init_default_colorscheme_hls() {
     // Neovim 0.10–0.13 Default Colorscheme (NvimDark)
     set_hl_rgb(0, "Normal", 0xe0e2ea, 0x14161b, 0)
     set_hl_rgb(0, "NormalFloat", 0xe0e2ea, 0x07080d, 0)
@@ -4955,10 +5010,13 @@ pub fn buf_create(listed: i64, scratch: i64) -> i64 {
     g_buf_name.push("")
     g_buf_dir.push("")
     g_buf_prev_dir.push("")
-    let lv = V.mk_list()
-    V.tbl_set_i(lv, 1, V.mk_str(""))
-    g_buf_lines_vid.push(lv)
+    g_buf_dir_off.push(-1)
+    g_buf_dir_len.push(0)
+    g_buf_dir_cap.push(0)
+    g_buf_cpg.push(-1)
+    g_buf_cbase.push(0)
     g_buf_lcnt.push(1)
+    bdir_init_empty(slot)
     g_buf_vars.push(V.mk_empty_dict())
     let bo = V.mk_empty_dict()
     if scratch != 0 {
@@ -4970,6 +5028,7 @@ pub fn buf_create(listed: i64, scratch: i64) -> i64 {
     g_buf_opts.push(bo)
     g_buf_did_filetype.push(0)
     g_buf_marks.push(V.mk_empty_dict())
+    g_buf_has_alpha_marks.push(0)
     g_buf_mark_voff.push(V.mk_empty_dict())
     g_buf_undo_cur.push(-1)
     g_buf_undo_last.push(-1)
@@ -5358,6 +5417,152 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
     1
 }
 
+// ===========================================================================
+// Chunked/Paged 512-line Buffer Line Rope (O(512) edits, O(1) sequential read)
+// ===========================================================================
+fn bpg_alloc() -> i64 {
+    if g_bpg_free.len() > 0 {
+        let pid = g_bpg_free.pop()
+        g_bpg_len[pid] = 0
+        return pid
+    }
+    let pid = g_bpg_len.len()
+    g_bpg_len.push(0)
+    var i: i64 = 0
+    while i < BPG_CAP { g_bpg_vids.push(VID_NIL); i += 1 }
+    pid
+}
+
+fn bpg_free(pid: i64) {
+    if pid < 0 { return }
+    g_bpg_len[pid] = 0
+    g_bpg_free.push(pid)
+}
+
+fn bdir_ensure(bi: i64, need: i64) {
+    let cap = g_buf_dir_cap[bi]
+    if need <= cap { return }
+    var ncap: i64 = if cap > 0 { cap * 2 } else { 8 }
+    while ncap < need { ncap = ncap * 2 }
+    let noff = g_bdir_pids.len()
+    let ooff = g_buf_dir_off[bi]
+    let olen = g_buf_dir_len[bi]
+    var i: i64 = 0
+    while i < olen { g_bdir_pids.push(g_bdir_pids[ooff + i]); i += 1 }
+    while i < ncap { g_bdir_pids.push(-1); i += 1 }
+    g_buf_dir_off[bi] = noff
+    g_buf_dir_cap[bi] = ncap
+}
+
+fn bdir_free_all(bi: i64) {
+    let off = g_buf_dir_off[bi]
+    let len = g_buf_dir_len[bi]
+    var i: i64 = 0
+    while i < len { bpg_free(g_bdir_pids[off + i]); i += 1 }
+    g_buf_dir_len[bi] = 0
+    g_buf_cpg[bi] = -1
+    g_buf_cbase[bi] = 0
+}
+
+fn bdir_init_empty(bi: i64) {
+    bdir_free_all(bi)
+    bdir_ensure(bi, 1)
+    let pid = bpg_alloc()
+    g_bpg_vids[pid * BPG_CAP] = V.mk_str("")
+    g_bpg_len[pid] = 1
+    g_bdir_pids[g_buf_dir_off[bi]] = pid
+    g_buf_dir_len[bi] = 1
+    g_buf_lcnt[bi] = 1
+    g_buf_cpg[bi] = 0
+    g_buf_cbase[bi] = 0
+}
+
+fn bdir_set_from_lv(bi: i64, lv: i64) {
+    bdir_free_all(bi)
+    let n = V.tbl_len(lv)
+    if n <= 0 { bdir_init_empty(bi); return }
+    let npg = (n + BPG_CAP - 1) / BPG_CAP
+    bdir_ensure(bi, npg)
+    let doff = g_buf_dir_off[bi]
+    var idx: i64 = 1
+    var p: i64 = 0
+    while idx <= n {
+        let pid = bpg_alloc()
+        let pbase = pid * BPG_CAP
+        var k: i64 = 0
+        while k < BPG_CAP && idx <= n {
+            let rv = V.tbl_get_i(lv, idx)
+            g_bpg_vids[pbase + k] = if V.kind(rv) == VK_STR { rv } else { V.mk_str(V.as_str(rv)) }
+            k += 1; idx += 1
+        }
+        g_bpg_len[pid] = k
+        g_bdir_pids[doff + p] = pid
+        p += 1
+    }
+    g_buf_dir_len[bi] = p
+    g_buf_lcnt[bi] = n
+    g_buf_cpg[bi] = 0
+    g_buf_cbase[bi] = 0
+}
+
+fn buf_seek_row(bi: i64, row0: i64) -> i64 {
+    let dlen = g_buf_dir_len[bi]
+    let doff = g_buf_dir_off[bi]
+    var pg = g_buf_cpg[bi]
+    var base = g_buf_cbase[bi]
+    if pg < 0 || pg >= dlen { pg = 0; base = 0 }
+    if row0 >= base {
+        while pg < dlen {
+            let plen = g_bpg_len[g_bdir_pids[doff + pg]]
+            if row0 < base + plen || pg + 1 == dlen {
+                g_buf_cpg[bi] = pg
+                g_buf_cbase[bi] = base
+                return pg
+            }
+            base += plen
+            pg += 1
+        }
+    } else {
+        while pg > 0 && row0 < base {
+            pg -= 1
+            base -= g_bpg_len[g_bdir_pids[doff + pg]]
+        }
+        g_buf_cpg[bi] = pg
+        g_buf_cbase[bi] = base
+        return pg
+    }
+    g_buf_cpg[bi] = 0
+    g_buf_cbase[bi] = 0
+    0
+}
+
+fn buf_get_line_vid(bi: i64, row0: i64) -> i64 {
+    let dlen = g_buf_dir_len[bi]
+    if dlen <= 0 { return VID_EMPTY_S }
+    let doff = g_buf_dir_off[bi]
+    let cpg = g_buf_cpg[bi]
+    if cpg >= 0 && cpg < dlen {
+        let rel = row0 - g_buf_cbase[bi]
+        if rel >= 0 {
+            let pid = g_bdir_pids[doff + cpg]
+            if rel < g_bpg_len[pid] {
+                return g_bpg_vids[pid * BPG_CAP + rel]
+            }
+        }
+    }
+    let pg = buf_seek_row(bi, row0)
+    let pid = g_bdir_pids[doff + pg]
+    let rel = row0 - g_buf_cbase[bi]
+    if rel < 0 || rel >= g_bpg_len[pid] { return VID_EMPTY_S }
+    g_bpg_vids[pid * BPG_CAP + rel]
+}
+
+pub fn buf_line_byte_len(b: i64, row0: i64) -> i64 {
+    let bi = b - 1
+    if bi < 0 || bi >= g_buf_valid.len() || g_buf_valid[bi] == 0 { return 0 }
+    V.str_byte_len(buf_get_line_vid(bi, row0))
+}
+
 pub fn buf_line_count(b_raw: i64) -> i64 {
     let b = resolve_buf(b_raw)
     if buf_is_valid(b) == 0 { return 0 }
@@ -5369,13 +5574,12 @@ pub fn buf_get_line(b_raw: i64, row0: i64) -> str {
     if buf_is_valid(b) == 0 { return "" }
     let bi = b - 1
     if row0 < 0 || row0 >= g_buf_lcnt[bi] { return "" }
-    V.raw_str(V.tbl_get_i(g_buf_lines_vid[bi], row0 + 1))
+    V.raw_str(buf_get_line_vid(bi, row0))
 }
 
 pub fn buf_get_lines(b_raw: i64, start_in: i64, end_in: i64) -> i64 {
     let b = resolve_buf(b_raw)
-    let out = V.mk_list()
-    if buf_is_valid(b) == 0 { return out }
+    if buf_is_valid(b) == 0 { return V.mk_list() }
     let bi = b - 1
     let n = g_buf_lcnt[bi]
     var s = if start_in < 0 { n + 1 + start_in } else { start_in }
@@ -5384,13 +5588,42 @@ pub fn buf_get_lines(b_raw: i64, start_in: i64, end_in: i64) -> i64 {
     if s > n { s = n }
     if e < s { e = s }
     if e > n { e = n }
-    let lv = g_buf_lines_vid[bi]
-    var oi: i64 = 1
-    var i = s
-    while i < e {
-        V.tbl_set_i(out, oi, V.tbl_get_i(lv, i + 1))
-        oi += 1
-        i += 1
+    let cnt = e - s
+    if cnt <= 0 { return V.mk_list() }
+    let out = V.mk_list_cap(cnt)
+    let aoff = V.tbl_bulk_init_dense(out, cnt)
+    var pg = buf_seek_row(bi, s)
+    var pbase = g_buf_cbase[bi]
+    let doff = g_buf_dir_off[bi]
+    let dlen = g_buf_dir_len[bi]
+    var off_in_pg = s - pbase
+    var out_k: i64 = 0
+    if aoff >= 0 {
+        while out_k < cnt && pg < dlen {
+            let pid = g_bdir_pids[doff + pg]
+            let plen = g_bpg_len[pid]
+            let vbase = pid * BPG_CAP
+            var j = off_in_pg
+            while j < plen && out_k < cnt {
+                V.tbl_arr_set(aoff, out_k, g_bpg_vids[vbase + j])
+                j += 1; out_k += 1
+            }
+            pg += 1
+            off_in_pg = 0
+        }
+    } else {
+        while out_k < cnt && pg < dlen {
+            let pid = g_bdir_pids[doff + pg]
+            let plen = g_bpg_len[pid]
+            let vbase = pid * BPG_CAP
+            var j = off_in_pg
+            while j < plen && out_k < cnt {
+                V.tbl_set_i(out, out_k + 1, g_bpg_vids[vbase + j])
+                j += 1; out_k += 1
+            }
+            pg += 1
+            off_in_pg = 0
+        }
     }
     out
 }
@@ -5655,9 +5888,10 @@ fn push_undo_entry(bi: i64, start: i64, old_lv: i64, new_lv: i64, crow: i64, cco
             eff_src = 0
             eff_ch = 0
         }
-        // Propagate merged source/chan across existing nodes in this group
+        // Propagate merged source/chan across existing nodes in this group (O(1) break when already matching!)
         var pu = par
         while pu >= 0 && g_un_group[pu] == g_undo_group_id {
+            if g_un_source[pu] == eff_src && g_un_chan[pu] == eff_ch { break }
             g_un_source[pu] = eff_src
             g_un_chan[pu] = eff_ch
             pu = g_un_parent[pu]
@@ -5680,7 +5914,8 @@ fn push_undo_entry(bi: i64, start: i64, old_lv: i64, new_lv: i64, crow: i64, cco
     g_un_sp_sr.push(0); g_un_sp_sc.push(0); g_un_sp_er.push(0); g_un_sp_ec.push(0)
     g_un_sp_ner.push(0); g_un_sp_nec.push(0)
     g_un_em_head.push(-1); g_un_em_tail.push(-1)
-    g_un_marks_pre.push(V.deepcopy(g_buf_marks[bi]))
+    let bm_pre = g_buf_marks[bi]
+    g_un_marks_pre.push(if g_buf_has_alpha_marks[bi] == 1 { V.deepcopy(bm_pre) } else { 0 })
     g_un_marks_post.push(0)
     g_un_save_nr.push(0)
     g_un_source.push(eff_src)
@@ -5692,42 +5927,236 @@ fn push_undo_entry(bi: i64, start: i64, old_lv: i64, new_lv: i64, crow: i64, cco
 }
 
 fn buf_apply_lines_raw(bi: i64, s: i64, e: i64, rep_lv: i64) {
-    let old_lv = g_buf_lines_vid[bi]
     let n = g_buf_lcnt[bi]
     let rep_n = V.tbl_len(rep_lv)
     // Deleting the sole empty line of an already empty buffer is a no-op (no changedtick/on_bytes!)
-    if s == 0 && e == n && rep_n == 0 && n == 1 && str.len(V.as_str(V.tbl_get_i(old_lv, 1))) == 0 {
+    if s == 0 && e == n && rep_n == 0 && n == 1 && str.len(V.raw_str(buf_get_line_vid(bi, 0))) == 0 {
         return
     }
-    let new_lv = V.mk_list()
-    var oi: i64 = 1
-    var i: i64 = 0
-    while i < s {
-        V.tbl_set_i(new_lv, oi, V.tbl_get_i(old_lv, i + 1))
-        oi += 1; i += 1
-    }
-    i = 1
-    while i <= rep_n {
-        V.tbl_set_i(new_lv, oi, V.mk_str(V.as_str(V.tbl_get_i(rep_lv, i))))
-        oi += 1; i += 1
-    }
-    i = e
-    while i < n {
-        V.tbl_set_i(new_lv, oi, V.tbl_get_i(old_lv, i + 1))
-        oi += 1; i += 1
-    }
-    var synth_empty: i64 = 0
-    if oi == 1 {
-        V.tbl_set_i(new_lv, 1, V.mk_str(""))
-        oi = 2
-        synth_empty = 1
-    }
-    g_buf_lines_vid[bi] = new_lv
-    g_buf_lcnt[bi] = oi - 1
-    if g_buf_hold_tick == 0 { buf_inc_tick_ex(bi + 1, 0) }
-    // Queue nvim_buf_attach on_lines notification + RPC nvim_buf_lines_event for attached listeners
+    // Check nvim_buf_attach listeners BEFORE mutating pages so on_bytes sees exact old byte counts!
     let b_id = bi + 1
     var has_lua_ba: i64 = 0
+    var sbyte: i64 = 0
+    var obytes: i64 = 0
+    var ou32: i64 = 0
+    var ou16: i64 = 0
+    if g_ba_suppress_all == 0 && g_ba_buf.len() > 0 {
+        var bai0: i64 = 0
+        while bai0 < g_ba_buf.len() {
+            if g_ba_dead[bai0] == 0 && g_ba_buf[bai0] == b_id {
+                if V.kind(g_ba_on_lines[bai0]) == VK_FUNC || V.kind(g_ba_on_bytes[bai0]) == VK_FUNC || V.kind(g_ba_on_tick[bai0]) == VK_FUNC {
+                    has_lua_ba = 1; break
+                }
+            }
+            bai0 += 1
+        }
+        if has_lua_ba == 1 {
+            var ki: i64 = 0
+            while ki < s {
+                sbyte += str.len(V.raw_str(buf_get_line_vid(bi, ki))) + 1
+                ki += 1
+            }
+            ki = s
+            while ki < e {
+                let oln = V.raw_str(buf_get_line_vid(bi, ki))
+                let oll = str.len(oln)
+                obytes += oll + 1
+                ou32 += U.str_utfindex(oln, oll, 0) + 1
+                ou16 += U.str_utfindex(oln, oll, 1) + 1
+                ki += 1
+            }
+        }
+    }
+
+    let old_del = e - s
+    let new_total = n - old_del + rep_n
+    var synth_empty: i64 = 0
+    if new_total <= 0 {
+        bdir_init_empty(bi)
+        synth_empty = 1
+    } else {
+        let spg = buf_seek_row(bi, if s < n { s } else { n - 1 })
+        let sbase = g_buf_cbase[bi]
+        let doff = g_buf_dir_off[bi]
+        let dlen = g_buf_dir_len[bi]
+        let spid = g_bdir_pids[doff + spg]
+        let slen = g_bpg_len[spid]
+        let soff = s - sbase
+        let eoff_rel = e - sbase
+        if eoff_rel >= 0 && eoff_rel <= slen {
+            // FAST SINGLE-PAGE SPLICE (99.9% of all edits: O(<=512) instead of O(N)!)
+            let new_plen = slen - old_del + rep_n
+            let tail_cnt = slen - eoff_rel
+            let pbase = spid * BPG_CAP
+            if new_plen > 0 && new_plen <= BPG_CAP {
+                let dst_tail = soff + rep_n
+                if dst_tail > eoff_rel {
+                    var ti = tail_cnt - 1
+                    while ti >= 0 {
+                        g_bpg_vids[pbase + dst_tail + ti] = g_bpg_vids[pbase + eoff_rel + ti]
+                        ti -= 1
+                    }
+                } else if dst_tail < eoff_rel {
+                    var ti: i64 = 0
+                    while ti < tail_cnt {
+                        g_bpg_vids[pbase + dst_tail + ti] = g_bpg_vids[pbase + eoff_rel + ti]
+                        ti += 1
+                    }
+                }
+                var ri: i64 = 0
+                while ri < rep_n {
+                    let rv = V.tbl_get_i(rep_lv, ri + 1)
+                    g_bpg_vids[pbase + soff + ri] = if V.kind(rv) == VK_STR { rv } else { V.mk_str(V.as_str(rv)) }
+                    ri += 1
+                }
+                g_bpg_len[spid] = new_plen
+                g_buf_lcnt[bi] = new_total
+                g_buf_cpg[bi] = spg
+                g_buf_cbase[bi] = sbase
+            } else if new_plen == 0 {
+                // Entire single page emptied: remove spg from directory
+                bpg_free(spid)
+                var di = spg
+                while di + 1 < dlen {
+                    g_bdir_pids[doff + di] = g_bdir_pids[doff + di + 1]
+                    di += 1
+                }
+                g_buf_dir_len[bi] = dlen - 1
+                g_buf_lcnt[bi] = new_total
+                g_buf_cpg[bi] = -1
+            } else {
+                // Single page overflowed BPG_CAP: split into ceil(new_plen / BPG_CAP) pages!
+                var tmp_v = Vec.with_capacity(new_plen)
+                var k: i64 = 0
+                while k < soff { tmp_v.push(g_bpg_vids[pbase + k]); k += 1 }
+                var ri: i64 = 1
+                while ri <= rep_n {
+                    let rv = V.tbl_get_i(rep_lv, ri)
+                    tmp_v.push(if V.kind(rv) == VK_STR { rv } else { V.mk_str(V.as_str(rv)) })
+                    ri += 1
+                }
+                k = eoff_rel
+                while k < slen { tmp_v.push(g_bpg_vids[pbase + k]); k += 1 }
+                // Split evenly into 256-512 line chunks so subsequent edits stay O(512)!
+                let chunk = if new_plen <= BPG_CAP * 2 { (new_plen + 1) / 2 } else { BPG_CAP }
+                var new_pids = Vec.with_capacity((new_plen + chunk - 1) / chunk + 1)
+                var pos_t: i64 = 0
+                while pos_t < new_plen {
+                    let pid = if pos_t == 0 { spid } else { bpg_alloc() }
+                    let pb2 = pid * BPG_CAP
+                    var c: i64 = 0
+                    while c < chunk && pos_t < new_plen {
+                        g_bpg_vids[pb2 + c] = tmp_v[pos_t]
+                        c += 1; pos_t += 1
+                    }
+                    g_bpg_len[pid] = c
+                    new_pids.push(pid)
+                }
+                let add_pgs = new_pids.len() - 1
+                bdir_ensure(bi, dlen + add_pgs)
+                let doff2 = g_buf_dir_off[bi]
+                var di = dlen - 1
+                while di > spg {
+                    g_bdir_pids[doff2 + di + add_pgs] = g_bdir_pids[doff2 + di]
+                    di -= 1
+                }
+                var pi: i64 = 0
+                while pi < new_pids.len() {
+                    g_bdir_pids[doff2 + spg + pi] = new_pids[pi]
+                    pi += 1
+                }
+                g_buf_dir_len[bi] = dlen + add_pgs
+                g_buf_lcnt[bi] = new_total
+                g_buf_cpg[bi] = spg
+                g_buf_cbase[bi] = sbase
+            }
+        } else {
+            // GENERAL MULTI-PAGE SPLICE [s, e)
+            var epg = spg
+            var ebase = sbase
+            while epg < dlen {
+                let plen = g_bpg_len[g_bdir_pids[doff + epg]]
+                if e <= ebase + plen || epg + 1 == dlen { break }
+                ebase += plen
+                epg += 1
+            }
+            let epid = g_bdir_pids[doff + epg]
+            let elen = g_bpg_len[epid]
+            let eoff = e - ebase
+            let tail_cnt = if eoff < elen { elen - eoff } else { 0 }
+            let mid_total = soff + rep_n + tail_cnt
+            var mid_pids = Vec.with_capacity((mid_total + BPG_CAP - 1) / BPG_CAP + 2)
+            var cur_pid: i64 = -1
+            var cur_len: i64 = 0
+            // 1) Prefix of spg
+            let spbase = spid * BPG_CAP
+            var k: i64 = 0
+            while k < soff {
+                if cur_pid < 0 || cur_len >= BPG_CAP {
+                    if cur_pid >= 0 { g_bpg_len[cur_pid] = cur_len; mid_pids.push(cur_pid) }
+                    cur_pid = bpg_alloc(); cur_len = 0
+                }
+                g_bpg_vids[cur_pid * BPG_CAP + cur_len] = g_bpg_vids[spbase + k]
+                cur_len += 1; k += 1
+            }
+            // 2) Replacement lines
+            var ri: i64 = 1
+            while ri <= rep_n {
+                if cur_pid < 0 || cur_len >= BPG_CAP {
+                    if cur_pid >= 0 { g_bpg_len[cur_pid] = cur_len; mid_pids.push(cur_pid) }
+                    cur_pid = bpg_alloc(); cur_len = 0
+                }
+                let rv = V.tbl_get_i(rep_lv, ri)
+                g_bpg_vids[cur_pid * BPG_CAP + cur_len] = if V.kind(rv) == VK_STR { rv } else { V.mk_str(V.as_str(rv)) }
+                cur_len += 1; ri += 1
+            }
+            // 3) Suffix of epg
+            let epbase = epid * BPG_CAP
+            k = eoff
+            while k < elen {
+                if cur_pid < 0 || cur_len >= BPG_CAP {
+                    if cur_pid >= 0 { g_bpg_len[cur_pid] = cur_len; mid_pids.push(cur_pid) }
+                    cur_pid = bpg_alloc(); cur_len = 0
+                }
+                g_bpg_vids[cur_pid * BPG_CAP + cur_len] = g_bpg_vids[epbase + k]
+                cur_len += 1; k += 1
+            }
+            if cur_pid >= 0 && cur_len > 0 { g_bpg_len[cur_pid] = cur_len; mid_pids.push(cur_pid) }
+            else if cur_pid >= 0 { bpg_free(cur_pid) }
+            // Free replaced pages [spg..epg]
+            var fp = spg
+            while fp <= epg { bpg_free(g_bdir_pids[doff + fp]); fp += 1 }
+            let old_span = epg - spg + 1
+            let new_span = mid_pids.len()
+            let new_dlen = dlen - old_span + new_span
+            bdir_ensure(bi, new_dlen)
+            let doff2 = g_buf_dir_off[bi]
+            let tail_pgs = dlen - (epg + 1)
+            if new_span > old_span {
+                var ti = tail_pgs - 1
+                while ti >= 0 {
+                    g_bdir_pids[doff2 + spg + new_span + ti] = g_bdir_pids[doff2 + epg + 1 + ti]
+                    ti -= 1
+                }
+            } else if new_span < old_span {
+                var ti: i64 = 0
+                while ti < tail_pgs {
+                    g_bdir_pids[doff2 + spg + new_span + ti] = g_bdir_pids[doff2 + epg + 1 + ti]
+                    ti += 1
+                }
+            }
+            var pi: i64 = 0
+            while pi < new_span {
+                g_bdir_pids[doff2 + spg + pi] = mid_pids[pi]
+                pi += 1
+            }
+            g_buf_dir_len[bi] = new_dlen
+            g_buf_lcnt[bi] = new_total
+            g_buf_cpg[bi] = -1
+        }
+    }
+    if g_buf_hold_tick == 0 { buf_inc_tick_ex(bi + 1, 0) }
+    // Queue nvim_buf_attach on_lines notification + RPC nvim_buf_lines_event for attached listeners
     var bai: i64 = 0
     if g_ba_suppress_all == 0 {
     while bai < g_ba_buf.len() {
@@ -5736,7 +6165,7 @@ fn buf_apply_lines_raw(bi: i64, s: i64, e: i64, rep_lv: i64) {
             if is_lua_cb == 1 {
                 has_lua_ba = 1
             } else if g_ba_chan[bai] > 0 {
-                let rep_copy = V.mk_list()
+                let rep_copy = V.mk_list_cap(rep_n)
                 var ri: i64 = 1
                 while ri <= rep_n {
                     V.tbl_push(rep_copy, V.mk_str(V.as_str(V.tbl_get_i(rep_lv, ri))))
@@ -5756,31 +6185,13 @@ fn buf_apply_lines_raw(bi: i64, s: i64, e: i64, rep_lv: i64) {
     }
     }
     if has_lua_ba == 1 {
-        var sbyte: i64 = 0
-        var ki: i64 = 0
-        while ki < s {
-            sbyte += str.len(V.as_str(V.tbl_get_i(old_lv, ki + 1))) + 1
-            ki += 1
-        }
-        var obytes: i64 = 0
-        var ou32: i64 = 0
-        var ou16: i64 = 0
-        ki = s
-        while ki < e {
-            let oln = V.as_str(V.tbl_get_i(old_lv, ki + 1))
-            let oll = str.len(oln)
-            obytes += oll + 1
-            ou32 += U.str_utfindex(oln, oll, 0) + 1
-            ou16 += U.str_utfindex(oln, oll, 1) + 1
-            ki += 1
-        }
         var nbytes: i64 = 0
         var eff_rep_n = rep_n
         if synth_empty == 1 {
             eff_rep_n = 1
             nbytes = 1
         } else {
-            ki = 1
+            var ki: i64 = 1
             while ki <= rep_n {
                 nbytes += str.len(V.as_str(V.tbl_get_i(rep_lv, ki))) + 1
                 ki += 1
@@ -5929,7 +6340,7 @@ pub fn buf_set_lines(b_raw: i64, start_in: i64, end_in: i64, rep_in: i64, record
                 if cr < 1 { cr = 1 }
                 cc = 0
             }
-            push_undo_entry(bi, s, old_slice, V.deepcopy(rep_lv), cr, cc, is_cur_win_buf)
+            push_undo_entry(bi, s, old_slice, V.tbl_clone_shallow_list(rep_lv), cr, cc, is_cur_win_buf)
         }
     } else {
         g_em_last_uid = -1
@@ -5939,8 +6350,9 @@ pub fn buf_set_lines(b_raw: i64, start_in: i64, end_in: i64, rep_in: i64, record
     let old_n = e - s
     let line_delta = new_n - old_n
     // Adjust buffer-local marks (a-z) unless lockmarks (or keepmarks during filter, or handled by buf_set_text)
-    if g_em_suppress_row_adj == 0 && g_mod_lockmarks == 0 && (g_in_filter == 0 || g_mod_keepmarks == 0) && (old_n > 0 || line_delta != 0) {
-        let bm = g_buf_marks[bi]
+    let bm = g_buf_marks[bi]
+    let has_bm = g_buf_has_alpha_marks[bi]
+    if has_bm == 1 && g_em_suppress_row_adj == 0 && g_mod_lockmarks == 0 && (g_in_filter == 0 || g_mod_keepmarks == 0) && (old_n > 0 || line_delta != 0) {
         var mc_i: i64 = 97
         while mc_i <= 122 {
             let mn = U.utf8_encode(mc_i)
@@ -5961,16 +6373,16 @@ pub fn buf_set_lines(b_raw: i64, start_in: i64, end_in: i64, rep_in: i64, record
         }
     }
     if record_undo == 1 && g_em_last_uid >= 0 && g_em_last_uid < g_un_marks_post.len() {
-        g_un_marks_post[g_em_last_uid] = V.deepcopy(g_buf_marks[bi])
+        g_un_marks_post[g_em_last_uid] = if has_bm == 1 { V.deepcopy(bm) } else { 0 }
     }
     if g_em_suppress_row_adj == 0 && (old_n > 0 || line_delta != 0) {
-        fold_adjust_lines(b, s + 1, e, line_delta)
-        el_adjust_lines(b, s + 1, e, line_delta)
+        if g_folds_buf.len() > 0 { fold_adjust_lines(b, s + 1, e, line_delta) }
+        if g_el_id.len() > 0 { el_adjust_lines(b, s + 1, e, line_delta) }
     }
     let was_mod = g_buf_mod[bi]
-    g_buf_mod[bi] = 1
-    V.tbl_set_s(g_buf_opts[bi], "modified", V.mk_bool(1))
     if was_mod == 0 {
+        g_buf_mod[bi] = 1
+        V.tbl_set_s(g_buf_opts[bi], "modified", V.mk_bool(1))
         let vv = V.mk_empty_dict()
         V.tbl_set_s(vv, "option_old", V.mk_bool(0))
         V.tbl_set_s(vv, "option_new", V.mk_bool(1))
@@ -6302,7 +6714,7 @@ pub fn buf_undo(b_raw: i64) -> i64 {
     var last_want = g_un_want[uid]
     var last_voff = g_un_voff[uid]
     if grp_cnt > 1 {
-        let pre_lv = g_buf_lines_vid[bi]
+        let pre_lv = buf_get_lines(b, 0, -1)
         let pre_n = g_buf_lcnt[bi]
         g_ba_suppress_all = 1
         g_buf_hold_tick += 1
@@ -6324,7 +6736,7 @@ pub fn buf_undo(b_raw: i64) -> i64 {
         }
         g_buf_hold_tick -= 1
         g_ba_suppress_all = 0
-        let post_lv = g_buf_lines_vid[bi]
+        let post_lv = buf_get_lines(b, 0, -1)
         let post_n = g_buf_lcnt[bi]
         var pfx: i64 = 0
         while pfx < pre_n && pfx < post_n && str.eq(V.as_str(V.tbl_get_i(pre_lv, pfx + 1)), V.as_str(V.tbl_get_i(post_lv, pfx + 1))) == 1 { pfx += 1 }
@@ -6333,7 +6745,7 @@ pub fn buf_undo(b_raw: i64) -> i64 {
         let diff_new = V.mk_list()
         var di = pfx
         while di < post_n - sfx { V.tbl_push(diff_new, V.tbl_get_i(post_lv, di + 1)); di += 1 }
-        g_buf_lines_vid[bi] = pre_lv; g_buf_lcnt[bi] = pre_n
+        bdir_set_from_lv(bi, pre_lv)
         g_em_suppress_row_adj = 1
         buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
         g_em_suppress_row_adj = 0
@@ -6401,7 +6813,7 @@ pub fn buf_redo(b_raw: i64) -> i64 {
     var last_want = g_un_want[nxt]
     var last_voff = g_un_voff[nxt]
     if grp_cnt > 1 {
-        let pre_lv = g_buf_lines_vid[bi]
+        let pre_lv = buf_get_lines(b, 0, -1)
         let pre_n = g_buf_lcnt[bi]
         g_ba_suppress_all = 1
         g_buf_hold_tick += 1
@@ -6422,7 +6834,7 @@ pub fn buf_redo(b_raw: i64) -> i64 {
         }
         g_buf_hold_tick -= 1
         g_ba_suppress_all = 0
-        let post_lv = g_buf_lines_vid[bi]
+        let post_lv = buf_get_lines(b, 0, -1)
         let post_n = g_buf_lcnt[bi]
         var pfx: i64 = 0
         while pfx < pre_n && pfx < post_n && str.eq(V.as_str(V.tbl_get_i(pre_lv, pfx + 1)), V.as_str(V.tbl_get_i(post_lv, pfx + 1))) == 1 { pfx += 1 }
@@ -6431,7 +6843,7 @@ pub fn buf_redo(b_raw: i64) -> i64 {
         let diff_new = V.mk_list()
         var di = pfx
         while di < post_n - sfx { V.tbl_push(diff_new, V.tbl_get_i(post_lv, di + 1)); di += 1 }
-        g_buf_lines_vid[bi] = pre_lv; g_buf_lcnt[bi] = pre_n
+        bdir_set_from_lv(bi, pre_lv)
         g_em_suppress_row_adj = 1
         buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
         g_em_suppress_row_adj = 0
@@ -7609,10 +8021,7 @@ pub fn buf_load_file(b_raw: i64, path: str) -> i64 {
     g_buf_was_abs[bi] = path_was_abs
     if k == 0 {
         // New file
-        let lv = V.mk_list()
-        V.tbl_set_i(lv, 1, V.mk_str(""))
-        g_buf_lines_vid[bi] = lv
-        g_buf_lcnt[bi] = 1
+        bdir_init_empty(bi)
         g_buf_mod[bi] = 0
         g_buf_save_seq[bi] = g_buf_undo_seq[bi]
         g_buf_save_cnt[bi] = g_buf_save_cnt[bi] + 1
@@ -7627,10 +8036,7 @@ pub fn buf_load_file(b_raw: i64, path: str) -> i64 {
     }
     if k == 2 {
         // Directory buffer: set empty buffer + filetype=directory (preserve trailing '/' only if caller passed one)
-        let lv = V.mk_list()
-        V.tbl_set_i(lv, 1, V.mk_str(""))
-        g_buf_lines_vid[bi] = lv
-        g_buf_lcnt[bi] = 1
+        bdir_init_empty(bi)
         g_buf_mod[bi] = 0
         V.tbl_set_s(g_buf_opts[bi], "filetype", V.mk_str("directory"))
         buf_swap_delete(b)
@@ -7638,19 +8044,30 @@ pub fn buf_load_file(b_raw: i64, path: str) -> i64 {
     }
     let content = fs.read_text(full)
     let n = str.len(content)
+    let sbid = V.register_str_backing(content)
     let is_bin = V.as_bool_i64(get_option_val("binary", 1, b))
     let ff = detect_fileformat_for_load(content, b)
-    let lv = V.mk_list()
+    bdir_free_all(bi)
+    var load_pids = Vec.with_capacity(if n > 32768 { n / 24576 + 8 } else { 4 })
+    var cur_pid = bpg_alloc()
+    var cur_pb = cur_pid * BPG_CAP
+    var cur_k: i64 = 0
     var st: i64 = 0
     var i: i64 = 0
-    var oi: i64 = 1
+    var ltotal: i64 = 0
     var had_eol: i64 = 1
+    var fhash: i64 = 1469598103934665603
     if str.eq(ff, "mac") == 1 && is_bin == 0 {
         while i < n {
-            if str.byte_at(content, i) == 13 {
-                V.tbl_set_i(lv, oi, V.mk_str(str.slice(content, st, i)))
-                oi += 1
+            let bch = str.byte_at(content, i)
+            if bch == 13 {
+                fhash = (fhash ^ 10) * 1099511628211
+                if cur_k >= BPG_CAP { g_bpg_len[cur_pid] = cur_k; load_pids.push(cur_pid); cur_pid = bpg_alloc(); cur_pb = cur_pid * BPG_CAP; cur_k = 0 }
+                g_bpg_vids[cur_pb + cur_k] = V.mk_str_slice(sbid, st, i - st)
+                cur_k += 1; ltotal += 1
                 st = i + 1
+            } else {
+                fhash = (fhash ^ bch) * 1099511628211
             }
             i += 1
         }
@@ -7660,38 +8077,52 @@ pub fn buf_load_file(b_raw: i64, path: str) -> i64 {
             if str.byte_at(content, i) == 10 {
                 var e = i
                 if e > st && str.byte_at(content, e - 1) == 13 { e -= 1 }
-                V.tbl_set_i(lv, oi, V.mk_str(str.slice(content, st, e)))
-                oi += 1
+                if cur_k >= BPG_CAP { g_bpg_len[cur_pid] = cur_k; load_pids.push(cur_pid); cur_pid = bpg_alloc(); cur_pb = cur_pid * BPG_CAP; cur_k = 0 }
+                g_bpg_vids[cur_pb + cur_k] = V.mk_str_slice(sbid, st, e - st)
+                cur_k += 1; ltotal += 1
                 st = i + 1
             }
             i += 1
         }
         had_eol = if n == 0 || str.byte_at(content, n - 1) == 10 { 1 } else { 0 }
     } else {
-        // unix (or binary): split strictly on \n, preserving any \r literally inside lines!
+        // unix (or binary): split strictly on \n AND compute exact buf_content_hash inline in 1 pass!
         while i < n {
-            if str.byte_at(content, i) == 10 {
-                V.tbl_set_i(lv, oi, V.mk_str(str.slice(content, st, i)))
-                oi += 1
+            let bch = str.byte_at(content, i)
+            fhash = (fhash ^ bch) * 1099511628211
+            if bch == 10 {
+                if cur_k >= BPG_CAP { g_bpg_len[cur_pid] = cur_k; load_pids.push(cur_pid); cur_pid = bpg_alloc(); cur_pb = cur_pid * BPG_CAP; cur_k = 0 }
+                g_bpg_vids[cur_pb + cur_k] = V.mk_str_slice(sbid, st, i - st)
+                cur_k += 1; ltotal += 1
                 st = i + 1
             }
             i += 1
         }
         had_eol = if n == 0 || str.byte_at(content, n - 1) == 10 { 1 } else { 0 }
     }
-    if st < n || oi == 1 {
-        V.tbl_set_i(lv, oi, V.mk_str(str.slice(content, st, n)))
-        oi += 1
+    if st < n || ltotal == 0 {
+        if cur_k >= BPG_CAP { g_bpg_len[cur_pid] = cur_k; load_pids.push(cur_pid); cur_pid = bpg_alloc(); cur_pb = cur_pid * BPG_CAP; cur_k = 0 }
+        g_bpg_vids[cur_pb + cur_k] = V.mk_str_slice(sbid, st, n - st)
+        cur_k += 1; ltotal += 1
+        fhash = (fhash ^ 10) * 1099511628211
     }
-    g_buf_lines_vid[bi] = lv
-    g_buf_lcnt[bi] = oi - 1
+    g_bpg_len[cur_pid] = cur_k
+    load_pids.push(cur_pid)
+    bdir_ensure(bi, load_pids.len())
+    let doff_l = g_buf_dir_off[bi]
+    var pi_l: i64 = 0
+    while pi_l < load_pids.len() { g_bdir_pids[doff_l + pi_l] = load_pids[pi_l]; pi_l += 1 }
+    g_buf_dir_len[bi] = load_pids.len()
+    g_buf_lcnt[bi] = ltotal
+    g_buf_cpg[bi] = 0
+    g_buf_cbase[bi] = 0
     g_buf_loaded[bi] = 1
     g_buf_mod[bi] = 0
     g_buf_tick[bi] = g_buf_tick[bi] + 1
     g_buf_save_seq[bi] = g_buf_undo_seq[bi]
     g_buf_mtime[bi] = pos.stat_mtime(full)
     g_buf_fsize[bi] = pos.stat_size(full)
-    g_buf_fhash[bi] = buf_content_hash(b)
+    g_buf_fhash[bi] = if str.eq(ff, "dos") == 1 && is_bin == 0 { buf_content_hash(b) } else { fhash }
     V.tbl_set_s(g_buf_opts[bi], "modified", V.mk_bool(0))
     V.tbl_set_s(g_buf_opts[bi], "endofline", V.mk_bool(had_eol))
     if is_bin == 0 {
@@ -8177,6 +8608,26 @@ pub fn buf_detach_chan(b: i64, chan: i64) {
     }
 }
 pub fn ba_len() -> i64 { g_ba_buf.len() }
+
+pub fn buf_has_attach(b_raw: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    var i: i64 = 0
+    while i < g_ba_buf.len() {
+        if g_ba_dead[i] == 0 && g_ba_buf[i] == b { return 1 }
+        i += 1
+    }
+    0
+}
+
+pub fn buf_has_extmarks(b_raw: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    var i: i64 = 0
+    while i < g_em_id.len() {
+        if g_em_dead[i] == 0 && g_em_buf[i] == b { return 1 }
+        i += 1
+    }
+    0
+}
 pub fn ba_buf(i: i64) -> i64 { g_ba_buf[i] }
 pub fn ba_on_lines(i: i64) -> i64 { g_ba_on_lines[i] }
 pub fn ba_on_bytes(i: i64) -> i64 { g_ba_on_bytes[i] }
@@ -14008,14 +14459,28 @@ pub fn buf_set_mark_off(b_raw: i64, name: str, row: i64, col: i64, off: i64) -> 
         return 1
     }
     if buf_is_valid(b) == 0 { return 0 }
+    let bi = b - 1
+    if c >= 97 && c <= 122 { g_buf_has_alpha_marks[bi] = 1 }
+    let bm = g_buf_marks[bi]
+    if c == 46 && off == 0 {
+        let ex_dot = V.tbl_get_s(bm, ".")
+        if V.kind(ex_dot) == VK_TABLE {
+            V.tbl_set_i(ex_dot, 1, V.mk_int(row))
+            V.tbl_set_i(ex_dot, 2, V.mk_int(col))
+            if V.tbl_count(g_buf_mark_voff[bi]) > 0 { V.tbl_set_s(g_buf_mark_voff[bi], ".", VID_NIL) }
+            let fnm_d = g_buf_name.get(bi)
+            if str.len(fnm_d) > 0 { fmark_set_entry(fnm_d, c, row, col, pos.epoch_ms() / 1000, 0, 1) }
+            return 1
+        }
+    }
     let pair = V.mk_list()
     V.tbl_set_i(pair, 1, V.mk_int(row))
     V.tbl_set_i(pair, 2, V.mk_int(col))
     if off > 0 { V.tbl_set_i(pair, 3, V.mk_int(off)) }
-    V.tbl_set_s(g_buf_marks[b - 1], name, pair)
-    V.tbl_set_s(g_buf_mark_voff[b - 1], name, VID_NIL)
+    V.tbl_set_s(bm, name, pair)
+    if V.tbl_count(g_buf_mark_voff[bi]) > 0 { V.tbl_set_s(g_buf_mark_voff[bi], name, VID_NIL) }
     if (c >= 97 && c <= 122) || c == 34 || c == 46 || c == 94 {
-        let fnm = buf_get_name(b)
+        let fnm = g_buf_name.get(bi)
         if str.len(fnm) > 0 { fmark_set_entry(fnm, c, row, col, pos.epoch_ms() / 1000, 0, 1) }
     }
     1
@@ -14425,75 +14890,200 @@ fn uem_record_explicit_set(b: i64, em_idx: i64, nr: i64, nc: i64, ner: i64, nec:
     uem_append(cur_uid, em_idx, -2, 0, 0, 0, 0, nr, nc, ner, nec, 0)
 }
 
-pub fn extmark_set(b_raw: i64, ns: i64, row: i64, col: i64, opts_vid: i64) -> i64 {
-    let b = resolve_buf(b_raw)
-    if buf_is_valid(b) == 0 { return 0 }
-    var id = if V.tbl_has_s(opts_vid, "id") == 1 { V.as_int(V.tbl_get_s(opts_vid, "id")) } else { 0 }
-    let has_er = if V.tbl_has_s(opts_vid, "end_row") == 1 || V.tbl_has_s(opts_vid, "end_line") == 1 { 1 } else { 0 }
-    let has_ec = V.tbl_has_s(opts_vid, "end_col")
-    let has_end = if has_er == 1 || has_ec == 1 { 1 } else { 0 }
-    var erow = if V.tbl_has_s(opts_vid, "end_row") == 1 { V.as_int(V.tbl_get_s(opts_vid, "end_row")) }
-               else if V.tbl_has_s(opts_vid, "end_line") == 1 { V.as_int(V.tbl_get_s(opts_vid, "end_line")) }
-               else { row }
-    var ecol = if has_ec == 1 { V.as_int(V.tbl_get_s(opts_vid, "end_col")) }
-               else if has_er == 1 { 0 } else { col }
-    let rgrav = if V.tbl_has_s(opts_vid, "right_gravity") == 1 { V.as_bool_i64(V.tbl_get_s(opts_vid, "right_gravity")) } else { 1 }
-    let ergrav = if V.tbl_has_s(opts_vid, "end_right_gravity") == 1 { V.as_bool_i64(V.tbl_get_s(opts_vid, "end_right_gravity")) } else { 0 }
-    let inv_flag = if V.tbl_has_s(opts_vid, "invalidate") == 1 { V.as_bool_i64(V.tbl_get_s(opts_vid, "invalidate")) } else { 0 }
-    let urest_flag = if V.tbl_has_s(opts_vid, "undo_restore") == 1 { V.as_bool_i64(V.tbl_get_s(opts_vid, "undo_restore")) } else { 1 }
-    let cp_opts = if V.kind(opts_vid) == VK_TABLE { V.deepcopy(opts_vid) } else { V.mk_empty_dict() }
-    if V.tbl_has_s(cp_opts, "id") == 1 { V.tbl_set_s(cp_opts, "id", VID_NIL) }
-    if V.tbl_has_s(cp_opts, "end_line") == 1 { V.tbl_set_s(cp_opts, "end_line", VID_NIL) }
-    if V.tbl_has_s(cp_opts, "strict") == 1 { V.tbl_set_s(cp_opts, "strict", VID_NIL) }
-    if V.tbl_has_s(cp_opts, "undo_restore") == 1 { V.tbl_set_s(cp_opts, "undo_restore", VID_NIL) }
-    V.tbl_set_s(cp_opts, "right_gravity", V.mk_bool(rgrav))
-    if has_end == 1 {
-        V.tbl_set_s(cp_opts, "end_row", V.mk_int(erow))
-        V.tbl_set_s(cp_opts, "end_col", V.mk_int(ecol))
-        V.tbl_set_s(cp_opts, "end_right_gravity", V.mk_bool(ergrav))
-    }
-    var ef: i64 = 0
-    if V.tbl_has_s(cp_opts, "sign_text") == 1 { ef = ef | 1 }
-    if V.tbl_has_s(cp_opts, "conceal_lines") == 1 { ef = ef | 2 }
-    if V.tbl_has_s(cp_opts, "line_hl_group") == 1 { ef = ef | 4 }
-    if V.tbl_has_s(cp_opts, "virt_text") == 1 {
-        ef = ef | 8
-        if str.eq(V.as_str(V.tbl_get_s(cp_opts, "virt_text_pos")), "inline") == 1 { ef = ef | 16 }
-    }
-    if V.tbl_has_s(cp_opts, "hl_group") == 1 {
-        let hg_v = V.tbl_get_s(cp_opts, "hl_group")
-        if V.kind(hg_v) == VK_TABLE && V.tbl_len(hg_v) == 1 {
-            V.tbl_set_s(cp_opts, "hl_group", V.tbl_get_i(hg_v, 1))
+// O(1) undo record for brand-new extmarks (guaranteed not yet in g_un_em_head[cur_uid]!)
+fn uem_record_explicit_create(b: i64, em_idx: i64, nr: i64, nc: i64, ner: i64, nec: i64) {
+    let bi = b - 1
+    if bi < 0 || bi >= g_buf_undo_cur.len() || g_undo_grouping == 0 { return }
+    let cur_uid = g_buf_undo_cur[bi]
+    if cur_uid < 0 || g_un_group[cur_uid] != g_undo_group_id { return }
+    uem_append(cur_uid, em_idx, -2, 0, 0, 0, 0, nr, nc, ner, nec, 0)
+}
+
+fn em_row_bkt(row: i64) -> i64 {
+    if row <= 0 { return 0 }
+    if row <= 65536 { return row }
+    65536 + ((row - 65536) >> 4)
+}
+
+fn em_bkt_add(idx: i64, row: i64, erow: i64, has_end: i64) {
+    while g_em_bkt_next.len() <= idx { g_em_bkt_next.push(-1) }
+    let bk = em_row_bkt(row)
+    while g_em_bkt_head.len() <= bk { g_em_bkt_head.push(-1) }
+    g_em_bkt_next[idx] = g_em_bkt_head[bk]
+    g_em_bkt_head[bk] = idx
+    if has_end == 1 && erow > row { g_em_multi.push(idx) }
+}
+
+fn em_ensure_index(b: i64) {
+    if g_em_idx_dirty == 0 && g_em_idx_buf == b { return }
+    g_em_bkt_head.clear()
+    g_em_multi.clear()
+    g_em_sorted.clear()
+    let n = g_em_id.len()
+    while g_em_bkt_next.len() < n { g_em_bkt_next.push(-1) }
+    var sorted_ok: i64 = 1
+    var prev_i: i64 = -1
+    var single_ns: i64 = -1
+    var i: i64 = 0
+    while i < n {
+        if g_em_dead[i] == 0 && g_em_buf[i] == b {
+            em_bkt_add(i, g_em_row[i], g_em_erow[i], g_em_has_end[i])
+            if sorted_ok == 1 && prev_i >= 0 && extmark_cmp_order(prev_i, i) > 0 { sorted_ok = 0 }
+            prev_i = i
+            if g_em_ephemeral[i] != 0 {
+                single_ns = -2
+            } else if single_ns == -1 {
+                single_ns = g_em_ns[i]
+            } else if single_ns >= 0 && single_ns != g_em_ns[i] {
+                single_ns = -2
+            }
+            if sorted_ok == 1 { g_em_sorted.push(i) }
         }
-        ef = ef | 32
+        i += 1
     }
-    if V.tbl_has_s(cp_opts, "conceal") == 1 { ef = ef | 64 }
-    if V.tbl_has_s(cp_opts, "virt_lines") == 1 {
-        if V.as_bool_i64(V.tbl_get_s(cp_opts, "virt_lines_above")) == 1 { ef = ef | 256 }
-        else { ef = ef | 128 }
+    if sorted_ok == 0 {
+        // Bucketed sort: emit row-buckets 0..nb-1 in order & sort only ~64 items per bucket!
+        g_em_sorted.clear()
+        let nb = g_em_bkt_head.len()
+        var bk: i64 = 0
+        while bk < nb {
+            let b_start = g_em_sorted.len()
+            var ei = g_em_bkt_head[bk]
+            while ei >= 0 {
+                g_em_sorted.push(ei)
+                ei = g_em_bkt_next[ei]
+            }
+            let b_end = g_em_sorted.len()
+            if b_end - b_start > 1 {
+                var ii = b_start + 1
+                while ii < b_end {
+                    let key = g_em_sorted[ii]
+                    var jj = ii - 1
+                    while jj >= b_start && extmark_cmp_order(g_em_sorted[jj], key) > 0 {
+                        g_em_sorted[jj + 1] = g_em_sorted[jj]
+                        jj -= 1
+                    }
+                    g_em_sorted[jj + 1] = key
+                    ii += 1
+                }
+            }
+            bk += 1
+        }
     }
-    let is_ephem = if V.tbl_has_s(opts_vid, "ephemeral") == 1 && V.as_bool_i64(V.tbl_get_s(opts_vid, "ephemeral")) == 1 { 1 } else { 0 }
-    if is_ephem == 1 {
-        g_em_id.push(0); g_em_buf.push(b); g_em_ns.push(ns)
-        g_em_row.push(row); g_em_col.push(col); g_em_erow.push(erow); g_em_ecol.push(ecol)
-        g_em_has_end.push(has_end); g_em_rgrav.push(rgrav); g_em_ergrav.push(ergrav)
-        g_em_opts.push(cp_opts); g_em_dead.push(0)
-        g_em_invalid.push(0); g_em_invalidate.push(0); g_em_undo_restore.push(0)
-        g_em_ephemeral.push(1); g_em_flags.push(ef)
-        return 0
+    g_em_idx_single_ns = single_ns
+    g_em_idx_buf = b
+    g_em_idx_dirty = 0
+}
+
+// Binary search first index in g_em_sorted with (row, col) >= (tr, tc)
+fn em_lower_bound(tr: i64, tc: i64) -> i64 {
+    var lo: i64 = 0
+    var hi = g_em_sorted.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let idx = g_em_sorted[mid]
+        let r = g_em_row[idx]
+        if r < tr || (r == tr && g_em_col[idx] < tc) { lo = mid + 1 }
+        else { hi = mid }
     }
-    let ns_key = str.concat(str.from_i64(b), str.concat(":", str.from_i64(ns)))
-    let cur_max = g_em_ns_max_id.get_or(ns_key, 0)
+    lo
+}
+
+// Binary search first index in g_em_sorted strictly greater than (tr, tc)
+fn em_upper_bound(tr: i64, tc: i64) -> i64 {
+    let n = g_em_sorted.len()
+    if tr < 0 { return n }
+    var lo: i64 = 0
+    var hi = n
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let idx = g_em_sorted[mid]
+        let r = g_em_row[idx]
+        if r < tr || (r == tr && (tc < 0 || g_em_col[idx] <= tc)) { lo = mid + 1 }
+        else { hi = mid }
+    }
+    lo
+}
+
+fn extmark_sort_vec(arr: Vec[i64], rev: i64) {
+    let n = arr.len()
+    if n <= 1 { return }
+    var stk_lo = Vec.with_capacity(64)
+    var stk_hi = Vec.with_capacity(64)
+    stk_lo.push(0)
+    stk_hi.push(n - 1)
+    while stk_lo.len() > 0 {
+        var lo = stk_lo.pop()
+        var hi = stk_hi.pop()
+        while hi - lo > 16 {
+            let mid = lo + ((hi - lo) >> 1)
+            let piv = arr[mid]
+            var i = lo
+            var j = hi
+            while i <= j {
+                if rev == 0 {
+                    while extmark_cmp_order(arr[i], piv) < 0 { i += 1 }
+                    while extmark_cmp_order(arr[j], piv) > 0 { j -= 1 }
+                } else {
+                    while extmark_cmp_order(arr[i], piv) > 0 { i += 1 }
+                    while extmark_cmp_order(arr[j], piv) < 0 { j -= 1 }
+                }
+                if i <= j {
+                    let tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp
+                    i += 1; j -= 1
+                }
+            }
+            if j - lo < hi - i {
+                if i < hi { stk_lo.push(i); stk_hi.push(hi) }
+                hi = j
+            } else {
+                if lo < j { stk_lo.push(lo); stk_hi.push(j) }
+                lo = i
+            }
+        }
+        var ii = lo + 1
+        while ii <= hi {
+            let key = arr[ii]
+            var jj = ii - 1
+            while jj >= lo {
+                let cmp = extmark_cmp_order(arr[jj], key)
+                let sw = if rev == 0 { if cmp > 0 { 1 } else { 0 } } else { if cmp < 0 { 1 } else { 0 } }
+                if sw == 0 { break }
+                arr[jj + 1] = arr[jj]
+                jj -= 1
+            }
+            arr[jj + 1] = key
+            ii += 1
+        }
+    }
+}
+
+pub fn extmark_set_fast(b: i64, ns: i64, row: i64, col: i64, has_end: i64, erow: i64, ecol: i64, hl_vid: i64, rgrav: i64, ergrav: i64, urest: i64, id_in: i64) -> i64 {
+    var id = id_in
+    let ef: i64 = if hl_vid != VID_NIL { 32 } else { 0 }
+    var cur_max: i64 = 0
+    if b == g_em_last_b && ns == g_em_last_ns {
+        cur_max = g_em_last_max
+    } else {
+        if g_em_last_b >= 0 {
+            let old_key = str.concat(str.from_i64(g_em_last_b), str.concat(":", str.from_i64(g_em_last_ns)))
+            g_em_ns_max_id.insert(old_key, g_em_last_max)
+        }
+        let ns_key = str.concat(str.from_i64(b), str.concat(":", str.from_i64(ns)))
+        cur_max = g_em_ns_max_id.get_or(ns_key, 0)
+        g_em_last_b = b; g_em_last_ns = ns; g_em_last_max = cur_max
+    }
     if id > 0 {
-        if id > cur_max { g_em_ns_max_id.insert(ns_key, id) }
+        if id > cur_max { g_em_last_max = id }
         var i: i64 = 0
         while i < g_em_id.len() {
             if g_em_dead[i] == 0 && g_em_buf[i] == b && g_em_ns[i] == ns && g_em_id[i] == id {
                 g_em_row[i] = row; g_em_col[i] = col; g_em_erow[i] = erow; g_em_ecol[i] = ecol
                 g_em_has_end[i] = has_end; g_em_rgrav[i] = rgrav; g_em_ergrav[i] = ergrav
-                g_em_opts[i] = cp_opts; g_em_flags[i] = ef
-                g_em_invalid[i] = 0; g_em_invalidate[i] = inv_flag; g_em_undo_restore[i] = urest_flag
+                g_em_opts[i] = 0; g_em_hl_vid[i] = hl_vid; g_em_flags[i] = ef
+                g_em_invalid[i] = 0; g_em_invalidate[i] = 0; g_em_undo_restore[i] = urest
                 uem_record_explicit_set(b, i, row, col, erow, ecol)
+                g_em_idx_dirty = 1
                 g_ui_rev += 1
                 return id
             }
@@ -14501,16 +15091,141 @@ pub fn extmark_set(b_raw: i64, ns: i64, row: i64, col: i64, opts_vid: i64) -> i6
         }
     } else {
         id = cur_max + 1
-        g_em_ns_max_id.insert(ns_key, id)
+        g_em_last_max = id
     }
     let new_idx = g_em_id.len()
     g_em_id.push(id); g_em_buf.push(b); g_em_ns.push(ns)
     g_em_row.push(row); g_em_col.push(col); g_em_erow.push(erow); g_em_ecol.push(ecol)
     g_em_has_end.push(has_end); g_em_rgrav.push(rgrav); g_em_ergrav.push(ergrav)
-    g_em_opts.push(cp_opts); g_em_dead.push(0)
+    g_em_opts.push(0); g_em_hl_vid.push(hl_vid); g_em_dead.push(0)
+    g_em_invalid.push(0); g_em_invalidate.push(0); g_em_undo_restore.push(urest)
+    g_em_ephemeral.push(0); g_em_flags.push(ef)
+    g_em_idx_dirty = 1
+    uem_record_explicit_create(b, new_idx, row, col, erow, ecol)
+    g_ui_rev += 1
+    id
+}
+
+pub fn extmark_set(b_raw: i64, ns: i64, row: i64, col: i64, opts_vid: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return 0 }
+    var id: i64 = 0
+    var has_er: i64 = 0
+    var has_ec: i64 = 0
+    var erow: i64 = row
+    var ecol: i64 = col
+    var rgrav: i64 = 1
+    var ergrav: i64 = 0
+    var inv_flag: i64 = 0
+    var urest_flag: i64 = 1
+    var is_ephem: i64 = 0
+    var ef: i64 = 0
+    var hl_vid: i64 = VID_NIL
+    var cp_opts: i64 = 0 // Lazy: stays 0 when only scalar/hl_group keys exist (zero dict alloc!)
+    // Single-pass extraction + zero-dict fast path for {end_row/end_col/hl_group/...}
+    if V.kind(opts_vid) == VK_TABLE {
+        var e = V.tbl_first_ent(opts_vid)
+        while e >= 0 {
+            let kv = V.ent_key(e)
+            let vv = V.ent_val(e)
+            if V.kind(kv) == VK_STR {
+                let ks = V.raw_str(kv)
+                if str.eq(ks, "end_col") == 1 { has_ec = 1; ecol = V.as_int(vv) }
+                else if str.eq(ks, "hl_group") == 1 {
+                    ef = ef | 32
+                    let cv = if V.kind(vv) == VK_TABLE {
+                        if V.tbl_len(vv) == 1 { V.tbl_get_i(vv, 1) } else { V.deepcopy(vv) }
+                    } else { vv }
+                    hl_vid = cv
+                    if cp_opts != 0 { V.tbl_set_s(cp_opts, ks, cv) }
+                } else if str.eq(ks, "end_row") == 1 { has_er = 1; erow = V.as_int(vv) }
+                else if str.eq(ks, "end_line") == 1 { if has_er == 0 { has_er = 1; erow = V.as_int(vv) } }
+                else if str.eq(ks, "id") == 1 { id = V.as_int(vv) }
+                else if str.eq(ks, "right_gravity") == 1 { rgrav = V.as_bool_i64(vv) }
+                else if str.eq(ks, "end_right_gravity") == 1 { ergrav = V.as_bool_i64(vv) }
+                else if str.eq(ks, "undo_restore") == 1 { urest_flag = V.as_bool_i64(vv) }
+                else if str.eq(ks, "strict") == 1 { }
+                else {
+                    if cp_opts == 0 {
+                        cp_opts = V.mk_empty_dict()
+                        if hl_vid != VID_NIL { V.tbl_set_s(cp_opts, "hl_group", hl_vid) }
+                    }
+                    if str.eq(ks, "invalidate") == 1 { inv_flag = V.as_bool_i64(vv); V.tbl_set_s(cp_opts, ks, vv) }
+                    else if str.eq(ks, "ephemeral") == 1 { is_ephem = V.as_bool_i64(vv); V.tbl_set_s(cp_opts, ks, vv) }
+                    else {
+                        let cv = if V.kind(vv) == VK_TABLE { V.deepcopy(vv) } else { vv }
+                        if str.eq(ks, "sign_text") == 1 { ef = ef | 1 }
+                        else if str.eq(ks, "conceal_lines") == 1 { ef = ef | 2 }
+                        else if str.eq(ks, "line_hl_group") == 1 { ef = ef | 4 }
+                        else if str.eq(ks, "virt_text") == 1 { ef = ef | 8 }
+                        else if str.eq(ks, "virt_text_pos") == 1 { if str.eq(V.as_str(cv), "inline") == 1 { ef = ef | 16 } }
+                        else if str.eq(ks, "conceal") == 1 { ef = ef | 64 }
+                        else if str.eq(ks, "virt_lines") == 1 { ef = ef | 128 }
+                        else if str.eq(ks, "virt_lines_above") == 1 { if V.as_bool_i64(cv) == 1 { ef = ef | 256 } }
+                        V.tbl_set_s(cp_opts, ks, cv)
+                    }
+                }
+            }
+            e = V.tbl_next_ent(e)
+        }
+        // If virt_lines_above was set alongside virt_lines, clear below bit 128 to match exact flags
+        if (ef & 256) != 0 && (ef & 128) != 0 { ef = ef ^ 128 }
+        if (ef & 16) != 0 && (ef & 8) == 0 { ef = ef ^ 16 }
+    }
+    let has_end = if has_er == 1 || has_ec == 1 { 1 } else { 0 }
+    if has_ec == 0 && has_er == 1 { ecol = 0 }
+    if is_ephem == 1 {
+        let ep_idx = g_em_id.len()
+        g_em_id.push(0); g_em_buf.push(b); g_em_ns.push(ns)
+        g_em_row.push(row); g_em_col.push(col); g_em_erow.push(erow); g_em_ecol.push(ecol)
+        g_em_has_end.push(has_end); g_em_rgrav.push(rgrav); g_em_ergrav.push(ergrav)
+        g_em_opts.push(cp_opts); g_em_hl_vid.push(hl_vid); g_em_dead.push(0)
+        g_em_invalid.push(0); g_em_invalidate.push(0); g_em_undo_restore.push(0)
+        g_em_ephemeral.push(1); g_em_flags.push(ef)
+        g_em_idx_dirty = 1
+        return 0
+    }
+    var cur_max: i64 = 0
+    if b == g_em_last_b && ns == g_em_last_ns {
+        cur_max = g_em_last_max
+    } else {
+        if g_em_last_b >= 0 {
+            let old_key = str.concat(str.from_i64(g_em_last_b), str.concat(":", str.from_i64(g_em_last_ns)))
+            g_em_ns_max_id.insert(old_key, g_em_last_max)
+        }
+        let ns_key = str.concat(str.from_i64(b), str.concat(":", str.from_i64(ns)))
+        cur_max = g_em_ns_max_id.get_or(ns_key, 0)
+        g_em_last_b = b; g_em_last_ns = ns; g_em_last_max = cur_max
+    }
+    if id > 0 {
+        if id > cur_max { g_em_last_max = id }
+        var i: i64 = 0
+        while i < g_em_id.len() {
+            if g_em_dead[i] == 0 && g_em_buf[i] == b && g_em_ns[i] == ns && g_em_id[i] == id {
+                g_em_row[i] = row; g_em_col[i] = col; g_em_erow[i] = erow; g_em_ecol[i] = ecol
+                g_em_has_end[i] = has_end; g_em_rgrav[i] = rgrav; g_em_ergrav[i] = ergrav
+                g_em_opts[i] = cp_opts; g_em_hl_vid[i] = hl_vid; g_em_flags[i] = ef
+                g_em_invalid[i] = 0; g_em_invalidate[i] = inv_flag; g_em_undo_restore[i] = urest_flag
+                uem_record_explicit_set(b, i, row, col, erow, ecol)
+                g_em_idx_dirty = 1
+                g_ui_rev += 1
+                return id
+            }
+            i += 1
+        }
+    } else {
+        id = cur_max + 1
+        g_em_last_max = id
+    }
+    let new_idx = g_em_id.len()
+    g_em_id.push(id); g_em_buf.push(b); g_em_ns.push(ns)
+    g_em_row.push(row); g_em_col.push(col); g_em_erow.push(erow); g_em_ecol.push(ecol)
+    g_em_has_end.push(has_end); g_em_rgrav.push(rgrav); g_em_ergrav.push(ergrav)
+    g_em_opts.push(cp_opts); g_em_hl_vid.push(hl_vid); g_em_dead.push(0)
     g_em_invalid.push(0); g_em_invalidate.push(inv_flag); g_em_undo_restore.push(urest_flag)
     g_em_ephemeral.push(0); g_em_flags.push(ef)
-    uem_record_explicit_set(b, new_idx, row, col, erow, ecol)
+    g_em_idx_dirty = 1
+    uem_record_explicit_create(b, new_idx, row, col, erow, ecol)
     g_ui_rev += 1
     id
 }
@@ -14518,6 +15233,7 @@ pub fn extmark_set(b_raw: i64, ns: i64, row: i64, col: i64, opts_vid: i64) -> i6
 pub fn extmark_set_include_ephemeral(v: i64) { g_em_include_ephemeral = v }
 
 pub fn extmark_clear_ephemeral() {
+    g_em_idx_dirty = 1
     var i: i64 = 0
     while i < g_em_id.len() {
         if g_em_ephemeral[i] == 1 { g_em_dead[i] = 1 }
@@ -14527,14 +15243,20 @@ pub fn extmark_clear_ephemeral() {
         let _ = g_em_id.pop(); let _ = g_em_buf.pop(); let _ = g_em_ns.pop()
         let _ = g_em_row.pop(); let _ = g_em_col.pop(); let _ = g_em_erow.pop(); let _ = g_em_ecol.pop()
         let _ = g_em_has_end.pop(); let _ = g_em_rgrav.pop(); let _ = g_em_ergrav.pop()
-        let _ = g_em_opts.pop(); let _ = g_em_dead.pop()
+        let _ = g_em_opts.pop(); let _ = g_em_hl_vid.pop(); let _ = g_em_dead.pop()
         let _ = g_em_invalid.pop(); let _ = g_em_invalidate.pop(); let _ = g_em_undo_restore.pop()
         let _ = g_em_ephemeral.pop(); let _ = g_em_flags.pop()
     }
 }
 
 fn extmark_build_details(i: i64) -> i64 {
-    let d = V.deepcopy(g_em_opts[i])
+    let d = if g_em_opts[i] != 0 {
+        V.deepcopy(g_em_opts[i])
+    } else {
+        let m = V.mk_empty_dict()
+        if g_em_hl_vid[i] != VID_NIL { V.tbl_set_s(m, "hl_group", g_em_hl_vid[i]) }
+        m
+    }
     V.tbl_set_s(d, "ns_id", V.mk_int(g_em_ns[i]))
     V.tbl_set_s(d, "right_gravity", V.mk_bool(g_em_rgrav[i]))
     if g_em_has_end[i] == 1 {
@@ -14635,52 +15357,173 @@ pub fn extmark_get_query(b_raw: i64, ns: i64, sr: i64, sc: i64, er: i64, ec: i64
     let lo_c = if rev == 0 { sc } else { ec }
     let hi_r = if rev == 0 { er } else { sr }
     let hi_c = if rev == 0 { ec } else { sc }
-    var matched = Vec.with_capacity(32)
-    var i: i64 = 0
-    while i < g_em_id.len() {
-        if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && g_em_buf[i] == b && (ns < 0 || g_em_ns[i] == ns) {
-            if extmark_matches_type(i, type_filter) == 1 {
+    let has_tf = if str.len(type_filter) > 0 { 1 } else { 0 }
+    // Fast O(log M + K) binary-search path over pre-sorted g_em_sorted (ZERO per-query sorting!)
+    if g_em_id.len() > 64 {
+        em_ensure_index(b)
+        let s_lo = em_lower_bound(lo_r, lo_c)
+        let s_hi = em_upper_bound(hi_r, hi_c)
+        var extra_overlap: i64 = 0
+        if overlap == 1 && s_lo > 0 {
+            var mi_o: i64 = 0
+            while mi_o < g_em_multi.len() {
+                let i = g_em_multi[mi_o]
                 let r = g_em_row[i]
                 let c = g_em_col[i]
-                let ge_lo = if r > lo_r || (r == lo_r && c >= lo_c) { 1 } else { 0 }
-                let le_hi = if hi_r < 0 || r < hi_r || (r == hi_r && (hi_c < 0 || c <= hi_c)) { 1 } else { 0 }
-                var inc = if ge_lo == 1 && le_hi == 1 { 1 } else { 0 }
-                if inc == 0 && overlap == 1 && g_em_has_end[i] == 1 && le_hi == 1 {
+                if r < lo_r || (r == lo_r && c < lo_c) {
                     let er_i = g_em_erow[i]
                     let ec_i = g_em_ecol[i]
-                    if er_i > lo_r || (er_i == lo_r && ec_i >= lo_c) { inc = 1 }
+                    if er_i > lo_r || (er_i == lo_r && ec_i >= lo_c) { extra_overlap = 1; break }
                 }
-                if inc == 1 { matched.push(i) }
+                mi_o += 1
+            }
+            if extra_overlap == 0 {
+                // Also check single-line marks starting before lo_c on lo_r whose end_col >= lo_c
+                var k = s_lo - 1
+                while k >= 0 {
+                    let i = g_em_sorted[k]
+                    if g_em_row[i] < lo_r { break }
+                    if g_em_has_end[i] == 1 && (g_em_erow[i] > lo_r || g_em_ecol[i] >= lo_c) { extra_overlap = 1; break }
+                    k -= 1
+                }
             }
         }
-        i += 1
-    }
-    // Insertion sort by (row, col, ns, id) ascending (or descending if rev == 1)
-    var si: i64 = 1
-    while si < matched.len() {
-        let key = matched[si]
-        var sj = si - 1
-        while sj >= 0 {
-            let cmp = extmark_cmp_order(matched[sj], key)
-            let swap_needed = if rev == 0 { if cmp > 0 { 1 } else { 0 } } else { if cmp < 0 { 1 } else { 0 } }
-            if swap_needed == 0 { break }
-            matched[sj + 1] = matched[sj]
-            sj -= 1
+        if extra_overlap == 0 {
+            let span = if s_hi > s_lo { s_hi - s_lo } else { 0 }
+            if span == 0 { return V.mk_list() }
+            let cap_o = if lim >= 0 && lim < span { lim } else { span }
+            let out = V.mk_list_cap(cap_o)
+            // Zero-scratch direct single-pass fill when all marks in g_em_sorted match filter!
+            if rev == 0 && details == 0 && has_tf == 0 && g_em_idx_single_ns >= 0 && (ns < 0 || ns == g_em_idx_single_ns) {
+                V.tbl_fill_triples(out, g_em_id, g_em_row, g_em_col, g_em_sorted, s_lo, cap_o)
+                return out
+            }
+            var fast_ids = Vec.with_capacity(cap_o)
+            if rev == 0 {
+                var k = s_lo
+                while k < s_hi {
+                    if lim >= 0 && fast_ids.len() >= lim { break }
+                    let idx = g_em_sorted[k]
+                    if g_em_dead[idx] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[idx] == 0) && (ns < 0 || g_em_ns[idx] == ns) {
+                        if has_tf == 0 || extmark_matches_type(idx, type_filter) == 1 {
+                            fast_ids.push(idx)
+                        }
+                    }
+                    k += 1
+                }
+            } else {
+                var k = s_hi - 1
+                while k >= s_lo {
+                    if lim >= 0 && fast_ids.len() >= lim { break }
+                    let idx = g_em_sorted[k]
+                    if g_em_dead[idx] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[idx] == 0) && (ns < 0 || g_em_ns[idx] == ns) {
+                        if has_tf == 0 || extmark_matches_type(idx, type_filter) == 1 {
+                            fast_ids.push(idx)
+                        }
+                    }
+                    k -= 1
+                }
+            }
+            let fn_cnt = fast_ids.len()
+            if fn_cnt == 0 { return out }
+            let aoff = V.tbl_bulk_init_dense(out, fn_cnt)
+            var fi: i64 = 0
+            while fi < fn_cnt {
+                let idx = fast_ids[fi]
+                let item = if details == 1 {
+                    V.mk_list4(V.mk_int(g_em_id[idx]), V.mk_int(g_em_row[idx]), V.mk_int(g_em_col[idx]), extmark_build_details(idx))
+                } else {
+                    V.mk_list3(V.mk_int(g_em_id[idx]), V.mk_int(g_em_row[idx]), V.mk_int(g_em_col[idx]))
+                }
+                if aoff >= 0 { V.tbl_arr_set(aoff, fi, item) } else { V.tbl_set_i(out, fi + 1, item) }
+                fi += 1
+            }
+            return out
         }
-        matched[sj + 1] = key
-        si += 1
     }
-    let out = V.mk_list()
+    var matched = Vec.with_capacity(64)
+    if g_em_id.len() > 64 {
+        let nb = g_em_bkt_head.len()
+        if nb > 0 {
+            let b_lo = em_row_bkt(lo_r)
+            let b_hi = if hi_r < 0 { nb - 1 } else { let bh = em_row_bkt(hi_r); if bh >= nb { nb - 1 } else { bh } }
+            var bk = b_lo
+            while bk <= b_hi {
+                var i = g_em_bkt_head[bk]
+                while i >= 0 {
+                    if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && (ns < 0 || g_em_ns[i] == ns) {
+                        if has_tf == 0 || extmark_matches_type(i, type_filter) == 1 {
+                            let r = g_em_row[i]
+                            let c = g_em_col[i]
+                            let ge_lo = if r > lo_r || (r == lo_r && c >= lo_c) { 1 } else { 0 }
+                            let le_hi = if hi_r < 0 || r < hi_r || (r == hi_r && (hi_c < 0 || c <= hi_c)) { 1 } else { 0 }
+                            var inc = if ge_lo == 1 && le_hi == 1 { 1 } else { 0 }
+                            if inc == 0 && overlap == 1 && g_em_has_end[i] == 1 && le_hi == 1 {
+                                let er_i = g_em_erow[i]
+                                let ec_i = g_em_ecol[i]
+                                if er_i > lo_r || (er_i == lo_r && ec_i >= lo_c) { inc = 1 }
+                            }
+                            if inc == 1 { matched.push(i) }
+                        }
+                    }
+                    i = g_em_bkt_next[i]
+                }
+                bk += 1
+            }
+            if overlap == 1 && b_lo > 0 {
+                var mi: i64 = 0
+                while mi < g_em_multi.len() {
+                    let i = g_em_multi[mi]
+                    if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && (ns < 0 || g_em_ns[i] == ns) {
+                        let r = g_em_row[i]
+                        if em_row_bkt(r) < b_lo {
+                            let le_hi = if hi_r < 0 || r < hi_r || (r == hi_r && (hi_c < 0 || g_em_col[i] <= hi_c)) { 1 } else { 0 }
+                            if le_hi == 1 && (has_tf == 0 || extmark_matches_type(i, type_filter) == 1) {
+                                let er_i = g_em_erow[i]
+                                let ec_i = g_em_ecol[i]
+                                if er_i > lo_r || (er_i == lo_r && ec_i >= lo_c) { matched.push(i) }
+                            }
+                        }
+                    }
+                    mi += 1
+                }
+            }
+        }
+    } else {
+        var i: i64 = 0
+        while i < g_em_id.len() {
+            if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && g_em_buf[i] == b && (ns < 0 || g_em_ns[i] == ns) {
+                if has_tf == 0 || extmark_matches_type(i, type_filter) == 1 {
+                    let r = g_em_row[i]
+                    let c = g_em_col[i]
+                    let ge_lo = if r > lo_r || (r == lo_r && c >= lo_c) { 1 } else { 0 }
+                    let le_hi = if hi_r < 0 || r < hi_r || (r == hi_r && (hi_c < 0 || c <= hi_c)) { 1 } else { 0 }
+                    var inc = if ge_lo == 1 && le_hi == 1 { 1 } else { 0 }
+                    if inc == 0 && overlap == 1 && g_em_has_end[i] == 1 && le_hi == 1 {
+                        let er_i = g_em_erow[i]
+                        let ec_i = g_em_ecol[i]
+                        if er_i > lo_r || (er_i == lo_r && ec_i >= lo_c) { inc = 1 }
+                    }
+                    if inc == 1 { matched.push(i) }
+                }
+            }
+            i += 1
+        }
+    }
+    extmark_sort_vec(matched, rev)
+    let mn = matched.len()
+    let cap_o = if lim >= 0 && lim < mn { lim } else { mn }
+    let out = V.mk_list_cap(cap_o)
     var oi: i64 = 1
     var mi: i64 = 0
-    while mi < matched.len() {
+    while mi < mn {
         if lim >= 0 && oi > lim { break }
         let idx = matched[mi]
-        let item = V.mk_list()
-        V.tbl_set_i(item, 1, V.mk_int(g_em_id[idx]))
-        V.tbl_set_i(item, 2, V.mk_int(g_em_row[idx]))
-        V.tbl_set_i(item, 3, V.mk_int(g_em_col[idx]))
-        if details == 1 { V.tbl_set_i(item, 4, extmark_build_details(idx)) }
+        let item = if details == 1 {
+            V.mk_list4(V.mk_int(g_em_id[idx]), V.mk_int(g_em_row[idx]), V.mk_int(g_em_col[idx]), extmark_build_details(idx))
+        } else {
+            V.mk_list3(V.mk_int(g_em_id[idx]), V.mk_int(g_em_row[idx]), V.mk_int(g_em_col[idx]))
+        }
         V.tbl_set_i(out, oi, item)
         oi += 1
         mi += 1
@@ -14710,28 +15553,51 @@ pub fn extmark_get_range(b_raw: i64, ns: i64, srow: i64, scol: i64, erow: i64, e
 // Zero-allocation extmark index collector for hot TUI rendering (no V.deepcopy / V.mk_list!)
 pub fn extmark_collect_range(b_raw: i64, srow: i64, erow: i64, out_idx: Vec[i64]) {
     let b = resolve_buf(b_raw)
-    var i: i64 = 0
-    while i < g_em_id.len() {
-        if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && g_em_buf[i] == b && g_em_invalid[i] == 0 {
-            let r = g_em_row[i]
-            let er = if g_em_has_end[i] == 1 { g_em_erow[i] } else { r }
-            if er >= srow && (erow < 0 || r <= erow) {
-                out_idx.push(i)
+    if g_em_id.len() > 64 {
+        em_ensure_index(b)
+        let nb = g_em_bkt_head.len()
+        if nb > 0 {
+            let b_lo = em_row_bkt(srow)
+            let b_hi = if erow < 0 { nb - 1 } else { let bh = em_row_bkt(erow); if bh >= nb { nb - 1 } else { bh } }
+            var bk = b_lo
+            while bk <= b_hi {
+                var i = g_em_bkt_head[bk]
+                while i >= 0 {
+                    if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && g_em_invalid[i] == 0 {
+                        let r = g_em_row[i]
+                        let er = if g_em_has_end[i] == 1 { g_em_erow[i] } else { r }
+                        if er >= srow && (erow < 0 || r <= erow) { out_idx.push(i) }
+                    }
+                    i = g_em_bkt_next[i]
+                }
+                bk += 1
+            }
+            if b_lo > 0 {
+                var mi: i64 = 0
+                while mi < g_em_multi.len() {
+                    let i = g_em_multi[mi]
+                    if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && g_em_invalid[i] == 0 {
+                        let r = g_em_row[i]
+                        if em_row_bkt(r) < b_lo && g_em_erow[i] >= srow && (erow < 0 || r <= erow) { out_idx.push(i) }
+                    }
+                    mi += 1
+                }
             }
         }
-        i += 1
-    }
-    var si: i64 = 1
-    while si < out_idx.len() {
-        let key = out_idx[si]
-        var sj = si - 1
-        while sj >= 0 && extmark_cmp_order(out_idx[sj], key) > 0 {
-            out_idx[sj + 1] = out_idx[sj]
-            sj -= 1
+    } else {
+        var i: i64 = 0
+        while i < g_em_id.len() {
+            if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && g_em_buf[i] == b && g_em_invalid[i] == 0 {
+                let r = g_em_row[i]
+                let er = if g_em_has_end[i] == 1 { g_em_erow[i] } else { r }
+                if er >= srow && (erow < 0 || r <= erow) {
+                    out_idx.push(i)
+                }
+            }
+            i += 1
         }
-        out_idx[sj + 1] = key
-        si += 1
     }
+    extmark_sort_vec(out_idx, 0)
 }
 pub fn em_buf_has_sign(b_raw: i64) -> i64 {
     let b = resolve_buf(b_raw)
@@ -14748,7 +15614,14 @@ pub fn em_col(i: i64) -> i64 { g_em_col[i] }
 pub fn em_erow(i: i64) -> i64 { if g_em_has_end[i] == 1 { g_em_erow[i] } else { g_em_row[i] } }
 pub fn em_ecol(i: i64) -> i64 { g_em_ecol[i] }
 pub fn em_has_end(i: i64) -> i64 { g_em_has_end[i] }
-pub fn em_opts(i: i64) -> i64 { g_em_opts[i] }
+pub fn em_opts(i: i64) -> i64 {
+    if g_em_opts[i] == 0 {
+        let m = V.mk_empty_dict()
+        if g_em_hl_vid[i] != VID_NIL { V.tbl_set_s(m, "hl_group", g_em_hl_vid[i]) }
+        g_em_opts[i] = m
+    }
+    g_em_opts[i]
+}
 pub fn em_flags(i: i64) -> i64 { g_em_flags[i] }
 
 pub fn extmark_del(b_raw: i64, ns: i64, id: i64) -> i64 {
@@ -14757,6 +15630,7 @@ pub fn extmark_del(b_raw: i64, ns: i64, id: i64) -> i64 {
     while i < g_em_id.len() {
         if g_em_dead[i] == 0 && (g_em_include_ephemeral == 1 || g_em_ephemeral[i] == 0) && g_em_buf[i] == b && g_em_ns[i] == ns && g_em_id[i] == id {
             g_em_dead[i] = 1
+            g_em_idx_dirty = 1
             g_ui_rev += 1
             return 1
         }
@@ -14776,10 +15650,11 @@ pub fn extmark_clear_ns(b_raw: i64, ns: i64, srow: i64, erow: i64) {
         }
         i += 1
     }
-    if cleared == 1 { g_ui_rev += 1 }
+    if cleared == 1 { g_em_idx_dirty = 1; g_ui_rev += 1 }
 }
 
 fn extmark_on_buf_unload(b: i64) {
+    g_em_idx_dirty = 1
     var i: i64 = 0
     while i < g_em_id.len() {
         if g_em_dead[i] == 0 && g_em_buf[i] == b {
@@ -14812,6 +15687,7 @@ pub fn buf_move_lines_with_extmarks(b_raw: i64, r1_0: i64, r2_0: i64, dest_0: i6
     let mv_uid = g_em_last_uid
     g_em_suppress_row_adj = 0
     undo_group_end()
+    g_em_idx_dirty = 1
     var i: i64 = 0
     while i < g_em_id.len() {
         if g_em_dead[i] == 0 && g_em_buf[i] == b {
@@ -14848,6 +15724,7 @@ pub fn extmark_move_lines(b_raw: i64, r1_0: i64, r2_0: i64, dest_0: i64) {
     let b = resolve_buf(b_raw)
     let cnt = r2_0 - r1_0 + 1
     if cnt <= 0 { return }
+    g_em_idx_dirty = 1
     var i: i64 = 0
     while i < g_em_id.len() {
         if g_em_dead[i] == 0 && g_em_buf[i] == b {
@@ -14947,6 +15824,7 @@ fn extmark_adjust_text_uid(b: i64, sr: i64, sc: i64, er: i64, ec: i64, ner: i64,
         g_un_sp_ner[uid] = ner; g_un_sp_nec[uid] = nec
     }
     var pt = Vec.with_capacity(2); pt.push(0); pt.push(0)
+    if g_em_id.len() > 0 { g_em_idx_dirty = 1 }
     var i: i64 = 0
     while i < g_em_id.len() {
         if g_em_dead[i] == 0 && g_em_buf[i] == b {
@@ -14967,6 +15845,7 @@ fn extmark_adjust_text_uid(b: i64, sr: i64, sc: i64, er: i64, ec: i64, ner: i64,
 }
 
 fn extmark_adjust_lines(b: i64, s: i64, e: i64, rep_n: i64, old_lcnt: i64, uid: i64) {
+    if g_em_id.len() > 0 { g_em_idx_dirty = 1 }
     if s == 0 && e == old_lcnt && rep_n == 0 {
         // Deleting all lines leaves 1 empty placeholder line: 2-step splice (0..old_lcnt -> 0), then (0..0 -> 1)
         if uid >= 0 && uid < g_un_sp_kind.len() {
@@ -15018,6 +15897,7 @@ fn uem_has_any(uid: i64, em_idx: i64) -> i64 {
 
 fn extmark_undo_uid(b: i64, uid: i64) {
     if uid < 0 || uid >= g_un_sp_kind.len() { return }
+    if g_em_id.len() > 0 { g_em_idx_dirty = 1 }
     let kind = g_un_sp_kind[uid]
     // 1) Restore marks that existed before uid and have undo_restore == 1
     var k = g_un_em_head[uid]
@@ -15059,6 +15939,7 @@ fn extmark_undo_uid(b: i64, uid: i64) {
 
 fn extmark_redo_uid(b: i64, uid: i64) {
     if uid < 0 || uid >= g_un_sp_kind.len() { return }
+    if g_em_id.len() > 0 { g_em_idx_dirty = 1 }
     let kind = g_un_sp_kind[uid]
     // 1) For marks NOT in uid's delta list, apply forward splice
     if kind != 0 {
@@ -15109,6 +15990,7 @@ fn hl_canon_name(name: str) -> str {
 
 pub fn color_canon_name(s: str) -> str {
     if str.len(s) == 7 && str.byte_at(s, 0) == 35 { return U.str_lower(s) }
+    ensure_colors_init()
     let lc = U.str_lower(s)
     let id1 = g_color_canon_lc.get_or(lc, 0)
     if id1 >= 1 && id1 <= g_color_names.len() { return g_color_names.get(id1 - 1) }
@@ -15426,6 +16308,7 @@ fn parse_hex_color(s: str) -> i64 {
         }
         return v
     }
+    ensure_colors_init()
     if g_color_map.contains(s) == 1 { return g_color_map.get_or(s, -1) }
     let lc = U.str_lower(s)
     if g_color_map_lc.contains(lc) == 1 { return g_color_map_lc.get_or(lc, -1) }
@@ -15599,6 +16482,7 @@ pub fn active_hl_ns() -> i64 { g_active_hl_ns }
 pub fn set_active_hl_ns(ns: i64) { g_active_hl_ns = ns }
 pub fn color_by_name(name: str) -> i64 { parse_hex_color(name) }
 pub fn color_map_dict() -> i64 {
+    ensure_colors_init()
     let d = V.mk_empty_dict()
     var i: i64 = 0
     while i < g_color_names.len() {
@@ -19605,8 +20489,7 @@ fn term_sync_buf_lines(ti: i64) {
     let bi = b - 1
     let old_cnt = g_buf_lcnt[bi]
     let new_cnt = out_i - 1
-    g_buf_lines_vid[bi] = lv
-    g_buf_lcnt[bi] = new_cnt
+    bdir_set_from_lv(bi, lv)
     // Keep windows pinned at bottom following new output, and clamp if terminal shrunk
     var wi: i64 = 0
     while wi < g_win_valid.len() {

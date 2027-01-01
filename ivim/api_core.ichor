@@ -38,6 +38,16 @@ static mut g_vp_vid: Vec[i64] = 0
 static mut g_vp_args: Vec[i64] = 0
 static mut g_vp_dict: Vec[i64] = 0
 static mut g_vp_inited: i64 = 0
+static mut g_em_pos_inited: i64 = 0
+static mut g_em_pos_s: Vec[i64] = 0
+static mut g_em_pos_e: Vec[i64] = 0
+
+fn em_pos_ensure_init() {
+    if g_em_pos_inited == 1 { return }
+    g_em_pos_inited = 1
+    g_em_pos_s = Vec.with_capacity(3); g_em_pos_s.push(0); g_em_pos_s.push(0); g_em_pos_s.push(1)
+    g_em_pos_e = Vec.with_capacity(3); g_em_pos_e.push(0); g_em_pos_e.push(0); g_em_pos_e.push(1)
+}
 pub fn last_fn_missing() -> i64 { g_last_fn_missing }
 pub fn clear_fn_missing() { g_last_fn_missing = 0 }
 
@@ -1369,7 +1379,8 @@ fn find_runtime_files_in_dir(d: str, pat: str, fic: i64, want_all: i64, out_l: i
     var found: i64 = 0
     if has_wild == 0 {
         let cand = str.concat(d, str.concat("/", pat))
-        if pos.stat_kind(cand) == 1 || pos.stat_kind(cand) == 2 {
+        let sk_c = pos.stat_kind(cand)
+        if sk_c == 1 || sk_c == 2 {
             V.tbl_push(out_l, V.mk_str(cand))
             return 1
         }
@@ -1529,6 +1540,243 @@ pub fn find_runtime_files_for_pats(pats_vid: i64, want_all: i64, out_l: i64) -> 
 pub fn find_runtime_files_for_pat(pat: str, want_all: i64, out_l: i64) -> i64 {
     let pl = V.mk_list(); V.tbl_set_i(pl, 1, V.mk_str(pat))
     find_runtime_files_for_pats(pl, want_all, out_l)
+}
+
+pub fn fast_buf_line_count(args: i64, out: Vec[i64]) -> i64 {
+    clear_api_err()
+    let b = check_valid_buf(V.as_int(V.tbl_get_i(args, 1)))
+    if b < 0 { out[0] = VID_NIL; return 1 }
+    if ST.buf_is_loaded(b) == 0 { out[0] = V.mk_int(0); return 1 }
+    out[0] = V.mk_int(ST.buf_line_count(b)); return 1
+}
+
+pub fn fast_buf_get_lines(args: i64, chan_id: i64, out: Vec[i64]) -> i64 {
+    clear_api_err()
+    let a1 = V.tbl_get_i(args, 1); let a2 = V.tbl_get_i(args, 2)
+    let a3 = V.tbl_get_i(args, 3); let a4 = V.tbl_get_i(args, 4)
+    let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
+    if chan_id == 0 {
+        if V.kind(a2) == VK_FLOAT { set_api_err_quiet("Invalid 'start': Number is not integral"); out[0] = VID_NIL; return 1 }
+        if V.kind(a2) != VK_INT { set_api_err_quiet("Invalid 'start': Expected Lua number"); out[0] = VID_NIL; return 1 }
+        if V.kind(a3) == VK_FLOAT { set_api_err_quiet("Invalid 'end': Number is not integral"); out[0] = VID_NIL; return 1 }
+        if V.kind(a3) != VK_INT { set_api_err_quiet("Invalid 'end': Expected Lua number"); out[0] = VID_NIL; return 1 }
+    }
+    if ST.buf_is_loaded(b) == 0 { out[0] = V.mk_list(); return 1 }
+    let s = V.as_int(a2); let e = V.as_int(a3)
+    let strict = if chan_id == 0 { V.is_truthy_lua(a4) } else { V.as_bool_i64(a4) }
+    let lc = ST.buf_line_count(b)
+    if strict == 1 {
+        let s0 = if s < 0 { lc + 1 + s } else { s }
+        let e0 = if e < 0 { lc + 1 + e } else { e }
+        if s0 < 0 || s0 > lc || e0 < 0 || e0 > lc {
+            set_api_err("Index out of bounds"); out[0] = VID_NIL; return 1
+        }
+    }
+    out[0] = ST.buf_get_lines(b, s, e); return 1
+}
+
+pub fn fast_buf_set_lines(args: i64, chan_id: i64, out: Vec[i64]) -> i64 {
+    clear_api_err()
+    let argn = V.tbl_get_argn(args)
+    let argc = if argn >= 0 { argn } else { V.tbl_len(args) }
+    if argc != 5 {
+        set_api_err(str.concat("Wrong number of arguments: expecting 5 but got ", str.from_i64(argc)))
+        out[0] = VID_NIL; return 1
+    }
+    let a1 = V.tbl_get_i(args, 1); let a2 = V.tbl_get_i(args, 2)
+    let a3 = V.tbl_get_i(args, 3); let a4 = V.tbl_get_i(args, 4); let a5 = V.tbl_get_i(args, 5)
+    let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
+    if check_buf_modifiable(b) == 0 { out[0] = VID_NIL; return 1 }
+    if validate_lines_arg(a5) == 0 { out[0] = VID_NIL; return 1 }
+    let s = V.as_int(a2); let e = V.as_int(a3)
+    let strict = if chan_id == 0 { V.is_truthy_lua(a4) } else { V.as_bool_i64(a4) }
+    let lc = ST.buf_line_count(b)
+    if strict == 1 {
+        let s0 = if s < 0 { lc + 1 + s } else { s }
+        let e0 = if e < 0 { lc + 1 + e } else { e }
+        if s0 < 0 || s0 > lc || e0 < 0 || e0 > lc || s0 > e0 {
+            set_api_err("Index out of bounds"); out[0] = VID_NIL; return 1
+        }
+    }
+    let is_empty_noop = if lc == 1 && str.len(ST.buf_get_line(b, 0)) == 0 && V.tbl_len(a5) == 0 && (s == 0) && (e == -1 || e == 1) { 1 } else { 0 }
+    let _ = ST.buf_set_lines(b, s, e, a5, 1)
+    if is_empty_noop == 1 { ST.buf_tick_bump(b) }
+    if ST.is_noautocmd() == 0 && ST.state_au_depth() == 0 && b == ST.cur_buf() && ST.has_autocmd_for("TextChanged") == 1 && str.eq(ST.get_mode(), "i") == 0 && str.eq(ST.get_mode(), "R") == 0 {
+        ST.au_ev_push("TextChanged", ST.buf_get_name(b), b, 0)
+    }
+    out[0] = VID_NIL; return 1
+}
+
+pub fn fast_buf_set_extmark(args: i64, out: Vec[i64]) -> i64 {
+    clear_api_err()
+    let a1 = V.tbl_get_i(args, 1); let a2 = V.tbl_get_i(args, 2)
+    let a3 = V.tbl_get_i(args, 3); let a4 = V.tbl_get_i(args, 4); let a5 = V.tbl_get_i(args, 5)
+    let b = ST.resolve_buf(V.as_int(a1))
+    if ST.buf_is_valid(b) == 0 { set_api_err_quiet("Invalid buffer id"); out[0] = VID_NIL; return 1 }
+    let ns = V.as_int(a2)
+    if ST.ns_exists(ns) == 0 {
+        set_api_err_quiet(str.concat("Invalid 'ns_id': ", str.from_i64(ns)))
+        out[0] = VID_NIL; return 1
+    }
+    var row = V.as_int(a3); var col = V.as_int(a4)
+    let has_o = if V.kind(a5) == VK_TABLE { 1 } else { 0 }
+    // Single-pass validate + extract (feeds directly into ST.extmark_set_fast with ZERO second table walk!)
+    var strict: i64 = 1
+    var has_er: i64 = 0
+    var has_ec: i64 = 0
+    var er: i64 = row
+    var ec: i64 = col
+    var em_id: i64 = 0
+    var rgrav: i64 = 1
+    var ergrav: i64 = 0
+    var urest: i64 = 1
+    var hl_vid: i64 = VID_NIL
+    var has_complex: i64 = 0
+    if has_o == 1 {
+        var oe = V.tbl_first_ent(a5)
+        while oe >= 0 {
+            let okv = V.ent_key(oe)
+            if V.kind(okv) == VK_STR {
+                let oks = V.raw_str(okv)
+                let ovv = V.ent_val(oe)
+                if str.eq(oks, "end_col") == 1 {
+                    if V.kind(ovv) != VK_INT { set_api_err_quiet(str.concat("Invalid 'end_col': expected Integer, got ", api_obj_type_name(ovv))); out[0] = VID_NIL; return 1 }
+                    has_ec = 1; ec = V.as_int(ovv)
+                } else if str.eq(oks, "hl_group") == 1 {
+                    hl_vid = if V.kind(ovv) == VK_TABLE {
+                        if V.tbl_len(ovv) == 1 { V.tbl_get_i(ovv, 1) } else { V.deepcopy(ovv) }
+                    } else { ovv }
+                } else if str.eq(oks, "end_row") == 1 {
+                    if V.kind(ovv) != VK_INT { set_api_err_quiet(str.concat("Invalid 'end_row': expected Integer, got ", api_obj_type_name(ovv))); out[0] = VID_NIL; return 1 }
+                    has_er = 1; er = V.as_int(ovv)
+                } else if str.eq(oks, "end_line") == 1 {
+                    if V.kind(ovv) != VK_INT { set_api_err_quiet(str.concat("Invalid 'end_line': expected Integer, got ", api_obj_type_name(ovv))); out[0] = VID_NIL; return 1 }
+                    if has_er == 0 { has_er = 1; er = V.as_int(ovv) }
+                } else if str.eq(oks, "id") == 1 {
+                    if V.kind(ovv) != VK_INT { set_api_err_quiet(str.concat("Invalid 'id': expected Integer, got ", api_obj_type_name(ovv))); out[0] = VID_NIL; return 1 }
+                    em_id = V.as_int(ovv)
+                    if em_id <= 0 { set_api_err_quiet("Invalid 'id': must be positive"); out[0] = VID_NIL; return 1 }
+                } else if str.eq(oks, "strict") == 1 {
+                    if V.kind(ovv) != VK_BOOL { set_api_err_quiet("Invalid 'strict': expected boolean"); out[0] = VID_NIL; return 1 }
+                    strict = V.as_bool_i64(ovv)
+                } else if str.eq(oks, "right_gravity") == 1 {
+                    if V.kind(ovv) != VK_BOOL { set_api_err_quiet("Invalid 'right_gravity': expected boolean"); out[0] = VID_NIL; return 1 }
+                    rgrav = V.as_bool_i64(ovv)
+                } else if str.eq(oks, "end_right_gravity") == 1 {
+                    if V.kind(ovv) != VK_BOOL { set_api_err_quiet("Invalid 'end_right_gravity': expected boolean"); out[0] = VID_NIL; return 1 }
+                    ergrav = V.as_bool_i64(ovv)
+                } else if str.eq(oks, "undo_restore") == 1 {
+                    urest = V.as_bool_i64(ovv)
+                } else {
+                    has_complex = 1
+                    if str.eq(oks, "virt_text_pos") == 1 {
+                        if V.kind(ovv) != VK_STR { set_api_err_quiet(str.concat("Invalid 'virt_text_pos': expected String, got ", api_obj_type_name(ovv))); out[0] = VID_NIL; return 1 }
+                        let vs = V.raw_str(ovv)
+                        if str.eq(vs, "eol") == 0 && str.eq(vs, "overlay") == 0 && str.eq(vs, "right_align") == 0 && str.eq(vs, "inline") == 0 && str.eq(vs, "eol_right_align") == 0 {
+                            set_api_err_quiet(str.concat("Invalid 'virt_text_pos': '", str.concat(vs, "'"))); out[0] = VID_NIL; return 1
+                        }
+                    } else if str.eq(oks, "hl_mode") == 1 {
+                        if V.kind(ovv) != VK_STR { set_api_err_quiet(str.concat("Invalid 'hl_mode': expected String, got ", api_obj_type_name(ovv))); out[0] = VID_NIL; return 1 }
+                        let vs = V.raw_str(ovv)
+                        if str.eq(vs, "replace") == 0 && str.eq(vs, "combine") == 0 && str.eq(vs, "blend") == 0 {
+                            set_api_err_quiet(str.concat("Invalid 'hl_mode': '", str.concat(vs, "'"))); out[0] = VID_NIL; return 1
+                        }
+                    } else if str.eq(oks, "virt_lines_overflow") == 1 {
+                        if V.kind(ovv) != VK_STR { set_api_err_quiet(str.concat("Invalid 'virt_lines_overflow': expected String, got ", api_obj_type_name(ovv))); out[0] = VID_NIL; return 1 }
+                        let vs = V.raw_str(ovv)
+                        if str.eq(vs, "trunc") == 0 && str.eq(vs, "scroll") == 0 && str.eq(vs, "auto") == 0 {
+                            set_api_err_quiet(str.concat("Invalid 'virt_lines_overflow': '", str.concat(vs, "'"))); out[0] = VID_NIL; return 1
+                        }
+                    }
+                }
+            }
+            oe = V.tbl_next_ent(oe)
+        }
+    }
+    let lcnt = ST.buf_line_count(b)
+    if row < 0 || row > lcnt {
+        if strict == 1 || row < 0 { set_api_err_quiet("Invalid 'line': out of range"); out[0] = VID_NIL; return 1 }
+        row = lcnt
+    }
+    let ln_len = if row < lcnt { ST.buf_line_byte_len(b, row) } else { 0 }
+    if col == -1 { col = ln_len }
+    if col < 0 || (row == lcnt && col > 0) || (row < lcnt && col > ln_len) {
+        if strict == 1 { set_api_err_quiet("Invalid 'col': out of range"); out[0] = VID_NIL; return 1 }
+        if col < 0 { col = 0 }
+        if row == lcnt { col = 0 } else if col > ln_len { col = ln_len }
+    }
+    let has_end = if has_er == 1 || has_ec == 1 { 1 } else { 0 }
+    if has_end == 1 {
+        if has_er == 0 { er = row }
+        if has_ec == 0 { ec = 0 }
+        if er < 0 || er > lcnt {
+            if strict == 1 || er < 0 { set_api_err_quiet("Invalid 'end_row': out of range"); out[0] = VID_NIL; return 1 }
+            er = lcnt
+        }
+        let eln_len = if er == row { ln_len } else if er < lcnt { ST.buf_line_byte_len(b, er) } else { 0 }
+        if strict == 1 {
+            if er == lcnt && has_ec == 1 && ec != 0 {
+                set_api_err_quiet("Invalid 'end_col': out of range"); out[0] = VID_NIL; return 1
+            }
+            if er < lcnt && has_ec == 1 && (ec < 0 || ec > eln_len) {
+                set_api_err_quiet("Invalid 'end_col': out of range"); out[0] = VID_NIL; return 1
+            }
+        } else {
+            if er == lcnt { ec = 0 }
+            else if has_ec == 1 {
+                if ec == -1 || ec > eln_len { ec = eln_len }
+                else if ec < 0 { ec = 0 }
+            }
+        }
+    } else {
+        er = row; ec = col
+    }
+    if has_complex == 0 {
+        out[0] = V.mk_int(ST.extmark_set_fast(b, ns, row, col, has_end, er, ec, hl_vid, rgrav, ergrav, urest, em_id))
+        if has_o == 1 && V.tbl_get_argn(args) == 105 { V.tbl_free(a5) }
+        return 1
+    }
+    var o_pass = if has_o == 1 { a5 } else { V.mk_empty_dict() }
+    if has_end == 1 && strict == 0 {
+        o_pass = V.deepcopy(o_pass)
+        V.tbl_set_s(o_pass, "end_row", V.mk_int(er))
+        if has_ec == 1 { V.tbl_set_s(o_pass, "end_col", V.mk_int(ec)) }
+    }
+    out[0] = V.mk_int(ST.extmark_set(b, ns, row, col, o_pass)); return 1
+}
+
+pub fn fast_buf_get_extmarks(args: i64, out: Vec[i64]) -> i64 {
+    clear_api_err()
+    let a1 = V.tbl_get_i(args, 1); let a2 = V.tbl_get_i(args, 2)
+    let a3 = V.tbl_get_i(args, 3); let a4 = V.tbl_get_i(args, 4); let a5 = V.tbl_get_i(args, 5)
+    let b = ST.resolve_buf(V.as_int(a1)); let ns = V.as_int(a2)
+    if ST.buf_is_valid(b) == 0 { set_api_err_quiet("Invalid buffer id"); out[0] = VID_NIL; return 1 }
+    if ns != -1 && ST.ns_exists(ns) == 0 {
+        set_api_err_quiet(str.concat("Invalid 'ns_id': ", str.from_i64(ns)))
+        out[0] = VID_NIL; return 1
+    }
+    em_pos_ensure_init()
+    g_em_pos_s[0] = 0; g_em_pos_s[1] = 0; g_em_pos_s[2] = 1
+    let serr = parse_extmark_pos(b, ns, a3, g_em_pos_s)
+    if str.len(serr) > 0 { set_api_err_quiet(serr); out[0] = VID_NIL; return 1 }
+    g_em_pos_e[0] = 0; g_em_pos_e[1] = 0; g_em_pos_e[2] = 1
+    let eerr = parse_extmark_pos(b, ns, a4, g_em_pos_e)
+    if str.len(eerr) > 0 { set_api_err_quiet(eerr); out[0] = VID_NIL; return 1 }
+    if g_em_pos_s[2] == 0 || g_em_pos_e[2] == 0 { out[0] = V.mk_list(); return 1 }
+    let sr = g_em_pos_s[0]; let sc = g_em_pos_s[1]; let er = g_em_pos_e[0]; let ec = g_em_pos_e[1]
+    var det: i64 = 0
+    var ovl: i64 = 0
+    var lim: i64 = -1
+    var tfilt = ""
+    if V.kind(a5) == VK_TABLE && V.tbl_count(a5) > 0 {
+        det = V.as_bool_i64(V.tbl_get_s(a5, "details"))
+        ovl = V.as_bool_i64(V.tbl_get_s(a5, "overlap"))
+        if V.tbl_has_s(a5, "limit") == 1 { lim = V.as_int(V.tbl_get_s(a5, "limit")) }
+        if V.tbl_has_s(a5, "type") == 1 { tfilt = V.as_str(V.tbl_get_s(a5, "type")) }
+    }
+    let rev = if sr > er || (sr == er && sc > ec) { 1 } else { 0 }
+    out[0] = ST.extmark_get_query(b, ns, sr, sc, er, ec, rev, ovl, det, tfilt, lim)
+    return 1
 }
 
 // Handles all pure-state nvim_* API functions. Returns 1 if handled (result in out[0]), 0 if caller (engine) handles it.
@@ -1724,9 +1972,7 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
     if str.eq(method, "nvim_buf_is_valid") == 1 { out[0] = V.mk_bool(ST.buf_is_valid(V.as_int(a1))); return 1 }
     if str.eq(method, "nvim_buf_is_loaded") == 1 { out[0] = V.mk_bool(ST.buf_is_loaded(V.as_int(a1))); return 1 }
     if str.eq(method, "nvim_buf_line_count") == 1 || str.eq(method, "buffer_line_count") == 1 {
-        let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
-        if ST.buf_is_loaded(b) == 0 { out[0] = V.mk_int(0); return 1 }
-        out[0] = V.mk_int(ST.buf_line_count(b)); return 1
+        return fast_buf_line_count(args, out)
     }
     if str.eq(method, "nvim_buf_get_changedtick") == 1 {
         let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
@@ -1745,53 +1991,10 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_buf_get_lines") == 1 {
-        let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
-        if chan_id == 0 {
-            if V.kind(a2) == VK_FLOAT { set_api_err_quiet("Invalid 'start': Number is not integral"); out[0] = VID_NIL; return 1 }
-            if V.kind(a2) != VK_INT { set_api_err_quiet("Invalid 'start': Expected Lua number"); out[0] = VID_NIL; return 1 }
-            if V.kind(a3) == VK_FLOAT { set_api_err_quiet("Invalid 'end': Number is not integral"); out[0] = VID_NIL; return 1 }
-            if V.kind(a3) != VK_INT { set_api_err_quiet("Invalid 'end': Expected Lua number"); out[0] = VID_NIL; return 1 }
-        }
-        if ST.buf_is_loaded(b) == 0 { out[0] = V.mk_list(); return 1 }
-        let s = V.as_int(a2); let e = V.as_int(a3)
-        let strict = if chan_id == 0 { V.is_truthy_lua(a4) } else { V.as_bool_i64(a4) }
-        let lc = ST.buf_line_count(b)
-        if strict == 1 {
-            let s0 = if s < 0 { lc + 1 + s } else { s }
-            let e0 = if e < 0 { lc + 1 + e } else { e }
-            if s0 < 0 || s0 > lc || e0 < 0 || e0 > lc {
-                set_api_err("Index out of bounds"); out[0] = VID_NIL; return 1
-            }
-        }
-        out[0] = ST.buf_get_lines(b, s, e); return 1
+        return fast_buf_get_lines(args, chan_id, out)
     }
     if str.eq(method, "nvim_buf_set_lines") == 1 {
-        let argn = V.tbl_get_argn(args)
-        let argc = if argn >= 0 { argn } else { V.tbl_len(args) }
-        if argc != 5 {
-            set_api_err(str.concat("Wrong number of arguments: expecting 5 but got ", str.from_i64(argc)))
-            out[0] = VID_NIL; return 1
-        }
-        let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
-        if check_buf_modifiable(b) == 0 { out[0] = VID_NIL; return 1 }
-        if validate_lines_arg(a5) == 0 { out[0] = VID_NIL; return 1 }
-        let s = V.as_int(a2); let e = V.as_int(a3)
-        let strict = if chan_id == 0 { V.is_truthy_lua(a4) } else { V.as_bool_i64(a4) }
-        let lc = ST.buf_line_count(b)
-        if strict == 1 {
-            let s0 = if s < 0 { lc + 1 + s } else { s }
-            let e0 = if e < 0 { lc + 1 + e } else { e }
-            if s0 < 0 || s0 > lc || e0 < 0 || e0 > lc || s0 > e0 {
-                set_api_err("Index out of bounds"); out[0] = VID_NIL; return 1
-            }
-        }
-        let is_empty_noop = if lc == 1 && str.len(ST.buf_get_line(b, 0)) == 0 && V.tbl_len(a5) == 0 && (s == 0) && (e == -1 || e == 1) { 1 } else { 0 }
-        let _ = ST.buf_set_lines(b, s, e, a5, 1)
-        if is_empty_noop == 1 { ST.buf_tick_bump(b) }
-        if ST.is_noautocmd() == 0 && ST.state_au_depth() == 0 && b == ST.cur_buf() && ST.has_autocmd_for("TextChanged") == 1 && str.eq(ST.get_mode(), "i") == 0 && str.eq(ST.get_mode(), "R") == 0 {
-            ST.au_ev_push("TextChanged", ST.buf_get_name(b), b, 0)
-        }
-        out[0] = VID_NIL; return 1
+        return fast_buf_set_lines(args, chan_id, out)
     }
     if str.eq(method, "nvim_buf_get_text") == 1 {
         let b = check_valid_buf(V.as_int(a1)); if b < 0 { out[0] = VID_NIL; return 1 }
@@ -2577,110 +2780,7 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
     if str.eq(method, "nvim_create_namespace") == 1 { out[0] = V.mk_int(ST.ns_create(V.as_str(a1))); return 1 }
     if str.eq(method, "nvim_get_namespaces") == 1 { out[0] = ST.ns_get_all(); return 1 }
     if str.eq(method, "nvim_buf_set_extmark") == 1 {
-        let b = ST.resolve_buf(V.as_int(a1))
-        if ST.buf_is_valid(b) == 0 { set_api_err_quiet("Invalid buffer id"); out[0] = VID_NIL; return 1 }
-        let ns = V.as_int(a2)
-        if ST.ns_exists(ns) == 0 {
-            set_api_err_quiet(str.concat("Invalid 'ns_id': ", str.from_i64(ns)))
-            out[0] = VID_NIL; return 1
-        }
-        var row = V.as_int(a3); var col = V.as_int(a4); let o = opt_dict(args, 5)
-        // Validate option types with exact Neovim error messages
-        if V.tbl_has_s(o, "id") == 1 {
-            let iv = V.tbl_get_s(o, "id")
-            if V.kind(iv) != VK_INT { set_api_err_quiet(str.concat("Invalid 'id': expected Integer, got ", api_obj_type_name(iv))); out[0] = VID_NIL; return 1 }
-            if V.as_int(iv) <= 0 { set_api_err_quiet("Invalid 'id': must be positive"); out[0] = VID_NIL; return 1 }
-        }
-        if V.tbl_has_s(o, "end_col") == 1 {
-            let ev = V.tbl_get_s(o, "end_col")
-            if V.kind(ev) != VK_INT { set_api_err_quiet(str.concat("Invalid 'end_col': expected Integer, got ", api_obj_type_name(ev))); out[0] = VID_NIL; return 1 }
-        }
-        if V.tbl_has_s(o, "end_row") == 1 {
-            let ev = V.tbl_get_s(o, "end_row")
-            if V.kind(ev) != VK_INT { set_api_err_quiet(str.concat("Invalid 'end_row': expected Integer, got ", api_obj_type_name(ev))); out[0] = VID_NIL; return 1 }
-        }
-        if V.tbl_has_s(o, "end_line") == 1 {
-            let ev = V.tbl_get_s(o, "end_line")
-            if V.kind(ev) != VK_INT { set_api_err_quiet(str.concat("Invalid 'end_line': expected Integer, got ", api_obj_type_name(ev))); out[0] = VID_NIL; return 1 }
-        }
-        if V.tbl_has_s(o, "virt_text_pos") == 1 {
-            let vv = V.tbl_get_s(o, "virt_text_pos")
-            if V.kind(vv) != VK_STR { set_api_err_quiet(str.concat("Invalid 'virt_text_pos': expected String, got ", api_obj_type_name(vv))); out[0] = VID_NIL; return 1 }
-            let vs = V.raw_str(vv)
-            if str.eq(vs, "eol") == 0 && str.eq(vs, "overlay") == 0 && str.eq(vs, "right_align") == 0 && str.eq(vs, "inline") == 0 && str.eq(vs, "eol_right_align") == 0 {
-                set_api_err_quiet(str.concat("Invalid 'virt_text_pos': '", str.concat(vs, "'"))); out[0] = VID_NIL; return 1
-            }
-        }
-        if V.tbl_has_s(o, "hl_mode") == 1 {
-            let vv = V.tbl_get_s(o, "hl_mode")
-            if V.kind(vv) != VK_STR { set_api_err_quiet(str.concat("Invalid 'hl_mode': expected String, got ", api_obj_type_name(vv))); out[0] = VID_NIL; return 1 }
-            let vs = V.raw_str(vv)
-            if str.eq(vs, "replace") == 0 && str.eq(vs, "combine") == 0 && str.eq(vs, "blend") == 0 {
-                set_api_err_quiet(str.concat("Invalid 'hl_mode': '", str.concat(vs, "'"))); out[0] = VID_NIL; return 1
-            }
-        }
-        if V.tbl_has_s(o, "virt_lines_overflow") == 1 {
-            let vv = V.tbl_get_s(o, "virt_lines_overflow")
-            if V.kind(vv) != VK_STR { set_api_err_quiet(str.concat("Invalid 'virt_lines_overflow': expected String, got ", api_obj_type_name(vv))); out[0] = VID_NIL; return 1 }
-            let vs = V.raw_str(vv)
-            if str.eq(vs, "trunc") == 0 && str.eq(vs, "scroll") == 0 && str.eq(vs, "auto") == 0 {
-                set_api_err_quiet(str.concat("Invalid 'virt_lines_overflow': '", str.concat(vs, "'"))); out[0] = VID_NIL; return 1
-            }
-        }
-        if V.tbl_has_s(o, "right_gravity") == 1 && V.kind(V.tbl_get_s(o, "right_gravity")) != VK_BOOL {
-            set_api_err_quiet("Invalid 'right_gravity': expected boolean"); out[0] = VID_NIL; return 1
-        }
-        if V.tbl_has_s(o, "end_right_gravity") == 1 && V.kind(V.tbl_get_s(o, "end_right_gravity")) != VK_BOOL {
-            set_api_err_quiet("Invalid 'end_right_gravity': expected boolean"); out[0] = VID_NIL; return 1
-        }
-        if V.tbl_has_s(o, "strict") == 1 && V.kind(V.tbl_get_s(o, "strict")) != VK_BOOL {
-            set_api_err_quiet("Invalid 'strict': expected boolean"); out[0] = VID_NIL; return 1
-        }
-        let strict = if V.tbl_has_s(o, "strict") == 1 { V.as_bool_i64(V.tbl_get_s(o, "strict")) } else { 1 }
-        let lcnt = ST.buf_line_count(b)
-        if row < 0 || row > lcnt {
-            if strict == 1 || row < 0 { set_api_err_quiet("Invalid 'line': out of range"); out[0] = VID_NIL; return 1 }
-            row = lcnt
-        }
-        let ln_len = if row < lcnt { str.len(ST.buf_get_line(b, row)) } else { 0 }
-        if col == -1 { col = ln_len }
-        if col < 0 || (row == lcnt && col > 0) || (row < lcnt && col > ln_len) {
-            if strict == 1 { set_api_err_quiet("Invalid 'col': out of range"); out[0] = VID_NIL; return 1 }
-            if col < 0 { col = 0 }
-            if row == lcnt { col = 0 } else if col > ln_len { col = ln_len }
-        }
-        var o_pass = o
-        let has_er = if V.tbl_has_s(o, "end_row") == 1 || V.tbl_has_s(o, "end_line") == 1 { 1 } else { 0 }
-        let has_ec = V.tbl_has_s(o, "end_col")
-        if has_er == 1 || has_ec == 1 {
-            var er = if V.tbl_has_s(o, "end_row") == 1 { V.as_int(V.tbl_get_s(o, "end_row")) }
-                     else if V.tbl_has_s(o, "end_line") == 1 { V.as_int(V.tbl_get_s(o, "end_line")) }
-                     else { row }
-            var ec = if has_ec == 1 { V.as_int(V.tbl_get_s(o, "end_col")) } else { 0 }
-            if er < 0 || er > lcnt {
-                if strict == 1 || er < 0 { set_api_err_quiet("Invalid 'end_row': out of range"); out[0] = VID_NIL; return 1 }
-                er = lcnt
-            }
-            let eln_len = if er < lcnt { str.len(ST.buf_get_line(b, er)) } else { 0 }
-            if strict == 1 {
-                if er == lcnt && has_ec == 1 && ec != 0 {
-                    set_api_err_quiet("Invalid 'end_col': out of range"); out[0] = VID_NIL; return 1
-                }
-                if er < lcnt && has_ec == 1 && (ec < 0 || ec > eln_len) {
-                    set_api_err_quiet("Invalid 'end_col': out of range"); out[0] = VID_NIL; return 1
-                }
-            } else {
-                if er == lcnt { ec = 0 }
-                else if has_ec == 1 {
-                    if ec == -1 || ec > eln_len { ec = eln_len }
-                    else if ec < 0 { ec = 0 }
-                }
-                o_pass = V.deepcopy(o)
-                V.tbl_set_s(o_pass, "end_row", V.mk_int(er))
-                if has_ec == 1 { V.tbl_set_s(o_pass, "end_col", V.mk_int(ec)) }
-            }
-        }
-        out[0] = V.mk_int(ST.extmark_set(b, ns, row, col, o_pass)); return 1
+        return fast_buf_set_extmark(args, out)
     }
     if str.eq(method, "nvim_buf_get_extmark_by_id") == 1 {
         let ns = V.as_int(a2)
@@ -2692,28 +2792,7 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         out[0] = ST.extmark_get_by_id(V.as_int(a1), ns, V.as_int(a3), V.as_bool_i64(V.tbl_get_s(o, "details"))); return 1
     }
     if str.eq(method, "nvim_buf_get_extmarks") == 1 {
-        let b = ST.resolve_buf(V.as_int(a1)); let ns = V.as_int(a2)
-        if ST.buf_is_valid(b) == 0 { set_api_err_quiet("Invalid buffer id"); out[0] = VID_NIL; return 1 }
-        if ns != -1 && ST.ns_exists(ns) == 0 {
-            set_api_err_quiet(str.concat("Invalid 'ns_id': ", str.from_i64(ns)))
-            out[0] = VID_NIL; return 1
-        }
-        var sp = Vec.with_capacity(3); sp.push(0); sp.push(0); sp.push(1)
-        let serr = parse_extmark_pos(b, ns, a3, sp)
-        if str.len(serr) > 0 { set_api_err_quiet(serr); out[0] = VID_NIL; return 1 }
-        var ep = Vec.with_capacity(3); ep.push(0); ep.push(0); ep.push(1)
-        let eerr = parse_extmark_pos(b, ns, a4, ep)
-        if str.len(eerr) > 0 { set_api_err_quiet(eerr); out[0] = VID_NIL; return 1 }
-        if sp[2] == 0 || ep[2] == 0 { out[0] = V.mk_list(); return 1 }
-        let sr = sp[0]; let sc = sp[1]; let er = ep[0]; let ec = ep[1]
-        let o = opt_dict(args, 5)
-        let det = V.as_bool_i64(V.tbl_get_s(o, "details"))
-        let ovl = V.as_bool_i64(V.tbl_get_s(o, "overlap"))
-        let lim = if V.tbl_has_s(o, "limit") == 1 { V.as_int(V.tbl_get_s(o, "limit")) } else { -1 }
-        let tfilt = if V.tbl_has_s(o, "type") == 1 { V.as_str(V.tbl_get_s(o, "type")) } else { "" }
-        let rev = if sr > er || (sr == er && sc > ec) { 1 } else { 0 }
-        out[0] = ST.extmark_get_query(b, ns, sr, sc, er, ec, rev, ovl, det, tfilt, lim)
-        return 1
+        return fast_buf_get_extmarks(args, out)
     }
     if str.eq(method, "nvim_buf_del_extmark") == 1 {
         let ns = V.as_int(a2)
@@ -6798,7 +6877,7 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                 if str.len(ps) > 0 {
                     var mv: i64 = 0
                     var pi: i64 = 0
-                    var base: i64 = 8
+                    var base: i64 = if str.len(ps) > 1 && str.byte_at(ps, 0) == 48 { 8 } else { 10 }
                     if str.starts_with(ps, "0x") == 1 || str.starts_with(ps, "0X") == 1 { base = 16; pi = 2 }
                     while pi < str.len(ps) {
                         let ch = str.byte_at(ps, pi)
@@ -6812,8 +6891,19 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             }
         }
         if str.contains(flags, "p") == 1 {
-            // mkdir -p
-            let _ = pos.exec_capture(str.concat("mkdir -p ", shell_escape(p)), "")
+            // 100% Pure-Ichor mkdir -p (ZERO shell fork! Saves ~11ms on every --clean startup!)
+            if pos.stat_kind(p) == 2 { return V.mk_int(1) }
+            let pl = str.len(p)
+            var idx: i64 = 1
+            while idx <= pl {
+                if idx == pl || str.byte_at(p, idx) == 47 {
+                    let sub = str.slice(p, 0, idx)
+                    if str.len(sub) > 0 && pos.stat_kind(sub) != 2 {
+                        let _ = pos.mkdir(sub, mode)
+                    }
+                }
+                idx += 1
+            }
             return V.mk_int(if pos.stat_kind(p) == 2 { 1 } else { 0 })
         }
         return V.mk_int(if pos.mkdir(p, mode) == 0 { 1 } else { 0 })
@@ -6830,6 +6920,9 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             return V.mk_int(-1)
         }
         if str.contains(flags, "rf") == 1 {
+            let lsk = pos.lstat_kind(p)
+            if lsk == 0 { return V.mk_int(0) }
+            if lsk == 1 || lsk == 3 { return V.mk_int(pos.unlink(p)) }
             let _ = pos.exec_capture(str.concat("rm -rf ", shell_escape(p)), "")
             return V.mk_int(if pos.stat_kind(p) == 0 { 0 } else { -1 })
         }

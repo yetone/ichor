@@ -217,28 +217,58 @@ fn hex_d(c: i64) -> i64 {
 }
 
 fn kw_kind(s: str) -> i64 {
-    if str.eq(s, "and") == 1 { return LT_AND }
-    if str.eq(s, "break") == 1 { return LT_BREAK }
-    if str.eq(s, "do") == 1 { return LT_DO }
-    if str.eq(s, "else") == 1 { return LT_ELSE }
-    if str.eq(s, "elseif") == 1 { return LT_ELSEIF }
-    if str.eq(s, "end") == 1 { return LT_END }
-    if str.eq(s, "false") == 1 { return LT_FALSE }
-    if str.eq(s, "for") == 1 { return LT_FOR }
-    if str.eq(s, "function") == 1 { return LT_FUNC }
-    if str.eq(s, "if") == 1 { return LT_IF }
-    if str.eq(s, "in") == 1 { return LT_IN }
-    if str.eq(s, "local") == 1 { return LT_LOCAL }
-    if str.eq(s, "nil") == 1 { return LT_NIL }
-    if str.eq(s, "not") == 1 { return LT_NOT }
-    if str.eq(s, "or") == 1 { return LT_OR }
-    if str.eq(s, "repeat") == 1 { return LT_REPEAT }
-    if str.eq(s, "return") == 1 { return LT_RETURN }
-    if str.eq(s, "then") == 1 { return LT_THEN }
-    if str.eq(s, "true") == 1 { return LT_TRUE }
-    if str.eq(s, "until") == 1 { return LT_UNTIL }
-    if str.eq(s, "while") == 1 { return LT_WHILE }
-    if str.eq(s, "goto") == 1 { return LT_GOTO }
+    let n = str.len(s)
+    if n < 2 || n > 8 { return LT_IDENT }
+    let c0 = str.byte_at(s, 0)
+    if n == 2 {
+        if c0 == 105 {
+            if str.byte_at(s, 1) == 102 { return LT_IF }
+            if str.byte_at(s, 1) == 110 { return LT_IN }
+            return LT_IDENT
+        }
+        if c0 == 100 && str.byte_at(s, 1) == 111 { return LT_DO }
+        if c0 == 111 && str.byte_at(s, 1) == 114 { return LT_OR }
+        return LT_IDENT
+    }
+    if n == 3 {
+        if c0 == 101 && str.eq(s, "end") == 1 { return LT_END }
+        if c0 == 110 {
+            if str.eq(s, "nil") == 1 { return LT_NIL }
+            if str.eq(s, "not") == 1 { return LT_NOT }
+            return LT_IDENT
+        }
+        if c0 == 97 && str.eq(s, "and") == 1 { return LT_AND }
+        if c0 == 102 && str.eq(s, "for") == 1 { return LT_FOR }
+        return LT_IDENT
+    }
+    if n == 4 {
+        if c0 == 116 {
+            if str.eq(s, "then") == 1 { return LT_THEN }
+            if str.eq(s, "true") == 1 { return LT_TRUE }
+            return LT_IDENT
+        }
+        if c0 == 101 && str.eq(s, "else") == 1 { return LT_ELSE }
+        if c0 == 103 && str.eq(s, "goto") == 1 { return LT_GOTO }
+        return LT_IDENT
+    }
+    if n == 5 {
+        if c0 == 108 && str.eq(s, "local") == 1 { return LT_LOCAL }
+        if c0 == 102 && str.eq(s, "false") == 1 { return LT_FALSE }
+        if c0 == 119 && str.eq(s, "while") == 1 { return LT_WHILE }
+        if c0 == 98 && str.eq(s, "break") == 1 { return LT_BREAK }
+        if c0 == 117 && str.eq(s, "until") == 1 { return LT_UNTIL }
+        return LT_IDENT
+    }
+    if n == 6 {
+        if c0 == 114 {
+            if str.eq(s, "return") == 1 { return LT_RETURN }
+            if str.eq(s, "repeat") == 1 { return LT_REPEAT }
+            return LT_IDENT
+        }
+        if c0 == 101 && str.eq(s, "elseif") == 1 { return LT_ELSEIF }
+        return LT_IDENT
+    }
+    if n == 8 && c0 == 102 && str.eq(s, "function") == 1 { return LT_FUNC }
     LT_IDENT
 }
 
@@ -334,13 +364,30 @@ fn lex_lua(src: str) {
                 continue
             }
         }
-        // Quoted string '...' or "..."
+        // Quoted string '...' or "..." (zero-copy fast path when no escapes!)
         if c == 34 || c == 39 {
             let q = c
             let tok_ln = g_lex_line
             let st_i = i
             i += 1
+            let content_st = i
+            var has_esc: i64 = 0
+            while i < n {
+                let sc = str.byte_at(src, i)
+                if sc == q { break }
+                if sc == 92 { has_esc = 1; break }
+                i += 1
+            }
+            if has_esc == 0 {
+                let sv = str.slice(src, content_st, i)
+                if i < n { i += 1 } else { fail_parse("unfinished string near '<eof>'") }
+                g_lex_line = tok_ln
+                push_tok(LT_STR, 0, 0.0, sv)
+                g_lex_line = tok_ln + count_newlines(src, st_i, i)
+                continue
+            }
             var sb = StringBuilder.with_capacity(32)
+            if i > content_st { sb.push_str(str.slice(src, content_st, i)) }
             while i < n && str.byte_at(src, i) != q {
                 let sc = str.byte_at(src, i)
                 if sc == 92 && i + 1 < n {

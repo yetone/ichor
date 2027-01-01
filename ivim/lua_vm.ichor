@@ -19,6 +19,7 @@ use ivim.regex as RX
 use ivim.state as ST
 use ivim.lua_parse as LP
 use ivim.native_dl as NDL
+use ivim.lua_jit as JIT
 
 const VK_NIL: i64     = 0
 const VK_VIM_NIL: i64 = 1
@@ -329,6 +330,10 @@ static mut g_bc_uv_name: StrVec = 0
 static mut g_bc_regs: Vec[i64] = 0
 static mut g_bc_sp: i64 = 0
 static mut g_bc_top: i64 = 0
+static mut g_bc_fast_av: i64 = 0
+static mut g_bc_fast_av_busy: i64 = 0
+static mut g_bc_fast_aoff: i64 = -1
+static mut g_jit_res: Vec[i64] = 0
 
 // Bytecode compiler active scope stack (parallel flat arrays for zero-alloc compilation)
 static mut g_cc_parent: Vec[i64] = 0
@@ -356,6 +361,8 @@ static mut g_cc_k_off: Vec[i64] = 0
 static mut g_cc_cap_off: Vec[i64] = 0
 static mut g_cc_cap_cnt: Vec[i64] = 0
 static mut g_cc_cap_names: StrVec = 0
+static mut g_cc_cap_seen: StrMap = 0
+static mut g_cc_cap_scan_id: i64 = 0
 static mut g_cc_brk_pcs: Vec[i64] = 0
 static mut g_cc_brk_depth: Vec[i64] = 0
 static mut g_cc_loop_depth: i64 = 0
@@ -881,6 +888,9 @@ pub fn init() {
     g_bc_regs = Vec.with_capacity(4096)
     g_bc_sp = 0
     g_bc_top = 0
+    g_bc_fast_av = V.mk_list_cap(8)
+    g_bc_fast_aoff = V.tbl_ensure_dense_cap(g_bc_fast_av, 8)
+    g_jit_res = Vec.with_capacity(1); g_jit_res.push(VID_NIL)
     g_cc_parent = Vec.with_capacity(32)
     g_cc_pid = Vec.with_capacity(32)
     g_cc_loc_off = Vec.with_capacity(32)
@@ -904,6 +914,8 @@ pub fn init() {
     g_cc_cap_off = Vec.with_capacity(32)
     g_cc_cap_cnt = Vec.with_capacity(32)
     g_cc_cap_names = StrVec.with_capacity(256)
+    g_cc_cap_seen = StrMap.with_capacity(256)
+    g_cc_cap_scan_id = 0
     g_cc_brk_pcs = Vec.with_capacity(64)
     g_cc_brk_depth = Vec.with_capacity(64)
     g_cc_loop_depth = 0
@@ -3524,6 +3536,11 @@ fn call_tbl_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     }
     if fid == BI_TBL_SORT {
         let cmp = if n >= 2 { V.tbl_get_i(args, 2) } else { VID_NIL }
+        if V.kind(cmp) != VK_FUNC && V.tbl_get_mt(t) <= 0 {
+            if V.tbl_sort_default_fast(t) == 1 {
+                set_mret1(VID_NIL); return VID_NIL
+            }
+        }
         let tn = V.tbl_len(t)
         // Simple insertion/shell sort with Lua comparator support
         var gap = tn / 2
@@ -4884,7 +4901,8 @@ fn bc_scan_nested_idents(nid: i64, inside_fn: i64, fi: i64) {
     if k == LN_IDENT {
         if inside_fn == 1 {
             let nm = LP.ns(nid)
-            if bc_is_captured(fi, nm) == 0 {
+            if g_cc_cap_seen.get_or(nm, 0) != g_cc_cap_scan_id {
+                g_cc_cap_seen.insert(nm, g_cc_cap_scan_id)
                 g_cc_cap_names.push(nm)
                 g_cc_cap_cnt[fi] = g_cc_cap_cnt[fi] + 1
             }
@@ -5062,6 +5080,13 @@ fn bc_comp_expr(fi: i64, nid: i64, dst: i64, want: i64) {
         let ro = bc_comp_expr_val(fi, LP.na(nid))
         let rk = bc_comp_expr_val(fi, LP.nb(nid))
         g_cc_reg_top[fi] = saved_top
+        if rk >= saved_top && rk < 2048 && g_cc_code.len() > 0 {
+            let li = g_cc_code.len() - 1
+            let last = g_cc_code[li]
+            if (last & 255) == BC_CONCAT && ((last >> 8) & 4095) == rk {
+                g_cc_code[li] = last | (2048 << 8)
+            }
+        }
         let _ = bc_emit(BC_GETTABLE, dst, ro, rk)
         return
     }
@@ -5145,7 +5170,8 @@ fn bc_comp_expr(fi: i64, nid: i64, dst: i64, want: i64) {
         let c_res = if want == 0 { 0 } else { want + 1 }
         let cln = LP.nline(nid)
         if cln > 0 { g_cc_cur_line = cln }
-        let _ = bc_emit(BC_CALL, fn_r, b_arg, c_res)
+        let lit5_f = if k == LN_CALL && is_open_arg == 0 && argc == 5 && fn_r < 2048 && LP.nk(LP.nch(nid, 4)) == LN_TABLE { 2048 } else { 0 }
+        let _ = bc_emit(BC_CALL, fn_r | lit5_f, b_arg, c_res)
         if need_move == 1 {
             if want > 0 {
                 var ri: i64 = 0
@@ -5570,6 +5596,7 @@ fn bc_compile_proto(ast: i64, is_chunk: i64, parent_fi: i64) -> i64 {
     g_cc_cap_cnt.push(0)
 
     let body = if is_chunk == 1 { ast } else { LP.na(ast) }
+    g_cc_cap_scan_id += 1
     bc_scan_nested_idents(body, 0, fi)
 
     // Reserve parameter registers 0..np-1 (boxing any parameter captured by inner closures!)
@@ -5899,10 +5926,21 @@ fn bc_exec_from_args(cid: i64, fn_vid: i64, args_vid: i64, host: fn(i64, i64) ->
 
 // Zero-allocation direct bytecode-to-bytecode call! Args sit contiguously at g_bc_regs[arg_bp .. arg_bp + nargs - 1]!
 fn bc_exec_direct(cid: i64, fn_vid: i64, arg_bp: i64, nargs: i64, host: fn(i64, i64) -> i64) -> i64 {
-    if g_call_depth > 160 { raise_err("stack overflow"); return VID_NIL }
-    g_call_depth += 1
     let pid = g_cl_proto[cid]
     let np = g_bc_p_nparams[pid]
+    // Tier 1 Native ARM64 JIT fast path for pure-integer / self-recursive functions!
+    if nargs == np && np >= 1 && np <= 4 && g_bc_p_isva[pid] == 0 {
+        if JIT.try_exec_proto(pid, np, g_bc_p_maxregs[pid], g_bc_p_cstart[pid], g_bc_p_clen[pid], g_bc_p_kstart[pid],
+                              g_bc_code, g_bc_k, g_bc_kstr, fn_vid, g_cl_uv_off[cid], g_cl_uvs, g_uv_val, g_G,
+                              g_bc_regs, arg_bp, nargs, g_jit_res) == 1 {
+            let jr = g_jit_res[0]
+            g_mret.clear()
+            g_mret.push(jr)
+            return jr
+        }
+    }
+    if g_call_depth > 160 { raise_err("stack overflow"); return VID_NIL }
+    g_call_depth += 1
     let is_va = g_bc_p_isva[pid]
     let saved_sp = g_bc_sp
     let va_n = if is_va == 1 && nargs > np { nargs - np } else { 0 }
@@ -6107,7 +6145,22 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
                 let cur = (vc - INT_TAG_VM) - INT_BIAS_VM
                 let lim = (vl - INT_TAG_VM) - INT_BIAS_VM
                 let step = (vs - INT_TAG_VM) - INT_BIAS_VM
-                if (step > 0 && cur <= lim) || (step < 0 && cur >= lim) { ok_run = 1 }
+                if (step > 0 && cur <= lim) || (step < 0 && cur >= lim) {
+                    ok_run = 1
+                    // Tier 2 Native ARM64 JIT fast path for hot numeric / dense-array `for` loops!
+                    if boxed == 0 && sbx > 1 && ((step > 0 && (lim - cur) >= 64 * step) || (step < 0 && (cur - lim) >= 64 * (0 - step))) {
+                        let pc_prep_j = pc - 1
+                        let pc_loop_j = pc + sbx - 1
+                        if pc_loop_j > pc_prep_j && pc_loop_j < pc_end && (g_bc_code[pc_loop_j] & 255) == BC_FORLOOP {
+                            let new_pc = JIT.try_exec_forloop(pc_prep_j, pc_loop_j, g_bc_p_maxregs[pid], ks,
+                                                              g_bc_code, g_bc_k, g_bc_regs, bp, if step > 0 { lim } else { cur })
+                            if new_pc >= 0 {
+                                pc = new_pc
+                                continue
+                            }
+                        }
+                    }
+                }
             } else {
                 let cur = V.as_float(vc); let lim = V.as_float(vl); let step = V.as_float(vs)
                 if (step > 0.0 && cur <= lim) || (step < 0.0 && cur >= lim) { ok_run = 1 }
@@ -6122,6 +6175,8 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
             continue
         }
         if op == BC_CALL {
+            let lit5_c = (a >> 11) & 1
+            let a = a & 2047
             if g_stack_line.len() > 0 { g_stack_line[g_stack_line.len() - 1] = g_bc_line[pc - 1] }
             let b = (inst >> 20) & 65535
             let c = (inst >> 36) & 65535
@@ -6135,6 +6190,28 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
             var handled: i64 = 0
             if V.kind(callee) == VK_FUNC {
                 let fid = V.func_id(callee)
+                if fid >= 1204 && fid <= 1208 && nargs <= 8 && g_bc_fast_aoff >= 0 && g_bc_fast_av_busy == 0 {
+                    var ai_f: i64 = 0
+                    while ai_f < nargs {
+                        V.tbl_arr_set(g_bc_fast_aoff, ai_f, g_bc_regs[arg_bp + ai_f])
+                        ai_f += 1
+                    }
+                    V.tbl_fast_set_args_len(g_bc_fast_av, nargs)
+                    if fid == 1204 && lit5_c == 1 { V.tbl_set_argn(g_bc_fast_av, 105) }
+                    if b == 0 {
+                        var zi_bf = frame_sp
+                        while zi_bf < g_bc_sp && zi_bf < g_bc_regs.len() { g_bc_regs[zi_bf] = VID_NIL; zi_bf += 1 }
+                        g_bc_sp = frame_sp
+                    }
+                    g_bc_fast_av_busy = 1
+                    r0 = host(fid, g_bc_fast_av)
+                    g_bc_fast_av_busy = 0
+                    if c == 0 || c > 2 {
+                        g_mret.clear()
+                        g_mret.push(r0)
+                    }
+                    handled = 1
+                }
                 if fid < 0 {
                     let cid = (0 - fid) - 1
                     let new_pid = g_cl_proto[cid]
@@ -6244,7 +6321,9 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
                     var cli = bp + a
                     while cli < frame_sp && cli < g_bc_regs.len() { g_bc_regs[cli] = VID_NIL; cli += 1 }
                 }
+                let free_av = if ck == VK_FUNC && V.func_id(callee) >= 1000 { 1 } else { 0 }
                 r0 = call_val(callee, av, host)
+                if free_av == 1 { V.tbl_free(av) }
             }
             if tail_idx >= 0 && tail_idx < g_stack_tail.len() { g_stack_tail[tail_idx] = 0 }
             if g_err_flag == 1 || g_yield_flag == 1 { return VID_NIL }
@@ -6403,11 +6482,12 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
         if op == BC_GETFIELD {
             let rb_f = (inst >> 20) & 65535
             let obj = g_bc_regs[bp + rb_f]
-            let fnm = g_bc_kstr.get(ks + ((inst >> 36) & 65535))
+            let ki_f = ks + ((inst >> 36) & 65535)
             if V.kind(obj) == VK_TABLE {
-                let v = V.tbl_get_s(obj, fnm)
+                let v = V.tbl_rawget(obj, g_bc_k[ki_f])
                 if v != VID_NIL { g_bc_regs[bp + a] = v; continue }
             }
+            let fnm = g_bc_kstr.get(ki_f)
             g_bc_regs[bp + a] = lua_index_s(obj, fnm, host)
             if g_err_flag == 1 {
                 if pc - 2 >= g_bc_p_cstart[pid] && V.kind(obj) != VK_TABLE && V.kind(obj) != VK_STR && V.kind(obj) != VK_VIM_NIL {
@@ -6423,13 +6503,13 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
         }
         if op == BC_SETFIELD {
             let obj = g_bc_regs[bp + a]
-            let fnm = g_bc_kstr.get(ks + ((inst >> 20) & 65535))
+            let ki_sf = ks + ((inst >> 20) & 65535)
             let val = g_bc_regs[bp + ((inst >> 36) & 65535)]
             if V.kind(obj) == VK_TABLE && V.tbl_get_mt(obj) <= 0 {
-                V.tbl_set_s(obj, fnm, val)
+                V.tbl_rawset(obj, g_bc_k[ki_sf], val)
             } else {
                 if g_stack_line.len() > 0 { g_stack_line[g_stack_line.len() - 1] = g_bc_line[pc - 1] }
-                lua_newindex_s(obj, fnm, val, host)
+                lua_newindex_s(obj, g_bc_kstr.get(ki_sf), val, host)
                 if g_err_flag == 1 { return VID_NIL }
             }
             continue
@@ -6439,7 +6519,7 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
             let key = g_bc_regs[bp + ((inst >> 36) & 65535)]
             if V.kind(obj) == VK_TABLE {
                 let v = if key >= INT_TAG_VM { V.tbl_get_i(obj, (key - INT_TAG_VM) - INT_BIAS_VM) } else { V.tbl_rawget(obj, key) }
-                if v != VID_NIL { g_bc_regs[bp + a] = v; continue }
+                if v != VID_NIL || V.tbl_get_mt(obj) <= 0 { g_bc_regs[bp + a] = v; continue }
             }
             g_bc_regs[bp + a] = lua_index(obj, key, host)
             if g_err_flag == 1 { return VID_NIL }
@@ -6480,21 +6560,21 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
         }
         if op == BC_SELF {
             let obj = g_bc_regs[bp + ((inst >> 20) & 65535)]
-            let fnm = g_bc_kstr.get(ks + ((inst >> 36) & 65535))
+            let ki_sl = ks + ((inst >> 36) & 65535)
             g_bc_regs[bp + a + 1] = obj
             if V.kind(obj) == VK_TABLE {
-                let v = V.tbl_get_s(obj, fnm)
+                let v = V.tbl_rawget(obj, g_bc_k[ki_sl])
                 if v != VID_NIL { g_bc_regs[bp + a] = v; continue }
             }
-            g_bc_regs[bp + a] = lua_index_s(obj, fnm, host)
+            g_bc_regs[bp + a] = lua_index_s(obj, g_bc_kstr.get(ki_sl), host)
             if g_err_flag == 1 { return VID_NIL }
             continue
         }
         if op == BC_GETGLOBAL {
-            let gnm = g_bc_kstr.get(ks + ((inst >> 20) & 65535))
-            let v = V.tbl_get_s(g_G, gnm)
+            let ki_g = ks + ((inst >> 20) & 65535)
+            let v = V.tbl_rawget(g_G, g_bc_k[ki_g])
             if v != VID_NIL { g_bc_regs[bp + a] = v }
-            else { g_bc_regs[bp + a] = lua_index_s(g_G, gnm, host); if g_err_flag == 1 { return VID_NIL } }
+            else { g_bc_regs[bp + a] = lua_index_s(g_G, g_bc_kstr.get(ki_g), host); if g_err_flag == 1 { return VID_NIL } }
             continue
         }
         if op == BC_SETGLOBAL {
@@ -6513,10 +6593,41 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
             g_bc_regs[bp + a] = if ((inst >> 20) & 65535) != 0 { VID_TRUE } else { VID_FALSE }
             continue
         }
-        if op == BC_DIV || op == BC_POW || op == BC_CONCAT {
+        if op == BC_CONCAT {
+            let dead_nxt = (a >> 11) & 1
+            let da = a & 2047
             let va = g_bc_regs[bp + ((inst >> 20) & 65535)]
             let vb = g_bc_regs[bp + ((inst >> 36) & 65535)]
-            let lop = if op == BC_DIV { LOP_DIV } else if op == BC_POW { LOP_POW } else { LOP_CONCAT }
+            if V.kind(va) == VK_STR {
+                if vb >= INT_TAG_VM {
+                    let iv_c = (vb - INT_TAG_VM) - INT_BIAS_VM
+                    if dead_nxt == 1 && pc < pc_end {
+                        let nxt_c = g_bc_code[pc]
+                        let na_c = (nxt_c >> 8) & 4095
+                        let ntbl_c = (nxt_c >> 20) & 65535
+                        let tv_c = g_bc_regs[bp + ntbl_c]
+                        if V.kind(tv_c) == VK_TABLE && V.tbl_get_mt(tv_c) == 0 {
+                            g_bc_regs[bp + na_c] = V.tbl_rawget_concat_i64(tv_c, va, iv_c)
+                            pc += 1
+                            continue
+                        }
+                    }
+                    g_bc_regs[bp + da] = V.mk_str_concat_i64(va, iv_c)
+                    continue
+                }
+                if V.kind(vb) == VK_STR {
+                    g_bc_regs[bp + da] = V.mk_str(str.concat(V.raw_str(va), V.raw_str(vb)))
+                    continue
+                }
+            }
+            g_bc_regs[bp + da] = eval_binop(LOP_CONCAT, va, vb, host)
+            if g_err_flag == 1 { return VID_NIL }
+            continue
+        }
+        if op == BC_DIV || op == BC_POW {
+            let va = g_bc_regs[bp + ((inst >> 20) & 65535)]
+            let vb = g_bc_regs[bp + ((inst >> 36) & 65535)]
+            let lop = if op == BC_DIV { LOP_DIV } else { LOP_POW }
             g_bc_regs[bp + a] = eval_binop(lop, va, vb, host)
             if g_err_flag == 1 { return VID_NIL }
             continue
@@ -6543,7 +6654,7 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
         if op == BC_LEN {
             let sub = g_bc_regs[bp + ((inst >> 20) & 65535)]
             let sk = V.kind(sub)
-            if sk == VK_STR { g_bc_regs[bp + a] = V.mk_int(str.len(V.raw_str(sub))) }
+            if sk == VK_STR { g_bc_regs[bp + a] = V.mk_int(V.str_byte_len(sub)) }
             else if sk == VK_TABLE {
                 let mm = get_mm(sub, "__len")
                 if V.kind(mm) == VK_FUNC {
