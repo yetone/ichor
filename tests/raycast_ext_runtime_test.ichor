@@ -315,8 +315,100 @@ fn local_bridge() {
     println("PASS Store → local import → preferences → submenu → shortcut → menu-bar")
 }
 
+// One installed command per process. Use a disposable HOME and a private
+// display (AppKit's headless pasteboard or Xvfb). Do not run arbitrary
+// primary actions. Only submit argument defaults when explicitly requested.
+fn probe_frame(kind: str,rows: i64,field: str) -> i64 {
+    if str.eq(ext.view_type(),kind) == 0 || layout.get_loading(ui.state_get(ST_WIN)) != 0 { return 0 }
+    let view = ui.state_get(ST_CUR_VIEW)
+    if str.eq(kind,"Preferences") == 1 || str.eq(kind,"Form") == 1 {
+        let expected = if str.eq(kind,"Form") == 1 { VIEW_EXT_FORM } else { VIEW_EXT_PREFS }
+        if view != expected { return 0 }
+        if str.len(field) > 0 { return layout.get_visible(ext.field_widget(field)) }
+        return str.len(layout.get_text(ui.state_get(ST_PRI_BTN)))
+    }
+    if view != VIEW_EXT_WORKER { return 0 }
+    if str.eq(kind,"Detail") == 1 {
+        return str.len(layout.get_text(ext.body_widget())) + layout.item_count(ext.metadata_widget())
+    }
+    if str.eq(kind,"Grid") == 1 && layout.get_grid_cols(ext.row_widget()) < 1 { return 0 }
+    if str.eq(kind,"Grid") == 0 && str.eq(kind,"List") == 0 && str.eq(kind,"MenuBarExtra") == 0 { return 0 }
+    if rows == 0 && ext.row_count() == 0 { return 1 }
+    if ext.row_count() < rows || ext.selection() < 0 || ext.selection() >= ext.row_count() { return 0 }
+    layout.get_visible(ext.row_widget())
+}
+
+fn probe(name: str) {
+    let cmd = os.getenv("ICHORCAST_COMMAND")
+    let kind = os.getenv("ICHORCAST_EXPECT")
+    let field = os.getenv("ICHORCAST_FIELD")
+    let count = os.getenv("ICHORCAST_ROWS")
+    let rows = if str.len(count) == 0 { 1 } else { str.to_i64(count) }
+    let done = str.eq(kind,"no-view")
+    let hud = os.getenv("ICHORCAST_HUD")
+    var submit = str.eq(os.getenv("ICHORCAST_SUBMIT"),"1")
+    assert ui.is_headless() == 1 && rows >= 0
+    assert done == 0 || str.len(hud) > 0
+    let win = app.build_app()
+    assert win > 0 && ui.backend_active() == 1
+    // The root search caps visible results at 40. Launch by exact index.
+    var i: i64 = 0
+    while i < ext.command_count() {
+        if str.eq(ext.command(i,0),name) == 1 && str.eq(ext.command(i,1),cmd) == 1 { break }
+        i += 1
+    }
+    println(str.concat(name,str.concat("/",cmd)))
+    assert i < ext.command_count()
+    ext.launch(i,0)
+    let child = ext.process()
+    assert child > 0
+    let deadline = os.epoch_ms()+25000
+    var ready: i64 = 0
+    while ext.process() > 0 && os.epoch_ms() < deadline {
+        tick()
+        if submit == 1 && ui.state_get(ST_CUR_VIEW) == VIEW_EXT_PREFS {
+            if str.eq(layout.get_text(ui.state_get(ST_PRI_BTN)),"Run") == 0 { break }
+            app.on_event(RC_EV_PRI_ACT,0,0)
+            submit = 0
+        } else if done == 0 && probe_frame(kind,rows,field) > 0 {
+            // Drain subsequent frames and immediate effect failures.
+            ready += 1
+            if ready >= 12 { break }
+        } else { ready = 0 }
+    }
+    if done == 1 && ext.process() == 0 {
+        reaped(child)
+        assert ui.state_get(ST_CUR_VIEW) == VIEW_ROOT
+        // A failed command also returns to the root with a message.
+        assert layout.get_bg(ui.state_get(ST_TOAST_DOT)) == 0x1D9A7C
+        assert str.contains(ext.message(),hud) == 1
+        assert str.eq(layout.get_text(ui.state_get(ST_TOAST_LBL)),ext.message()) == 1
+    } else if ready >= 12 && ui.proc_is_alive(child) == 1 {
+        println(str.concat("rows ",str.from_i64(ext.row_count())))
+        ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_CMD_K)
+        let opened = ui.state_get(ST_POP_OPEN)
+        let actions = layout.item_count(ui.state_get(ST_ACT_LIST))
+        ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_ESC)
+        let closed = ui.state_get(ST_POP_OPEN)
+        ext.leave()
+        reaped(child)
+        assert ext.process() == 0 && ui.state_get(ST_CUR_VIEW) == VIEW_ROOT
+        assert opened == 1 && actions > 0 && closed == 0
+    } else {
+        eprintln(str.concat("Expected ",kind))
+        eprintln(ext.view_type())
+        eprintln(ext.message())
+        ext.close()
+        reaped(child)
+        assert 0 == 1
+    }
+    println(str.concat("PASS native ",kind))
+}
+
 pub fn main() -> i64 {
     if ext.supported() == 0 { return 0 }
+    let name = os.getenv("ICHORCAST_PROBE")
+    if str.len(name) > 0 { probe(name); return 0 }
     transport()
     concurrent()
     let sample = "metadata\n\t\r\\🚀"
