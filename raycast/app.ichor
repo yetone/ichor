@@ -90,7 +90,6 @@ pub const VIEW_EXT_STORE: i64 = 38
 pub const CMD_RAYCAST_STORE: i64 = 50
 pub const CMD_RAYCAST_EXTENSION: i64 = 51
 const ST_EXT_BODY: i64 = 160
-const ST_EXT_COMMAND: i64 = 161
 
 // Root Item Kinds
 const IK_SECTION: i64  = 0
@@ -447,7 +446,7 @@ fn reg_cmd(name: str, sub: str, keys: str, icon: str, col: i64, act: i64, alias_
 // ===========================================================================
 
 fn external(v: i64) -> i64 {
-    if v == VIEW_EXT_WORKER || v == VIEW_EXT_FORM || v == VIEW_EXT_PREFS || v == VIEW_EXT_STORE { 1 } else { 0 }
+    if v >= VIEW_EXT_FORM && v <= VIEW_EXT_STORE { 1 } else { 0 }
 }
 
 fn view_uses_layout(v: i64) -> i64 {
@@ -517,64 +516,70 @@ fn configure_header_for_view(v: i64) {
         ui.select_add(flt, "Installed")
         ui.select_add(flt, "Available")
         ui.set_visible(flt, 1)
-    } else if v == VIEW_SNIPPETS {
-        ui.set_placeholder(search, "Search snippets by keyword or title...")
+    } else {
         ui.set_visible(flt, 0)
+        ui.set_placeholder(search, search_hint(v))
+    }
+    ui.set_selected(flt, 0)
+}
+
+fn search_hint(v: i64) -> str {
+    if v == VIEW_SNIPPETS {
+        return "Search snippets by keyword or title..."
     } else if v == VIEW_QUICKLINKS {
-        ui.set_placeholder(search, "Search quicklinks or type query argument...")
-        ui.set_visible(flt, 0)
+        return "Search quicklinks or type query argument..."
     } else if v == VIEW_WINDOW_MGMT {
-        ui.set_placeholder(search, "Search 16 window management layouts...")
-        ui.set_visible(flt, 0)
+        return "Search 16 window management layouts..."
     } else if v == VIEW_FILE_SEARCH {
-        ui.set_placeholder(search, "Type filename to search via Spotlight / FS...")
-        ui.set_visible(flt, 0)
+        return "Type filename to search via Spotlight / FS..."
     } else if v == VIEW_SYSTEM {
-        ui.set_placeholder(search, "Search system commands...")
-        ui.set_visible(flt, 0)
+        return "Search system commands..."
     } else if v == VIEW_KILL_PROC {
-        ui.set_placeholder(search, "Filter running OS processes...")
-        ui.set_visible(flt, 0)
+        return "Filter running OS processes..."
     } else if v == VIEW_DEV_TOOLS {
-        ui.set_placeholder(search, "Filter developer tools...")
-        ui.set_visible(flt, 0)
+        return "Filter developer tools..."
     } else if v == VIEW_CALC_HIST {
-        ui.set_placeholder(search, "Search calculator history...")
-        ui.set_visible(flt, 0)
+        return "Search calculator history..."
     } else if v == VIEW_NOTES {
-        ui.set_placeholder(search, "Filter floating notes...")
-        ui.set_visible(flt, 0)
+        return "Filter floating notes..."
     } else if v == VIEW_FOCUS {
-        ui.set_placeholder(search, "Focus Pomodoro presets...")
-        ui.set_visible(flt, 0)
+        return "Focus Pomodoro presets..."
     } else if v == VIEW_SCRIPTS {
-        ui.set_placeholder(search, "Search Script Commands (@raycast.schemaVersion 1)...")
-        ui.set_visible(flt, 0)
+        return "Search Script Commands (@raycast.schemaVersion 1)..."
     } else if v == VIEW_EXT_RUN {
         let ph = ui.state_get(ST_PLUG_H)
         let ei = ui.state_get(ST_ACTIVE_EXT)
-        ui.set_placeholder(search, ui.str_concat("Search ", ui.str_concat(plugins.ext_get_title(ph, ei), "...")))
-        ui.set_visible(flt, 0)
+        return ui.str_concat("Search ", ui.str_concat(plugins.ext_get_title(ph, ei), "..."))
     } else if v == VIEW_PREFS {
-        ui.set_placeholder(search, "IchorCast Preferences & Settings")
-        ui.set_visible(flt, 0)
+        return "IchorCast Preferences & Settings"
     } else if v == VIEW_OUTPUT {
-        ui.set_placeholder(search, "Script Command Output")
-        ui.set_visible(flt, 0)
+        return "Script Command Output"
     } else if v == VIEW_AI_CHAT {
-        ui.set_placeholder(search, "Ask AI anything (Ollama / OpenAI endpoint) and press ↵...")
-        ui.set_visible(flt, 0)
+        return "Ask AI anything (Ollama / OpenAI endpoint) and press ↵..."
     } else if v == VIEW_SCHEDULE {
-        ui.set_placeholder(search, "Search upcoming meetings & schedule...")
-        ui.set_visible(flt, 0)
+        return "Search upcoming meetings & schedule..."
     } else if v == VIEW_FX_RATES {
-        ui.set_placeholder(search, "Filter currencies (USD, 美元, 欧元, 日元, HKD)...")
-        ui.set_visible(flt, 0)
+        return "Filter currencies (USD, 美元, 欧元, 日元, HKD)..."
     } else {
-        ui.set_placeholder(search, "Fill form below and press Submit...")
-        ui.set_visible(flt, 0)
+        return "Fill form below and press Submit..."
     }
-    ui.set_selected(flt, 0)
+}
+
+fn set_tool_labels(first: str, second: str, third: str) {
+    ui.set_text(ui.state_get(ST_TOOL_B1), first)
+    ui.set_text(ui.state_get(ST_TOOL_B2), second)
+    ui.set_text(ui.state_get(ST_TOOL_B3), third)
+}
+
+fn set_form_fields(header: str, first: str, second: str, third: str, x: str, y: str, body: str, submit: str) {
+    ui.set_text(ui.state_get(ST_FORM_HDR), header)
+    ui.set_text(ui.state_get(ST_FORM_L1), first)
+    ui.set_text(ui.state_get(ST_FORM_L2), second)
+    ui.set_text(ui.state_get(ST_FORM_L3), third)
+    ui.set_text(ui.state_get(ST_FORM_I1), x)
+    ui.set_text(ui.state_get(ST_FORM_I2), y)
+    ui.set_text(ui.state_get(ST_FORM_TA), body)
+    ui.set_text(ui.state_get(ST_FORM_SUB), submit)
 }
 
 fn apply_pane_visibility(v: i64) {
@@ -592,26 +597,16 @@ fn apply_pane_visibility(v: i64) {
     let show_tb = if v == VIEW_DEV_TOOLS || v == VIEW_FOCUS || v == VIEW_NOTES || v == VIEW_AI_CHAT || v == VIEW_FX_RATES { 1 } else { 0 }
     ui.set_visible(ui.state_get(ST_DET_TOOLS), show_tb)
     if v == VIEW_DEV_TOOLS {
-        ui.set_text(ui.state_get(ST_TOOL_B1), "Run Transform")
-        ui.set_text(ui.state_get(ST_TOOL_B2), "Load Sample")
-        ui.set_text(ui.state_get(ST_TOOL_B3), "Copy Output")
+        set_tool_labels("Run Transform", "Load Sample", "Copy Output")
     } else if v == VIEW_FOCUS {
-        ui.set_text(ui.state_get(ST_TOOL_B1), if ui.state_get(ST_TMR_RUN) == 1 { "Pause" } else { "Start" })
-        ui.set_text(ui.state_get(ST_TOOL_B2), "Reset")
-        ui.set_text(ui.state_get(ST_TOOL_B3), "+5 Min")
+        set_tool_labels(if ui.state_get(ST_TMR_RUN) == 1 { "Pause" } else { "Start" }, "Reset", "+5 Min")
     } else if v == VIEW_NOTES {
-        ui.set_text(ui.state_get(ST_TOOL_B1), "New Note")
-        ui.set_text(ui.state_get(ST_TOOL_B2), "+ Timestamp")
-        ui.set_text(ui.state_get(ST_TOOL_B3), "Copy Note")
+        set_tool_labels("New Note", "+ Timestamp", "Copy Note")
     } else if v == VIEW_AI_CHAT {
-        ui.set_text(ui.state_get(ST_TOOL_B1), "Send Prompt")
-        ui.set_text(ui.state_get(ST_TOOL_B2), "Configure AI")
-        ui.set_text(ui.state_get(ST_TOOL_B3), "Copy Reply")
+        set_tool_labels("Send Prompt", "Configure AI", "Copy Reply")
     } else if v == VIEW_FX_RATES {
         let base_c = calc.fx_code(calc.fx_base_idx(ui.state_get(ST_CCTX)))
-        ui.set_text(ui.state_get(ST_TOOL_B1), "Refresh Live")
-        ui.set_text(ui.state_get(ST_TOOL_B2), ui.str_concat("Base: ", base_c))
-        ui.set_text(ui.state_get(ST_TOOL_B3), "Copy Rate")
+        set_tool_labels("Refresh Live", ui.str_concat("Base: ", base_c), "Copy Rate")
     }
 
     // Configure Form / Prefs controls
@@ -626,64 +621,34 @@ fn apply_pane_visibility(v: i64) {
         ui.set_visible(ui.state_get(ST_FORM_TA), 1 - is_pref)
         ui.set_visible(ui.state_get(ST_FORM_BTNS), 1 - is_pref)
         if v == VIEW_FORM_SNIP {
-            ui.set_text(ui.state_get(ST_FORM_HDR), "Create Snippet")
-            ui.set_text(ui.state_get(ST_FORM_L1), "Name")
-            ui.set_text(ui.state_get(ST_FORM_L2), "Keyword (e.g. !sig)")
-            ui.set_text(ui.state_get(ST_FORM_L3), "Snippet Content (supports {date}, {uuid}, {clipboard})")
-            ui.set_text(ui.state_get(ST_FORM_I1), "")
-            ui.set_text(ui.state_get(ST_FORM_I2), "!")
-            ui.set_text(ui.state_get(ST_FORM_TA), "")
-            ui.set_text(ui.state_get(ST_FORM_SUB), "Create Snippet")
+            set_form_fields("Create Snippet", "Name",
+                "Keyword (e.g. !sig)", "Snippet Content (supports {date}, {uuid}, {clipboard})",
+                "", "!", "", "Create Snippet")
             set_footer("Create Snippet", "Save Snippet")
         } else if v == VIEW_FORM_QL {
-            ui.set_text(ui.state_get(ST_FORM_HDR), "Create Quicklink")
-            ui.set_text(ui.state_get(ST_FORM_L1), "Name")
-            ui.set_text(ui.state_get(ST_FORM_L2), "Link Template (use {query} for dynamic search)")
-            ui.set_text(ui.state_get(ST_FORM_L3), "Notes (optional)")
-            ui.set_text(ui.state_get(ST_FORM_I1), "")
-            ui.set_text(ui.state_get(ST_FORM_I2), "https://")
-            ui.set_text(ui.state_get(ST_FORM_TA), "")
-            ui.set_text(ui.state_get(ST_FORM_SUB), "Create Quicklink")
+            set_form_fields("Create Quicklink", "Name",
+                "Link Template (use {query} for dynamic search)", "Notes (optional)",
+                "", "https://", "", "Create Quicklink")
             set_footer("Create Quicklink", "Save Quicklink")
         } else if v == VIEW_FORM_SCRIPT {
-            ui.set_text(ui.state_get(ST_FORM_HDR), "Create Script Command")
-            ui.set_text(ui.state_get(ST_FORM_L1), "Title")
-            ui.set_text(ui.state_get(ST_FORM_L2), "Mode (fullOutput | compact | silent)")
-            ui.set_text(ui.state_get(ST_FORM_L3), "Shell Script Body")
-            ui.set_text(ui.state_get(ST_FORM_I1), "")
-            ui.set_text(ui.state_get(ST_FORM_I2), "fullOutput")
-            ui.set_text(ui.state_get(ST_FORM_TA), "echo \"Hello from IchorCast Script Command!\"")
-            ui.set_text(ui.state_get(ST_FORM_SUB), "Save Script")
+            set_form_fields("Create Script Command", "Title",
+                "Mode (fullOutput | compact | silent)", "Shell Script Body",
+                "", "fullOutput", "echo \"Hello from IchorCast Script Command!\"", "Save Script")
             set_footer("Create Script Command", "Save Script")
         } else if v == VIEW_FORM_EVENT {
-            ui.set_text(ui.state_get(ST_FORM_HDR), "Create Schedule Event")
-            ui.set_text(ui.state_get(ST_FORM_L1), "Event Title")
-            ui.set_text(ui.state_get(ST_FORM_L2), "Time Slot (e.g. Today 15:00 - 15:30)")
-            ui.set_text(ui.state_get(ST_FORM_L3), "Meeting URL (Zoom / Meet / Linear / Notes)")
-            ui.set_text(ui.state_get(ST_FORM_I1), "")
-            ui.set_text(ui.state_get(ST_FORM_I2), "Today 16:00")
-            ui.set_text(ui.state_get(ST_FORM_TA), "https://meet.google.com/")
-            ui.set_text(ui.state_get(ST_FORM_SUB), "Save Event")
+            set_form_fields("Create Schedule Event", "Event Title",
+                "Time Slot (e.g. Today 15:00 - 15:30)", "Meeting URL (Zoom / Meet / Linear / Notes)",
+                "", "Today 16:00", "https://meet.google.com/", "Save Event")
             set_footer("Create Event", "Save Event")
         } else if v == VIEW_FORM_EXT {
-            ui.set_text(ui.state_get(ST_FORM_HDR), "Create IchorCast Extension (JS or JSX)")
-            ui.set_text(ui.state_get(ST_FORM_L1), "Extension Title")
-            ui.set_text(ui.state_get(ST_FORM_L2), "Author")
-            ui.set_text(ui.state_get(ST_FORM_L3), "Source Code (Raycast.* JS or <List><List.Item ... /></List> JSX)")
-            ui.set_text(ui.state_get(ST_FORM_I1), "My Custom Extension")
-            ui.set_text(ui.state_get(ST_FORM_I2), "IchorCast Developer")
-            ui.set_text(ui.state_get(ST_FORM_TA), "<List>\n  <List.Section title=\"Custom JSX Extension\" />\n  <List.Item icon=\"@sparkles\" title=\"Hello from Custom Extension\" subtitle=\"Query: {query}\" accessory=\"Copy\" copy=\"Hello IchorCast!\" color=\"6514417\" />\n</List>")
-            ui.set_text(ui.state_get(ST_FORM_SUB), "Install")
+            set_form_fields("Create IchorCast Extension (JS or JSX)", "Extension Title",
+                "Author", "Source Code (Raycast.* JS or <List><List.Item ... /></List> JSX)",
+                "My Custom Extension", "IchorCast Developer", "<List>\n  <List.Section title=\"Custom JSX Extension\" />\n  <List.Item icon=\"@sparkles\" title=\"Hello from Custom Extension\" subtitle=\"Query: {query}\" accessory=\"Copy\" copy=\"Hello IchorCast!\" color=\"6514417\" />\n</List>", "Install")
             set_footer("Create Extension", "Install Extension")
         } else if v == VIEW_FORM_AI_CFG {
-            ui.set_text(ui.state_get(ST_FORM_HDR), "Configure Quick AI Endpoint")
-            ui.set_text(ui.state_get(ST_FORM_L1), "Chat Completions URL (e.g. http://127.0.0.1:11434/api/chat)")
-            ui.set_text(ui.state_get(ST_FORM_L2), "Model Name (e.g. llama3.2, qwen2.5, gpt-4o-mini)")
-            ui.set_text(ui.state_get(ST_FORM_L3), "Bearer API Key (leave empty for local Ollama)")
-            ui.set_text(ui.state_get(ST_FORM_I1), store.pref_get_str("ai_url", "http://127.0.0.1:11434/api/chat"))
-            ui.set_text(ui.state_get(ST_FORM_I2), store.pref_get_str("ai_model", "llama3.2"))
-            ui.set_text(ui.state_get(ST_FORM_TA), store.pref_get_str("ai_key", ""))
-            ui.set_text(ui.state_get(ST_FORM_SUB), "Save Settings")
+            set_form_fields("Configure Quick AI Endpoint", "Chat Completions URL (e.g. http://127.0.0.1:11434/api/chat)",
+                "Model Name (e.g. llama3.2, qwen2.5, gpt-4o-mini)", "Bearer API Key (leave empty for local Ollama)",
+                store.pref_get_str("ai_url", "http://127.0.0.1:11434/api/chat"), store.pref_get_str("ai_model", "llama3.2"), store.pref_get_str("ai_key", ""), "Save Settings")
             set_footer("AI Configuration", "Save Settings")
         } else if v == VIEW_PREFS {
             ui.set_text(ui.state_get(ST_FORM_HDR), "IchorCast Preferences")
@@ -930,20 +895,7 @@ fn rebuild_root(q: str) {
         }
     }
 
-    if flt == 0 || flt == 3 {
-        var shown: i64 = 0
-        var i: i64 = 0
-        while i < ext.command_count() && shown < 40 {
-            let title = ext.command(i,2)
-            let sub = ext.command(i,3)
-            if has_q == 0 || tools.fuzzy_score(ql,title,ext.command(i,6)) > 0 || tools.fuzzy_match(ql,sub) > 0 {
-                if shown == 0 { row_push(lw,NUI_RITEM_SECTION,IK_SECTION,0,"","Raycast Extensions","","","",-1) }
-                row_push(lw,NUI_RITEM_ROW,CMD_RAYCAST_EXTENSION,i,"@store",title,sub,ext.command(i,5),ext.command(i,4),-1)
-                shown += 1
-            }
-            i += 1
-        }
-    }
+    if flt == 0 || flt == 3 { ext.root_rows(lw,ql) }
 
     // 4. Installed Extensions (@raycast/api JS Runtime!)
     if flt == 0 || flt == 3 {
@@ -1615,7 +1567,7 @@ fn rebuild_fx_rates(q: str) {
 
 fn rebuild_active_view() {
     let v = ui.state_get(ST_CUR_VIEW)
-    if external(v) == 1 || view_uses_layout(v) == 3 { return }
+    if view_uses_layout(v) >= 3 { return }
     let q = ui.get_text(ui.state_get(ST_SEARCH))
     ui.begin_update()
     row_reset()
@@ -1934,7 +1886,7 @@ fn execute_builtin_cmd(act: i64) {
     if act == CMD_FOCUS { push_view(VIEW_FOCUS); return }
     if act == CMD_SCRIPTS { push_view(VIEW_SCRIPTS); return }
     if act == CMD_CREATE_SCR { push_view(VIEW_FORM_SCRIPT); return }
-    if act == CMD_RAYCAST_STORE { launch_worker(-1,0); return }
+    if act == CMD_RAYCAST_STORE { ext.launch(-1,0); return }
     if act == CMD_STORE { push_view(VIEW_STORE); return }
     if act == CMD_PREFS { push_view(VIEW_PREFS); return }
     if act == CMD_AI_CHAT { push_view(VIEW_AI_CHAT); return }
@@ -1985,7 +1937,7 @@ fn execute_script_idx(idx: i64) {
 
 fn execute_selected(secondary: i64) {
     let v = ui.state_get(ST_CUR_VIEW)
-    if external(v) == 1 { worker_action(ext.execute(secondary,0)); return }
+    if external(v) == 1 { ext.execute(secondary,0); return }
     if view_uses_layout(v) == 3 {
         if v == VIEW_PREFS { pop_view() } else { submit_active_form() }
         return
@@ -2017,7 +1969,7 @@ fn execute_selected(secondary: i64) {
                 show_toast(0, ui.str_concat("Launched ", nm))
             }
         } else if ik == CMD_RAYCAST_EXTENSION {
-            launch_worker(idx,secondary)
+            ext.launch(idx,secondary)
         } else if ik == IK_EXT {
             ui.state_set(ST_ACTIVE_EXT, idx)
             push_view(VIEW_EXT_RUN)
@@ -2457,7 +2409,7 @@ fn open_popover() {
 
 fn close_popover() {
     if ui.state_get(ST_POP_OPEN) == 0 { return }
-    if external(ui.state_get(ST_CUR_VIEW)) == 1 { ext.panel_close() }
+    ext.panel_close()
     ui.state_set(ST_POP_OPEN, 0)
     ui.set_visible(ui.state_get(ST_POPOVER), 0)
     ui.focus(ui.state_get(ST_SEARCH))
@@ -2466,7 +2418,7 @@ fn close_popover() {
 fn run_popover_action(idx: i64) {
     let cnt = ui.state_get(ST_ACT_CNT)
     if idx < 0 || idx >= cnt { return }
-    if external(ui.state_get(ST_CUR_VIEW)) == 1 { worker_action(ext.execute(idx,1)); return }
+    if external(ui.state_get(ST_CUR_VIEW)) == 1 { ext.execute(idx,1); return }
     let aid = ui.arr_get(ui.state_get(ST_ACT_IDS), idx)
     close_popover()
     let v = ui.state_get(ST_CUR_VIEW)
@@ -2525,108 +2477,15 @@ fn run_popover_action(idx: i64) {
 // Unified Event Dispatcher (All 5 Targets!)
 // ===========================================================================
 
-fn leave_worker() {
-    ext.close()
-    pop_view()
-}
-
-fn launch_worker(idx: i64,prefs: i64) {
-    ui.state_set(ST_EXT_COMMAND,idx)
-    if external(ui.state_get(ST_CUR_VIEW)) == 0 {
-        push_view(if idx < 0 { VIEW_EXT_STORE } else { VIEW_EXT_WORKER })
-    }
-    ext.attach(ui.state_get(ST_EXT_BODY),ui.state_get(ST_WIN),ui.state_get(ST_SEARCH),
-        ui.state_get(ST_FILTER),ui.state_get(ST_FOOT_CTX),ui.state_get(ST_PRI_BTN),RC_EV_TRAY)
-    if ext.launch(idx,prefs) == 0 { leave_worker(); show_toast(2,ext.message()) }
-}
-
-fn worker_panel_back() {
-    if ext.panel_back() == 1 { open_popover() } else { close_popover() }
-}
-
-fn worker_action(result: i64) {
-    if result == 1 { open_popover(); return }
-    close_popover()
-    if result == 2 { pop_view() }
-    if result == 3 && ui.state_get(ST_EXT_COMMAND) >= 0 { launch_worker(ui.state_get(ST_EXT_COMMAND),1) }
-}
-
-fn poll_worker() {
-    ui.begin_update()
-    var i: i64 = 0
-    while i < 8 {
-        i += 1
-        let signal = ext.poll()
-        if signal == 0 { break }
-        if signal == EXT_RENDER {
-            let ty = ext.view_type()
-            let v = if ext.store_open() == 1 { VIEW_EXT_STORE } else if ui.str_eq(ty,"Preferences") == 1 { VIEW_EXT_PREFS } else if ui.str_eq(ty,"Form") == 1 { VIEW_EXT_FORM } else { VIEW_EXT_WORKER }
-            ui.state_set(ST_CUR_VIEW,v)
-            if ui.state_get(ST_POP_OPEN) == 1 { rebuild_action_panel() }
-        } else if signal == EXT_TOAST { show_toast(ext.toast_style(),ext.message()) }
-        else if signal == EXT_HIDE { clear_toast() }
-        else if signal == EXT_LINK {
-            let cnt = ui.state_get(ST_QL_CNT)
-            if cnt < 48 {
-                ui.sarr_set(ui.state_get(ST_QL_NAME),cnt,ext.message())
-                ui.sarr_set(ui.state_get(ST_QL_URL),cnt,ext.link_url())
-                ui.state_set(ST_QL_CNT,cnt+1)
-                store.save_quicklinks(ui.state_get(ST_QL_NAME),ui.state_get(ST_QL_URL),cnt+1)
-                show_toast(0,"Quicklink created")
-            }
-        } else {
-            ext.close()
-            if signal == EXT_INSTALLED { ext.discover() }
-            pop_view()
-            if signal == EXT_CLOSE { ui.hide_window(ui.state_get(ST_WIN)) }
-            if signal == EXT_INSTALLED { show_toast(0,ext.message()) }
-            if signal == EXT_ERROR { show_toast(2,ext.message()) }
-            break
-        }
-    }
-    ui.end_update()
-}
-
 pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     let evk = ui.last_event_kind()
-    let running = external(ui.state_get(ST_CUR_VIEW))
-    if ev_id == RC_EV_EXT_TICK {
-        if running == 1 && ext.is_busy() == 0 { poll_worker() }
-        return
-    }
-    if running == 1 {
-        if ext.is_busy() == 1 { return }
-        if evk == NUI_EV_CLOSE || ev_id == RC_EV_MNU_QUIT { ext.close() }
-        if ev_id == RC_EV_EXT_ROW || ev_id == RC_EV_EXT_FIELD || ev_id == RC_EV_EXT_PICK || ev_id == RC_EV_EXT_LINK || ev_id == RC_EV_EXT_MENU {
-            if evk == NUI_EV_SUBMIT { execute_selected(0); return }
-            if evk == NUI_EV_KEY {
-                if val == NUI_KEY_ESC { pop_view() }
-                else if val == NUI_KEY_CMD_K { open_popover() }
-                else { worker_action(ext.key(val)) }
-                return
-            }
-            ext.event(ev_id,wid,val)
-            if evk == NUI_EV_ACTIVATE && ev_id == RC_EV_EXT_ROW { execute_selected(0) }
-            return
-        }
-        if ev_id == RC_EV_FILTER { ext.dropdown_changed(val); return }
-        if ev_id == RC_EV_SEARCH && ui.state_get(ST_IN_SUPPRESS) == 0 {
-            if evk == NUI_EV_KEY && val != NUI_KEY_CMD_K {
-                if val == NUI_KEY_ESC || val == NUI_KEY_BKSP_EMPTY {
-                    if ui.state_get(ST_POP_OPEN) == 1 { worker_panel_back() }
-                    else { pop_view() }
-                } else { worker_action(ext.key(val)) }
-                return
-            }
-            if evk == NUI_EV_CHANGE { ext.search_changed(ui.get_text(wid)); return }
-        }
-    }
+    if ext.handle(ev_id,wid,val,evk) == 1 { return }
 
     // Global Hotkey or Menu Bar Tray Click: toggle HUD smoothly!
     if ev_id == RC_EV_HOTKEY || ev_id == RC_EV_TRAY || evk == NUI_EV_HOTKEY || evk == NUI_EV_TRAY {
         let win = ui.state_get(ST_WIN)
         if ui.is_window_visible(win) == 1 {
-            if running == 1 { leave_worker() }
+            ext.leave()
             ui.hide_window(win)
         } else {
             ui.show_window(win)
@@ -2638,7 +2497,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     // Hide-on-Blur (when enabled in Preferences)
     if evk == NUI_EV_BLUR {
         if ui.state_get(ST_HIDE_BLUR) == 1 && ui.state_get(ST_POP_OPEN) == 0 {
-            if running == 1 { leave_worker() }
+            ext.leave()
             ui.hide_window(ui.state_get(ST_WIN))
         }
         return
@@ -2721,8 +2580,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
             run_popover_action(ui.state_get(ST_ACT_SEL))
         } else if evk == NUI_EV_KEY {
             let ac = ui.state_get(ST_ACT_CNT)
-            if val == NUI_KEY_ESC && running == 1 { worker_panel_back() }
-            else if val == NUI_KEY_ESC || val == NUI_KEY_CMD_K { close_popover() }
+            if val == NUI_KEY_ESC || val == NUI_KEY_CMD_K { close_popover() }
             else if val == NUI_KEY_UP && ac > 0 {
                 let ns = (ui.state_get(ST_ACT_SEL) + ac - 1) % ac
                 ui.state_set(ST_ACT_SEL, ns); ui.set_selected(ui.state_get(ST_ACT_LIST), ns)
@@ -3009,7 +2867,7 @@ pub fn build_app() -> i64 {
     ui.set_theme(win, dark_pref)
 
     var si: i64 = 0
-    while si <= ST_EXT_COMMAND { let _ = ui.state_new(0); si += 1 }
+    while si <= ST_EXT_BODY { let _ = ui.state_new(0); si += 1 }
     var ss: i64 = 0
     while ss <= 6 { let _ = ui.str_state_new(""); ss += 1 }
 
@@ -3123,9 +2981,7 @@ pub fn build_app() -> i64 {
     reg_cmd("My Schedule", "Upcoming meetings, calendar & 1-click Join", "calendar schedule meeting event zoom meet", "@calendar", 0xD94E5C, CMD_SCHEDULE, "cal")
     reg_cmd("Search Files", "Spotlight & fast local filesystem search", "file search folder finder mdfind path", "@folder", 0x2F80ED, CMD_FILE_SEARCH, "fs")
     reg_cmd("IchorCast Store", "Browse & install @raycast/api extensions", "store plugin extension install market", "@store", 0x5E6AD2, CMD_STORE, "st")
-    if ext.supported() == 1 {
-        reg_cmd("Raycast Store","Install a Raycast extension from GitHub or a folder","raycast extensions plugins import","@download",0x5E6AD2,CMD_RAYCAST_STORE,"rs")
-    }
+    ext.register_store()
     reg_cmd("Search Snippets", "Dynamic text expansion ({date}, {uuid})", "snippet macro template expand", "@scissors", 0x1D9A7C, CMD_SNIPPETS, "sn")
     reg_cmd("Quicklinks", "Parameterized web search & links", "quicklink browser search url", "@link", 0x3B82F6, CMD_QUICKLINKS, "ql")
     reg_cmd("Floating Notes", "Multi-note persistent scratchpad", "notes memo scratchpad write", "@note", 0xD9822B, CMD_NOTES, "nt")
@@ -3536,7 +3392,5 @@ pub fn build_app() -> i64 {
 
 pub fn run_app() -> i64 {
     let win = build_app()
-    let result = ui.run(win, on_event)
-    ext.close()
-    result
+    ui.run(win, on_event)
 }

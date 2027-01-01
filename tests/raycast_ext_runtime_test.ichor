@@ -5,7 +5,6 @@ use std.nui as ui
 use ui.layout as layout
 use raycast.app as app
 use raycast.ext_bridge as ext
-use raycast.ext_worker.tree as t
 
 fn transport() {
     let child = ui.proc_spawn("exec cat")
@@ -192,6 +191,8 @@ fn grid() {
     ui.simulate_select(ui.state_get(ST_FILTER),1)
     assert ui.get_selected(ui.state_get(ST_FILTER)) == 1
     ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_RIGHT)
+    let moved = os.epoch_ms()+3000
+    while ext.selection() != 1 && os.epoch_ms() < moved { tick() }
     assert ext.selection() == 1
     ui.clipboard_set("")
     app.on_event(RC_EV_PRI_ACT,0,0)
@@ -263,6 +264,7 @@ fn local_bridge() {
     assert ext.field_widget("name") != 0
     assert ui.get_checked(ext.field_widget("compact")) == 1
     assert ui.get_selected(ext.field_widget("unit")) == 1
+    assert layout.abs_y(ext.field_widget("unit")) > layout.abs_y(ext.field_widget("name"))
     ui.simulate_text(ext.field_widget("name"),"Ada")
     app.on_event(RC_EV_PRI_ACT,0,0)
     wait_for("List",1)
@@ -291,13 +293,14 @@ fn local_bridge() {
     run_action("Edit")
     wait_for("Form",0)
     assert ext.navigation_depth() == 3
+    assert layout.abs_y(ext.field_widget("memo")) > layout.abs_y(ext.field_widget("tags"))
     ui.simulate_text(ext.field_widget("tags"),"blue, red")
     ui.simulate_text(ext.field_widget("files"),"/tmp/a,b")
-    ui.simulate_text(ext.field_widget("memo"),"Hello bridge")
+    ui.simulate_text(ext.field_widget("memo"),"Hello bridge\n\t\\🚀")
     app.on_event(RC_EV_PRI_ACT,0,0)
     wait_for("Grid",1)
     println(ext.message())
-    assert str.eq(ext.message(),"blue+red / 2026-02-01 / /tmp/a,b / Hello bridge") == 1
+    assert str.eq(ext.message(),"blue+red / 2026-02-01 / /tmp/a,b / Hello bridge\n\t\\🚀") == 1
     ui.simulate_key(search,NUI_KEY_ESC)
     wait_for("List",1)
     stop(a)
@@ -316,10 +319,8 @@ pub fn main() -> i64 {
     if ext.supported() == 0 { return 0 }
     transport()
     concurrent()
-    let root = t.index("{\"type\":\"List\",\"props\":{\"title\":\"a\\nb\"},\"children\":[{\"type\":\"List.Item\"}]}")
-    assert t.is(root,"List") == 1
-    assert str.eq(t.prop(root,"title"),"a\nb") == 1
-    assert t.is(t.first(t.children(root)),"List.Item") == 1
+    let sample = "metadata\n\t\r\\🚀"
+    assert str.eq(ui.kv_unescape(ui.kv_escape(sample)),sample) == 1
     let local = str.eq(os.getenv("ICHORCAST_LOCAL_TEST"),"1")
     let official = str.eq(os.getenv("ICHORCAST_OFFICIAL_TEST"),"1")
     if local == 1 || official == 1 {
@@ -328,6 +329,13 @@ pub fn main() -> i64 {
         if local == 1 { local_bridge() }
     }
     if official == 1 {
+        let migration = ext.process()
+        if migration > 0 {
+            let deadline = os.epoch_ms()+10000
+            while ext.process() > 0 && os.epoch_ms() < deadline { tick() }
+            reaped(migration)
+            println("PASS asynchronous command index migration")
+        }
         assert ext.command_count() >= 5
         let old = ui.clipboard_get()
         checklist()

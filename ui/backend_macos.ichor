@@ -68,7 +68,6 @@ static mut g_hotkey_ev: i64 = 0
 static mut g_hotkey_win: i64 = 0
 static mut g_hotkey_ref: i64 = 0
 static mut g_prev_app_pid: i64 = 0
-static mut g_proc_modal: i64 = 0
 static mut g_proc_shortcuts: Vec = 0
 static mut g_proc_shortcut_count: i64 = 0
 static mut g_proc_grid: i64 = 0
@@ -701,7 +700,7 @@ fn objc_proc_menu_action(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
 }
 
 fn objc_win_resign_key(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
-    if notif_p == 0 || g_proc_modal != 0 || g_proc_menu_open != 0 { return 0 }
+    if notif_p == 0 || g_proc_menu_open != 0 { return 0 }
     if g_proc_menu != 0 {
         let source = msg0(msg0(g_ns_app, "currentEvent"), "window")
         if source != 0 && source == msg0(msg0(g_tray_item, "button"), "window") { return 0 }
@@ -3495,9 +3494,7 @@ pub fn open_file_dialog(win: i64, title: str) -> str {
     if g_mac_ready == 0 || g_headless == 1 { return "" }
     let p = msg0(cls("NSOpenPanel"), "openPanel")
     let _ = msg1(p, "setTitle:", nsstr(title))
-    g_proc_modal += 1
     let rc = msg0(p, "runModal")
-    g_proc_modal -= 1
     if rc == 1 {
         let u = msg0(p, "URL")
         if u != 0 { return from_nsstr(msg0(u, "path")) }
@@ -3906,218 +3903,12 @@ pub fn tile_window(layout_id: i64) -> str with sys.Ffi {
     "Window tiled via macOS Accessibility"
 }
 
-// Raycast services use Cocoa objects all the way to the final JSON
-// serialization, so quotes and newlines in filenames stay unambiguous.
-fn proc_json(obj: i64, fallback: str) -> str {
-    if obj == 0 { return fallback }
-    let data = msg3(cls("NSJSONSerialization"), "dataWithJSONObject:options:error:", obj, 0, 0)
-    if data == 0 { return fallback }
-    let text = msg2(msg0(cls("NSString"), "alloc"), "initWithData:encoding:", data, 4)
-    let result = from_nsstr(text)
-    release_obj(text)
-    result
-}
-
-pub fn confirm_alert(win: i64, title: str, msg: str, primary_title: str, destructive: i64) -> i64 {
-    if g_mac_ready == 0 || g_headless != 0 || g_proc_modal != 0 { return 0 }
-    let alert_obj = msg0(msg0(cls("NSAlert"), "alloc"), "init")
-    let _ = msg1(alert_obj, "setMessageText:", nsstr(title))
-    let _ = msg1(alert_obj, "setInformativeText:", nsstr(msg))
-    let primary = msg1(alert_obj, "addButtonWithTitle:", nsstr(primary_title))
-    let cancel = msg1(alert_obj, "addButtonWithTitle:", nsstr("Cancel"))
-    var escape = StringBuilder.with_capacity(1)
-    escape.push_byte(27)
-    let _ = msg1(cancel, "setKeyEquivalent:", nsstr(escape.finish()))
-    if destructive != 0 {
-        let _ = msg1(alert_obj, "setAlertStyle:", 2)
-        if msg1(primary, "respondsToSelector:", sel("setHasDestructiveAction:")) != 0 {
-            let _ = msg1(primary, "setHasDestructiveAction:", 1)
-        }
-    }
-    // Running a modal panel temporarily resigns the HUD's key status.
-    // A blur in this nested event loop must not cancel the calling worker.
-    g_proc_modal = 1
-    let answer = msg0(alert_obj, "runModal")
-    g_proc_modal = 0
-    release_obj(alert_obj)
-    if answer == 1000 { 1 } else { 0 }
-}
-
-pub fn proc_pick_files(title: str, files: i64, dirs: i64, multiple: i64, hidden: i64) -> str {
-    if g_mac_ready == 0 || g_headless != 0 || g_proc_modal != 0 { return "" }
-    let panel = msg0(cls("NSOpenPanel"), "openPanel")
-    let _ = msg1(panel, "setTitle:", nsstr(title))
-    let _ = msg1(panel, "setCanChooseFiles:", files)
-    let _ = msg1(panel, "setCanChooseDirectories:", dirs)
-    let _ = msg1(panel, "setAllowsMultipleSelection:", multiple)
-    let _ = msg1(panel, "setShowsHiddenFiles:", hidden)
-    g_proc_modal = 1
-    let answer = msg0(panel, "runModal")
-    g_proc_modal = 0
-    if answer != 1 { return "" }
-    let paths = msg1(msg0(panel, "URLs"), "valueForKey:", nsstr("path"))
-    from_nsstr(msg1(paths, "componentsJoinedByString:", nsstr(" | ")))
-}
-
-pub fn proc_pick_date(title: str, current: str, time: i64) -> str {
-    if g_mac_ready == 0 || g_headless != 0 || g_proc_modal != 0 { return "" }
-    let alert_obj = msg0(msg0(cls("NSAlert"), "alloc"), "init")
-    let _ = msg1(alert_obj, "setMessageText:", nsstr(title))
-    let _ = msg1(alert_obj, "addButtonWithTitle:", nsstr("Choose"))
-    let _ = msg1(alert_obj, "addButtonWithTitle:", nsstr("Cancel"))
-    let picker = alloc_init_frame(cls("NSDatePicker"), 0, 0, 340, 170)
-    let _ = msg1(picker, "setDatePickerStyle:", 1) // clock and calendar
-    let _ = msg1(picker, "setDatePickerElements:", if time == 1 { 0xEE } else { 0xE0 })
-    let _ = msg0(picker, "sizeToFit")
-    let fmt = msg0(msg0(cls("NSISO8601DateFormatter"), "alloc"), "init")
-    let internet = msg0(fmt, "formatOptions")
-    // Dates from JS include milliseconds. Manually entered dates may omit them.
-    let _ = msg1(fmt, "setFormatOptions:", internet | 0x800)
-    var date = msg1(fmt, "dateFromString:", nsstr(current))
-    let _ = msg1(fmt, "setFormatOptions:", internet)
-    if date == 0 { date = msg1(fmt, "dateFromString:", nsstr(current)) }
-    if date == 0 && str.len(current) == 10 {
-        let _ = msg1(fmt, "setTimeZone:", msg0(cls("NSTimeZone"), "localTimeZone"))
-        let _ = msg1(fmt, "setFormatOptions:", 0x113) // full date, local midnight
-        date = msg1(fmt, "dateFromString:", nsstr(current))
-        let _ = msg1(fmt, "setFormatOptions:", internet)
-    }
-    if date == 0 { date = msg0(cls("NSDate"), "date") }
-    let _ = msg1(picker, "setDateValue:", date)
-    let _ = msg1(alert_obj, "setAccessoryView:", picker)
-    g_proc_modal = 1
-    let answer = msg0(alert_obj, "runModal")
-    g_proc_modal = 0
-    var result = ""
-    if answer == 1000 {
-        var value = msg0(picker, "dateValue")
-        if time == 0 { value = msg1(msg0(cls("NSCalendar"), "currentCalendar"), "startOfDayForDate:", value) }
-        result = from_nsstr(msg1(fmt, "stringFromDate:", value))
-    }
-    release_obj(fmt)
-    release_obj(picker)
-    release_obj(alert_obj)
-    result
-}
-
 pub fn proc_frontmost_pid() -> i64 {
     if g_mac_ready == 0 { return 0 }
     capture_frontmost_pid()
     g_prev_app_pid
 }
 
-fn proc_app_info(path: i64) -> i64 {
-    if path == 0 { return 0 }
-    let bundle = msg1(cls("NSBundle"), "bundleWithPath:", path)
-    let bundle_id = msg0(bundle, "bundleIdentifier")
-    let name = msg0(msg0(path, "lastPathComponent"), "stringByDeletingPathExtension")
-    let info = msg0(cls("NSMutableDictionary"), "dictionary")
-    let _ = msg2(info, "setObject:forKey:", name, nsstr("name"))
-    let _ = msg2(info, "setObject:forKey:", path, nsstr("path"))
-    let _ = msg2(info, "setObject:forKey:", if bundle_id == 0 { nsstr("") } else { bundle_id }, nsstr("bundleId"))
-    info
-}
-
-pub fn proc_frontmost_application() -> str {
-    let pid = proc_frontmost_pid()
-    if pid <= 0 { return "{}" }
-    let app = msg1(cls("NSRunningApplication"), "runningApplicationWithProcessIdentifier:", pid)
-    let path = msg0(msg0(app, "bundleURL"), "path")
-    proc_json(proc_app_info(path), "{}")
-}
-
-pub fn proc_default_application(path: str) -> str {
-    if g_mac_ready == 0 || str.len(path) == 0 { return "{}" }
-    let url = if str.starts_with(path, "/") == 1 { msg1(cls("NSURL"), "fileURLWithPath:", nsstr(path)) }
-        else { msg1(cls("NSURL"), "URLWithString:", nsstr(path)) }
-    if url == 0 { return "{}" }
-    let app = msg1(g_ws, "URLForApplicationToOpenURL:", url)
-    proc_json(proc_app_info(msg0(app, "path")), "{}")
-}
-
-fn proc_add_app_dir(apps: i64, dir: i64, depth: i64) {
-    let fm = msg0(cls("NSFileManager"), "defaultManager")
-    let entries = msg2(fm, "contentsOfDirectoryAtPath:error:", dir, 0)
-    let count = msg0(entries, "count")
-    let suffix = nsstr(".app")
-    var i: i64 = 0
-    while i < count {
-        let entry = msg1(entries, "objectAtIndex:", i)
-        let path = msg1(dir, "stringByAppendingPathComponent:", entry)
-        if msg1(entry, "hasSuffix:", suffix) != 0 {
-            let _ = msg1(apps, "addObject:", proc_app_info(path))
-        } else if depth == 0 && msg1(entry, "hasPrefix:", nsstr(".")) == 0 {
-            proc_add_app_dir(apps, path, 1)
-        }
-        i += 1
-    }
-}
-
-pub fn installed_apps_json() -> str {
-    if g_mac_ready == 0 { return "[]" }
-    let pool = msg0(msg0(cls("NSAutoreleasePool"), "alloc"), "init")
-    let apps = msg0(cls("NSMutableArray"), "array")
-    proc_add_app_dir(apps, nsstr("/Applications"), 0)
-    proc_add_app_dir(apps, nsstr("/System/Applications"), 0)
-    proc_add_app_dir(apps, msg0(nsstr("~/Applications"), "stringByExpandingTildeInPath"), 0)
-    let result = proc_json(apps, "[]")
-    let _ = msg0(pool, "drain")
-    result
-}
-
-pub fn selected_finder_items() -> str {
-    if g_mac_ready == 0 || g_headless != 0 { return "[]" }
-    let source = "tell application \"Finder\"\nset paths to {}\nrepeat with itemRef in (get selection)\nset end of paths to POSIX path of (itemRef as alias)\nend repeat\nreturn paths\nend tell"
-    let script = msg1(msg0(cls("NSAppleScript"), "alloc"), "initWithSource:", nsstr(source))
-    let items = msg1(script, "executeAndReturnError:", 0)
-    let count = msg0(items, "numberOfItems")
-    let selected = msg0(cls("NSMutableArray"), "array")
-    var i: i64 = 1
-    while i <= count {
-        let path = msg0(msg1(items, "descriptorAtIndex:", i), "stringValue")
-        if path != 0 {
-            let row = msg2(cls("NSDictionary"), "dictionaryWithObject:forKey:", path, nsstr("path"))
-            let _ = msg1(selected, "addObject:", row)
-        }
-        i += 1
-    }
-    release_obj(script)
-    proc_json(selected, "[]")
-}
-
-fn proc_ax_attr(element: i64, key: str) -> i64 with sys.Ffi {
-    if element == 0 { return 0 }
-    let value = __raw.stack_alloc(8)
-    __raw.store64(value, 0, 0)
-    let status = __raw.call_c3_i64(g_ax_copy_attr, element, nsstr(key), __raw.ptr_to_i64(value))
-    if status == 0 { __raw.load64(value, 0) } else { 0 }
-}
-
-pub fn selected_text() -> str with sys.Ffi {
-    if g_mac_ready == 0 || g_headless != 0 || g_ax_trusted == 0 || g_ax_create_app == 0 { return "" }
-    if g_ax_copy_attr == 0 || g_cf_release == 0 || __raw.call_c0_i64(g_ax_trusted) == 0 { return "" }
-    let pid = proc_frontmost_pid()
-    if pid <= 0 { return "" }
-    let app = __raw.call_c1_i64(g_ax_create_app, pid)
-    let focus_obj = proc_ax_attr(app, "AXFocusedUIElement")
-    let text = proc_ax_attr(focus_obj, "AXSelectedText")
-    let result = from_nsstr(text)
-    if text != 0 { let _ = __raw.call_c1_i64(g_cf_release, text) }
-    if focus_obj != 0 { let _ = __raw.call_c1_i64(g_cf_release, focus_obj) }
-    if app != 0 { let _ = __raw.call_c1_i64(g_cf_release, app) }
-    result
-}
-
-pub fn trash_path(path: str) -> i64 {
-    if g_mac_ready == 0 || str.len(path) <= 1 { return 0 }
-    let fm = msg0(cls("NSFileManager"), "defaultManager")
-    let url = msg1(cls("NSURL"), "fileURLWithPath:", nsstr(path))
-    if url == 0 { return 0 }
-    if msg3(fm, "trashItemAtURL:resultingItemURL:error:", url, 0, 0) != 0 { 1 } else { 0 }
-}
-
-// Dynamic MenuBarExtra. Status item -> menu -> menu items -> submenus
-// retain their children. The returned handles are borrowed for one frame.
 pub fn proc_menu_begin() -> i64 {
     if g_mac_ready == 0 || g_headless != 0 || g_tray_item == 0 { return 0 }
     let menu = msg0(msg0(cls("NSMenu"), "alloc"), "init")

@@ -1,11 +1,18 @@
 # IchorCast Raycast extensions
 
-On macOS and Linux, IchorCast discovers installed commands by reading their
-manifests. Launching a command starts a separate Node or Bun process. The host
-sends search, selection, form and action events over stdin. The worker sends
-React commits and system requests as newline-delimited JSON-RPC over stdout.
-The native UI consumes those messages on a timer. Existing Script Commands and
-built-in Ichor extensions work independently of this directory.
+On macOS and Linux, IchorCast reads a small `commands.tsv` index next to
+each installed manifest. Older installs get an automatic background index
+rebuild at first launch. Indexed installs need no JavaScript at startup.
+Launching a command starts a separate Node or Bun process. Existing Script
+Commands and built-in Ichor extensions work independently of this directory.
+
+The desktop launcher passes `--native`. The worker traverses React commits,
+filters items, resolves actions and formats form values. Each frame is one
+line of tab-separated fields, with tabs, line breaks and backslashes escaped.
+The launcher applies a frame in a single NUI update. Unchanged list rows
+stay in place. Search, selection and action events travel back over stdin.
+The host polls the nonblocking pipes every 16 ms while a session is active.
+Without `--native`, the standalone worker still uses NDJSON JSON-RPC.
 
 ## Install and run
 
@@ -15,6 +22,8 @@ first-use setup. From a checkout, running `build/ichorcast` locates
 directory including `package-lock.json` to `~/.ichorcast/ext_worker` or set
 `ICHORCAST_WORKER_DIR` to its absolute path. Omit `node_modules` when copying
 between platforms. The worker installs its runtime dependencies on demand.
+When both runtimes are available, the desktop launcher chooses Node by
+default. Set `ICHORCAST_RUNTIME=bun` to use Bun.
 
 Search for **Raycast Store** in the launcher. Choose an extension by name or
 enter a local extension directory containing `package.json`. The CLI also
@@ -27,7 +36,8 @@ node raycast/ext_worker/installer.mjs install "$HOME/path/to/my-extension"
 node raycast/ext_worker/installer.mjs install "$HOME/.config/raycast/extensions/<id>"
 ```
 
-Launch the app after CLI installation so it reads the new manifests.
+Launch the app after CLI installation so it reads the new indexes. If you
+edit manifests manually, run `node raycast/ext_worker/installer.mjs index`.
 Select a command in root search and press Return to launch it, or Command
 and Return to edit its preferences. In a command, use ⌘K to browse actions
 and Escape to leave a submenu or pop the current React screen. Returning to
@@ -49,7 +59,7 @@ the same name replaces the bundles after all commands have compiled.
 | Location under `~/.ichorcast` | Contents |
 | --- | --- |
 | `raycast-store.json` | Catalog index and cached metadata |
-| `raycast-extensions/<name>/` | Manifest, assets, command bundles |
+| `raycast-extensions/<name>/` | Manifest, command index, assets, command bundles |
 | `ext_data/<name>/` | LocalStorage, preferences, cache and extension support files |
 
 Local images can come from the extension's assets directory, absolute paths or
@@ -77,9 +87,12 @@ Keychain on macOS. Linux uses a separate owner-only key file under
 `~/.ichorcast/private/`. Protect that directory together with extension data.
 Ordinary preferences and LocalStorage are JSON files readable by the user.
 
-The system clipboard bridge currently transfers text. On macOS forms offer
-native calendar and file panels, including folder and multi-file selection.
-Linux accepts an ISO date or timestamp in a text field. Separate tags with
+The system clipboard bridge currently transfers text. The worker uses
+`osascript -l JavaScript` and AppKit for macOS system queries, confirmations,
+calendar and file panels. Finder and text selection may require Automation
+or Accessibility permission. On Linux, system integration uses XDG/GIO,
+Zenity for dialogs, and wl-paste or xclip for selection. Dates and file paths
+can also be entered directly. Separate tags with
 commas and file paths with a vertical bar when editing them manually.
 Markdown styling, the status menu and arbitrary shortcut registration use
 AppKit. The GTK backend shows the Markdown source and menu items in the

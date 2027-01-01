@@ -1,7 +1,7 @@
-// Usage: node installer.mjs search <query> | install <store-name-or-directory>
-// Only one NDJSON response goes to stdout, including on install failures.
+// search/install use JSON-RPC. index/catalog/add use the native launcher wire
+// format. In either case reserve stdout for one response, including on errors.
 import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, lstatSync, renameSync,
+  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, lstatSync, renameSync,
   rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { ensureRuntime, installDependencies } from "./bootstrap.mjs";
+import { encode } from "./native.mjs";
 
 const home = resolve(process.env.ICHORCAST_HOME || join(homedir(), ".ichorcast"));
 const extensions = join(home, "raycast-extensions");
@@ -27,12 +28,18 @@ function safeName(value) {
   return value;
 }
 
-function writeJSON(path, value) {
+function writeAtomic(path, content) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = path + "." + randomUUID();
-  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
-  renameSync(tmp, path);
+  try {
+    writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
+    renameSync(tmp, path);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
+
+const writeJSON = (path, value) => writeAtomic(path, JSON.stringify(value));
 
 async function request(url, timeout = 15000) {
   const res = await fetch(url, {
@@ -165,6 +172,40 @@ function iconPath(target, path) {
   return join(target, "assets", safeRelative(path.replace(/^\.\//, "")));
 }
 
+// Seven fields per command. The index is a single escaped record without a
+// line terminator so the native launcher can read it on startup without JS.
+function writeCommands(dir, manifest) {
+  const name = safeName(manifest.name);
+  const target = join(extensions, name);
+  const tokens = [];
+  for (const command of manifest.commands) {
+    const id = safeName(command.name);
+    const title = command.title || id;
+    const subtitle = command.subtitle || manifest.title || name;
+    let icon = command.icon || manifest.icon || "";
+    if (icon && !icon.startsWith("/")) {
+      icon = icon.startsWith("assets/") ? join(target, safeRelative(icon)) : iconPath(target, icon);
+    }
+    const keywords = [name, id, manifest.title, title, subtitle, manifest.keywords, command.keywords];
+    tokens.push(name, id, title, subtitle, icon, command.mode || "view",
+      [...new Set(keywords.flat().filter(Boolean))].join(" "));
+  }
+  writeAtomic(join(dir, "commands.tsv"), encode(...tokens));
+}
+
+function rebuildIndexes() {
+  if (!existsSync(extensions)) return;
+  for (const entry of readdirSync(extensions, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const dir = join(extensions, entry.name);
+    const path = join(dir, "manifest.json");
+    if (!existsSync(path)) continue;
+    const manifest = readJSON(path);
+    if (manifest.name !== entry.name) throw new Error("Invalid manifest in " + entry.name);
+    writeCommands(dir, manifest);
+  }
+}
+
 async function build(source, out, revision) {
   const pkg = readJSON(join(source, "package.json"));
   const name = safeName(pkg.name);
@@ -222,6 +263,7 @@ async function build(source, out, revision) {
     logLevel: "silent",
   });
   writeJSON(join(out, "manifest.json"), manifest);
+  writeCommands(out, manifest);
   return manifest;
 }
 
@@ -261,18 +303,43 @@ function send(method, params) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
 }
 
+const native = (...tokens) => process.stdout.write(encode(...tokens) + "\n");
+
+function catalog(query, items) {
+  const exact = items.findIndex(item => item.name === query);
+  const selected = exact >= 0 ? exact + Number(!!query) : (query || items.length ? 0 : -1);
+  const frame = ["V", "Store", 1, 0, "Raycast Store", "Search Raycast extensions or enter a local extension folder…",
+    query, "Install", selected, 0, -1, "", ""];
+  if (query) frame.push("R", 0, "@download", query, "Install by name or folder", query, "", 0x4e84df);
+  for (const item of items) {
+    frame.push("R", 0, "@store", item.title || item.name, item.description, item.name, "", 0x5e6ad2);
+  }
+  frame.push("A", "Install", "@download", "↵", -1, 0);
+  native(...frame);
+}
+
 async function main([op, value]) {
   if (op === "search") {
     send("catalog", { items: await search(value, process.env.ICHORCAST_OFFLINE === "1") });
   } else if (op === "install") {
     const manifest = await install(value);
     send("installed", { name: manifest.name, title: manifest.title, revision: manifest.revision });
+  } else if (op === "index") {
+    rebuildIndexes();
+    native("i");
+  } else if (op === "catalog") {
+    catalog(value || "", await search(value, process.env.ICHORCAST_OFFLINE === "1"));
+  } else if (op === "add") {
+    const manifest = await install(value);
+    native("a", "Installed " + manifest.title);
   } else throw new Error("Usage: installer.mjs search <query> | install <name-or-directory>");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch(error => {
-    send("error", { message: error.message + (error.cause?.message ? " (" + error.cause.message + ")" : "") });
+    const message = error.message + (error.cause?.message ? " (" + error.cause.message + ")" : "");
+    if (["catalog", "index", "add"].includes(process.argv[2])) native("!", message);
+    else send("error", { message });
     process.exitCode = 1;
   });
 }

@@ -1,4 +1,4 @@
-// One process hosts one command. Only JSON-RPC messages may reach stdout.
+// One process hosts one command. Reserve stdout for the selected transport.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -10,6 +10,7 @@ import { createStorage, preferences } from "./storage.cjs";
 import { createAPI } from "./api.cjs";
 import { components, createRenderer } from "./renderer.cjs";
 import { Icon } from "./icons.cjs";
+import { createNative } from "./native.mjs";
 
 const require = createRequire(import.meta.url);
 const stdout = process.stdout.write.bind(process.stdout);
@@ -17,11 +18,13 @@ globalThis.console = new Console(process.stderr, process.stderr);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 process.stdout.on("error", () => process.exit(1));
 const pending = new Map();
+const native = process.argv.slice(4).includes("--native") ? createNative({ write: stdout, fail }) : null;
 let next = 0;
 const id = () => ++next;
 const send = packet => stdout(JSON.stringify({ jsonrpc: "2.0", ...packet }) + "\n");
-const notify = (method, params = {}) => send({ method, params });
+const notify = native?.notify ?? ((method, params = {}) => send({ method, params }));
 function request(method, params = {}) {
+  if (native) return native.request(method, params);
   return new Promise((resolve, reject) => {
     const key = id();
     pending.set(key, { resolve, reject });
@@ -116,6 +119,10 @@ function main() {
     Icon, prefs, storage, home, openPreferences, windowRequest };
   const renderer = createRenderer(context);
   const { api, action } = createAPI({ ...context, renderer, components: components(React) });
+  if (native && process.platform === "linux") {
+    api.getDefaultApplication = path => request("getDefaultApplication", { path: String(path) });
+    api.getFrontmostApplication = () => request("getFrontmostApplication");
+  }
   modules.set("@raycast/api", api);
 
   let launched = false;
@@ -173,8 +180,10 @@ function main() {
     if (Object.hasOwn(events, packet.method)) await events[packet.method](packet.params || {});
     if (packet.id != null) send({ id: packet.id, result: null });
   }
+  native?.attach({ ...events, settings: openPreferences }, command.title || commandName);
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  input.on("line", line => receive(line).catch(fail));
+  const handleLine = native?.receive ?? receive;
+  input.on("line", line => handleLine(line).catch(fail));
   input.once("close", () => process.exit(0));
   launch(flags.includes("--preferences") || appearance === "--preferences").catch(fail);
 }

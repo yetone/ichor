@@ -955,17 +955,6 @@ pub fn alert(win: i64, title: str, msg: str) with sys.Ffi {
     utf16_free(wt); utf16_free(wm)
 }
 
-pub fn confirm_alert(win: i64, title: str, msg: str, primary_title: str, destructive: i64) -> i64 with sys.Ffi {
-    if g_win_ready == 0 || g_headless == 1 || g_msg_box == 0 { return 0 }
-    let heading = utf16_alloc(title)
-    let body = utf16_alloc(str.concat(msg, str.concat("\n\n", primary_title)))
-    // MB_OKCANCEL, default to Cancel for destructive operations.
-    let flags = if destructive == 1 { 0x131 } else { 0x41 }
-    let result = __raw.call_c4_i32(g_msg_box, L.get_native_h(win), body, heading, flags)
-    utf16_free(heading); utf16_free(body)
-    if result == 1 { 1 } else { 0 }
-}
-
 pub fn open_file_dialog(win: i64, title: str) -> str with sys.Ffi {
     if g_win_ready == 0 || g_headless == 1 || g_get_open_fn == 0 { return "" }
     let ofn = __raw.alloc(152)

@@ -319,78 +319,49 @@ fn kv_unpack(packed: i64) -> str {
     str.from_parts((packed >> 32) & 4294967295, packed & 4294967295)
 }
 
-pub fn sync_kv(kp: i64, kl: i64, vp: i64, vl: i64) {
+fn kv_slot(key: str) -> i64 {
     ensure_init()
-    let k = str.from_parts(kp, kl)
-    let v = str.from_parts(vp, vl)
     let cnt = mem.load(REG_KV_CNT)
     var i: i64 = 0
     while i < cnt {
         let slot = BASE_KV_TBL + i * 16
-        if str_eq(kv_unpack(mem.load(slot)), k) == 1 {
-            mem.store(slot + 8, persist_str(v))
-            return
-        }
+        if str_eq(kv_unpack(mem.load(slot)), key) == 1 { return slot }
         i += 1
     }
-    if cnt < 512 {
-        let slot = BASE_KV_TBL + cnt * 16
-        mem.store(slot, persist_str(k))
-        mem.store(slot + 8, persist_str(v))
+    0
+}
+
+// Browser hydration updates the same table without sending a write back.
+fn kv_store(key: str, val: str) {
+    var slot = kv_slot(key)
+    if slot == 0 {
+        let cnt = mem.load(REG_KV_CNT)
+        if cnt >= 512 { return }
+        slot = BASE_KV_TBL + cnt * 16
+        mem.store(slot, persist_str(key))
         mem.store(REG_KV_CNT, cnt + 1)
     }
+    mem.store(slot + 8, persist_str(val))
+}
+
+pub fn sync_kv(kp: i64, kl: i64, vp: i64, vl: i64) {
+    kv_store(str.from_parts(kp, kl), str.from_parts(vp, vl))
 }
 
 pub fn kv_get(key: str) -> str {
-    ensure_init()
-    let cnt = mem.load(REG_KV_CNT)
-    var i: i64 = 0
-    while i < cnt {
-        let slot = BASE_KV_TBL + i * 16
-        if str_eq(kv_unpack(mem.load(slot)), key) == 1 {
-            return kv_unpack(mem.load(slot + 8))
-        }
-        i += 1
-    }
-    ""
+    let slot = kv_slot(key)
+    if slot == 0 { return "" }
+    kv_unpack(mem.load(slot + 8))
 }
 
 pub fn kv_set(key: str, val: str) {
-    ensure_init()
-    let cnt = mem.load(REG_KV_CNT)
-    var found: i64 = 0
-    var i: i64 = 0
-    while i < cnt {
-        let slot = BASE_KV_TBL + i * 16
-        if str_eq(kv_unpack(mem.load(slot)), key) == 1 {
-            mem.store(slot + 8, persist_str(val))
-            found = 1
-            break
-        }
-        i += 1
-    }
-    if found == 0 && cnt < 512 {
-        let slot = BASE_KV_TBL + cnt * 16
-        mem.store(slot, persist_str(key))
-        mem.store(slot + 8, persist_str(val))
-        mem.store(REG_KV_CNT, cnt + 1)
-    }
+    kv_store(key, val)
     emit_u32(WOP_KV_SET); emit_str(key); emit_str(val)
 }
 
 pub fn kv_del(key: str) {
-    ensure_init()
-    let cnt = mem.load(REG_KV_CNT)
-    var i: i64 = 0
-    while i < cnt {
-        let slot = BASE_KV_TBL + i * 16
-        if str_eq(kv_unpack(mem.load(slot)), key) == 1 {
-            mem.store(slot, 0)
-            mem.store(slot + 8, 0)
-            break
-        }
-        i += 1
-    }
+    let slot = kv_slot(key)
+    if slot != 0 { mem.store(slot, 0); mem.store(slot + 8, 0) }
     emit_u32(WOP_KV_DEL); emit_str(key)
 }
 
@@ -531,26 +502,30 @@ pub fn str_slice(s: str, lo: i64, hi: i64) -> str {
 
 pub fn str_dup(s: str) -> str { s }
 
-pub fn str_lower(s: str) -> str {
+// ASCII case conversion shares one loop. UTF-8 continuation bytes and
+// all other characters are copied verbatim.
+fn ascii_case(s: str, first: i64, delta: i64) -> str {
     ensure_init()
     let n = str.len(s)
-    var has_up: i64 = 0
     var i: i64 = 0
     while i < n {
         let ch = str.byte_at(s, i)
-        if ch >= 65 && ch <= 90 { has_up = 1; break }
+        if ch >= first && ch < first + 26 { break }
         i += 1
     }
-    if has_up == 0 { return s }
+    if i == n { return s }
     let start = mem.load(REG_STR_POS)
     i = 0
     while i < n {
         let ch = str.byte_at(s, i)
-        if ch >= 65 && ch <= 90 { arena_byte(ch + 32) } else { arena_byte(ch) }
+        arena_byte(if ch >= first && ch < first + 26 { ch + delta } else { ch })
         i += 1
     }
     str.from_parts(start, mem.load(REG_STR_POS) - start)
 }
+
+pub fn str_lower(s: str) -> str { ascii_case(s, 65, 32) }
+pub fn str_upper(s: str) -> str { ascii_case(s, 97, -32) }
 
 pub fn str_lower_slot(slot: i64, s: str) -> str {
     let _ = slot
@@ -564,27 +539,6 @@ pub fn slot_concat3(slot: i64, a: str, b: str, c: str) -> str {
     fmt_str(b)
     fmt_str(c)
     fmt_end()
-}
-
-pub fn str_upper(s: str) -> str {
-    ensure_init()
-    let n = str.len(s)
-    var has_lo: i64 = 0
-    var i: i64 = 0
-    while i < n {
-        let ch = str.byte_at(s, i)
-        if ch >= 97 && ch <= 122 { has_lo = 1; break }
-        i += 1
-    }
-    if has_lo == 0 { return s }
-    let start = mem.load(REG_STR_POS)
-    i = 0
-    while i < n {
-        let ch = str.byte_at(s, i)
-        if ch >= 97 && ch <= 122 { arena_byte(ch - 32) } else { arena_byte(ch) }
-        i += 1
-    }
-    str.from_parts(start, mem.load(REG_STR_POS) - start)
 }
 
 fn persist_str(s: str) -> i64 {
@@ -854,18 +808,7 @@ pub fn state_get(slot: i64) -> i64 {
 pub fn state_set(slot: i64, val: i64) {
     ensure_init()
     mem.store(BASE_ST_I64 + (slot & 1023) * 8, val)
-    let cnt = mem.load(REG_BIND_CNT)
-    var i: i64 = 0
-    while i < cnt {
-        let b = BASE_BINDS + i * 64
-        if mem.load(b + 16) == 0 && mem.load(b) == slot {
-            let wid = mem.load(b + 8)
-            let pref = str.from_parts(mem.load(b + 24), mem.load(b + 32))
-            let suff = str.from_parts(mem.load(b + 40), mem.load(b + 48))
-            set_text(wid, str_concat(pref, str_concat(str_from_i64(val), suff)))
-        }
-        i += 1
-    }
+    update_bindings(slot, 0, val, "")
 }
 
 pub fn str_state_new(init_val: str) -> i64 {
@@ -885,21 +828,27 @@ pub fn str_state_get(slot: i64) -> str {
 pub fn str_state_set(slot: i64, val: str) {
     ensure_init()
     mem.store(BASE_ST_STR + (slot & 1023) * 8, persist_str(val))
+    update_bindings(slot, 1, 0, val)
+}
+
+// Keep the same slot layout for integer and string bindings. Convert
+// numbers only when the slot actually has a bound widget.
+fn update_bindings(slot: i64, kind: i64, number: i64, text: str) {
     let cnt = mem.load(REG_BIND_CNT)
     var i: i64 = 0
     while i < cnt {
         let b = BASE_BINDS + i * 64
-        if mem.load(b + 16) == 1 && mem.load(b) == slot {
-            let wid = mem.load(b + 8)
+        if mem.load(b + 16) == kind && mem.load(b) == slot {
             let pref = str.from_parts(mem.load(b + 24), mem.load(b + 32))
             let suff = str.from_parts(mem.load(b + 40), mem.load(b + 48))
-            set_text(wid, str_concat(pref, str_concat(val, suff)))
+            let value = if kind == 0 { str_from_i64(number) } else { text }
+            set_text(mem.load(b + 8), str_concat(pref, str_concat(value, suff)))
         }
         i += 1
     }
 }
 
-pub fn bind_i64(wid: i64, slot: i64, prefix: str, suffix: str) {
+fn bind_slot(kind: i64, wid: i64, slot: i64, prefix: str, suffix: str) {
     ensure_init()
     let idx = mem.load(REG_BIND_CNT)
     if idx < 256 {
@@ -907,29 +856,21 @@ pub fn bind_i64(wid: i64, slot: i64, prefix: str, suffix: str) {
         let b = BASE_BINDS + idx * 64
         mem.store(b, slot)
         mem.store(b + 8, wid)
-        mem.store(b + 16, 0)
+        mem.store(b + 16, kind)
         mem.store(b + 24, str.ptr(prefix))
         mem.store(b + 32, str.len(prefix))
         mem.store(b + 40, str.ptr(suffix))
         mem.store(b + 48, str.len(suffix))
     }
+}
+
+pub fn bind_i64(wid: i64, slot: i64, prefix: str, suffix: str) {
+    bind_slot(0, wid, slot, prefix, suffix)
     set_text(wid, str_concat(prefix, str_concat(str_from_i64(state_get(slot)), suffix)))
 }
 
 pub fn bind_str(wid: i64, slot: i64, prefix: str, suffix: str) {
-    ensure_init()
-    let idx = mem.load(REG_BIND_CNT)
-    if idx < 256 {
-        mem.store(REG_BIND_CNT, idx + 1)
-        let b = BASE_BINDS + idx * 64
-        mem.store(b, slot)
-        mem.store(b + 8, wid)
-        mem.store(b + 16, 1)
-        mem.store(b + 24, str.ptr(prefix))
-        mem.store(b + 32, str.len(prefix))
-        mem.store(b + 40, str.ptr(suffix))
-        mem.store(b + 48, str.len(suffix))
-    }
+    bind_slot(1, wid, slot, prefix, suffix)
     set_text(wid, str_concat(prefix, str_concat(str_state_get(slot), suffix)))
 }
 
@@ -1319,21 +1260,4 @@ pub fn proc_read_line(pid: i64) -> str { "" }
 pub fn proc_release_line(line: str) { let _ = line }
 pub fn proc_is_alive(pid: i64) -> i64 { 0 }
 pub fn proc_kill(pid: i64) { let _ = pid }
-pub fn proc_shortcuts(keys: str) { let _ = keys }
-pub fn proc_frontmost_pid() -> i64 { 0 }
-pub fn proc_frontmost_application() -> str { "{}" }
-pub fn proc_default_application(path: str) -> str { "{}" }
-pub fn confirm_alert(win: i64, title: str, msg: str, primary_title: str, destructive: i64) -> i64 { 0 }
-pub fn proc_pick_files(win: i64, title: str, files: i64, dirs: i64, multiple: i64, hidden: i64) -> str { "" }
-pub fn proc_pick_date(title: str, current: str, time: i64) -> str { "" }
-pub fn selected_finder_items() -> str { "[]" }
-pub fn selected_text() -> str { "" }
-pub fn installed_apps_json() -> str { "[]" }
-pub fn trash_path(path: str) -> i64 { 0 }
 pub fn ext_worker_dir() -> str { "" }
-pub fn proc_menu_begin() -> i64 { 0 }
-pub fn proc_menu_add(menu: i64, kind: i64, title: str, ev: i64, node: i64) -> i64 { 0 }
-pub fn proc_menu_shortcut(item: i64, code: i64) { let _ = item; let _ = code }
-pub fn proc_menu_clear() {}
-pub fn proc_grid_style(wid: i64, ratio: str, fit: str, inset: str) { let _ = wid }
-pub fn proc_markdown(wid: i64, text: str) { set_text(wid, text) }

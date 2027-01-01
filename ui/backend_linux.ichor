@@ -148,10 +148,6 @@ static mut g_gtk_clip_wait_txt: i64 = 0
 static mut g_gdk_atom_intern: i64 = 0
 static mut g_gtk_fc_new: i64 = 0
 static mut g_gtk_dialog_run: i64 = 0
-static mut g_gtk_dialog_new: i64 = 0
-static mut g_gtk_dialog_add_button: i64 = 0
-static mut g_gtk_dialog_content: i64 = 0
-static mut g_gtk_dialog_parent: i64 = 0
 static mut g_gtk_fc_get_fn: i64 = 0
 static mut g_g_sig_connect: i64 = 0
 static mut g_g_timeout_add: i64 = 0
@@ -566,10 +562,6 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_gdk_atom_intern = sym(h_gdk, "gdk_atom_intern")
     g_gtk_fc_new = sym(h_gtk, "gtk_file_chooser_dialog_new")
     g_gtk_dialog_run = sym(h_gtk, "gtk_dialog_run")
-    g_gtk_dialog_new = sym(h_gtk, "gtk_dialog_new")
-    g_gtk_dialog_add_button = sym(h_gtk, "gtk_dialog_add_button")
-    g_gtk_dialog_content = sym(h_gtk, "gtk_dialog_get_content_area")
-    g_gtk_dialog_parent = sym(h_gtk, "gtk_window_set_transient_for")
     g_gtk_fc_get_fn = sym(h_gtk, "gtk_file_chooser_get_filename")
     g_g_sig_connect = sym(h_gob, "g_signal_connect_data")
     g_g_timeout_add = sym(h_glb, "g_timeout_add")
@@ -1202,31 +1194,6 @@ pub fn add_menu_item(menu_h: i64, label: str, shortcut: str, ev_id: i64) with sy
 pub fn alert(win: i64, title: str, msg: str) {
     if g_gtk_ready == 0 || g_headless == 1 { return }
     let _ = win; let _ = title; let _ = msg
-}
-
-pub fn confirm_alert(win: i64, title: str, msg: str, primary_title: str, destructive: i64) -> i64 with sys.Ffi {
-    if g_gtk_ready == 0 || g_headless == 1 || g_gtk_dialog_run == 0 { return 0 }
-    if g_gtk_dialog_new == 0 || g_gtk_dialog_add_button == 0 || g_gtk_dialog_content == 0 { return 0 }
-    let dlg = __raw.call_c0_i64(g_gtk_dialog_new)
-    if dlg == 0 { return 0 }
-    let parent = L.get_native_h(win)
-    if parent != 0 && g_gtk_dialog_parent != 0 { let _ = __raw.call_c2_i64(g_gtk_dialog_parent, dlg, parent) }
-    let heading = cstr_alloc(title)
-    let body = cstr_alloc(msg)
-    let cancel = cstr_alloc("Cancel")
-    let primary = cstr_alloc(primary_title)
-    let _ = __raw.call_c2_i64(g_gtk_win_set_title, dlg, heading)
-    let area = __raw.call_c1_i64(g_gtk_dialog_content, dlg)
-    let label = __raw.call_c1_i64(g_gtk_label_new, body)
-    let _ = __raw.call_c5_i64(g_gtk_box_pack_start, area, label, 1, 1, 24)
-    let _ = __raw.call_c3_i64(g_gtk_dialog_add_button, dlg, cancel, -6)
-    let button = __raw.call_c3_i64(g_gtk_dialog_add_button, dlg, primary, -3)
-    if destructive == 1 { add_css_class(button, "destructive-action") }
-    cstr_free(heading); cstr_free(body); cstr_free(cancel); cstr_free(primary)
-    let _ = __raw.call_c1_i64(g_gtk_widget_show_all, dlg)
-    let result = __raw.call_c1_i32(g_gtk_dialog_run, dlg)
-    let _ = __raw.call_c1_i64(g_gtk_widget_destroy, dlg)
-    if result == -3 { 1 } else { 0 }
 }
 
 pub fn open_file_dialog(win: i64, title: str) -> str with sys.Ffi {
