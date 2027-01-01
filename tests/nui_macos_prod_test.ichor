@@ -27,6 +27,8 @@ extern "/usr/lib/libobjc.A.dylib" {
     fn send_rect(obj: i64, op: i64, x: f64, y: f64, w: f64, h: f64) = "objc_msgSend"
     fn mouse_event(obj: i64, op: i64, kind: i64, x: f64, y: f64, flags: i64, t: f64,
         win: i64, context: i64, number: i64, clicks: i64, pressure: f64) -> i64 = "objc_msgSend"
+    fn key_event(obj: i64, op: i64, kind: i64, x: f64, y: f64, flags: i64, t: f64,
+        win: i64, context: i64, chars: i64, plain: i64, repeated: i64, code: i64) -> i64 = "objc_msgSend"
     fn bitmap_init(obj: i64, op: i64, planes: i64, w: i64, h: i64, bits: i64, samples: i64,
         alpha: i64, planar: i64, space: i64, stride: i64, bpp: i64) -> i64 = "objc_msgSend"
 }
@@ -62,6 +64,7 @@ static mut run_ticks: i64 = 0
 static mut run_modal: i64 = 0
 static mut run_table: i64 = 0
 static mut activations: i64 = 0
+static mut completed_animations: i64 = 0
 static mut menu_actions: i64 = 0
 static mut edits: i64 = 0
 static mut last_id: i64 = 0
@@ -112,6 +115,9 @@ fn on_event(ev: i64, wid: i64, value: i64) {
     } else if kind == NUI_EV_CTX_MENU {
         assert wid == main_win && ev == 4 && value == 1
         menu_actions += 1
+    } else if kind == NUI_EV_ANIM {
+        assert (ev == 87 && value == 900) || (ev == 88 && value == 1000)
+        completed_animations += 1
     } else if kind == NUI_EV_TIMER {
         run_ticks += 1
         if run_ticks == 1 {
@@ -131,7 +137,10 @@ fn on_event(ev: i64, wid: i64, value: i64) {
         } else {
             assert ui.window_count() == 1 && ui.is_window_visible(wid) == 1
             ui.stop_timer(value)
+            let _ = ui.anim_tween(wid, NUI_ANIM_CUSTOM, 0, 100, 500, NUI_EASE_LINEAR, 0)
+            assert mac.animation_timer() != 0
             ui.close_window(wid)
+            assert mac.animation_timer() == 0
         }
     } else if kind == NUI_EV_DROP {
         assert str.eq(ui.drop_paths(), "/tmp/One.txt\n/tmp/第二个.txt") == 1
@@ -162,6 +171,10 @@ fn churn(win: i64, rounds: i64) {
     let baseline = ui.live_widget_count()
     let group = get(objc_getClass("NSAutoreleasePool"), "new")
     let parent_refs = get(objc_getClass("NSHashTable"), "weakObjectsHashTable")
+    // Compare text storage by identity. Equal contents can mask a leaked run.
+    // NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+    let text_refs = send(objc_getClass("NSHashTable"), "hashTableWithOptions:", 5 | 512)
+    assert text_refs != 0
     let outer = get(objc_getClass("NSAutoreleasePool"), "new")
     // macOS caches inherited control styling on the parent until it goes
     // away. Measure complete subtree lifetime with the HUD itself kept alive.
@@ -190,6 +203,12 @@ fn churn(win: i64, rounds: i64) {
             let _ = ui.table_add_col(table, "Value", 1)
             let _ = ui.table_add_row(table, "Item\tOne")
             let tree = ui.tree(box, 47, 48)
+            let split = ui.hsplit(box, 50)
+            ui.set_split_resizable(split, 1)
+            let rich = ui.richtext(split, 49)
+            ui.richtext_span(rich, "Hello 世界", -1, -1, NUI_RT_BOLD, 0)
+            ui.richtext_span(rich, "Open", -1, -1, NUI_RT_LINK | NUI_RT_CODE, 37)
+            ui.richtext_commit(rich)
             ui.relayout(win)
             ui.end_update()
             assert ui.native_handle(box) != 0 && ui.native_handle(btn) != 0
@@ -209,7 +228,22 @@ fn churn(win: i64, rounds: i64) {
             let _ = send(weak, "addObject:", ui.native_handle(tree))
             let _ = send(weak, "addObject:", L.get_aux_h(tree))
             let _ = send(weak, "addObject:", L.get_aux2_h(tree))
+            let tv = L.get_aux_h(rich)
+            assert tv != 0 && L.get_aux_h(split) != 0
+            let _ = send(weak, "addObject:", ui.native_handle(rich))
+            let _ = send(text_refs, "addObject:", tv)
+            let _ = send(text_refs, "addObject:", get(tv, "textStorage"))
+            let _ = send(weak, "addObject:", L.get_aux_h(split))
+            let _ = send(weak, "addObject:", L.get_aux2_h(split))
+            if j == 0 {
+                ui.table_set_editable(table, 2)
+                assert ui.table_begin_edit(table, 0, 1) == 1
+                let field = get(get(L.get_aux2_h(table), "subviews"), "lastObject")
+                assert send(field, "isKindOfClass:", objc_getClass("NSTextField")) != 0
+                let _ = send(text_refs, "addObject:", field)
+            }
             ui.destroy_widget(box)
+            assert ui.native_handle(rich) == 0 && L.get_aux_h(split) == 0
             assert ui.live_widget_count() == baseline + 1
             assert ui.native_handle(box) == 0 && ui.native_handle(btn) == 0
             assert ui.native_handle(list) == 0 && ui.native_handle(canvas) == 0
@@ -227,6 +261,18 @@ fn churn(win: i64, rounds: i64) {
     ui.destroy_widget(parent)
     let _ = get(outer, "drain")
     pump()
+    // NSTextView defers drag registration. Give AppKit the same chance to
+    // finish that work as it gets in a running window, then require zero.
+    let deadline = os.epoch_ms() + 2000
+    while os.epoch_ms() < deadline {
+        let pool = get(objc_getClass("NSAutoreleasePool"), "new")
+        let remaining = get(get(text_refs, "allObjects"), "count")
+        let _ = get(pool, "drain")
+        if remaining == 0 { break }
+        let _ = get(get(objc_getClass("NSApplication"), "sharedApplication"), "updateWindows")
+        pump()
+    }
+    assert get(get(text_refs, "allObjects"), "count") == 0
     assert ui.live_widget_count() == baseline
     assert get(get(parent_refs, "allObjects"), "count") == 0
     let _ = get(group, "drain")
@@ -251,6 +297,7 @@ fn check_churn(hud: i64) {
     let sample = str.eq(flag, "1")
     ui.clipboard_dispose(flag)
     churn(hud, 500)
+    println("PASS 500 rich text, text storage and split divider lifetimes, 0 surviving handles")
     let before = settled_heap()
     assert before > 0
     if sample == 1 { let _ = os.kill_pid(os.getpid(), 17) } // Darwin SIGSTOP
@@ -482,6 +529,7 @@ fn check_table(table: i64) {
     }
     assert i < visible && ui.get_selected(table) == 9999
     expect(table, NUI_EV_SELECT, 5, 9999)
+    check_table_input(table)
     let _ = send(child(header, 0), "performClick:", 0)
     expect(table, NUI_EV_TABLE_SORT, 6, 0)
     assert ui.table_sort_asc(table) == 0
@@ -558,13 +606,334 @@ fn check_canvas(win: i64, canvas: i64) {
     println("PASS canvas bitmap rendering and native mouseDown coordinates")
 }
 
+fn local_mouse(id: i64, kind: i64, x: i64, y: i64, flags: i64, clicks: i64) -> i64 {
+    let win = L.window_of(id)
+    let op = sel_registerName("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+    let wx = L.abs_x(id) + x
+    let wy = ui.rect_h(win) - L.abs_y(id) - y
+    let uptime = component(get(objc_getClass("NSProcessInfo"), "processInfo"), sel_registerName("systemUptime"))
+    let event = mouse_event(objc_getClass("NSEvent"), op, kind, wx as f64, wy as f64, flags, uptime,
+        get(ui.native_handle(win), "windowNumber"), 0, 1, clicks, 0.0)
+    assert event != 0
+    event
+}
+
+fn key_press(id: i64, s: str, code: i64, flags: i64) -> i64 {
+    let win = ui.native_handle(L.window_of(id))
+    let op = sel_registerName("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+    let event = key_event(objc_getClass("NSEvent"), op, 10, 0.0, 0.0, flags, 0.0,
+        get(win, "windowNumber"), 0, ns(s), ns(s), 0, code)
+    assert event != 0
+    event
+}
+
+fn frame_value(view: i64, offset: i64) -> i64 with sys.Ffi {
+    let lib = __libc.dlopen("/usr/lib/libobjc.A.dylib", 1)
+    let msg = __raw.ptr_to_i64(__libc.dlsym(lib, "objc_msgSend"))
+    let rect = __raw.stack_alloc(32)
+    __raw.call_objc_get_rect(msg, view, sel_registerName("frame"), rect)
+    __raw.load64(rect, offset)
+}
+
+fn attribute(storage: i64, key: str, index: i64) -> i64 with sys.Ffi {
+    let lib = __libc.dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", 1)
+    let name = __raw.load64(__libc.dlsym(lib, key), 0)
+    assert name != 0
+    send3(storage, sel_registerName("attribute:atIndex:effectiveRange:"), name, index, 0)
+}
+
+fn rgb(color: i64) -> i64 {
+    assert color != 0
+    let r = (component(color, sel_registerName("redComponent")) * 255.0 + 0.5) as i64
+    let g = (component(color, sel_registerName("greenComponent")) * 255.0 + 0.5) as i64
+    let b = (component(color, sel_registerName("blueComponent")) * 255.0 + 0.5) as i64
+    return (r << 16) | (g << 8) | b
+}
+
+fn check_richtext(win: i64, root: i64) {
+    ui.set_theme(win, NUI_THEME_LIGHT)
+    let id = ui.richtext(root, 85)
+    ui.set_size(id, 210, 64)
+    ui.richtext_span(id, "Bold", -1, -1, NUI_RT_BOLD | NUI_RT_ITALIC | NUI_RT_STRIKE, 0)
+    ui.richtext_span(id, "x", 0x112233, 0xDEFABC, NUI_RT_UNDERLINE | NUI_RT_MONO, 0)
+    ui.richtext_span(id, "f()", -1, -1, NUI_RT_CODE, 0)
+    ui.richtext_span(id, "🍎", -1, -1, 0, 0)
+    ui.richtext_span(id, "Open", -1, -1, NUI_RT_LINK, 789)
+    ui.richtext_commit(id)
+    let tv = get(ui.native_handle(id), "documentView")
+    assert tv == L.get_aux_h(id) && send(tv, "isKindOfClass:", objc_getClass("NSTextView")) != 0
+    assert get(tv, "isEditable") == 0 && get(tv, "isSelectable") != 0 && get(tv, "drawsBackground") == 0
+    assert get(get(tv, "textContainer"), "widthTracksTextView") != 0
+    let storage = get(tv, "textStorage")
+    assert send(storage, "isKindOfClass:", objc_getClass("NSMutableAttributedString")) != 0
+    assert send(get(storage, "string"), "isEqualToString:", ns("Boldxf()🍎Open")) != 0
+    let manager = get(objc_getClass("NSFontManager"), "sharedFontManager")
+    let font = attribute(storage, "NSFontAttributeName", 0)
+    assert (send(manager, "traitsOfFont:", font) & 3) == 3
+    assert get(attribute(storage, "NSFontAttributeName", 4), "isFixedPitch") != 0
+    assert get(attribute(storage, "NSFontAttributeName", 5), "isFixedPitch") != 0
+    assert get(attribute(storage, "NSStrikethroughStyleAttributeName", 0), "integerValue") == 1
+    assert get(attribute(storage, "NSUnderlineStyleAttributeName", 4), "integerValue") == 1
+    assert get(attribute(storage, "NSUnderlineStyleAttributeName", 10), "integerValue") == 1
+    assert rgb(attribute(storage, "NSForegroundColorAttributeName", 0)) == 0x18181B
+    assert rgb(attribute(storage, "NSForegroundColorAttributeName", 4)) == 0x112233
+    assert rgb(attribute(storage, "NSBackgroundColorAttributeName", 4)) == 0xDEFABC
+    assert attribute(storage, "NSBackgroundColorAttributeName", 5) != 0
+    assert attribute(storage, "NSBackgroundColorAttributeName", 10) == 0
+    assert rgb(attribute(storage, "NSForegroundColorAttributeName", 10)) == 0x5E6AD2
+    // Offsets are UTF-16. Drive NSTextView's native link action at a character
+    // after a surrogate pair, with no involvement from the public simulator.
+    assert attribute(storage, "NSLinkAttributeName", 9) == 0
+    let link = attribute(storage, "NSLinkAttributeName", 12)
+    assert get(link, "longLongValue") == 789
+    let _ = send2(tv, sel_registerName("clickedOnLink:atIndex:"), link, 12)
+    expect(id, NUI_EV_LINK, 85, 789)
+    ui.set_theme(win, NUI_THEME_NORD)
+    assert rgb(attribute(storage, "NSForegroundColorAttributeName", 0)) == 0xECEFF4
+    assert rgb(attribute(storage, "NSForegroundColorAttributeName", 4)) == 0x112233
+    assert rgb(attribute(storage, "NSForegroundColorAttributeName", 10)) == 0x88C0D0
+    ui.richtext_clear(id)
+    ui.set_size(id, 370, 64)
+    ui.richtext_span(id, "Click here", -1, -1, NUI_RT_LINK, 790)
+    ui.richtext_commit(id)
+    pump()
+    assert frame_value(tv, 16) == frame_value(get(ui.native_handle(id), "contentView"), 16)
+    if headless == 0 {
+        let app = get(objc_getClass("NSApplication"), "sharedApplication")
+        let up = local_mouse(id, 2, 13, 8, 0, 1)
+        let _ = send2(app, sel_registerName("postEvent:atStart:"), up, 1)
+        let _ = send(tv, "mouseDown:", local_mouse(id, 1, 13, 8, 0, 1))
+        expect(id, NUI_EV_LINK, 85, 790)
+    }
+    ui.richtext_clear(id)
+    ui.richtext_commit(id)
+    assert get(storage, "length") == 0
+    ui.destroy_widget(id)
+    println("PASS TextKit attributes, UTF-16 link dispatch, theme ink and accent")
+}
+
+fn check_split(root: i64, horizontal: i64) {
+    let id = if horizontal == 1 { ui.hsplit(root, 50) } else { ui.vsplit(root, 50) }
+    let a = ui.vstack(id)
+    let b = ui.vstack(id)
+    ui.set_split_limits(id, 2000, 7500)
+    ui.set_split_on_resize(id, 86)
+    ui.set_split_resizable(id, 1)
+    let div = L.get_aux_h(id)
+    assert div != 0 && get(div, "superview") == ui.native_handle(id)
+    assert frame_value(div, 0) == L.split_divider_x(id) && frame_value(div, 8) == L.split_divider_y(id)
+    assert frame_value(div, 16) == L.split_divider_w(id) && frame_value(div, 24) == L.split_divider_h(id)
+    let w = ui.rect_w(id)
+    let h = ui.rect_h(id)
+    assert w > 0 && h > 0
+    let _ = send(div, "mouseDown:", local_mouse(id, 1, w / 2, h / 2, 0, 1))
+    let _ = send(div, "mouseDragged:", local_mouse(id, 6, w / 3, h / 3, 0, 1))
+    let span = if horizontal == 1 { w } else { h }
+    let bp = (span / 3) * 10000 / span
+    assert ui.split_ratio_bp(id) == bp
+    expect(id, NUI_EV_SPLIT_RESIZE, 86, bp)
+    let size = (span - 6) * bp / 10000
+    if horizontal == 1 {
+        assert frame_value(ui.native_handle(a), 16) == size && frame_value(ui.native_handle(b), 0) == size + 6
+    } else {
+        assert frame_value(ui.native_handle(a), 24) == size && frame_value(ui.native_handle(b), 8) == size + 6
+    }
+    let _ = send(div, "mouseDragged:", local_mouse(id, 6, -20, -20, 0, 1))
+    expect(id, NUI_EV_SPLIT_RESIZE, 86, 2000)
+    let _ = send(div, "mouseDragged:", local_mouse(id, 6, w, h, 0, 1))
+    expect(id, NUI_EV_SPLIT_RESIZE, 86, 7500)
+    let _ = send(div, "mouseUp:", local_mouse(id, 2, w, h, 0, 1))
+    let _ = send(div, "mouseDragged:", local_mouse(id, 6, 1, 1, 0, 1))
+    assert ui.split_ratio_bp(id) == 7500
+    let _ = send(div, "mouseDown:", local_mouse(id, 1, w / 2, h / 2, 0, 2))
+    expect(id, NUI_EV_SPLIT_RESIZE, 86, 5000)
+    ui.set_split_limits(id, 6000, 7500)
+    let _ = send(div, "mouseDown:", local_mouse(id, 1, w / 2, h / 2, 0, 2))
+    expect(id, NUI_EV_SPLIT_RESIZE, 86, 6000)
+    let _ = get(div, "retain")
+    ui.set_split_resizable(id, 0)
+    assert L.get_aux_h(id) == 0 && get(div, "superview") == 0
+    let _ = get(div, "release")
+    ui.destroy_widget(id)
+    println("PASS native divider drag, pane frames, clamps, double-click and teardown")
+}
+
+fn check_scrollbar(id: i64) {
+    let sv = if L.kind(id) == WK_TABLE || L.kind(id) == WK_TREE { L.get_aux_h(id) } else { ui.native_handle(id) }
+    assert send(sv, "isKindOfClass:", objc_getClass("NSScrollView")) != 0
+    ui.set_scrollbar_style(id, NUI_SCROLL_ALWAYS)
+    assert get(sv, "hasVerticalScroller") != 0 && get(sv, "autohidesScrollers") == 0
+    ui.set_scrollbar_style(id, NUI_SCROLL_HIDDEN)
+    assert get(sv, "hasVerticalScroller") == 0 && get(sv, "hasHorizontalScroller") == 0
+    ui.set_scrollbar_style(id, NUI_SCROLL_THIN)
+    assert get(sv, "hasVerticalScroller") != 0 && get(sv, "autohidesScrollers") != 0 && get(sv, "scrollerStyle") == 1
+    ui.set_scrollbar_style(id, NUI_SCROLL_AUTO)
+    assert get(sv, "hasVerticalScroller") != 0 && get(sv, "autohidesScrollers") != 0
+}
+
+fn check_animation(win: i64, root: i64) {
+    let box = ui.vstack(root)
+    let view = ui.native_handle(box)
+    let alpha = sel_registerName("alphaValue")
+    ui.set_opacity(box, 500)
+    assert component(view, alpha) == 0.5
+    ui.set_opacity(win, 500)
+    assert component(ui.native_handle(win), alpha) == 0.5
+    ui.set_opacity(win, 1000)
+    let tween = ui.anim_tween(box, NUI_ANIM_OPACITY, 500, 900, 180, NUI_EASE_LINEAR, 87)
+    let timer = get(mac.animation_timer(), "retain")
+    assert timer != 0 && get(timer, "isValid") != 0
+    let interval = component(timer, sel_registerName("timeInterval"))
+    assert interval > 0.015 && interval < 0.018
+    let spring = ui.anim_spring(box, NUI_ANIM_CUSTOM, -1000, 1000, 180, 22, 88)
+    assert mac.animation_timer() == timer
+    let deadline = os.epoch_ms() + 6500
+    var partial: i64 = 0
+    while ui.anim_active_count() > 0 && os.epoch_ms() < deadline {
+        pump()
+        let a = component(view, alpha)
+        if a > 0.5 && a < 0.9 { partial = 1 }
+    }
+    assert partial == 1 && ui.anim_value(tween) == 900 && ui.anim_value(spring) == 1000
+    assert component(view, alpha) == 0.9 && ui.anim_active_count() == 0 && completed_animations == 2
+    assert mac.animation_timer() == 0 && get(timer, "isValid") == 0
+    let _ = get(timer, "release")
+    let _ = ui.anim_tween(box, NUI_ANIM_OPACITY, 1000, 0, 300, NUI_EASE_LINEAR, 0)
+    assert mac.animation_timer() != 0
+    ui.destroy_widget(box)
+    assert mac.animation_timer() == 0
+    println("PASS native window/view opacity, one 16 ms timer, tween and spring convergence, idle invalidation")
+}
+
+fn check_native_widgets(win: i64, root: i64) {
+    check_richtext(win, root)
+    check_split(root, 1)
+    check_split(root, 0)
+    check_animation(win, root)
+    let box = ui.vstack(root)
+    check_scrollbar(ui.list(box, 0))
+    check_scrollbar(ui.scroll(box))
+    check_scrollbar(ui.textarea(box, "", 0))
+    check_scrollbar(ui.richtext(box, 0))
+    check_scrollbar(ui.table(box, 0, 0))
+    check_scrollbar(ui.tree(box, 0, 0))
+    ui.destroy_widget(box)
+    println("PASS four native scrollbar policies on six control types")
+}
+
+fn table_hit(id: i64, row: i64) -> i64 {
+    let doc = L.get_aux2_h(id)
+    let rows = get(doc, "subviews")
+    let view = child(doc, row % get(rows, "count"))
+    let hit = get(get(view, "subviews"), "lastObject")
+    assert (get(hit, "tag") & 0xFFFFFFFF) == row
+    hit
+}
+
+fn highlighted(id: i64, row: i64) -> i64 {
+    let view = get(table_hit(id, row), "superview")
+    if get(get(view, "layer"), "backgroundColor") != 0 { return 1 }
+    0
+}
+
+fn table_click(id: i64, row: i64, flags: i64, clicks: i64) {
+    let x = ui.rect_w(id) - 40
+    let y = ui.rect_h(id) - 15 - (9999 - row) * 30
+    let hit = table_hit(id, row)
+    let _ = send(hit, "mouseDown:", local_mouse(id, 1, x, y, flags, clicks))
+    expect(id, NUI_EV_SELECT, 5, row)
+}
+
+fn edit_key(id: i64, value: str, commit: i64) {
+    let field = get(get(L.get_aux2_h(id), "subviews"), "lastObject")
+    assert send(field, "isKindOfClass:", objc_getClass("NSTextField")) != 0 && get(field, "isEditable") != 0
+    let editor = get(field, "currentEditor")
+    assert editor != 0 && editor == get(ui.native_handle(L.window_of(id)), "firstResponder")
+    assert frame_value(field, 0) == ui.rect_w(id) * 2 / 3
+    assert frame_value(field, 8) == 9999 * 30
+    assert frame_value(field, 0) + frame_value(field, 16) == ui.rect_w(id)
+    let initial = if commit == 1 { "updated" } else { "完成 ✓" }
+    assert send(get(field, "stringValue"), "isEqualToString:", ns(initial)) != 0
+    let _ = send(editor, "selectAll:", 0)
+    let _ = send(editor, "insertText:", ns(value))
+    assert send(get(editor, "string"), "isEqualToString:", ns(value)) != 0
+    let _ = get(field, "retain")
+    if commit == 1 {
+        let _ = send(editor, "keyDown:", key_press(id, "\r", 36, 0))
+        expect(id, NUI_EV_CELL_EDIT, 89, 9999 * 256 + 1)
+    } else {
+        var esc = StringBuilder.with_capacity(1)
+        esc.push_byte(27)
+        let ch = esc.finish()
+        let _ = send(editor, "keyDown:", key_press(id, ch, 53, 0))
+        ui.clipboard_dispose(ch)
+        assert last_kind != NUI_EV_CELL_EDIT
+    }
+    assert ui.table_editing_row(id) == -1 && get(field, "superview") == 0
+    let cell = ui.table_cell(id, 9999, 1)
+    assert str.eq(cell, "完成 ✓") == 1
+    ui.clipboard_dispose(cell)
+    assert str.eq(ui.table_last_edit_text(id), "完成 ✓") == 1
+    let _ = get(field, "release")
+}
+
+fn check_table_input(id: i64) {
+    ui.table_set_multi_select(id, 1)
+    table_click(id, 9999, 0, 1)
+    table_click(id, 9997, 0x100000, 1)
+    assert ui.table_selected_count(id) == 2
+    let layer = get(get(table_hit(id, 9999), "superview"), "layer")
+    let color = send(objc_getClass("NSColor"), "colorWithCGColor:", get(layer, "backgroundColor"))
+    assert rgb(color) == 0x5E6AD2 && component(color, sel_registerName("alphaComponent")) < 1.0
+    ui.set_theme(L.window_of(id), NUI_THEME_NORD)
+    assert rgb(send(objc_getClass("NSColor"), "colorWithCGColor:", get(layer, "backgroundColor"))) == 0x88C0D0
+    assert highlighted(id, 9999) == 1 && highlighted(id, 9997) == 1 && highlighted(id, 9998) == 0
+    table_click(id, 9997, 0x100000, 1)
+    assert highlighted(id, 9997) == 0 && ui.table_selected_count(id) == 1
+    table_click(id, 9996, 0x20000, 1)
+    assert ui.table_selected_count(id) == 4 && highlighted(id, 9998) == 1
+    let win = ui.native_handle(L.window_of(id))
+    assert send(win, "performKeyEquivalent:", key_press(id, "a", 0, 0x100000)) != 0
+    assert ui.table_selected_count(id) == 10000
+    let doc = L.get_aux2_h(id)
+    send_rect(doc, sel_registerName("scrollRectToVisible:"), 0.0, 0.0, 1.0, 1.0)
+    pump()
+    assert highlighted(id, 0) == 1 && highlighted(id, 2) == 1
+    ui.table_toggle_row(id, 2)
+    assert highlighted(id, 2) == 0 && highlighted(id, 1) == 1
+    ui.table_clear_selection(id)
+    ui.table_select_range(id, 0, 2)
+    assert highlighted(id, 0) == 1 && highlighted(id, 2) == 1 && highlighted(id, 3) == 0
+    ui.table_set_multi_select(id, 0)
+    ui.table_set_edit_event(id, 89)
+    ui.table_set_editable(id, 2)
+    assert ui.table_begin_edit(id, 9999, 0) == 0
+    assert ui.table_begin_edit(id, 9999, 1) == 1
+    edit_key(id, "完成 ✓", 1)
+    table_click(id, 9999, 0, 2)
+    assert ui.table_editing_row(id) == 9999 && ui.table_editing_col(id) == 1
+    edit_key(id, "discard", 0)
+    ui.table_set_editable(id, 0)
+    println("PASS 10,000-row Cmd/Shift selection and Cmd+A, recycled highlights, Return commit and Escape cancel")
+}
+
 pub fn main() -> i64 {
     assert ui.platform() == NUI_PLAT_MACOS && ui.backend_active() == 1
+    // AppKit holds newly initialized text views until launch notifications
+    // finish, including when the test drives the run loop without NSApp.run.
+    let _ = get(get(objc_getClass("NSApplication"), "sharedApplication"), "finishLaunching")
     main_tid = thr.current_id()
     headless = ui.is_headless()
     ui.set_handler(on_event)
     let win = ui.window("AppKit production test", 760, 660)
     main_win = win
+    if headless == 0 {
+        let _ = send(ui.native_handle(win), "makeKeyAndOrderFront:", 0)
+        assert get(ui.native_handle(win), "isVisible") != 0
+    }
+    let primary = ui.vstack(win)
+    check_native_widgets(win, primary)
+    ui.destroy_widget(primary)
     check_windows(win)
     check_posts()
     let root = ui.vstack(win)

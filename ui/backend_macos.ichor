@@ -9,6 +9,7 @@
 //   NSOpenPanel, NSSavePanel, NSPasteboard, NSTimer, NSAppearance (Dark/Light Aqua).
 
 use ui.layout as L
+use std.nui as NuiCore
 
 // Event kind constants (shared with std.nui)
 const MAC_EV_CLICK: i64  = 1
@@ -142,7 +143,6 @@ static mut g_c_font: i64 = 0
 static mut g_c_str: i64 = 0
 static mut g_c_img: i64 = 0
 static mut g_c_img_cfg: i64 = 0
-static mut g_c_grad: i64 = 0
 static mut g_c_marr: i64 = 0
 static mut g_c_ws: i64 = 0
 static mut g_c_nc: i64 = 0
@@ -181,7 +181,6 @@ static mut g_s_size_fit: i64 = 0
 static mut g_s_bounds: i64 = 0
 static mut g_s_scroll_vis: i64 = 0
 static mut g_s_icon_file: i64 = 0
-static mut g_s_set_colors: i64 = 0
 static mut g_s_content_view: i64 = 0
 static mut g_s_begin: i64 = 0
 static mut g_s_commit: i64 = 0
@@ -232,7 +231,6 @@ static mut g_hr_idx: Vec = 0
 static mut g_hr_gen: Vec = 0
 static mut g_hr_root: Vec = 0
 static mut g_hr_ibox: Vec = 0
-static mut g_hr_igrad: Vec = 0
 static mut g_hr_iv: Vec = 0
 static mut g_hr_ilbl: Vec = 0
 static mut g_hr_raw_iv: Vec = 0
@@ -672,6 +670,12 @@ fn objc_perform_key_eq(self_p: i64, cmd_p: i64, ev_p: i64) -> i64 {
     if L.is_window_open(win) == 0 { return 0 }
     let editor = msg0(self_p, "firstResponder")
     if msg1(editor, "respondsToSelector:", sel("hasMarkedText")) != 0 && msg0(editor, "hasMarkedText") != 0 { return 0 }
+    if msg1(editor, "isKindOfClass:", g_cls_table) != 0 && objc_table_key(editor, cmd_p, ev_p) == 1 { return 1 }
+    // Keep Escape and Return in the field editor, including inside HUDs.
+    if msg1(editor, "isKindOfClass:", cls("NSTextView")) != 0 {
+        let control = msg0(editor, "delegate")
+        if msg1(control, "isKindOfClass:", g_c_tf) != 0 && L.kind(msg0(control, "tag")) == WK_TABLE { return 0 }
+    }
     let flags = msg0(ev_p, "modifierFlags")
     let has_cmd = if (flags & 0x100000) != 0 { 1 } else { 0 }
     let has_ctrl = if (flags & 0x40000) != 0 { 1 } else { 0 }
@@ -847,7 +851,7 @@ fn objc_text_did_change(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     let tag = msg0(obj, "tag")
     let wid = if L.valid(tag) == 1 { tag } else { L.find_by_native_h(obj) }
     if L.valid(wid) == 0 { return 0 }
-    if is_ime_composing(wid) != 0 { return 0 }
+    if L.kind(wid) == WK_TABLE || is_ime_composing(wid) != 0 { return 0 }
     let txt = from_nsstr_wid(wid, msg0(obj, "stringValue"))
     L.set_text(wid, txt)
     emit_event(wid, MAC_EV_CHANGE, L.get_ev_id(wid), str.len(txt))
@@ -859,7 +863,7 @@ fn objc_tv_did_change(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     let obj = msg0(notif_p, "object")
     if obj == 0 { return 0 }
     let wid = L.find_by_native_h(obj)
-    if L.valid(wid) == 0 || wid == g_clip_body || wid == g_proc_detail { return 0 }
+    if L.kind(wid) != WK_TEXTAREA || wid == g_clip_body || wid == g_proc_detail { return 0 }
     if is_ime_composing(wid) != 0 { return 0 }
     let txt = from_nsstr_wid(wid, msg0(obj, "string"))
     L.set_text(wid, txt)
@@ -918,7 +922,9 @@ fn objc_win_became_key(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
 }
 
 fn objc_edit_begin(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
-    let wid = L.find_by_native_h(msg0(notif_p, "object"))
+    let obj = msg0(notif_p, "object")
+    let tag = msg0(obj, "tag")
+    let wid = if L.kind(tag) == WK_TABLE { tag } else { L.find_by_native_h(obj) }
     L.set_focused_wid(L.window_of(wid), wid)
     0
 }
@@ -934,6 +940,13 @@ fn objc_win_close(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
 }
 
 fn objc_on_timer(self_p: i64, cmd_p: i64, timer_p: i64) -> i64 {
+    if timer_p != 0 && timer_p == g_anim_timer {
+        let now = time.now_ns() / 1000000
+        let dt = now - g_anim_ms
+        g_anim_ms = now
+        if NuiCore.anim_step(dt) == 0 && g_anim_timer == timer_p { set_anim_running(0) }
+        return 0
+    }
     if timer_p != 0 && timer_p == g_clip_paste_timer { finish_clip_paste(); return 0 }
     var i: i64 = 0
     while i < g_timer_ptrs.len() {
@@ -968,6 +981,14 @@ fn objc_do_command(self_p: i64, cmd_p: i64, ctl_p: i64, tv_p: i64, sel_p: i64) -
     let tag = msg0(ctl_p, "tag")
     let wid = if L.valid(tag) == 1 { tag } else { L.find_by_native_h(ctl_p) }
     if L.valid(wid) == 0 { return 0 }
+    if L.kind(wid) == WK_TABLE {
+        if sel_p == sel("cancelOperation:") { NuiCore.table_cancel_edit(wid); return 1 }
+        if sel_p == sel("insertNewline:") || sel_p == sel("insertNewlineIgnoringFieldEditor:") {
+            commit_editor(wid, msg0(tv_p, "string"))
+            return 1
+        }
+        return 0
+    }
     var kc: i64 = 0
     if sel_p == sel("moveUp:") { kc = MAC_KEY_UP }
     else if sel_p == sel("moveDown:") { kc = MAC_KEY_DOWN }
@@ -1079,7 +1100,6 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_c_str = cls("NSString")
     g_c_img = cls("NSImage")
     g_c_img_cfg = cls("NSImageSymbolConfiguration")
-    g_c_grad = cls("CAGradientLayer")
     g_c_marr = cls("NSMutableArray")
     g_c_ws = cls("NSWorkspace")
     g_c_nc = cls("NSNotificationCenter")
@@ -1118,7 +1138,6 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_s_bounds = sel("bounds")
     g_s_scroll_vis = sel("scrollRectToVisible:")
     g_s_icon_file = sel("iconForFile:")
-    g_s_set_colors = sel("setColors:")
     g_s_content_view = sel("contentView")
     g_s_begin = sel("begin")
     g_s_commit = sel("commit")
@@ -1165,7 +1184,6 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_hr_gen = Vec.with_capacity(32)
     g_hr_root = Vec.with_capacity(32)
     g_hr_ibox = Vec.with_capacity(32)
-    g_hr_igrad = Vec.with_capacity(32)
     g_hr_iv = Vec.with_capacity(32)
     g_hr_ilbl = Vec.with_capacity(32)
     g_hr_raw_iv = Vec.with_capacity(32)
@@ -1230,6 +1248,8 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_cls_flipped = if fc != 0 { fc } else { cls("NSView") }
 
     register_canvas_class(h_app)
+    register_interactive_views(h_app)
+    g_common_modes = proc_attribute_key(h_fnd, "NSRunLoopCommonModes")
 
     // Register borderless key-capable HUD NSWindow subclass (`IchorNuiHudWindow`)
     var hc = cls("IchorNuiHudWindow")
@@ -1254,6 +1274,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
         cstr_free(cs_t)
         if tc != 0 {
             register_data_methods(tc)
+            add_objc_method(tc, "textView:clickedOnLink:atIndex:", __raw.fn_ptr(objc_rich_link), "B@:@@Q")
             add_objc_method(tc, "onCtxMenu:", __raw.fn_ptr(objc_ctx_menu), "v@:@")
             add_objc_method(tc, "windowDidBecomeKey:", __raw.fn_ptr(objc_win_became_key), "v@:@")
             add_objc_method(tc, "controlTextDidBeginEditing:", __raw.fn_ptr(objc_edit_begin), "v@:@")
@@ -1448,58 +1469,9 @@ fn parent_container_view(wid: i64) -> i64 {
     L.get_native_h(p)
 }
 
-fn lighten_rgb(rgb: i64, amt: i64) -> i64 {
-    let r0 = (rgb >> 16) & 255
-    let g0 = (rgb >> 8) & 255
-    let b0 = rgb & 255
-    let r = if r0 + amt > 255 { 255 } else { r0 + amt }
-    let g = if g0 + amt > 255 { 255 } else { g0 + amt }
-    let b = if b0 + amt > 255 { 255 } else { b0 + amt }
-    return (r << 16) | (g << 8) | b
-}
-
-fn darken_rgb(rgb: i64, amt: i64) -> i64 {
-    let r0 = (rgb >> 16) & 255
-    let g0 = (rgb >> 8) & 255
-    let b0 = rgb & 255
-    let r = if r0 - amt < 0 { 0 } else { r0 - amt }
-    let g = if g0 - amt < 0 { 0 } else { g0 - amt }
-    let b = if b0 - amt < 0 { 0 } else { b0 - amt }
-    return (r << 16) | (g << 8) | b
-}
-
-fn apply_satin_squircle(view: i64, base_rgb: i64, w: i64, h: i64, radius: i64) with sys.Ffi {
-    if view == 0 { return }
-    let top_c = lighten_rgb(base_rgb, 26)
-    let bot_c = darken_rgb(base_rgb, 24)
-    apply_layer_rgba(view, bot_c, 1.0, radius, 0xFFFFFF, 0.22)
-    let lay = msg0(view, "layer")
-    if lay == 0 { return }
-    let _ = msg_f64(lay, "setBorderWidth:", 0.5)
-    let gcls = cls("CAGradientLayer")
-    if gcls != 0 {
-        let subs = msg0(lay, "sublayers")
-        if subs != 0 && msg0(subs, "count") > 0 {
-            let s0 = msg1(subs, "objectAtIndex:", 0)
-            if s0 != 0 && msg1(s0, "isKindOfClass:", gcls) != 0 {
-                let _ = msg0(s0, "removeFromSuperlayer")
-            }
-        }
-        let gl = msg0(gcls, "layer")
-        if gl != 0 {
-            let _ = __raw.call_objc_set_frame(g_objc_msg, gl, sel("setFrame:"), 0, 0, w, h)
-            let _ = msg_f64(gl, "setCornerRadius:", radius as f64)
-            let arr = msg0(cls("NSMutableArray"), "array")
-            let cg1 = msg0(nscolor_rgb(top_c, 1.0), "CGColor")
-            let cg2 = msg0(nscolor_rgb(bot_c, 1.0), "CGColor")
-            if arr != 0 && cg1 != 0 && cg2 != 0 {
-                let _ = msg1(arr, "addObject:", cg1)
-                let _ = msg1(arr, "addObject:", cg2)
-                let _ = msg1(gl, "setColors:", arr)
-                let _ = msg2(lay, "insertSublayer:atIndex:", gl, 0)
-            }
-        }
-    }
+fn apply_solid_badge(view: i64, rgb: i64, radius: i64) {
+    apply_layer_rgba(view, rgb, 1.0, radius, 0xFFFFFF, 0.22)
+    let _ = fmsg_f64(fmsg0(view, g_s_layer), g_s_set_bw, 0.5)
 }
 
 fn map_sf_symbol_name(token: str) -> str {
@@ -1802,13 +1774,11 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let v = alloc_init_frame(g_cls_flipped, 0, 0, 100, 100)
         add_subview_owned(pview, v)
         L.set_native_h(wid, v)
-        if k == WK_HSPLIT {
-            let win = L.window_of(wid)
-            let dark = if win > 0 { L.get_dark(win) } else { 1 }
-            let div = alloc_init_frame(g_cls_flipped, 0, 0, 1, 100)
-            apply_layer_rgba(div, mt_border(dark), if dark == 2 { 0.14 } else { 0.08 }, 0, 0, 0.0)
-            add_subview_owned(v, div)
-            L.set_aux_h(wid, div)
+        if k == WK_HSPLIT || k == WK_VSPLIT {
+            let line = alloc_init_frame(g_cls_flipped, 0, 0, 0, 0)
+            add_subview_owned(v, line)
+            L.set_aux2_h(wid, line)
+            update_split_config(wid)
         }
         return
     }
@@ -1918,7 +1888,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let fnt = msg_f64(cls("NSFont"), "systemFontOfSize:", 12.5)
             if fnt != 0 { let _ = msg1(btn, "setFont:", fnt) }
             if k == WK_PRIMARY_BTN {
-                apply_satin_squircle(btn, mt_accent(dark), 120, 32, 7)
+                apply_solid_badge(btn, mt_accent(dark), 7)
                 let _ = msg1(btn, "setContentTintColor:", nscolor_rgb(0xFFFFFF, 1.0))
                 let _ = msg1(btn, "setKeyEquivalent:", nsstr("\r"))
             } else if k == WK_DANGER_BTN {
@@ -1964,19 +1934,32 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         return
     }
 
-    if k == WK_TEXTAREA {
+    if k == WK_TEXTAREA || k == WK_RICHTEXT {
+        let rich = if k == WK_RICHTEXT { 1 } else { 0 }
         let sv = alloc_init_frame(cls("NSScrollView"), 0, 0, 240, 120)
         let _ = msg1(sv, "setHasVerticalScroller:", 1)
-        let _ = msg1(sv, "setBorderType:", 2) // NSBezelBorder
+        let _ = msg1(sv, "setAutohidesScrollers:", 1)
         let tv = alloc_init_frame(cls("NSTextView"), 0, 0, 240, 120)
-        let _ = msg1(tv, "setEditable:", 1)
-        let _ = msg1(tv, "setRichText:", 0)
-        let _ = msg1(tv, "setAllowsUndo:", 1)
+        let _ = msg1(tv, "setEditable:", 1 - rich)
+        let _ = msg1(tv, "setRichText:", rich)
         let _ = msg1(tv, "setVerticallyResizable:", 1)
         let _ = msg1(tv, "setHorizontallyResizable:", 0)
-        if str.len(txt) > 0 { let _ = msg1(tv, "setString:", nsstr(txt)) }
+        if rich == 1 {
+            let _ = msg1(sv, "setDrawsBackground:", 0)
+            let _ = msg1(tv, "setDrawsBackground:", 0)
+            let _ = msg1(tv, "setSelectable:", 1)
+            let _ = __raw.call_objc_f64_f64(g_objc_msg, tv, sel("setMaxSize:"), 10000000.0, 10000000.0)
+            let _ = msg1(tv, "setAutoresizingMask:", 2)
+            let _ = msg1(msg0(tv, "textContainer"), "setWidthTracksTextView:", 1)
+            // Keep AppKit's link hit testing, but let each span choose its ink.
+            let _ = msg1(tv, "setLinkTextAttributes:", msg0(cls("NSDictionary"), "dictionary"))
+        } else {
+            let _ = msg1(sv, "setBorderType:", 2)
+            let _ = msg1(tv, "setAllowsUndo:", 1)
+            if str.len(txt) > 0 { let _ = msg1(tv, "setString:", nsstr(txt)) }
+            apply_font(tv, wid)
+        }
         let _ = msg1(tv, "setDelegate:", g_target)
-        apply_font(tv, wid)
         let _ = msg1(sv, "setDocumentView:", tv)
         release_obj(tv)
         add_subview_owned(pview, sv)
@@ -2351,19 +2334,7 @@ fn alloc_hud_row_slot(lv: i64, doc: i64, in_pop: i64) -> i64 with sys.Ffi {
     let ibox = alloc_init_frame(g_cls_flipped, 10, 9, 20, 20)
     apply_layer_rgba(ibox, 0x363A46, 1.0, 5, 0xFFFFFF, 0.12)
     let ib_lay = fmsg0(ibox, g_s_layer)
-    var igrad: i64 = 0
-    if ib_lay != 0 {
-        let _ = fmsg_f64(ib_lay, g_s_set_bw, 0.5)
-        if g_c_grad != 0 {
-            igrad = msg0(g_c_grad, "layer")
-            if igrad != 0 {
-                let _ = __raw.call_objc_set_frame(g_objc_msg, igrad, g_s_set_frame, 0, 0, 20, 20)
-                let _ = fmsg_f64(igrad, g_s_set_cr, 5.0)
-                if g_s_set_cc != 0 && g_cc_cont != 0 { let _ = fmsg1(igrad, g_s_set_cc, g_cc_cont) }
-                let _ = msg2(ib_lay, "insertSublayer:atIndex:", igrad, 0)
-            }
-        }
-    }
+    let _ = fmsg_f64(ib_lay, g_s_set_bw, 0.5)
     let iv = alloc_init_frame(g_c_iv, 4, 4, 12, 12)
     let _ = msg1(iv, "setImageScaling:", 0)
     let _ = fmsg1(iv, g_s_set_tint, nscolor_rgb(0xFFFFFF, 0.98))
@@ -2430,7 +2401,6 @@ fn alloc_hud_row_slot(lv: i64, doc: i64, in_pop: i64) -> i64 with sys.Ffi {
     g_hr_gen.push(0)
     g_hr_root.push(root)
     g_hr_ibox.push(ibox)
-    g_hr_igrad.push(igrad)
     g_hr_iv.push(iv)
     g_hr_ilbl.push(ilbl)
     g_hr_raw_iv.push(raw_iv)
@@ -2496,7 +2466,6 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
 
     let root = g_hr_root[slot]
     let ibox = g_hr_ibox[slot]
-    let igrad = g_hr_igrad[slot]
     let iv = g_hr_iv[slot]
     let ilbl = g_hr_ilbl[slot]
     let raw_iv = g_hr_raw_iv[slot]
@@ -2579,24 +2548,11 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
         let _ = fmsg1(raw_iv, g_s_set_hidden, 1)
         let _ = fmsg1(ibox, g_s_set_hidden, 0)
         if g_hr_mode[slot] != 3 || g_hr_rgb[slot] != base_c {
-            let top_c = lighten_rgb(base_c, 18)
-            let bot_c = darken_rgb(base_c, 18)
             let ib_lay = fmsg0(ibox, g_s_layer)
             if ib_lay != 0 {
-                let _ = fmsg1(ib_lay, g_s_set_bg, cgcolor_rgb(bot_c, 1.0))
+                let _ = fmsg1(ib_lay, g_s_set_bg, cgcolor_rgb(base_c, 1.0))
                 let _ = fmsg_f64(ib_lay, g_s_set_bw, 0.5)
                 let _ = fmsg1(ib_lay, g_s_set_bc, cgcolor_rgb(0xFFFFFF, 0.12))
-            }
-            if igrad != 0 {
-                let _ = fmsg1(igrad, g_s_set_hidden, 0)
-                let arr = msg0(g_c_marr, "array")
-                let cg1 = cgcolor_rgb(top_c, 1.0)
-                let cg2 = cgcolor_rgb(bot_c, 1.0)
-                if arr != 0 && cg1 != 0 && cg2 != 0 {
-                    let _ = msg1(arr, "addObject:", cg1)
-                    let _ = msg1(arr, "addObject:", cg2)
-                    let _ = fmsg1(igrad, g_s_set_colors, arr)
-                }
             }
         }
         let img = sf_symbol_image(icon, 11.5, 0.30)
@@ -2617,7 +2573,6 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
             new_mode = 4
             new_rgb = col
             if g_hr_mode[slot] != 4 || g_hr_rgb[slot] != col {
-                if igrad != 0 { let _ = fmsg1(igrad, g_s_set_hidden, 1) }
                 let ib_lay = fmsg0(ibox, g_s_layer)
                 if ib_lay != 0 {
                     let _ = fmsg1(ib_lay, g_s_set_bg, cgcolor_rgb(col, 1.0))
@@ -2630,24 +2585,11 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
             new_mode = 5
             new_rgb = ibg
             if g_hr_mode[slot] != 5 || g_hr_rgb[slot] != ibg {
-                let top_c = lighten_rgb(ibg, 18)
-                let bot_c = darken_rgb(ibg, 18)
                 let ib_lay = fmsg0(ibox, g_s_layer)
                 if ib_lay != 0 {
-                    let _ = fmsg1(ib_lay, g_s_set_bg, cgcolor_rgb(bot_c, 1.0))
+                    let _ = fmsg1(ib_lay, g_s_set_bg, cgcolor_rgb(ibg, 1.0))
                     let _ = fmsg_f64(ib_lay, g_s_set_bw, 0.5)
                     let _ = fmsg1(ib_lay, g_s_set_bc, cgcolor_rgb(0xFFFFFF, 0.12))
-                }
-                if igrad != 0 {
-                    let _ = fmsg1(igrad, g_s_set_hidden, 0)
-                    let arr = msg0(g_c_marr, "array")
-                    let cg1 = cgcolor_rgb(top_c, 1.0)
-                    let cg2 = cgcolor_rgb(bot_c, 1.0)
-                    if arr != 0 && cg1 != 0 && cg2 != 0 {
-                        let _ = msg1(arr, "addObject:", cg1)
-                        let _ = msg1(arr, "addObject:", cg2)
-                        let _ = fmsg1(igrad, g_s_set_colors, arr)
-                    }
                 }
             }
             let ilen = str.len(icon)
@@ -3308,12 +3250,8 @@ pub fn apply_layout_rec(wid: i64) {
                 let lw = if L.rect_w(wid) > 52 { L.rect_w(wid) - 50 } else { 80 }
                 set_frame(lbl, 48, 4, lw, 22)
             }
-        } else if k == WK_HSPLIT {
-            let div = L.get_aux_h(wid)
-            if div != 0 {
-                let dx = ((L.rect_w(wid) - 1) * L.get_split_pct(wid)) / 100
-                set_frame(div, dx, 0, 1, L.rect_h(wid))
-            }
+        } else if k == WK_HSPLIT || k == WK_VSPLIT {
+            layout_split(wid)
         } else if k == WK_BADGE {
             let bw = L.rect_w(wid)
             let bh = L.rect_h(wid)
@@ -3470,7 +3408,7 @@ pub fn set_selected(wid: i64, idx: i64) {
         refresh_list_selection(wid)
         scroll_to_selected(wid)
     } else if k == WK_TABLE {
-        sync_table(wid)
+        update_table_selection(wid)
     } else if k == WK_GRID {
         refresh_grid_selection(wid)
         scroll_to_selected(wid)
@@ -3493,6 +3431,10 @@ pub fn set_enabled(wid: i64, en: i64) {
     if h != 0 && (k == WK_BUTTON || k == WK_PRIMARY_BTN || k == WK_DANGER_BTN || k == WK_INPUT ||
                   k == WK_PASSWORD || k == WK_CHECKBOX || k == WK_TOGGLE || k == WK_SLIDER || k == WK_SELECT) {
         let _ = msg1(h, "setEnabled:", if en != 0 { 1 } else { 0 })
+    } else if k == WK_TABLE && en == 0 {
+        NuiCore.table_cancel_edit(wid)
+    } else if L.split_is_resizable(wid) == 1 {
+        let _ = msg1(msg0(h, "window"), "invalidateCursorRectsForView:", L.get_aux_h(wid))
     }
 }
 
@@ -3512,6 +3454,7 @@ pub fn set_style(wid: i64) {
     let bl = L.get_borderless(wid)
     let sf = L.get_surface(wid)
 
+    if k == WK_RICHTEXT { commit_richtext(wid); return }
     if k == WK_BADGE {
         let lbl = L.get_aux_h(wid)
         if lbl != 0 {
@@ -3580,7 +3523,7 @@ pub fn set_style(wid: i64) {
             let fnt = cached_font_w(125, 1)
             if fnt != 0 { let _ = msg1(h, "setFont:", fnt) }
             if k == WK_PRIMARY_BTN {
-                apply_satin_squircle(h, acc, if L.rect_w(wid) > 0 { L.rect_w(wid) } else { 114 }, if L.rect_h(wid) > 0 { L.rect_h(wid) } else { 30 }, 7)
+                apply_solid_badge(h, acc, 7)
                 let _ = msg1(h, "setContentTintColor:", nscolor_rgb(0xFFFFFF, 1.0))
             } else if k == WK_DANGER_BTN {
                 apply_layer_rgba(h, 0xE05263, 0.16, 7, 0xE05263, 0.34)
@@ -3616,7 +3559,7 @@ pub fn set_style(wid: i64) {
             let _ = msg1(lbl, "setTextColor:", nscolor_rgb(sub, 1.0))
         }
     } else if sf == SURF_BRAND {
-        apply_satin_squircle(h, acc, 20, 20, 6)
+        apply_solid_badge(h, acc, 6)
     } else if sf == SURF_POPOVER || k == WK_POPOVER {
         apply_popover_chrome(h, theme)
     } else if sf == SURF_TOAST {
@@ -3671,9 +3614,10 @@ pub fn set_theme(win: i64, theme: i64) {
                 if app != 0 { let _ = msg1(pop, "setAppearance:", app) }
                 apply_layer_rgba(pop, bdr, if is_d == 1 { 0.08 } else { 0.055 }, 7, bdr, 0.14)
             }
-        } else if k == WK_HSPLIT && is_hud == 1 {
-            let div = L.get_aux_h(i)
-            if div != 0 { apply_layer_rgba(div, bdr, if theme == 2 { 0.14 } else { 0.08 }, 0, 0, 0.0) }
+        } else if k == WK_HSPLIT || k == WK_VSPLIT {
+            update_split_config(i)
+        } else if k == WK_RICHTEXT {
+            commit_richtext(i)
         } else if k == WK_SEPARATOR && is_hud == 1 {
             let sh = L.get_native_h(i)
             if sh != 0 { apply_layer_rgba(sh, bdr, if theme == 2 { 0.12 } else { 0.06 }, 0, 0, 0.0) }
@@ -4269,6 +4213,7 @@ pub fn run(win: i64) -> i64 {
     }
     g_running = 1
     let _ = msg0(g_ns_app, "run")
+    set_anim_running(0)
     0
 }
 
@@ -4345,7 +4290,7 @@ pub fn simulate_select(wid: i64, idx: i64) {
 pub fn focus(wid: i64) {
     if g_mac_ready == 0 { return }
     let k = L.kind(wid)
-    let h = if k == WK_TEXTAREA || k == WK_TOGGLE { L.get_aux_h(wid) } else { L.get_native_h(wid) }
+    let h = if k == WK_TEXTAREA || k == WK_RICHTEXT || k == WK_TOGGLE { L.get_aux_h(wid) } else { L.get_native_h(wid) }
     let win = L.window_of(wid)
     if h != 0 && L.is_window_open(win) == 1 {
         L.set_focused_wid(win, wid)
@@ -4373,6 +4318,7 @@ pub fn show_window(win: i64) {
     L.set_visible(win, 1)
     g_active_win = win
     if g_headless == 1 { return }
+    let alpha = (L.get_opacity(win) as f64) / 1000.0
     let _ = msg_f64(nswin, "setAlphaValue:", 0.0)
     let _ = msg1(nswin, "makeKeyAndOrderFront:", 0)
     let _ = msg1(g_ns_app, "activateIgnoringOtherApps:", 1)
@@ -4382,11 +4328,11 @@ pub fn show_window(win: i64) {
         let cur = msg0(ac, "currentContext")
         if cur != 0 { let _ = msg_f64(cur, "setDuration:", 0.14) }
         let anim = msg0(nswin, "animator")
-        if anim != 0 { let _ = msg_f64(anim, "setAlphaValue:", 1.0) }
-        else { let _ = msg_f64(nswin, "setAlphaValue:", 1.0) }
+        if anim != 0 { let _ = msg_f64(anim, "setAlphaValue:", alpha) }
+        else { let _ = msg_f64(nswin, "setAlphaValue:", alpha) }
         let _ = msg0(ac, "endGrouping")
     } else {
-        let _ = msg_f64(nswin, "setAlphaValue:", 1.0)
+        let _ = msg_f64(nswin, "setAlphaValue:", alpha)
     }
 }
 
@@ -4844,7 +4790,9 @@ fn finish_window(win: i64) {
 }
 
 fn stop_if_last_window() {
-    if g_running == 1 && L.open_window_count() <= 0 {
+    if L.open_window_count() > 0 { return }
+    set_anim_running(0)
+    if g_running == 1 {
         g_running = 0
         let _ = msg1(g_ns_app, "stop:", 0)
         // A close on the main dispatch queue can happen inside nextEvent.
@@ -4881,7 +4829,7 @@ fn forget_list(wid: i64) {
     while i >= 0 {
         if g_hr_lv[i] == lv {
             remove_slot(g_hr_lv, i); remove_slot(g_hr_idx, i); remove_slot(g_hr_gen, i)
-            remove_slot(g_hr_root, i); remove_slot(g_hr_ibox, i); remove_slot(g_hr_igrad, i)
+            remove_slot(g_hr_root, i); remove_slot(g_hr_ibox, i)
             remove_slot(g_hr_iv, i); remove_slot(g_hr_ilbl, i); remove_slot(g_hr_raw_iv, i)
             remove_slot(g_hr_tlbl, i); remove_slot(g_hr_slbl, i); remove_slot(g_hr_apill, i)
             remove_slot(g_hr_aplbl, i); remove_slot(g_hr_albl, i); remove_slot(g_hr_hit, i)
@@ -4918,7 +4866,10 @@ fn destroy_native(wid: i64, win: i64) {
         let _ = msg1(h, "setTarget:", 0)
         let _ = msg0(h, "abortEditing")
     }
-    if k == WK_TEXTAREA { let _ = msg1(aux, "setDelegate:", 0) }
+    if k == WK_TEXTAREA || k == WK_RICHTEXT { let _ = msg1(aux, "setDelegate:", 0) }
+    if k == WK_RICHTEXT { let _ = msg1(h, "setDocumentView:", 0) }
+    if k == WK_TABLE { end_table_edit(wid, 0) }
+    if k == WK_HSPLIT || k == WK_VSPLIT { remove_divider(wid) }
     var ch = L.first_child(wid)
     while ch != 0 {
         let next = L.next_sibling(ch)
@@ -5199,6 +5150,7 @@ const DATA_HEADER_H: i64 = 32
 static mut g_in_data_sync: i64 = 0
 
 fn register_data_methods(klass: i64) with sys.Ffi {
+    add_objc_method(klass, "controlTextDidEndEditing:", __raw.fn_ptr(objc_table_edit_end), "v@:@")
     add_objc_method(klass, "onTableHeader:", __raw.fn_ptr(objc_table_header), "v@:@")
     add_objc_method(klass, "onDataRow:", __raw.fn_ptr(objc_data_row), "v@:@")
     add_objc_method(klass, "onDisclosure:", __raw.fn_ptr(objc_disclosure), "v@:@")
@@ -5210,8 +5162,7 @@ fn objc_table_header(self_p: i64, cmd_p: i64, sender: i64) -> i64 {
     let col = tag & 0xFFFFFFFF
     if L.kind(wid) != WK_TABLE || L.get_enabled(wid) == 0 || col >= L.table_col_count(wid) { return 0 }
     let asc = if L.table_sort_col(wid) == col { 1 - L.table_sort_asc(wid) } else { 1 }
-    L.table_sort(wid, col, asc)
-    sync_table(wid)
+    NuiCore.table_sort(wid, col, asc)
     emit_event(wid, MAC_EV_TABLE_SORT, L.get_ev2_id(wid), col)
     0
 }
@@ -5240,20 +5191,14 @@ fn objc_data_row(self_p: i64, cmd_p: i64, sender: i64) -> i64 {
         sync_tree(wid)
         emit_event(wid, MAC_EV_SELECT, ev, node)
     } else if L.kind(wid) == WK_TABLE && row < L.table_row_count(wid) {
-        let event = msg0(g_ns_app, "currentEvent")
-        let typ = msg0(event, "type")
-        let activate = if (typ == 1 || typ == 2) && msg0(event, "clickCount") == 2 && L.get_selected(wid) == row { 1 } else { 0 }
-        L.set_selected(wid, row)
-        sync_table(wid)
-        let original = L.get_native_h(wid)
-        emit_event(wid, MAC_EV_SELECT, ev, row)
-        if activate == 1 && original != 0 && L.get_native_h(wid) == original { emit_event(wid, MAC_EV_ACTIVATE, ev, row) }
+        select_table_row(wid, row, 0)
     }
     0
 }
 
 fn create_data_view(wid: i64) -> i64 with sys.Ffi {
-    let root = alloc_init_frame(g_cls_flipped, 0, 0, 200, 160)
+    let klass = if L.kind(wid) == WK_TABLE { g_cls_table } else { g_cls_flipped }
+    let root = alloc_init_frame(klass, 0, 0, 200, 160)
     let sv = alloc_init_frame(cls("NSScrollView"), 0, 0, 200, 160)
     let _ = msg1(sv, "setHasVerticalScroller:", 1)
     let _ = msg1(sv, "setScrollerStyle:", 1)
@@ -5288,8 +5233,8 @@ fn unobserve_scroll(clip: i64) {
     }
 }
 
-fn data_button(action: str) -> i64 {
-    let btn = alloc_init_frame(g_c_btn, 0, 0, 20, DATA_ROW_H)
+fn data_button(action: str, klass: i64) -> i64 {
+    let btn = alloc_init_frame(klass, 0, 0, 20, DATA_ROW_H)
     let _ = msg1(btn, "setBordered:", 0)
     let _ = msg1(btn, "setTitle:", nsstr(""))
     let _ = msg1(btn, "setTarget:", g_target)
@@ -5297,10 +5242,10 @@ fn data_button(action: str) -> i64 {
     btn
 }
 
-fn data_new_row(doc: i64, tree: i64, cols: i64) {
+fn data_new_row(doc: i64, tree: i64, cols: i64, editor: i64) {
     let row = alloc_init_frame(g_cls_flipped, 0, 0, 200, DATA_ROW_H)
     if tree == 1 {
-        add_subview_owned(row, data_button("onDisclosure:"))
+        add_subview_owned(row, data_button("onDisclosure:", g_c_btn))
         let icon = alloc_init_frame(g_c_btn, 0, 0, 20, DATA_ROW_H)
         let _ = msg1(icon, "setBordered:", 0)
         add_subview_owned(row, icon)
@@ -5310,10 +5255,14 @@ fn data_new_row(doc: i64, tree: i64, cols: i64) {
         add_subview_owned(row, make_row_label("", 0, 6, 100, 18, 13.0, 0, 0, 1.0, 0))
         c += 1
     }
-    let hit = data_button("onDataRow:")
+    let hit = data_button("onDataRow:", if tree == 1 { g_c_btn } else { g_cls_row_hit })
     let _ = msg1(hit, "setTransparent:", 1)
     add_subview_owned(row, hit)
-    add_subview_owned(doc, row)
+    if editor == 0 { add_subview_owned(doc, row) }
+    else {
+        let _ = msg3(doc, "addSubview:positioned:relativeTo:", row, -1, editor)
+        release_obj(row)
+    }
 }
 
 fn data_header(wid: i64, width: i64, theme: i64, cols: i64, weight: i64) {
@@ -5327,7 +5276,7 @@ fn data_header(wid: i64, width: i64, theme: i64, cols: i64, weight: i64) {
         let buttons = fmsg0(header, g_s_subviews)
         var btn: i64 = 0
         if c >= fmsg0(buttons, g_s_count) {
-            btn = data_button("onTableHeader:")
+            btn = data_button("onTableHeader:", g_c_btn)
             let _ = fmsg1(btn, g_s_set_align, 0)
             let _ = fmsg1(btn, g_s_set_font, cached_font_w(120, 1))
             let _ = fmsg1(btn, g_s_set_tag, (wid << 32) | c)
@@ -5358,7 +5307,6 @@ fn bind_data_row(wid: i64, row: i64, idx: i64, width: i64, theme: i64, cols: i64
     let _ = fmsg1(hit, g_s_set_tag, tag)
     set_frame(row, 0, idx * DATA_ROW_H, width, DATA_ROW_H)
     var inset: i64 = 0
-    var selected = if L.get_selected(wid) == idx { 1 } else { 0 }
     if L.kind(wid) == WK_TREE {
         let node = L.tree_vis_node(wid, idx)
         let x = 4 + L.tree_node_depth(wid, node) * 16
@@ -5383,11 +5331,12 @@ fn bind_data_row(wid: i64, row: i64, idx: i64, width: i64, theme: i64, cols: i64
         let _ = fmsg1(label, g_s_set_str, text)
         let _ = fmsg1(label, g_s_set_tc, nscolor_rgb(mt_fg(theme), 1.0))
         let _ = msg1(hit, "setAccessibilityLabel:", text)
-        selected = if node == L.tree_selected_node(wid) { 1 } else { 0 }
+        let selected = if node == L.tree_selected_node(wid) { 1 } else { 0 }
+        apply_hud_row_sel_style(row, selected, theme)
     } else {
         // The shared store indexes rows by owner. Resolve it once for a wide
         // table, then slice the same tab-delimited fields as L.table_cell.
-        let raw = if cols > 1 { L.table_row_raw(wid, idx) } else { "" }
+        let raw = L.table_row_raw(wid, idx)
         var start: i64 = 0
         var c: i64 = 0
         var x: i64 = 0
@@ -5396,16 +5345,10 @@ fn bind_data_row(wid: i64, row: i64, idx: i64, width: i64, theme: i64, cols: i64
             sum += L.table_col_weight(wid, c)
             let end_x = width * sum / weight
             let label = fmsg1(cells, g_s_obj_at, c)
-            var value: i64 = 0
-            if cols == 1 {
-                let text = L.table_cell(wid, idx, c)
-                value = nsstr(text)
-            } else {
-                var end = start
-                while end < str.len(raw) && str.byte_at(raw, end) != 9 { end += 1 }
-                value = nsstr_slice(raw, start, end)
-                start = end + 1
-            }
+            var end = start
+            while end < str.len(raw) && str.byte_at(raw, end) != 9 { end += 1 }
+            let value = nsstr_slice(raw, start, end)
+            start = end + 1
             set_frame(label, x + 8, 6, end_x - x - 16, 18)
             let _ = fmsg1(label, g_s_set_str, value)
             let _ = fmsg1(label, g_s_set_tc, nscolor_rgb(mt_fg(theme), 1.0))
@@ -5415,14 +5358,14 @@ fn bind_data_row(wid: i64, row: i64, idx: i64, width: i64, theme: i64, cols: i64
         }
     }
     set_frame(hit, inset, 0, width - inset, DATA_ROW_H)
-    apply_hud_row_sel_style(row, selected, theme)
+    if L.kind(wid) == WK_TABLE { paint_table_row(wid, row, idx, theme) }
 }
 
 fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
     if g_in_data_sync != 0 || L.valid(wid) == 0 || L.get_native_h(wid) == 0 { return }
     let tree = if L.kind(wid) == WK_TREE { 1 } else { 0 }
     let head = if tree == 1 { 0 } else { DATA_HEADER_H }
-    let width = L.rect_w(wid)
+    var width = L.rect_w(wid)
     let height = L.rect_h(wid) - head
     if width <= 0 || height <= 0 {
         let _ = fmsg1(L.get_aux_h(wid), g_s_set_hidden, 1)
@@ -5444,9 +5387,17 @@ fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
     }
     if force == 1 {
         apply_layer_rgba(root, mt_hud_bg(theme), 1.0, 7, mt_border(theme), mt_border_alpha(theme))
-        if tree == 0 { data_header(wid, width, theme, cols, weight) }
         let _ = fmsg1(sv, g_s_set_hidden, 0)
         set_frame(sv, 0, head, width, height)
+    }
+    // A persistent, non-overlay scroller occupies part of the viewport.
+    // Keep headers, hit testing and the editor aligned with the clipped rows.
+    if L.scrollbar_style(wid) == NUI_SCROLL_ALWAYS {
+        let clip_width = ffi_objc_frame_wh(fmsg0(sv, g_s_content_view)) >> 32
+        if clip_width > 0 { width = clip_width }
+    }
+    if force == 1 {
+        if tree == 0 { data_header(wid, width, theme, cols, weight) }
         let total = count * DATA_ROW_H
         set_frame(doc, 0, 0, width, if total > height { total } else { height })
     }
@@ -5461,6 +5412,11 @@ fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
     if first + slots > count { first = count - slots }
     let old = fmsg0(doc, g_s_subviews)
     var n = fmsg0(old, g_s_count)
+    let editor = table_editor(wid)
+    if editor != 0 {
+        n -= 1
+        if force == 1 { layout_editor(wid, editor) }
+    }
     var keep = slots
     if tree == 0 && n > 0 {
         let row = fmsg1(old, g_s_obj_at, 0)
@@ -5470,7 +5426,7 @@ fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
         n -= 1
         let _ = fmsg0(fmsg1(old, g_s_obj_at, n), g_s_rem_super)
     }
-    while n < slots { data_new_row(doc, tree, cols); n += 1 }
+    while n < slots { data_new_row(doc, tree, cols, editor); n += 1 }
     let rows = fmsg0(doc, g_s_subviews)
     var i = first
     while i < first + slots {
@@ -5492,6 +5448,165 @@ fn data_scrolled(clip: i64) {
 fn layout_data_view(wid: i64) { refresh_data_view(wid, 1) }
 pub fn sync_table(wid: i64) with sys.Ffi { if L.kind(wid) == WK_TABLE { layout_data_view(wid) } }
 pub fn sync_tree(wid: i64) with sys.Ffi { if L.kind(wid) == WK_TREE { layout_data_view(wid) } }
+
+// The transparent button still handles accessibility and performClick:.
+// A real press carries its own modifiers, click count and location.
+fn objc_row_down(sender: i64, cmd: i64, event: i64) {
+    let tag = msg0(sender, "tag")
+    let id = tag >> 32
+    let row = tag & 0xFFFFFFFF
+    if L.kind(id) == WK_TABLE && L.get_enabled(id) == 1 && row < L.table_row_count(id) {
+        select_table_row(id, row, event)
+    }
+}
+
+fn select_table_row(id: i64, row: i64, event: i64) {
+    let root = L.get_native_h(id)
+    let multi = L.table_is_multi_select(id)
+    let anchor = L.get_selected(id)
+    let flags = msg0(event, "modifierFlags")
+    let double = if msg0(event, "clickCount") == 2 { 1 } else { 0 }
+    var col: i64 = -1
+    if double == 1 {
+        let x = mouse_point(root, event) >> 32
+        col = table_column_at(id, x)
+    }
+    if event != 0 { focus(id) }
+    if multi == 1 && (flags & 0x100000) != 0 {
+        L.table_toggle_row(id, row)
+    } else if multi == 1 && (flags & 0x20000) != 0 && anchor >= 0 {
+        L.table_select_range(id, anchor, row)
+    } else {
+        if multi == 1 { L.table_clear_selection(id) }
+        L.table_select_row(id, row, 1)
+    }
+    update_table_selection(id)
+    let ev = L.get_ev_id(id)
+    emit_event(id, MAC_EV_SELECT, ev, row)
+    if double == 0 || root == 0 || L.get_native_h(id) != root { return }
+    if L.get_enabled(id) == 0 || row >= L.table_row_count(id) || L.table_editing_row(id) >= 0 { return }
+    if L.table_is_col_editable(id, col) == 1 {
+        let _ = NuiCore.table_begin_edit(id, row, col)
+    } else { emit_event(id, MAC_EV_ACTIVATE, ev, row) }
+}
+
+fn objc_table_key(view: i64, cmd: i64, event: i64) -> i64 {
+    if msg0(msg0(view, "window"), "firstResponder") != view { return 0 }
+    if (msg0(event, "modifierFlags") & 0x1E0000) != 0x100000 { return 0 }
+    if msg1(msg0(event, "charactersIgnoringModifiers"), "isEqualToString:", nsstr("a")) == 0 { return 0 }
+    let id = L.find_by_native_h(view)
+    if L.table_is_multi_select(id) == 0 || L.get_enabled(id) == 0 { return 0 }
+    objc_table_all(view, cmd, event)
+    1
+}
+
+fn objc_table_all(view: i64, cmd: i64, sender: i64) {
+    let id = L.find_by_native_h(view)
+    if L.table_is_multi_select(id) == 0 || L.get_enabled(id) == 0 { return }
+    NuiCore.table_select_all(id)
+    emit_event(id, MAC_EV_SELECT, L.get_ev_id(id), L.get_selected(id))
+}
+
+fn paint_table_row(id: i64, view: i64, row: i64, theme: i64) {
+    if L.table_is_selected(id, row) == 1 {
+        apply_layer_rgba(view, mt_accent(theme), mt_sel_alpha(theme), 6, 0, 0.0)
+    } else { apply_layer_rgba(view, -1, 0.0, 6, 0, 0.0) }
+}
+
+pub fn update_table_selection(id: i64) with sys.Ffi {
+    if L.kind(id) != WK_TABLE || L.get_aux2_h(id) == 0 { return }
+    let theme = L.get_dark(L.window_of(id))
+    let rows = fmsg0(L.get_aux2_h(id), g_s_subviews)
+    let n = fmsg0(rows, g_s_count)
+    var i: i64 = 0
+    while i < n {
+        let view = fmsg1(rows, g_s_obj_at, i)
+        let hit = msg0(fmsg0(view, g_s_subviews), "lastObject")
+        if msg1(hit, "isKindOfClass:", g_cls_row_hit) != 0 {
+            paint_table_row(id, view, msg0(hit, "tag") & 0xFFFFFFFF, theme)
+        }
+        i += 1
+    }
+}
+
+// Header buttons use the same cumulative column weights as the row labels.
+// Their right edges are the exact cell boundaries, including rounding.
+fn table_edge(id: i64, col: i64) -> i64 with sys.Ffi {
+    if col < 0 { return 0 }
+    let header = fmsg1(fmsg0(L.get_native_h(id), g_s_subviews), g_s_obj_at, 1)
+    let buttons = fmsg0(header, g_s_subviews)
+    if col >= fmsg0(buttons, g_s_count) { return 0 }
+    let frame = __raw.stack_alloc(32)
+    __raw.call_objc_get_rect(g_objc_msg, fmsg1(buttons, g_s_obj_at, col), sel("frame"), frame)
+    __raw.load64(frame, 0) + __raw.load64(frame, 16)
+}
+
+fn table_column_at(id: i64, x: i64) -> i64 {
+    let n = L.table_col_count(id)
+    var c: i64 = 0
+    while c < n {
+        if x < table_edge(id, c) { return c }
+        c += 1
+    }
+    return -1
+}
+
+// The document owns the editor above the reuse pool so scrolling can never
+// rebind the field to a different record. Never retain a row across a sort.
+fn table_editor(id: i64) -> i64 {
+    if L.kind(id) != WK_TABLE { return 0 }
+    let last = msg0(fmsg0(L.get_aux2_h(id), g_s_subviews), "lastObject")
+    if msg1(last, "isKindOfClass:", g_c_tf) != 0 { return last }
+    0
+}
+
+fn layout_editor(id: i64, field: i64) {
+    let col = L.table_editing_col(id)
+    let x = table_edge(id, col - 1)
+    set_frame(field, x, L.table_editing_row(id) * DATA_ROW_H, table_edge(id, col) - x, DATA_ROW_H)
+}
+
+pub fn begin_table_edit(id: i64, row: i64, col: i64) with sys.Ffi {
+    let doc = L.get_aux2_h(id)
+    if doc == 0 || L.table_editing_row(id) != row || L.table_editing_col(id) != col { return }
+    let field = alloc_init_frame(g_c_tf, 0, 0, 100, DATA_ROW_H)
+    let value = L.table_cell(id, row, col)
+    let _ = fmsg1(field, g_s_set_str, nsstr(value))
+    // table_cell returns a fresh str.slice, unlike the borrowed table_row_raw.
+    if str.len(value) > 0 { __raw.free(__raw.add(value, -16)) }
+    let _ = fmsg1(field, g_s_set_tag, id)
+    let _ = msg1(field, "setEditable:", 1)
+    let _ = msg1(field, "setUsesSingleLineMode:", 1)
+    let _ = msg1(field, "setDelegate:", g_target)
+    layout_editor(id, field)
+    add_subview_owned(doc, field)
+    let _ = __raw.call_objc_set_frame(g_objc_msg, doc, g_s_scroll_vis, 0, row * DATA_ROW_H, 1, DATA_ROW_H)
+    let _ = msg1(msg0(field, "window"), "makeFirstResponder:", field)
+}
+
+fn commit_editor(id: i64, value: i64) {
+    let size = msg1(value, "lengthOfBytesUsingEncoding:", 4)
+    let text = read_utf8_slot(MAC_CLIP_SLOTS + id, msg0(value, "UTF8String"), size)
+    let _ = NuiCore.table_commit_edit(id, text)
+}
+
+fn objc_table_edit_end(target: i64, cmd: i64, note: i64) {
+    let field = msg0(note, "object")
+    let id = msg0(field, "tag")
+    if table_editor(id) != field { return }
+    let movement = msg1(msg0(note, "userInfo"), "objectForKey:", nsstr("NSTextMovement"))
+    if msg0(movement, "integerValue") == 16 {
+        commit_editor(id, msg0(field, "stringValue"))
+    } else { NuiCore.table_cancel_edit(id) }
+}
+
+pub fn end_table_edit(id: i64, committed: i64) with sys.Ffi {
+    let field = table_editor(id)
+    if field == 0 { return }
+    let _ = msg1(field, "setDelegate:", 0)
+    let _ = msg0(field, "abortEditing")
+    let _ = fmsg0(field, g_s_rem_super)
+}
 
 // AppKit's flipped view supplies top-left coordinates in points. On arm64,
 // CGRect and CGPoint are homogeneous aggregates passed in consecutive D registers.
@@ -5617,10 +5732,11 @@ fn objc_canvas_draw(view: i64, cmd: i64, x: f64, y: f64, w: f64, h: f64) with sy
 fn objc_canvas_mouse_down(view: i64, cmd: i64, event: i64) {
     let wid = L.find_by_native_h(view)
     if event == 0 || L.kind(wid) != WK_CANVAS || L.get_enabled(wid) == 0 { return }
-    emit_event(wid, MAC_EV_CANVAS_CLICK, L.get_ev_id(wid), canvas_mouse_point(view, event))
+    let point = mouse_point(view, event)
+    emit_event(wid, MAC_EV_CANVAS_CLICK, L.get_ev_id(wid), ((point >> 32) << 16) | (point & 65535))
 }
 
-fn canvas_mouse_point(view: i64, event: i64) -> i64 with sys.Ffi {
+fn mouse_point(view: i64, event: i64) -> i64 with sys.Ffi {
     // Preserve fractional coordinates through both NSPoint returns, including
     // AppKit's flip, scrolling and any intervening ancestor transforms.
     let point = __raw.stack_alloc(16)
@@ -5641,7 +5757,7 @@ fn canvas_mouse_point(view: i64, event: i64) -> i64 with sys.Ffi {
     let _ = msg1(call, "getReturnValue:", __raw.ptr_to_i64(point))
     let x = os.f64_from_bits(__raw.load64(point, 0)) as i64
     let y = os.f64_from_bits(__raw.load64(point, 8)) as i64
-    return (x << 16) | (y & 65535)
+    return (x << 32) | (y & 0xFFFFFFFF)
 }
 
 pub fn sync_canvas(wid: i64) with sys.Ffi {
@@ -5649,12 +5765,227 @@ pub fn sync_canvas(wid: i64) with sys.Ffi {
     let _ = msg1(L.get_native_h(wid), "setNeedsDisplay:", 1)
 }
 
-// Wave 2 native rendering and input hooks.
-pub fn commit_richtext(id: i64) with sys.Ffi {}
-pub fn update_split_config(id: i64) with sys.Ffi {}
-pub fn update_table_selection(id: i64) with sys.Ffi {}
-pub fn begin_table_edit(id: i64, row: i64, col: i64) with sys.Ffi {}
-pub fn end_table_edit(id: i64, committed: i64) with sys.Ffi {}
-pub fn set_widget_opacity(id: i64, permille: i64) with sys.Ffi {}
-pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {}
-pub fn set_anim_running(active: i64) with sys.Ffi {}
+// AppKit's text storage is itself a mutable attributed string. Build the runs
+// offscreen, leaving all UTF-16 indexing and link hit testing to TextKit.
+static mut g_rt_bg_key: i64 = 0
+static mut g_rt_under_key: i64 = 0
+static mut g_rt_strike_key: i64 = 0
+static mut g_rt_link_key: i64 = 0
+
+fn rich_font(size: i64, flags: i64) -> i64 with sys.Ffi {
+    let bold = flags & NUI_RT_BOLD
+    var font: i64 = 0
+    if (flags & (NUI_RT_MONO | NUI_RT_CODE)) != 0 {
+        let weight = if bold != 0 { 0.4 } else { 0.0 }
+        font = __raw.call_objc_f64_f64(g_objc_msg, g_c_font, sel("monospacedSystemFontOfSize:weight:"), size as f64, weight)
+    } else {
+        font = cached_font(size * 10, bold)
+    }
+    if (flags & NUI_RT_ITALIC) != 0 {
+        let manager = msg0(cls("NSFontManager"), "sharedFontManager")
+        font = msg2(manager, "convertFont:toHaveTrait:", font, 1)
+    }
+    font
+}
+
+pub fn commit_richtext(id: i64) with sys.Ffi {
+    if L.kind(id) != WK_RICHTEXT || L.get_aux_h(id) == 0 { return }
+    let pool = msg0(cls("NSAutoreleasePool"), "new")
+    let storage = msg0(L.get_aux_h(id), "textStorage")
+    let theme = L.get_dark(L.window_of(id))
+    let text = msg0(cls("NSMutableAttributedString"), "new")
+    let attrs = msg0(cls("NSMutableDictionary"), "dictionary")
+    let number = cls("NSNumber")
+    let single = msg1(number, "numberWithInteger:", 1)
+    let run_class = cls("NSAttributedString")
+    let put = sel("setObject:forKey:")
+    let count = L.richtext_span_count(id)
+    var i: i64 = 0
+    while i < count {
+        let flags = L.richtext_span_flags(id, i)
+        let link = L.richtext_span_link(id, i)
+        let fg = L.richtext_span_fg(id, i)
+        let bg = L.richtext_span_bg(id, i)
+        let ink = if fg >= 0 { fg } else if (flags & NUI_RT_LINK) != 0 { mt_accent(theme) } else { mt_fg(theme) }
+        let _ = msg0(attrs, "removeAllObjects")
+        let _ = fmsg2(attrs, put, rich_font(L.get_font_sz(id), flags), g_canvas_font_key)
+        let _ = fmsg2(attrs, put, nscolor_rgb(ink, 1.0), g_canvas_color_key)
+        if bg >= 0 {
+            let _ = fmsg2(attrs, put, nscolor_rgb(bg, 1.0), g_rt_bg_key)
+        } else if (flags & NUI_RT_CODE) != 0 {
+            let _ = fmsg2(attrs, put, nscolor_rgb(mt_pill_bg(theme), 1.0), g_rt_bg_key)
+        }
+        if (flags & (NUI_RT_UNDERLINE | NUI_RT_LINK)) != 0 { let _ = fmsg2(attrs, put, single, g_rt_under_key) }
+        if (flags & NUI_RT_STRIKE) != 0 { let _ = fmsg2(attrs, put, single, g_rt_strike_key) }
+        if link > 0 {
+            let key = msg0(msg1(number, "numberWithLongLong:", link), "stringValue")
+            let _ = fmsg2(attrs, put, key, g_rt_link_key)
+        }
+        let run = msg2(fmsg0(run_class, g_s_alloc), "initWithString:attributes:", nsstr(L.richtext_span_text(id, i)), attrs)
+        let _ = msg1(text, "appendAttributedString:", run)
+        release_obj(run)
+        i += 1
+    }
+    let _ = msg1(storage, "setAttributedString:", text)
+    release_obj(text)
+    let _ = msg0(pool, "drain")
+}
+
+fn objc_rich_link(target: i64, cmd: i64, view: i64, link: i64, index: i64) -> i64 {
+    let id = L.find_by_native_h(view)
+    if L.kind(id) != WK_RICHTEXT { return 0 }
+    let value = msg0(link, "longLongValue")
+    if value > 0 && L.get_enabled(id) == 1 { NuiCore.richtext_click_link(id, value) }
+    1
+}
+
+extern "/usr/lib/libobjc.A.dylib" {
+    fn mac_cursor_rect(view: i64, cmd: i64, x: f64, y: f64, w: f64, h: f64, cursor: i64) = "objc_msgSend"
+}
+
+static mut g_cls_divider: i64 = 0
+static mut g_cls_table: i64 = 0
+static mut g_cls_row_hit: i64 = 0
+static mut g_drag_view: i64 = 0
+
+fn view_subclass(parent: i64, name: str) -> i64 with sys.Ffi {
+    let cs = cstr_alloc(name)
+    let klass = __raw.call_c3_i64(g_objc_alloc_cls, parent, cs, 0)
+    cstr_free(cs)
+    klass
+}
+
+fn register_interactive_views(appkit: Ptr) with sys.Ffi {
+    g_rt_bg_key = proc_attribute_key(appkit, "NSBackgroundColorAttributeName")
+    g_rt_under_key = proc_attribute_key(appkit, "NSUnderlineStyleAttributeName")
+    g_rt_strike_key = proc_attribute_key(appkit, "NSStrikethroughStyleAttributeName")
+    g_rt_link_key = proc_attribute_key(appkit, "NSLinkAttributeName")
+    let div = view_subclass(g_cls_flipped, "IchorNuiDivider")
+    add_objc_method(div, "resetCursorRects", __raw.fn_ptr(objc_split_cursor), "v@:")
+    add_objc_method(div, "mouseDownCanMoveWindow", __raw.fn_ptr(objc_no_move), "B@:")
+    add_objc_method(div, "mouseDown:", __raw.fn_ptr(objc_split_down), "v@:@")
+    add_objc_method(div, "mouseDragged:", __raw.fn_ptr(objc_split_drag), "v@:@")
+    add_objc_method(div, "mouseUp:", __raw.fn_ptr(objc_split_up), "v@:@")
+    let _ = __raw.call_c1_i64(g_objc_reg_cls, div)
+    g_cls_divider = div
+
+    let table = view_subclass(g_cls_flipped, "IchorNuiTable")
+    add_objc_method(table, "acceptsFirstResponder", __raw.fn_ptr(objc_can_key), "B@:")
+    add_objc_method(table, "performKeyEquivalent:", __raw.fn_ptr(objc_table_key), "B@:@")
+    add_objc_method(table, "selectAll:", __raw.fn_ptr(objc_table_all), "v@:@")
+    let _ = __raw.call_c1_i64(g_objc_reg_cls, table)
+    g_cls_table = table
+    let hit = view_subclass(g_c_btn, "IchorNuiRowButton")
+    add_objc_method(hit, "mouseDown:", __raw.fn_ptr(objc_row_down), "v@:@")
+    let _ = __raw.call_c1_i64(g_objc_reg_cls, hit)
+    g_cls_row_hit = hit
+}
+
+fn objc_no_move(view: i64, cmd: i64) -> i64 { 0 }
+
+fn objc_split_cursor(view: i64, cmd: i64) with sys.Ffi {
+    let id = L.find_by_native_h(view)
+    if L.split_is_resizable(id) == 0 || L.get_enabled(id) == 0 { return }
+    let name = if L.kind(id) == WK_HSPLIT { "resizeLeftRightCursor" } else { "resizeUpDownCursor" }
+    mac_cursor_rect(view, sel("addCursorRect:cursor:"), 0.0, 0.0,
+        L.split_divider_w(id) as f64, L.split_divider_h(id) as f64, msg0(cls("NSCursor"), name))
+}
+
+fn objc_split_down(view: i64, cmd: i64, event: i64) {
+    let id = L.find_by_native_h(view)
+    g_drag_view = 0
+    if L.split_is_resizable(id) == 0 || L.get_enabled(id) == 0 { return }
+    if msg0(event, "clickCount") == 2 { NuiCore.split_drag_to(id, 5000) }
+    else { g_drag_view = view }
+}
+
+fn objc_split_drag(view: i64, cmd: i64, event: i64) {
+    if g_drag_view != view { return }
+    let id = L.find_by_native_h(view)
+    if L.split_is_resizable(id) == 0 || L.get_enabled(id) == 0 { return }
+    let point = mouse_point(L.get_native_h(id), event)
+    let horizontal = if L.kind(id) == WK_HSPLIT { 1 } else { 0 }
+    let pos = if horizontal == 1 { point >> 32 } else { (point << 32) >> 32 }
+    let span = if horizontal == 1 { L.rect_w(id) } else { L.rect_h(id) }
+    if span > 0 { NuiCore.split_drag_to(id, pos * 10000 / span) }
+}
+
+fn objc_split_up(view: i64, cmd: i64, event: i64) {
+    if g_drag_view == view { g_drag_view = 0 }
+}
+
+fn remove_divider(id: i64) {
+    let view = L.get_aux_h(id)
+    if view == 0 { return }
+    if g_drag_view == view { g_drag_view = 0 }
+    L.set_aux_h(id, 0)
+    let _ = fmsg0(view, g_s_rem_super)
+}
+
+// The hairline stays in the fixed one-point gap too. Only the transparent
+// six-point sibling participates in mouse tracking when resizing is enabled.
+fn layout_split(id: i64) {
+    let x = L.split_divider_x(id)
+    let y = L.split_divider_y(id)
+    let w = L.split_divider_w(id)
+    let h = L.split_divider_h(id)
+    set_frame(L.get_aux_h(id), x, y, w, h)
+    let line = L.get_aux2_h(id)
+    if L.kind(id) == WK_HSPLIT { set_frame(line, x + w / 2, 0, 1, h) }
+    else { set_frame(line, 0, y + h / 2, w, 1) }
+}
+
+pub fn update_split_config(id: i64) with sys.Ffi {
+    let root = L.get_native_h(id)
+    if root == 0 || (L.kind(id) != WK_HSPLIT && L.kind(id) != WK_VSPLIT) { return }
+    if L.split_is_resizable(id) == 0 { remove_divider(id) }
+    else if L.get_aux_h(id) == 0 {
+        let view = alloc_init_frame(g_cls_divider, 0, 0, 0, 0)
+        L.set_aux_h(id, view)
+        add_subview_owned(root, view)
+    }
+    let theme = L.get_dark(L.window_of(id))
+    apply_layer_rgba(L.get_aux2_h(id), mt_border(theme), mt_border_alpha(theme), 0, 0, 0.0)
+    layout_split(id)
+}
+
+pub fn set_widget_opacity(id: i64, permille: i64) with sys.Ffi {
+    let _ = msg_f64(L.get_native_h(id), "setAlphaValue:", (permille as f64) / 1000.0)
+}
+
+pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {
+    let k = L.kind(id)
+    var sv = L.get_native_h(id)
+    if k == WK_TABLE || k == WK_TREE { sv = L.get_aux_h(id) }
+    else if k != WK_SCROLL && k != WK_LIST && k != WK_TEXTAREA && k != WK_RICHTEXT && k != WK_GRID { return }
+    let _ = msg1(sv, "setHasHorizontalScroller:", 0)
+    let _ = msg1(sv, "setHasVerticalScroller:", if style == NUI_SCROLL_HIDDEN { 0 } else { 1 })
+    // Overlay scrollers fade even with autohide disabled. Use legacy style
+    // for an always-visible track, and restore overlay for the other modes.
+    let _ = msg1(sv, "setScrollerStyle:", if style == NUI_SCROLL_ALWAYS { 0 } else { 1 })
+    let _ = msg1(sv, "setAutohidesScrollers:", if style == NUI_SCROLL_ALWAYS { 0 } else { 1 })
+    let _ = msg1(msg0(sv, "verticalScroller"), "setControlSize:", if style == NUI_SCROLL_THIN { 1 } else { 0 })
+    if k == WK_TABLE || k == WK_TREE { layout_data_view(id) }
+}
+
+static mut g_common_modes: i64 = 0
+static mut g_anim_timer: i64 = 0
+static mut g_anim_ms: i64 = 0
+
+pub fn animation_timer() -> i64 { g_anim_timer }
+
+pub fn set_anim_running(active: i64) with sys.Ffi {
+    if g_mac_ready == 0 { return }
+    if active <= 0 {
+        let timer = g_anim_timer
+        g_anim_timer = 0
+        if timer != 0 { let _ = msg0(timer, "invalidate") }
+    } else if g_anim_timer == 0 {
+        g_anim_ms = time.now_ns() / 1000000
+        // The run loop retains the timer until invalidation.
+        g_anim_timer = __raw.call_objc_timer(g_objc_msg, cls("NSTimer"),
+            sel("timerWithTimeInterval:target:selector:userInfo:repeats:"),
+            0.016, g_target, sel("onTimer:"), 0, 1)
+        let _ = msg2(msg0(cls("NSRunLoop"), "mainRunLoop"), "addTimer:forMode:", g_anim_timer, g_common_modes)
+    }
+}
