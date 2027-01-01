@@ -26,8 +26,22 @@ pub const NUI_EV_KEY: i64      = 10
 pub const NUI_EV_HOTKEY: i64   = 11
 pub const NUI_EV_BLUR: i64     = 12
 pub const NUI_EV_TRAY: i64     = 13
-pub const NUI_EV_ACTIVATE: i64 = 14
-pub const NUI_EV_HTTP: i64     = 15
+pub const NUI_EV_ACTIVATE: i64     = 14
+pub const NUI_EV_HTTP: i64         = 15
+pub const NUI_EV_DROP: i64         = 16
+pub const NUI_EV_CTX_MENU: i64     = 17
+pub const NUI_EV_POST: i64         = 18
+pub const NUI_EV_TABLE_SORT: i64   = 19
+pub const NUI_EV_TREE_TOGGLE: i64  = 20
+pub const NUI_EV_CANVAS_CLICK: i64 = 21
+pub const NUI_EV_IME: i64          = 22
+
+pub const NUI_CANVAS_CLEAR: i64    = 1
+pub const NUI_CANVAS_RECT: i64     = 2
+pub const NUI_CANVAS_RRECT: i64    = 3
+pub const NUI_CANVAS_CIRCLE: i64   = 4
+pub const NUI_CANVAS_LINE: i64     = 5
+pub const NUI_CANVAS_TEXT: i64     = 6
 
 pub const NUI_KEY_UP: i64         = 1
 pub const NUI_KEY_DOWN: i64       = 2
@@ -136,6 +150,7 @@ static mut g_kv_mem_k: StrVec = 0
 static mut g_kv_mem_v: StrVec = 0
 static mut g_kv_file: str = ""
 static mut g_http_resp: str = ""
+static mut g_sim_drop_paths: str = ""
 
 fn nui_target_os() -> i64 with sys.Ffi { __raw.target_os() }
 
@@ -2540,4 +2555,392 @@ pub fn ext_worker_dir() -> str with sys.Ffi, fs.Read, sys.Args, sys.Env {
         i += 1
     }
     g_worker_dir
+}
+
+// ===========================================================================
+// Production NUI Core: Dynamic Lifecycle, Multi-Window, Thread-Safe Dispatch,
+// Layout Wrap/Max, A11y, Focus Chain, IME, Context Menus, Drag-Drop,
+// Virtualized TableView, TreeView, and 2D Vector Canvas
+// ===========================================================================
+
+fn backend_destroy(wid: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.destroy_widget(wid) }
+    else if os_id == 2 { lin.destroy_widget(wid) }
+    else if os_id == 3 { win32.destroy_widget(wid) }
+}
+
+fn backend_close_window(win: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.close_window(win) }
+    else if os_id == 2 { lin.close_window(win) }
+    else if os_id == 3 { win32.close_window(win) }
+}
+
+fn backend_post_event(win: i64, ev_id: i64, val: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.post_event(win, ev_id, val) }
+    else if os_id == 2 { lin.post_event(win, ev_id, val) }
+    else if os_id == 3 { win32.post_event(win, ev_id, val) }
+}
+
+fn backend_set_a11y(wid: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.set_a11y(wid) }
+    else if os_id == 2 { lin.set_a11y(wid) }
+    else if os_id == 3 { win32.set_a11y(wid) }
+}
+
+fn backend_is_ime_composing(wid: i64) -> i64 with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { return mac.is_ime_composing(wid) }
+    if os_id == 2 { return lin.is_ime_composing(wid) }
+    if os_id == 3 { return win32.is_ime_composing(wid) }
+    0
+}
+
+fn backend_enable_drop(wid: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.enable_drop(wid) }
+    else if os_id == 2 { lin.enable_drop(wid) }
+    else if os_id == 3 { win32.enable_drop(wid) }
+}
+
+fn backend_drop_paths() -> str with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { return mac.drop_paths() }
+    if os_id == 2 { return lin.drop_paths() }
+    if os_id == 3 { return win32.drop_paths() }
+    ""
+}
+
+fn backend_ctx_begin(win: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.context_menu_begin(win) }
+    else if os_id == 2 { lin.context_menu_begin(win) }
+    else if os_id == 3 { win32.context_menu_begin(win) }
+}
+
+fn backend_ctx_add(lbl: str, shortcut: str, ev_id: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.context_menu_add(lbl, shortcut, ev_id) }
+    else if os_id == 2 { lin.context_menu_add(lbl, shortcut, ev_id) }
+    else if os_id == 3 { win32.context_menu_add(lbl, shortcut, ev_id) }
+}
+
+fn backend_ctx_show(win: i64, x: i64, y: i64) with sys.Ffi {
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.context_menu_show(win, x, y) }
+    else if os_id == 2 { lin.context_menu_show(win, x, y) }
+    else if os_id == 3 { win32.context_menu_show(win, x, y) }
+}
+
+fn backend_sync_table(wid: i64) with sys.Ffi {
+    if g_backend_ok == 0 { return }
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.sync_table(wid) }
+    else if os_id == 2 { lin.sync_table(wid) }
+    else if os_id == 3 { win32.sync_table(wid) }
+}
+
+fn backend_sync_tree(wid: i64) with sys.Ffi {
+    if g_backend_ok == 0 { return }
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.sync_tree(wid) }
+    else if os_id == 2 { lin.sync_tree(wid) }
+    else if os_id == 3 { win32.sync_tree(wid) }
+}
+
+fn backend_sync_canvas(wid: i64) with sys.Ffi {
+    if g_backend_ok == 0 { return }
+    let os_id = __raw.target_os()
+    if os_id == 1 { mac.sync_canvas(wid) }
+    else if os_id == 2 { lin.sync_canvas(wid) }
+    else if os_id == 3 { win32.sync_canvas(wid) }
+}
+
+pub fn live_widget_count() -> i64 {
+    ensure_runtime()
+    L.live_count()
+}
+
+pub fn destroy_widget(wid: i64) {
+    ensure_runtime()
+    if L.valid(wid) == 0 { return }
+    let win = L.window_of(wid)
+    let is_win = if L.kind(wid) == WK_WINDOW { 1 } else { 0 }
+    // Drop stale reactive bindings referencing this widget
+    var bkept: i64 = 0
+    var bi: i64 = 0
+    while bi < g_bind_wid.len() {
+        if g_bind_wid[bi] != wid {
+            g_bind_slot[bkept] = g_bind_slot[bi]
+            g_bind_wid[bkept] = g_bind_wid[bi]
+            g_bind_is_str[bkept] = g_bind_is_str[bi]
+            g_bind_pref.set(bkept, g_bind_pref.get(bi))
+            g_bind_suff.set(bkept, g_bind_suff.get(bi))
+            bkept += 1
+        }
+        bi += 1
+    }
+    while g_bind_wid.len() > bkept {
+        let _ = g_bind_slot.pop(); let _ = g_bind_wid.pop(); let _ = g_bind_is_str.pop()
+        let _ = g_bind_pref.pop(); let _ = g_bind_suff.pop()
+    }
+    if g_backend_ok == 1 { backend_destroy(wid) }
+    L.destroy_subtree_data(wid)
+    if is_win == 0 && L.valid(win) == 1 {
+        L.request_layout(win)
+    }
+}
+
+pub fn remove_child(parent: i64, child: i64) {
+    if L.valid(parent) == 0 || L.valid(child) == 0 { return }
+    if L.parent(child) != parent { return }
+    destroy_widget(child)
+}
+
+pub fn clear_children(parent: i64) {
+    if L.valid(parent) == 0 { return }
+    L.begin_update()
+    var ch = L.first_child(parent)
+    while ch != 0 {
+        let nxt = L.next_sibling(ch)
+        destroy_widget(ch)
+        ch = nxt
+    }
+    L.end_update()
+}
+
+pub fn modal_window(parent_win: i64, title: str, w: i64, h: i64) -> i64 {
+    ensure_runtime()
+    let id = L.create(WK_WINDOW, 0, title, "", 0)
+    L.set_modal_parent(id, parent_win)
+    L.set_size(id, w, h)
+    L.arrange(id, 0, 0, w, h, 0, 0)
+    backend_create(id)
+    id
+}
+
+pub fn close_window(win: i64) {
+    ensure_runtime()
+    if L.valid(win) == 0 || L.kind(win) != WK_WINDOW { return }
+    if g_backend_ok == 1 { backend_close_window(win) }
+    L.mark_window_closed(win)
+}
+
+pub fn window_count() -> i64 {
+    ensure_runtime()
+    L.open_window_count()
+}
+
+pub fn post_event(win: i64, ev_id: i64, val: i64) {
+    ensure_runtime()
+    if g_backend_ok == 0 || is_headless() == 1 {
+        nui_dispatch(win, NUI_EV_POST, ev_id, val)
+        return
+    }
+    backend_post_event(win, ev_id, val)
+}
+
+pub fn set_wrap(wid: i64, on: i64) {
+    L.set_wrap(wid, on)
+    let win = L.window_of(wid)
+    if win > 0 { L.request_layout(win) }
+}
+
+pub fn set_max_size(wid: i64, mw: i64, mh: i64) {
+    L.set_max_size(wid, mw, mh)
+    let win = L.window_of(wid)
+    if win > 0 { L.request_layout(win) }
+}
+
+pub fn set_a11y_label(wid: i64, lbl: str) {
+    L.set_a11y_label(wid, lbl)
+    if g_backend_ok == 1 { backend_set_a11y(wid) }
+}
+
+pub fn set_a11y_role(wid: i64, role: str) {
+    L.set_a11y_role(wid, role)
+    if g_backend_ok == 1 { backend_set_a11y(wid) }
+}
+
+pub fn get_a11y_label(wid: i64) -> str { L.get_a11y_label(wid) }
+pub fn get_a11y_role(wid: i64) -> str { L.get_a11y_role(wid) }
+
+pub fn focus_next(win: i64) -> i64 {
+    let cur = L.get_focused_wid(win)
+    let nxt = L.find_focusable(win, cur, 1)
+    if nxt > 0 {
+        L.set_focused_wid(win, nxt)
+        focus(nxt)
+    }
+    nxt
+}
+
+pub fn focus_prev(win: i64) -> i64 {
+    let cur = L.get_focused_wid(win)
+    let prv = L.find_focusable(win, cur, -1)
+    if prv > 0 {
+        L.set_focused_wid(win, prv)
+        focus(prv)
+    }
+    prv
+}
+
+pub fn is_ime_composing(wid: i64) -> i64 {
+    if g_backend_ok == 0 { return 0 }
+    backend_is_ime_composing(wid)
+}
+
+pub fn enable_drop(wid: i64, ev_id: i64) {
+    L.set_drop_ev(wid, ev_id)
+    if g_backend_ok == 1 { backend_enable_drop(wid) }
+}
+
+pub fn drop_paths() -> str {
+    if str.len(g_sim_drop_paths) > 0 { return g_sim_drop_paths }
+    if g_backend_ok == 0 { return "" }
+    backend_drop_paths()
+}
+
+pub fn context_menu_begin(win: i64) {
+    if g_backend_ok == 0 { return }
+    backend_ctx_begin(win)
+}
+
+pub fn context_menu_add(lbl: str, shortcut: str, ev_id: i64) {
+    if g_backend_ok == 0 { return }
+    backend_ctx_add(lbl, shortcut, ev_id)
+}
+
+pub fn context_menu_show(win: i64, x: i64, y: i64) {
+    if g_backend_ok == 0 { return }
+    backend_ctx_show(win, x, y)
+}
+
+pub fn table(parent: i64, ev_sel: i64, ev_sort: i64) -> i64 {
+    ensure_runtime()
+    let id = L.create(WK_TABLE, parent, "", "", ev_sel)
+    L.set_ev2_id(id, ev_sort)
+    backend_create(id)
+    id
+}
+
+pub fn table_add_col(wid: i64, title: str, weight: i64) -> i64 {
+    let c = L.table_add_col(wid, title, weight)
+    backend_sync_table(wid)
+    c
+}
+
+pub fn table_clear(wid: i64) {
+    L.table_clear(wid)
+    backend_sync_table(wid)
+}
+
+pub fn table_add_row(wid: i64, cells_tab: str) -> i64 {
+    let r = L.table_add_row(wid, cells_tab)
+    if L.updating() == 0 { backend_sync_table(wid) }
+    r
+}
+
+pub fn table_set_cell(wid: i64, row: i64, col: i64, val: str) {
+    L.table_set_cell(wid, row, col, val)
+    if L.updating() == 0 { backend_sync_table(wid) }
+}
+
+pub fn table_row_count(wid: i64) -> i64 { L.table_row_count(wid) }
+pub fn table_cell(wid: i64, row: i64, col: i64) -> str { L.table_cell(wid, row, col) }
+pub fn table_sort_col(wid: i64) -> i64 { L.table_sort_col(wid) }
+pub fn table_sort_asc(wid: i64) -> i64 { L.table_sort_asc(wid) }
+
+pub fn table_sort(wid: i64, col: i64, asc: i64) {
+    L.table_sort(wid, col, asc)
+    backend_sync_table(wid)
+}
+
+pub fn table_commit(wid: i64) { backend_sync_table(wid) }
+
+pub fn tree(parent: i64, ev_sel: i64, ev_toggle: i64) -> i64 {
+    ensure_runtime()
+    let id = L.create(WK_TREE, parent, "", "", ev_sel)
+    L.set_ev2_id(id, ev_toggle)
+    backend_create(id)
+    id
+}
+
+pub fn tree_clear(wid: i64) {
+    L.tree_clear(wid)
+    backend_sync_tree(wid)
+}
+
+pub fn tree_add_node(wid: i64, parent_node: i64, icon: str, lbl: str, expandable: i64) -> i64 {
+    let nid = L.tree_add_node(wid, parent_node, icon, lbl, expandable)
+    if L.updating() == 0 { backend_sync_tree(wid) }
+    nid
+}
+
+pub fn tree_set_expanded(wid: i64, node_id: i64, exp: i64) {
+    L.tree_set_expanded(wid, node_id, exp)
+    backend_sync_tree(wid)
+}
+
+pub fn tree_is_expanded(wid: i64, node_id: i64) -> i64 { L.tree_is_expanded(wid, node_id) }
+pub fn tree_selected_node(wid: i64) -> i64 { L.tree_selected_node(wid) }
+pub fn tree_node_label(wid: i64, node_id: i64) -> str { L.tree_node_label(wid, node_id) }
+pub fn tree_vis_count(wid: i64) -> i64 { L.tree_vis_count(wid) }
+pub fn tree_commit(wid: i64) { backend_sync_tree(wid) }
+
+pub fn canvas(parent: i64, w: i64, h: i64, ev_click: i64) -> i64 {
+    ensure_runtime()
+    let id = L.create(WK_CANVAS, parent, "", "", ev_click)
+    if w > 0 || h > 0 { L.set_size(id, w, h) }
+    backend_create(id)
+    id
+}
+
+pub fn canvas_clear(wid: i64, rgb: i64) { L.canvas_clear(wid, rgb) }
+pub fn canvas_rect(wid: i64, x: i64, y: i64, w: i64, h: i64, rgb: i64, alpha_pct: i64) {
+    L.canvas_push(wid, CANVAS_RECT, x, y, w, h, 0, rgb, alpha_pct, "")
+}
+pub fn canvas_rrect(wid: i64, x: i64, y: i64, w: i64, h: i64, rad: i64, rgb: i64, alpha_pct: i64) {
+    L.canvas_push(wid, CANVAS_RRECT, x, y, w, h, rad, rgb, alpha_pct, "")
+}
+pub fn canvas_circle(wid: i64, cx: i64, cy: i64, r: i64, rgb: i64, alpha_pct: i64) {
+    L.canvas_push(wid, CANVAS_CIRCLE, cx, cy, r, 0, 0, rgb, alpha_pct, "")
+}
+pub fn canvas_line(wid: i64, x1: i64, y1: i64, x2: i64, y2: i64, width: i64, rgb: i64, alpha_pct: i64) {
+    L.canvas_push(wid, CANVAS_LINE, x1, y1, x2, y2, width, rgb, alpha_pct, "")
+}
+pub fn canvas_text(wid: i64, x: i64, y: i64, text: str, size: i64, rgb: i64) {
+    L.canvas_push(wid, CANVAS_TEXT, x, y, size, 0, 0, rgb, 100, text)
+}
+pub fn canvas_commit(wid: i64) { backend_sync_canvas(wid) }
+
+pub fn simulate_drop(wid: i64, paths: str) {
+    g_sim_drop_paths = paths
+    let ev = L.get_drop_ev(wid)
+    if ev > 0 { nui_dispatch(wid, NUI_EV_DROP, ev, str.len(paths)) }
+    g_sim_drop_paths = ""
+}
+
+pub fn simulate_table_sort(wid: i64, col: i64) {
+    let cur_col = L.table_sort_col(wid)
+    let next_asc = if cur_col == col { 1 - L.table_sort_asc(wid) } else { 1 }
+    table_sort(wid, col, next_asc)
+    let ev = L.get_ev2_id(wid)
+    if ev > 0 { nui_dispatch(wid, NUI_EV_TABLE_SORT, ev, col) }
+}
+
+pub fn simulate_tree_toggle(wid: i64, node_id: i64) {
+    let next = 1 - L.tree_is_expanded(wid, node_id)
+    tree_set_expanded(wid, node_id, next)
+    L.tree_set_selected_node(wid, node_id)
+    let ev = L.get_ev2_id(wid)
+    if ev > 0 { nui_dispatch(wid, NUI_EV_TREE_TOGGLE, ev, node_id) }
+}
+
+pub fn simulate_canvas_click(wid: i64, x: i64, y: i64) {
+    let ev = L.get_ev_id(wid)
+    if ev > 0 { nui_dispatch(wid, NUI_EV_CANVAS_CLICK, ev, (x << 16) | (y & 65535)) }
 }

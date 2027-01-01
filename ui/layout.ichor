@@ -35,6 +35,17 @@ pub const WK_GRID: i64        = 27
 pub const WK_POPOVER: i64     = 28
 pub const WK_SWATCH: i64      = 29
 pub const WK_IMAGE: i64       = 30
+pub const WK_TABLE: i64       = 31
+pub const WK_TREE: i64        = 32
+pub const WK_CANVAS: i64      = 33
+
+// Retained 2D Canvas draw opcodes
+pub const CANVAS_CLEAR: i64   = 1
+pub const CANVAS_RECT: i64    = 2
+pub const CANVAS_RRECT: i64   = 3
+pub const CANVAS_CIRCLE: i64  = 4
+pub const CANVAS_LINE: i64    = 5
+pub const CANVAS_TEXT: i64    = 6
 
 // Semantic surface variants for native Raycast/HUD styling
 pub const SURF_DEFAULT: i64     = 0
@@ -72,6 +83,10 @@ pub const JUSTIFY_BETWEEN: i64 = 3
 // Flat Struct-of-Arrays (SoA) widget store (index 0 = sentinel null widget)
 static mut g_inited: i64 = 0
 static mut g_cnt: i64 = 0
+static mut g_live_cnt: i64 = 0
+static mut g_open_win_cnt: i64 = 0
+static mut g_alive: Vec = 0
+static mut g_free_ids: Vec = 0
 static mut g_kind: Vec = 0
 static mut g_parent: Vec = 0
 static mut g_first_ch: Vec = 0
@@ -90,12 +105,57 @@ static mut g_req_w: Vec = 0
 static mut g_req_h: Vec = 0
 static mut g_min_w: Vec = 0
 static mut g_min_h: Vec = 0
+static mut g_max_w: Vec = 0
+static mut g_max_h: Vec = 0
+static mut g_wrap: Vec = 0
 static mut g_align: Vec = 0
 static mut g_justify: Vec = 0
 static mut g_split_pct: Vec = 0
 static mut g_active_tab: Vec = 0
 static mut g_visible: Vec = 0
 static mut g_enabled: Vec = 0
+static mut g_win_open: Vec = 0
+static mut g_win_modal_parent: Vec = 0
+static mut g_ev2_id: Vec = 0
+static mut g_drop_ev: Vec = 0
+static mut g_a11y_label: StrVec = 0
+static mut g_a11y_role: StrVec = 0
+static mut g_focused_wid: Vec = 0
+
+// TableView (WK_TABLE) retained model (columns + tab-separated rows + sorting)
+static mut g_tbl_col_owner: Vec = 0
+static mut g_tbl_col_title: StrVec = 0
+static mut g_tbl_col_weight: Vec = 0
+static mut g_tbl_row_owner: Vec = 0
+static mut g_tbl_row_cells: StrVec = 0
+static mut g_tbl_sort_col: Vec = 0
+static mut g_tbl_sort_asc: Vec = 0
+static mut g_tbl_row_cnt: Vec = 0
+
+// TreeView (WK_TREE) retained hierarchical model + visible flattened cache
+static mut g_tr_owner: Vec = 0
+static mut g_tr_parent: Vec = 0
+static mut g_tr_icon: StrVec = 0
+static mut g_tr_label: StrVec = 0
+static mut g_tr_exp: Vec = 0
+static mut g_tr_expandable: Vec = 0
+static mut g_tr_depth: Vec = 0
+static mut g_tr_vis_owner: Vec = 0
+static mut g_tr_vis_node: Vec = 0
+static mut g_tr_sel_node: Vec = 0
+
+// Canvas (WK_CANVAS) retained 2D draw command list
+static mut g_cv_bg: Vec = 0
+static mut g_cv_owner: Vec = 0
+static mut g_cv_op: Vec = 0
+static mut g_cv_a: Vec = 0
+static mut g_cv_b: Vec = 0
+static mut g_cv_c: Vec = 0
+static mut g_cv_d: Vec = 0
+static mut g_cv_e: Vec = 0
+static mut g_cv_rgb: Vec = 0
+static mut g_cv_alpha: Vec = 0
+static mut g_cv_text: StrVec = 0
 
 // Content & visual properties
 static mut g_text: StrVec = 0
@@ -170,6 +230,10 @@ pub fn ensure_init() {
     if g_inited == 1 { return }
     g_inited = 1
     g_cnt = 1
+    g_live_cnt = 0
+    g_open_win_cnt = 0
+    g_alive = Vec.with_capacity(256)
+    g_free_ids = Vec.with_capacity(64)
     g_kind = Vec.with_capacity(256)
     g_parent = Vec.with_capacity(256)
     g_first_ch = Vec.with_capacity(256)
@@ -186,12 +250,51 @@ pub fn ensure_init() {
     g_req_h = Vec.with_capacity(256)
     g_min_w = Vec.with_capacity(256)
     g_min_h = Vec.with_capacity(256)
+    g_max_w = Vec.with_capacity(256)
+    g_max_h = Vec.with_capacity(256)
+    g_wrap = Vec.with_capacity(256)
     g_align = Vec.with_capacity(256)
     g_justify = Vec.with_capacity(256)
     g_split_pct = Vec.with_capacity(256)
     g_active_tab = Vec.with_capacity(256)
     g_visible = Vec.with_capacity(256)
     g_enabled = Vec.with_capacity(256)
+    g_win_open = Vec.with_capacity(256)
+    g_win_modal_parent = Vec.with_capacity(256)
+    g_ev2_id = Vec.with_capacity(256)
+    g_drop_ev = Vec.with_capacity(256)
+    g_a11y_label = StrVec.with_capacity(256)
+    g_a11y_role = StrVec.with_capacity(256)
+    g_focused_wid = Vec.with_capacity(256)
+    g_tbl_col_owner = Vec.with_capacity(32)
+    g_tbl_col_title = StrVec.with_capacity(32)
+    g_tbl_col_weight = Vec.with_capacity(32)
+    g_tbl_row_owner = Vec.with_capacity(256)
+    g_tbl_row_cells = StrVec.with_capacity(256)
+    g_tbl_sort_col = Vec.with_capacity(256)
+    g_tbl_sort_asc = Vec.with_capacity(256)
+    g_tbl_row_cnt = Vec.with_capacity(256)
+    g_tr_owner = Vec.with_capacity(128)
+    g_tr_parent = Vec.with_capacity(128)
+    g_tr_icon = StrVec.with_capacity(128)
+    g_tr_label = StrVec.with_capacity(128)
+    g_tr_exp = Vec.with_capacity(128)
+    g_tr_expandable = Vec.with_capacity(128)
+    g_tr_depth = Vec.with_capacity(128)
+    g_tr_vis_owner = Vec.with_capacity(128)
+    g_tr_vis_node = Vec.with_capacity(128)
+    g_tr_sel_node = Vec.with_capacity(256)
+    g_cv_bg = Vec.with_capacity(256)
+    g_cv_owner = Vec.with_capacity(128)
+    g_cv_op = Vec.with_capacity(128)
+    g_cv_a = Vec.with_capacity(128)
+    g_cv_b = Vec.with_capacity(128)
+    g_cv_c = Vec.with_capacity(128)
+    g_cv_d = Vec.with_capacity(128)
+    g_cv_e = Vec.with_capacity(128)
+    g_cv_rgb = Vec.with_capacity(128)
+    g_cv_alpha = Vec.with_capacity(128)
+    g_cv_text = StrVec.with_capacity(128)
     g_text = StrVec.with_capacity(256)
     g_placeholder = StrVec.with_capacity(256)
     g_val = Vec.with_capacity(256)
@@ -245,11 +348,94 @@ pub fn ensure_init() {
     g_dirty_items = Vec.with_capacity(8)
     g_items_busy = 0
     // Sentinel widget 0
-    push_slot(0, 0, "", "", 0)
+    let _ = push_slot(0, 0, "", "", 0)
+    g_alive[0] = 0
+}
+
+fn reset_slot(id: i64, kind: i64, parent: i64, text: str, ph: str, ev_id: i64) {
+    g_alive[id] = 1
+    g_kind[id] = kind
+    g_parent[id] = parent
+    g_first_ch[id] = 0
+    g_last_ch[id] = 0
+    g_next_sib[id] = 0
+    g_ch_cnt[id] = 0
+    g_pad_l[id] = 0
+    g_pad_t[id] = 0
+    g_pad_r[id] = 0
+    g_pad_b[id] = 0
+    g_gap[id] = 0
+    g_flex[id] = 0
+    g_req_w[id] = -1
+    g_req_h[id] = -1
+    g_min_w[id] = 0
+    g_min_h[id] = 0
+    g_max_w[id] = 0
+    g_max_h[id] = 0
+    g_wrap[id] = 0
+    g_align[id] = ALIGN_STRETCH
+    g_justify[id] = JUSTIFY_START
+    g_split_pct[id] = 30
+    g_active_tab[id] = 0
+    g_visible[id] = 1
+    g_enabled[id] = 1
+    g_win_open[id] = 0
+    g_win_modal_parent[id] = 0
+    g_ev2_id[id] = 0
+    g_drop_ev[id] = 0
+    g_a11y_label.set(id, "")
+    g_a11y_role.set(id, "")
+    g_focused_wid[id] = 0
+    g_tbl_sort_col[id] = -1
+    g_tbl_sort_asc[id] = 1
+    g_tbl_row_cnt[id] = 0
+    g_tr_sel_node[id] = -1
+    g_cv_bg[id] = 0x0B0C14
+    g_text.set(id, text)
+    g_placeholder.set(id, ph)
+    g_val[id] = 0
+    g_min_val[id] = 0
+    g_max_val[id] = 100
+    g_checked[id] = 0
+    g_selected[id] = 0
+    g_fg[id] = -1
+    g_bg[id] = -1
+    g_font_sz[id] = 0
+    g_bold[id] = 0
+    g_mono[id] = 0
+    g_radius[id] = 0
+    g_ev_id[id] = ev_id
+    g_dark[id] = 1
+    g_hud[id] = 0
+    g_borderless[id] = 0
+    g_surface[id] = 0
+    g_grid_cols[id] = 8
+    g_loading[id] = 0
+    g_native_h[id] = 0
+    g_aux_h[id] = 0
+    g_aux2_h[id] = 0
+    g_mw[id] = 0
+    g_mh[id] = 0
+    g_cx[id] = 0
+    g_cy[id] = 0
+    g_cw[id] = 0
+    g_ch[id] = 0
+    g_ax[id] = 0
+    g_ay[id] = 0
+    g_item_cnt[id] = 0
+    g_item_first[id] = -1
+    g_item_last[id] = -1
+    g_item_contig[id] = 1
 }
 
 fn push_slot(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
+    if g_free_ids.len() > 0 {
+        let rid = g_free_ids.pop()
+        reset_slot(rid, kind, parent, text, ph, ev_id)
+        return rid
+    }
     let id = g_kind.len()
+    g_alive.push(1)
     g_kind.push(kind)
     g_parent.push(parent)
     g_first_ch.push(0)
@@ -266,12 +452,27 @@ fn push_slot(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
     g_req_h.push(-1)
     g_min_w.push(0)
     g_min_h.push(0)
+    g_max_w.push(0)
+    g_max_h.push(0)
+    g_wrap.push(0)
     g_align.push(ALIGN_STRETCH)
     g_justify.push(JUSTIFY_START)
     g_split_pct.push(30)
     g_active_tab.push(0)
     g_visible.push(1)
     g_enabled.push(1)
+    g_win_open.push(0)
+    g_win_modal_parent.push(0)
+    g_ev2_id.push(0)
+    g_drop_ev.push(0)
+    g_a11y_label.push("")
+    g_a11y_role.push("")
+    g_focused_wid.push(0)
+    g_tbl_sort_col.push(-1)
+    g_tbl_sort_asc.push(1)
+    g_tbl_row_cnt.push(0)
+    g_tr_sel_node.push(-1)
+    g_cv_bg.push(0x0B0C14)
     g_text.push(text)
     g_placeholder.push(ph)
     g_val.push(0)
@@ -320,8 +521,14 @@ pub fn count() -> i64 {
     g_kind.len() - 1
 }
 
+pub fn live_count() -> i64 {
+    ensure_init()
+    g_live_cnt
+}
+
 pub fn valid(id: i64) -> i64 {
     if g_inited == 0 || id <= 0 || id >= g_kind.len() { return 0 }
+    if g_alive[id] == 0 { return 0 }
     1
 }
 
@@ -329,6 +536,11 @@ pub fn create(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
     ensure_init()
     let id = push_slot(kind, parent, text, ph, ev_id)
     g_cnt = g_kind.len()
+    g_live_cnt += 1
+    if kind == WK_WINDOW {
+        g_win_open[id] = 1
+        g_open_win_cnt += 1
+    }
     // Sensible defaults per widget kind (matching native OS + Web CSS defaults)
     if kind == WK_CARD {
         g_pad_l[id] = 16; g_pad_t[id] = 16; g_pad_r[id] = 16; g_pad_b[id] = 16
@@ -347,7 +559,7 @@ pub fn create(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
         g_radius[id] = 6
     } else if kind == WK_SPACER {
         g_flex[id] = 1
-    } else if kind == WK_SCROLL || kind == WK_TABS || kind == WK_HSPLIT || kind == WK_VSPLIT || kind == WK_TEXTAREA || kind == WK_LIST || kind == WK_GRID {
+    } else if kind == WK_SCROLL || kind == WK_TABS || kind == WK_HSPLIT || kind == WK_VSPLIT || kind == WK_TEXTAREA || kind == WK_LIST || kind == WK_GRID || kind == WK_TABLE || kind == WK_TREE || kind == WK_CANVAS {
         g_flex[id] = 1
     } else if kind == WK_POPOVER {
         g_pad_l[id] = 6; g_pad_t[id] = 6; g_pad_r[id] = 6; g_pad_b[id] = 6
@@ -365,7 +577,7 @@ pub fn create(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
     } else if kind == WK_VSTACK {
         g_gap[id] = 8
     }
-    if parent > 0 && parent < id {
+    if valid(parent) == 1 && parent != id {
         if g_first_ch[parent] == 0 {
             g_first_ch[parent] = id
             g_last_ch[parent] = id
@@ -378,6 +590,580 @@ pub fn create(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
     }
     id
 }
+
+pub fn unlink_child(id: i64) {
+    if valid(id) == 0 { return }
+    let p = g_parent[id]
+    if valid(p) == 0 { return }
+    var prev: i64 = 0
+    var cur = g_first_ch[p]
+    while cur != 0 {
+        if cur == id {
+            let nxt = g_next_sib[cur]
+            if prev == 0 { g_first_ch[p] = nxt }
+            else { g_next_sib[prev] = nxt }
+            if g_last_ch[p] == cur { g_last_ch[p] = prev }
+            g_next_sib[cur] = 0
+            g_parent[cur] = 0
+            if g_ch_cnt[p] > 0 { g_ch_cnt[p] = g_ch_cnt[p] - 1 }
+            return
+        }
+        prev = cur
+        cur = g_next_sib[cur]
+    }
+}
+
+pub fn destroy_subtree_data(id: i64) {
+    if valid(id) == 0 { return }
+    unlink_child(id)
+    destroy_subtree_rec(id)
+}
+
+fn destroy_subtree_rec(id: i64) {
+    if valid(id) == 0 { return }
+    var ch = g_first_ch[id]
+    while ch != 0 {
+        let nxt = g_next_sib[ch]
+        g_parent[ch] = 0
+        g_next_sib[ch] = 0
+        destroy_subtree_rec(ch)
+        ch = nxt
+    }
+    g_first_ch[id] = 0
+    g_last_ch[id] = 0
+    g_ch_cnt[id] = 0
+    clear_items(id)
+    let k = g_kind[id]
+    if k == WK_TABLE { table_clear_all(id) }
+    else if k == WK_TREE { tree_clear(id) }
+    else if k == WK_CANVAS { canvas_clear(id, 0) }
+    else if k == WK_WINDOW {
+        if g_win_open[id] == 1 {
+            g_win_open[id] = 0
+            if g_open_win_cnt > 0 { g_open_win_cnt -= 1 }
+        }
+        drop_layout(id)
+    }
+    // Remove id from g_dirty_items if queued
+    var kept: i64 = 0
+    var di: i64 = 0
+    while di < g_dirty_items.len() {
+        if g_dirty_items[di] != id {
+            g_dirty_items[kept] = g_dirty_items[di]
+            kept += 1
+        }
+        di += 1
+    }
+    while g_dirty_items.len() > kept { let _ = g_dirty_items.pop() }
+    g_alive[id] = 0
+    g_kind[id] = 0
+    g_parent[id] = 0
+    g_native_h[id] = 0
+    g_aux_h[id] = 0
+    g_aux2_h[id] = 0
+    g_text.set(id, "")
+    g_placeholder.set(id, "")
+    g_a11y_label.set(id, "")
+    g_a11y_role.set(id, "")
+    if g_live_cnt > 0 { g_live_cnt -= 1 }
+    g_free_ids.push(id)
+}
+
+pub fn open_window_count() -> i64 { ensure_init(); g_open_win_cnt }
+pub fn is_window_open(win: i64) -> i64 { if valid(win) == 0 { return 0 }; g_win_open[win] }
+pub fn mark_window_closed(win: i64) {
+    if valid(win) == 0 { return }
+    if g_kind[win] == WK_WINDOW && g_win_open[win] == 1 {
+        g_win_open[win] = 0
+        if g_open_win_cnt > 0 { g_open_win_cnt -= 1 }
+    }
+}
+pub fn set_modal_parent(win: i64, pwin: i64) { if valid(win) == 1 { g_win_modal_parent[win] = pwin } }
+pub fn modal_parent(win: i64) -> i64 { if valid(win) == 0 { return 0 }; g_win_modal_parent[win] }
+pub fn set_ev2_id(id: i64, ev: i64) { if valid(id) == 1 { g_ev2_id[id] = ev } }
+pub fn get_ev2_id(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_ev2_id[id] }
+pub fn set_drop_ev(id: i64, ev: i64) { if valid(id) == 1 { g_drop_ev[id] = ev } }
+pub fn get_drop_ev(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_drop_ev[id] }
+pub fn set_a11y_label(id: i64, s: str) { if valid(id) == 1 { g_a11y_label.set(id, s) } }
+pub fn get_a11y_label(id: i64) -> str { if valid(id) == 0 { return "" }; g_a11y_label.get(id) }
+pub fn set_a11y_role(id: i64, s: str) { if valid(id) == 1 { g_a11y_role.set(id, s) } }
+pub fn get_a11y_role(id: i64) -> str { if valid(id) == 0 { return "" }; g_a11y_role.get(id) }
+pub fn set_wrap(id: i64, on: i64) { if valid(id) == 1 { g_wrap[id] = if on != 0 { 1 } else { 0 } } }
+pub fn get_wrap(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_wrap[id] }
+pub fn set_max_size(id: i64, mw: i64, mh: i64) { if valid(id) == 1 { g_max_w[id] = mw; g_max_h[id] = mh } }
+pub fn get_max_w(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_max_w[id] }
+pub fn get_max_h(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_max_h[id] }
+pub fn set_focused_wid(win: i64, wid: i64) { if valid(win) == 1 { g_focused_wid[win] = wid } }
+pub fn get_focused_wid(win: i64) -> i64 { if valid(win) == 0 { return 0 }; g_focused_wid[win] }
+
+fn is_focusable_kind(k: i64) -> i64 {
+    if k == WK_BUTTON || k == WK_PRIMARY_BTN || k == WK_DANGER_BTN || k == WK_INPUT || k == WK_PASSWORD || k == WK_TEXTAREA || k == WK_CHECKBOX || k == WK_TOGGLE || k == WK_SLIDER || k == WK_SELECT || k == WK_LIST || k == WK_GRID || k == WK_TABLE || k == WK_TREE { return 1 }
+    0
+}
+
+fn collect_focusable(id: i64, out: Vec) {
+    if valid(id) == 0 || g_visible[id] == 0 { return }
+    if g_enabled[id] == 1 && is_focusable_kind(g_kind[id]) == 1 && is_effectively_visible(id) == 1 {
+        out.push(id)
+    }
+    var ch = g_first_ch[id]
+    while ch != 0 {
+        collect_focusable(ch, out)
+        ch = g_next_sib[ch]
+    }
+}
+
+pub fn find_focusable(win: i64, cur: i64, dir: i64) -> i64 {
+    if valid(win) == 0 { return 0 }
+    let list = Vec.with_capacity(32)
+    collect_focusable(win, list)
+    let n = list.len()
+    if n == 0 { return 0 }
+    var idx: i64 = -1
+    var i: i64 = 0
+    while i < n {
+        if list[i] == cur { idx = i; break }
+        i += 1
+    }
+    if idx < 0 { return if dir < 0 { list[n - 1] } else { list[0] } }
+    if dir < 0 { return list[(idx + n - 1) % n] }
+    list[(idx + 1) % n]
+}
+
+// ===========================================================================
+// TableView (WK_TABLE) Retained Data Model & Sorting
+// ===========================================================================
+
+pub fn table_add_col(wid: i64, title: str, weight: i64) -> i64 {
+    if valid(wid) == 0 { return 0 }
+    let c = table_col_count(wid)
+    g_tbl_col_owner.push(wid)
+    g_tbl_col_title.push(title)
+    g_tbl_col_weight.push(if weight > 0 { weight } else { 1 })
+    c
+}
+
+pub fn table_col_count(wid: i64) -> i64 {
+    if valid(wid) == 0 { return 0 }
+    var cnt: i64 = 0
+    var i: i64 = 0
+    while i < g_tbl_col_owner.len() {
+        if g_tbl_col_owner[i] == wid { cnt += 1 }
+        i += 1
+    }
+    cnt
+}
+
+pub fn table_col_title(wid: i64, col: i64) -> str {
+    if valid(wid) == 0 || col < 0 { return "" }
+    var seen: i64 = 0
+    var i: i64 = 0
+    while i < g_tbl_col_owner.len() {
+        if g_tbl_col_owner[i] == wid {
+            if seen == col { return g_tbl_col_title.get(i) }
+            seen += 1
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn table_col_weight(wid: i64, col: i64) -> i64 {
+    if valid(wid) == 0 || col < 0 { return 1 }
+    var seen: i64 = 0
+    var i: i64 = 0
+    while i < g_tbl_col_owner.len() {
+        if g_tbl_col_owner[i] == wid {
+            if seen == col { return g_tbl_col_weight[i] }
+            seen += 1
+        }
+        i += 1
+    }
+    1
+}
+
+pub fn table_clear(wid: i64) {
+    if valid(wid) == 0 { return }
+    var wr: i64 = 0
+    var rd: i64 = 0
+    let n = g_tbl_row_owner.len()
+    while rd < n {
+        if g_tbl_row_owner[rd] != wid {
+            if wr != rd {
+                g_tbl_row_owner[wr] = g_tbl_row_owner[rd]
+                g_tbl_row_cells.set(wr, g_tbl_row_cells.get(rd))
+            }
+            wr += 1
+        }
+        rd += 1
+    }
+    while g_tbl_row_owner.len() > wr {
+        let _ = g_tbl_row_owner.pop()
+        let _ = g_tbl_row_cells.pop()
+    }
+    g_tbl_row_cnt[wid] = 0
+}
+
+fn table_clear_all(wid: i64) {
+    table_clear(wid)
+    var wr: i64 = 0
+    var rd: i64 = 0
+    let n = g_tbl_col_owner.len()
+    while rd < n {
+        if g_tbl_col_owner[rd] != wid {
+            if wr != rd {
+                g_tbl_col_owner[wr] = g_tbl_col_owner[rd]
+                g_tbl_col_title.set(wr, g_tbl_col_title.get(rd))
+                g_tbl_col_weight[wr] = g_tbl_col_weight[rd]
+            }
+            wr += 1
+        }
+        rd += 1
+    }
+    while g_tbl_col_owner.len() > wr {
+        let _ = g_tbl_col_owner.pop()
+        let _ = g_tbl_col_title.pop()
+        let _ = g_tbl_col_weight.pop()
+    }
+}
+
+pub fn table_add_row(wid: i64, cells_tab: str) -> i64 {
+    if valid(wid) == 0 { return -1 }
+    let r = g_tbl_row_cnt[wid]
+    g_tbl_row_owner.push(wid)
+    g_tbl_row_cells.push(cells_tab)
+    g_tbl_row_cnt[wid] = r + 1
+    r
+}
+
+pub fn table_row_count(wid: i64) -> i64 {
+    if valid(wid) == 0 { return 0 }
+    g_tbl_row_cnt[wid]
+}
+
+fn table_row_slot(wid: i64, row: i64) -> i64 {
+    if valid(wid) == 0 || row < 0 || row >= g_tbl_row_cnt[wid] { return -1 }
+    var seen: i64 = 0
+    var i: i64 = 0
+    let n = g_tbl_row_owner.len()
+    while i < n {
+        if g_tbl_row_owner[i] == wid {
+            if seen == row { return i }
+            seen += 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+pub fn table_row_raw(wid: i64, row: i64) -> str {
+    let s = table_row_slot(wid, row)
+    if s < 0 { return "" }
+    g_tbl_row_cells.get(s)
+}
+
+fn tab_cell_slice(raw: str, col: i64) -> str {
+    if col < 0 { return "" }
+    let n = str.len(raw)
+    var cur: i64 = 0
+    var start: i64 = 0
+    var i: i64 = 0
+    while i <= n {
+        if i == n || str.byte_at(raw, i) == 9 {
+            if cur == col { return str.slice(raw, start, i) }
+            cur += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn table_cell(wid: i64, row: i64, col: i64) -> str {
+    let raw = table_row_raw(wid, row)
+    tab_cell_slice(raw, col)
+}
+
+pub fn table_set_cell(wid: i64, row: i64, col: i64, val: str) {
+    let slot = table_row_slot(wid, row)
+    if slot < 0 || col < 0 { return }
+    let raw = g_tbl_row_cells.get(slot)
+    let cols = max2(table_col_count(wid), col + 1)
+    var sb = StringBuilder.with_capacity(str.len(raw) + str.len(val) + 8)
+    var c: i64 = 0
+    while c < cols {
+        if c > 0 { sb.push_byte(9) }
+        if c == col { sb.push_str(val) }
+        else { sb.push_str(tab_cell_slice(raw, c)) }
+        c += 1
+    }
+    g_tbl_row_cells.set(slot, sb.finish())
+}
+
+fn cmp_str_ci(a: str, b: str) -> i64 {
+    let an = str.len(a)
+    let bn = str.len(b)
+    let lim = if an < bn { an } else { bn }
+    var i: i64 = 0
+    while i < lim {
+        var ca = str.byte_at(a, i)
+        var cb = str.byte_at(b, i)
+        if ca >= 65 && ca <= 90 { ca += 32 }
+        if cb >= 65 && cb <= 90 { cb += 32 }
+        if ca < cb { return -1 }
+        if ca > cb { return 1 }
+        i += 1
+    }
+    if an < bn { return -1 }
+    if an > bn { return 1 }
+    0
+}
+
+pub fn table_sort(wid: i64, col: i64, asc: i64) {
+    if valid(wid) == 0 || col < 0 { return }
+    g_tbl_sort_col[wid] = col
+    g_tbl_sort_asc[wid] = if asc != 0 { 1 } else { 0 }
+    let slots = Vec.with_capacity(g_tbl_row_cnt[wid])
+    var i: i64 = 0
+    while i < g_tbl_row_owner.len() {
+        if g_tbl_row_owner[i] == wid { slots.push(i) }
+        i += 1
+    }
+    let n = slots.len()
+    if n <= 1 { return }
+    // Shell sort (O(N log^2 N), zero recursion, zero extra allocation)
+    var gap = n / 2
+    while gap > 0 {
+        var j = gap
+        while j < n {
+            let tmp = g_tbl_row_cells.get(slots[j])
+            let tk = tab_cell_slice(tmp, col)
+            var k = j
+            while k >= gap {
+                let prev = g_tbl_row_cells.get(slots[k - gap])
+                let pk = tab_cell_slice(prev, col)
+                let c = cmp_str_ci(pk, tk)
+                let swap = if asc != 0 { if c > 0 { 1 } else { 0 } } else { if c < 0 { 1 } else { 0 } }
+                if swap == 0 { break }
+                g_tbl_row_cells.set(slots[k], prev)
+                k -= gap
+            }
+            g_tbl_row_cells.set(slots[k], tmp)
+            j += 1
+        }
+        gap = gap / 2
+    }
+}
+
+pub fn table_sort_col(wid: i64) -> i64 { if valid(wid) == 0 { return -1 }; g_tbl_sort_col[wid] }
+pub fn table_sort_asc(wid: i64) -> i64 { if valid(wid) == 0 { return 1 }; g_tbl_sort_asc[wid] }
+
+// ===========================================================================
+// TreeView (WK_TREE) Retained Hierarchical Model & Visible Row Cache
+// ===========================================================================
+
+fn tree_rebuild_vis(wid: i64) {
+    // Remove old visible rows for wid
+    var wr: i64 = 0
+    var rd: i64 = 0
+    let vn = g_tr_vis_owner.len()
+    while rd < vn {
+        if g_tr_vis_owner[rd] != wid {
+            if wr != rd {
+                g_tr_vis_owner[wr] = g_tr_vis_owner[rd]
+                g_tr_vis_node[wr] = g_tr_vis_node[rd]
+            }
+            wr += 1
+        }
+        rd += 1
+    }
+    while g_tr_vis_owner.len() > wr {
+        let _ = g_tr_vis_owner.pop()
+        let _ = g_tr_vis_node.pop()
+    }
+    tree_vis_dfs(wid, -1)
+}
+
+fn tree_vis_dfs(wid: i64, parent_node: i64) {
+    var i: i64 = 0
+    let n = g_tr_owner.len()
+    while i < n {
+        if g_tr_owner[i] == wid && g_tr_parent[i] == parent_node {
+            g_tr_vis_owner.push(wid)
+            g_tr_vis_node.push(i)
+            if g_tr_exp[i] == 1 {
+                tree_vis_dfs(wid, i)
+            }
+        }
+        i += 1
+    }
+}
+
+pub fn tree_clear(wid: i64) {
+    if valid(wid) == 0 { return }
+    var i: i64 = 0
+    while i < g_tr_owner.len() {
+        if g_tr_owner[i] == wid { g_tr_owner[i] = -1 }
+        i += 1
+    }
+    g_tr_sel_node[wid] = -1
+    tree_rebuild_vis(wid)
+}
+
+pub fn tree_add_node(wid: i64, parent_node: i64, icon: str, label: str, expandable: i64) -> i64 {
+    if valid(wid) == 0 { return -1 }
+    let nid = g_tr_owner.len()
+    let depth = if parent_node >= 0 && parent_node < nid && g_tr_owner[parent_node] == wid { g_tr_depth[parent_node] + 1 } else { 0 }
+    g_tr_owner.push(wid)
+    g_tr_parent.push(if depth == 0 { -1 } else { parent_node })
+    g_tr_icon.push(icon)
+    g_tr_label.push(label)
+    g_tr_exp.push(0)
+    g_tr_expandable.push(if expandable != 0 { 1 } else { 0 })
+    g_tr_depth.push(depth)
+    if depth > 0 { g_tr_expandable[parent_node] = 1 }
+    tree_rebuild_vis(wid)
+    nid
+}
+
+pub fn tree_set_expanded(wid: i64, node_id: i64, exp: i64) {
+    if valid(wid) == 0 || node_id < 0 || node_id >= g_tr_owner.len() || g_tr_owner[node_id] != wid { return }
+    g_tr_exp[node_id] = if exp != 0 { 1 } else { 0 }
+    tree_rebuild_vis(wid)
+}
+
+pub fn tree_is_expanded(wid: i64, node_id: i64) -> i64 {
+    if valid(wid) == 0 || node_id < 0 || node_id >= g_tr_owner.len() || g_tr_owner[node_id] != wid { return 0 }
+    g_tr_exp[node_id]
+}
+
+pub fn tree_node_label(wid: i64, node_id: i64) -> str {
+    if valid(wid) == 0 || node_id < 0 || node_id >= g_tr_owner.len() || g_tr_owner[node_id] != wid { return "" }
+    g_tr_label.get(node_id)
+}
+
+pub fn tree_node_icon(wid: i64, node_id: i64) -> str {
+    if valid(wid) == 0 || node_id < 0 || node_id >= g_tr_owner.len() || g_tr_owner[node_id] != wid { return "" }
+    g_tr_icon.get(node_id)
+}
+
+pub fn tree_node_depth(wid: i64, node_id: i64) -> i64 {
+    if valid(wid) == 0 || node_id < 0 || node_id >= g_tr_owner.len() || g_tr_owner[node_id] != wid { return 0 }
+    g_tr_depth[node_id]
+}
+
+pub fn tree_node_expandable(wid: i64, node_id: i64) -> i64 {
+    if valid(wid) == 0 || node_id < 0 || node_id >= g_tr_owner.len() || g_tr_owner[node_id] != wid { return 0 }
+    g_tr_expandable[node_id]
+}
+
+pub fn tree_vis_count(wid: i64) -> i64 {
+    if valid(wid) == 0 { return 0 }
+    var cnt: i64 = 0
+    var i: i64 = 0
+    while i < g_tr_vis_owner.len() {
+        if g_tr_vis_owner[i] == wid { cnt += 1 }
+        i += 1
+    }
+    cnt
+}
+
+pub fn tree_vis_node(wid: i64, row: i64) -> i64 {
+    if valid(wid) == 0 || row < 0 { return -1 }
+    var seen: i64 = 0
+    var i: i64 = 0
+    while i < g_tr_vis_owner.len() {
+        if g_tr_vis_owner[i] == wid {
+            if seen == row { return g_tr_vis_node[i] }
+            seen += 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+pub fn tree_set_selected_node(wid: i64, node_id: i64) { if valid(wid) == 1 { g_tr_sel_node[wid] = node_id } }
+pub fn tree_selected_node(wid: i64) -> i64 { if valid(wid) == 0 { return -1 }; g_tr_sel_node[wid] }
+
+// ===========================================================================
+// Canvas (WK_CANVAS) Retained 2D Draw Command Buffer
+// ===========================================================================
+
+pub fn canvas_clear(wid: i64, rgb: i64) {
+    if valid(wid) == 0 { return }
+    g_cv_bg[wid] = rgb
+    var wr: i64 = 0
+    var rd: i64 = 0
+    let n = g_cv_owner.len()
+    while rd < n {
+        if g_cv_owner[rd] != wid {
+            if wr != rd {
+                g_cv_owner[wr] = g_cv_owner[rd]
+                g_cv_op[wr] = g_cv_op[rd]
+                g_cv_a[wr] = g_cv_a[rd]
+                g_cv_b[wr] = g_cv_b[rd]
+                g_cv_c[wr] = g_cv_c[rd]
+                g_cv_d[wr] = g_cv_d[rd]
+                g_cv_e[wr] = g_cv_e[rd]
+                g_cv_rgb[wr] = g_cv_rgb[rd]
+                g_cv_alpha[wr] = g_cv_alpha[rd]
+                g_cv_text.set(wr, g_cv_text.get(rd))
+            }
+            wr += 1
+        }
+        rd += 1
+    }
+    while g_cv_owner.len() > wr {
+        let _ = g_cv_owner.pop(); let _ = g_cv_op.pop()
+        let _ = g_cv_a.pop(); let _ = g_cv_b.pop(); let _ = g_cv_c.pop()
+        let _ = g_cv_d.pop(); let _ = g_cv_e.pop()
+        let _ = g_cv_rgb.pop(); let _ = g_cv_alpha.pop(); let _ = g_cv_text.pop()
+    }
+}
+
+pub fn canvas_push(wid: i64, op: i64, a: i64, b: i64, c: i64, d: i64, e: i64, rgb: i64, alpha_pct: i64, text: str) {
+    if valid(wid) == 0 { return }
+    g_cv_owner.push(wid)
+    g_cv_op.push(op)
+    g_cv_a.push(a); g_cv_b.push(b); g_cv_c.push(c); g_cv_d.push(d); g_cv_e.push(e)
+    g_cv_rgb.push(rgb)
+    g_cv_alpha.push(alpha_pct)
+    g_cv_text.push(text)
+}
+
+pub fn canvas_bg(wid: i64) -> i64 { if valid(wid) == 0 { return 0x0B0C14 }; g_cv_bg[wid] }
+pub fn canvas_cmd_count(wid: i64) -> i64 {
+    if valid(wid) == 0 { return 0 }
+    var cnt: i64 = 0
+    var i: i64 = 0
+    while i < g_cv_owner.len() {
+        if g_cv_owner[i] == wid { cnt += 1 }
+        i += 1
+    }
+    cnt
+}
+fn canvas_cmd_slot(wid: i64, idx: i64) -> i64 {
+    if valid(wid) == 0 || idx < 0 { return -1 }
+    var seen: i64 = 0
+    var i: i64 = 0
+    while i < g_cv_owner.len() {
+        if g_cv_owner[i] == wid {
+            if seen == idx { return i }
+            seen += 1
+        }
+        i += 1
+    }
+    return -1
+}
+pub fn canvas_cmd_op(wid: i64, idx: i64) -> i64 { let s = canvas_cmd_slot(wid, idx); if s < 0 { 0 } else { g_cv_op[s] } }
+pub fn canvas_cmd_a(wid: i64, idx: i64) -> i64 { let s = canvas_cmd_slot(wid, idx); if s < 0 { 0 } else { g_cv_a[s] } }
+pub fn canvas_cmd_b(wid: i64, idx: i64) -> i64 { let s = canvas_cmd_slot(wid, idx); if s < 0 { 0 } else { g_cv_b[s] } }
+pub fn canvas_cmd_c(wid: i64, idx: i64) -> i64 { let s = canvas_cmd_slot(wid, idx); if s < 0 { 0 } else { g_cv_c[s] } }
+pub fn canvas_cmd_d(wid: i64, idx: i64) -> i64 { let s = canvas_cmd_slot(wid, idx); if s < 0 { 0 } else { g_cv_d[s] } }
+pub fn canvas_cmd_e(wid: i64, idx: i64) -> i64 { let s = canvas_cmd_slot(wid, idx); if s < 0 { 0 } else { g_cv_e[s] } }
+pub fn canvas_cmd_rgb(wid: i64, idx: i64) -> i64 { let s = canvas_cmd_slot(wid, idx); if s < 0 { 0 } else { g_cv_rgb[s] } }
+pub fn canvas_cmd_alpha(wid: i64, idx: i64) -> i64 { let s = canvas_cmd_slot(wid, idx); if s < 0 { 100 } else { g_cv_alpha[s] } }
+pub fn canvas_cmd_text(wid: i64, idx: i64) -> str { let s = canvas_cmd_slot(wid, idx); if s < 0 { "" } else { g_cv_text.get(s) } }
 
 // Getters & Setters
 pub fn kind(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_kind[id] }
@@ -663,7 +1449,7 @@ pub fn find_by_native_h(h: i64) -> i64 {
     if g_inited == 0 || h == 0 { return 0 }
     var i: i64 = 1
     while i < g_kind.len() {
-        if g_native_h[i] == h || g_aux_h[i] == h || g_aux2_h[i] == h { return i }
+        if g_alive[i] == 1 && (g_native_h[i] == h || g_aux_h[i] == h || g_aux2_h[i] == h) { return i }
         i += 1
     }
     0
@@ -718,8 +1504,17 @@ fn intrinsic_size(id: i64) {
     var h: i64 = 0
 
     if k == WK_LABEL {
-        w = max2(32, tlen * char_w + 8)
-        h = max2(22, fs + 10)
+        let raw_w = max2(32, tlen * char_w + 8)
+        let line_h = max2(20, fs + 8)
+        if g_wrap[id] == 1 && (g_req_w[id] > 0 || g_max_w[id] > 0) {
+            let bw = if g_req_w[id] > 0 { g_req_w[id] } else { g_max_w[id] }
+            let lines = max2(1, (raw_w + bw - 1) / max2(1, bw))
+            w = bw
+            h = lines * line_h + 4
+        } else {
+            w = raw_w
+            h = max2(22, fs + 10)
+        }
     } else if k == WK_HEADING {
         w = max2(48, tlen * char_w + 12)
         h = max2(30, fs + 14)
@@ -756,9 +1551,9 @@ fn intrinsic_size(id: i64) {
     } else if k == WK_SELECT {
         w = 160
         h = 32
-    } else if k == WK_LIST || k == WK_GRID || k == WK_IMAGE {
-        w = 200
-        h = 140
+    } else if k == WK_LIST || k == WK_GRID || k == WK_IMAGE || k == WK_TABLE || k == WK_TREE || k == WK_CANVAS {
+        w = 240
+        h = 160
     } else if k == WK_SWATCH {
         w = 20
         h = 20
@@ -864,6 +1659,8 @@ fn intrinsic_size(id: i64) {
     if g_req_h[id] >= 0 { h = g_req_h[id] }
     if w < g_min_w[id] { w = g_min_w[id] }
     if h < g_min_h[id] { h = g_min_h[id] }
+    if g_max_w[id] > 0 && w > g_max_w[id] { w = g_max_w[id] }
+    if g_max_h[id] > 0 && h > g_max_h[id] { h = g_max_h[id] }
     g_mw[id] = w
     g_mh[id] = h
 }
@@ -939,7 +1736,39 @@ fn arrange_column(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64, tab_hdr_h: i6
     }
 }
 
+fn arrange_row_wrap(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64) {
+    let pl = g_pad_l[id]
+    let pt = g_pad_t[id]
+    let pr = g_pad_r[id]
+    let inner_w = max2(1, w - pl - pr)
+    let gap = g_gap[id]
+    var cur_x = pl
+    var cur_y = pt
+    var row_h: i64 = 0
+    var ch = g_first_ch[id]
+    while ch != 0 {
+        if g_visible[ch] == 1 {
+            var ch_w = g_mw[ch]
+            if g_max_w[ch] > 0 && ch_w > g_max_w[ch] { ch_w = g_max_w[ch] }
+            if ch_w > inner_w { ch_w = inner_w }
+            var ch_h = g_mh[ch]
+            if g_max_h[ch] > 0 && ch_h > g_max_h[ch] { ch_h = g_max_h[ch] }
+            if cur_x > pl && cur_x - pl + ch_w > inner_w {
+                cur_x = pl
+                cur_y += row_h + gap
+                row_h = 0
+            }
+            arrange(ch, cur_x, cur_y, ch_w, ch_h, abs_x + cur_x, abs_y + cur_y)
+            cur_x += ch_w + gap
+            if ch_h > row_h { row_h = ch_h }
+        }
+        ch = g_next_sib[ch]
+    }
+    let _ = h
+}
+
 fn arrange_row(id: i64, w: i64, h: i64, abs_x: i64, abs_y: i64) {
+    if g_wrap[id] == 1 { arrange_row_wrap(id, w, h, abs_x, abs_y); return }
     let pl = g_pad_l[id]
     let pt = g_pad_t[id]
     let pr = g_pad_r[id]

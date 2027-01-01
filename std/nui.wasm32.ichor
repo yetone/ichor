@@ -37,8 +37,22 @@ pub const NUI_EV_KEY: i64      = 10
 pub const NUI_EV_HOTKEY: i64   = 11
 pub const NUI_EV_BLUR: i64     = 12
 pub const NUI_EV_TRAY: i64     = 13
-pub const NUI_EV_ACTIVATE: i64 = 14
-pub const NUI_EV_HTTP: i64     = 15
+pub const NUI_EV_ACTIVATE: i64     = 14
+pub const NUI_EV_HTTP: i64         = 15
+pub const NUI_EV_DROP: i64         = 16
+pub const NUI_EV_CTX_MENU: i64     = 17
+pub const NUI_EV_POST: i64         = 18
+pub const NUI_EV_TABLE_SORT: i64   = 19
+pub const NUI_EV_TREE_TOGGLE: i64  = 20
+pub const NUI_EV_CANVAS_CLICK: i64 = 21
+pub const NUI_EV_IME: i64          = 22
+
+pub const NUI_CANVAS_CLEAR: i64    = 1
+pub const NUI_CANVAS_RECT: i64     = 2
+pub const NUI_CANVAS_RRECT: i64    = 3
+pub const NUI_CANVAS_CIRCLE: i64   = 4
+pub const NUI_CANVAS_LINE: i64     = 5
+pub const NUI_CANVAS_TEXT: i64     = 6
 
 pub const NUI_KEY_UP: i64         = 1
 pub const NUI_KEY_DOWN: i64       = 2
@@ -138,6 +152,28 @@ const REG_CLIP_SERIAL: i64 = 744
 const REG_CLIP_PRIVATE: i64 = 752
 const REG_FREE_STR: i64  = 800
 const REG_CLIP_BYTES: i64 = 808
+const REG_FREE_WID: i64  = 816
+const REG_LIVE_WIDS: i64 = 824
+const REG_OPEN_WINS: i64 = 832
+const REG_DROP_STR: i64  = 840
+const REG_TBL_ROWS: i64  = 848
+const REG_TBL_COLS: i64  = 856
+const REG_TBL_SORT_C: i64 = 864
+const REG_TBL_SORT_A: i64 = 872
+const REG_TBL_DATA: i64  = 880
+const REG_TR_CNT: i64    = 888
+const REG_TR_SEL: i64    = 896
+const REG_TR_VIS: i64    = 904
+const REG_TR_LBLS: i64   = 912
+const REG_TR_PARS: i64   = 920
+const REG_TR_EXPS: i64   = 928
+const REG_AUX_EV2: i64   = 936
+const REG_AUX_DROP: i64  = 944
+const REG_A11Y_LBL: i64  = 952
+const REG_A11Y_ROLE: i64 = 960
+const REG_IME_COMP: i64  = 968
+const REG_FOCUS_CUR: i64 = 976
+const REG_AUX_PAR: i64   = 984
 
 const BASE_ST_I64: i64   = 2048
 const BASE_ST_STR: i64   = 10240
@@ -187,6 +223,27 @@ const WOP_KV_DEL: i64       = 31  // (key)
 const WOP_HOTKEY: i64       = 32  // (win, mods, keycode, ev_id)
 const WOP_GRID_COLS: i64    = 33  // (wid, cols)
 const WOP_HTTP_GET: i64     = 34  // (ev_id, url_ptr, url_len)
+const WOP_DESTROY: i64      = 35  // (wid)
+const WOP_MODAL_WINDOW: i64 = 36  // (wid, parent_win, w, h, title)
+const WOP_CLOSE_WINDOW: i64 = 37  // (win)
+const WOP_POST_EVENT: i64   = 38  // (win, ev_id, val)
+const WOP_A11Y: i64         = 39  // (wid, label, role)
+const WOP_ENABLE_DROP: i64  = 40  // (wid, ev_id)
+const WOP_CTX_BEGIN: i64    = 41  // (win)
+const WOP_CTX_ADD: i64      = 42  // (ev_id, label, shortcut)
+const WOP_CTX_SHOW: i64     = 43  // (win, x, y)
+const WOP_FOCUS_STEP: i64   = 44  // (win, dir)
+const WOP_TABLE_COL: i64    = 45  // (wid, weight, title)
+const WOP_TABLE_CLEAR: i64  = 46  // (wid)
+const WOP_TABLE_ROW: i64    = 47  // (wid, cells_tab)
+const WOP_TABLE_CELL: i64   = 48  // (wid, row, col, val)
+const WOP_TABLE_SORT: i64   = 49  // (wid, col, asc)
+const WOP_TREE_CLEAR: i64   = 50  // (wid)
+const WOP_TREE_NODE: i64    = 51  // (wid, node_id, parent_node, expandable, icon, label)
+const WOP_TREE_EXP: i64     = 52  // (wid, node_id, expanded)
+const WOP_CANVAS_CLEAR: i64 = 53  // (wid, rgb)
+const WOP_CANVAS_DRAW: i64  = 54  // (wid, op, a, b, c, d, e, rgb, alpha, text)
+const WOP_CANVAS_COMMIT: i64 = 55 // (wid)
 
 // Widget Kind Tags (matching ui/layout.ichor!)
 const W_WINDOW: i64      = 1
@@ -219,6 +276,9 @@ const W_GRID: i64        = 27
 const W_POPOVER: i64     = 28
 const W_SWATCH: i64      = 29
 const W_IMAGE: i64       = 30
+const W_TABLE: i64       = 31
+const W_TREE: i64        = 32
+const W_CANVAS: i64      = 33
 
 // Style Property IDs for WOP_STYLE_I64
 const SP_PAD: i64        = 1
@@ -239,6 +299,8 @@ const SP_ENABLED: i64    = 15
 const SP_SPLIT: i64      = 16
 const SP_BORDERLESS: i64 = 17
 const SP_SURFACE: i64    = 18
+const SP_WRAP: i64       = 19
+const SP_MAX_SZ: i64     = 20
 const SP_CLIP_PREVIEW: i64 = 30
 
 fn ensure_init() {
@@ -1027,8 +1089,17 @@ pub fn bind_str(wid: i64, slot: i64, prefix: str, suffix: str) {
 
 fn alloc_wid(kind: i64, ev_id: i64, init_txt: str) -> i64 {
     ensure_init()
-    let id = mem.load(REG_NEXT_WID)
-    mem.store(REG_NEXT_WID, id + 1)
+    var id = mem.load(REG_FREE_WID)
+    if id > 0 {
+        mem.store(REG_FREE_WID, mem.load(wmeta(id) + 8))
+    } else {
+        id = mem.load(REG_NEXT_WID)
+        mem.store(REG_NEXT_WID, id + 1)
+    }
+    mem.store(REG_LIVE_WIDS, mem.load(REG_LIVE_WIDS) + 1)
+    if kind == W_WINDOW {
+        mem.store(REG_OPEN_WINS, mem.load(REG_OPEN_WINS) + 1)
+    }
     let m = wmeta(id)
     mem.store(m, kind)
     mem.store(m + 8, 0)
@@ -1045,7 +1116,9 @@ fn alloc_wid(kind: i64, ev_id: i64, init_txt: str) -> i64 {
 }
 
 fn create_node(parent: i64, kind: i64, text: str, ph: str, ev_id: i64) -> i64 {
+    ensure_aux_tables()
     let id = alloc_wid(kind, ev_id, text)
+    arr_set(mem.load(REG_AUX_PAR), id & 511, parent)
     emit_u32(WOP_CREATE)
     emit_u32(id)
     emit_u32(parent)
@@ -1476,3 +1549,429 @@ pub fn proc_release_line(line: str) { let _ = line }
 pub fn proc_is_alive(pid: i64) -> i64 { 0 }
 pub fn proc_kill(pid: i64) { let _ = pid }
 pub fn ext_worker_dir() -> str { "" }
+
+// ===========================================================================
+// Production NUI Core (Wasm32 Parity: Lifecycle, Multi-Window, Post, A11y,
+// IME, Drag-Drop, Context Menu, TableView, TreeView, 2D Vector Canvas)
+// ===========================================================================
+
+pub fn sync_drop_paths(ptr: i64, len: i64) {
+    ensure_init()
+    let s = str.from_parts(ptr, len)
+    mem.store(REG_DROP_STR, persist_str(s))
+}
+
+pub fn sync_ime_state(composing: i64) {
+    ensure_init()
+    mem.store(REG_IME_COMP, if composing != 0 { 1 } else { 0 })
+}
+
+pub fn live_widget_count() -> i64 { ensure_init(); mem.load(REG_LIVE_WIDS) }
+
+pub fn destroy_widget(wid: i64) {
+    ensure_init(); ensure_aux_tables()
+    if wid <= 0 { return }
+    let m = wmeta(wid)
+    let k = mem.load(m)
+    if k == 0 { return }
+    // Recursively recycle descendants first so live_widget_count stays exact
+    let pars = mem.load(REG_AUX_PAR)
+    let hi = mem.load(REG_NEXT_WID)
+    let lim = if hi < 512 { hi } else { 512 }
+    var ci: i64 = 1
+    while ci < lim {
+        if ci != wid && mem.load(wmeta(ci)) != 0 && arr_get(pars, ci) == wid {
+            destroy_widget(ci)
+        }
+        ci += 1
+    }
+    arr_set(pars, wid & 511, 0)
+    if k == W_WINDOW {
+        let ow = mem.load(REG_OPEN_WINS)
+        if ow > 0 { mem.store(REG_OPEN_WINS, ow - 1) }
+    }
+    mem.store(m, 0)
+    mem.store(m + 8, mem.load(REG_FREE_WID))
+    mem.store(REG_FREE_WID, wid)
+    let lw = mem.load(REG_LIVE_WIDS)
+    if lw > 0 { mem.store(REG_LIVE_WIDS, lw - 1) }
+    emit_u32(WOP_DESTROY); emit_u32(wid)
+}
+
+pub fn remove_child(parent: i64, child: i64) { let _ = parent; destroy_widget(child) }
+pub fn clear_children(parent: i64) {
+    ensure_init(); ensure_aux_tables()
+    let pars = mem.load(REG_AUX_PAR)
+    let hi = mem.load(REG_NEXT_WID)
+    let lim = if hi < 512 { hi } else { 512 }
+    var ci: i64 = 1
+    while ci < lim {
+        if ci != parent && mem.load(wmeta(ci)) != 0 && arr_get(pars, ci) == parent {
+            destroy_widget(ci)
+        }
+        ci += 1
+    }
+}
+
+pub fn modal_window(parent_win: i64, title: str, w: i64, h: i64) -> i64 {
+    let id = alloc_wid(W_WINDOW, 0, title)
+    emit_u32(WOP_MODAL_WINDOW); emit_u32(id); emit_u32(parent_win); emit_u32(w); emit_u32(h); emit_str(title)
+    id
+}
+
+pub fn close_window(win: i64) {
+    ensure_init()
+    let ow = mem.load(REG_OPEN_WINS)
+    if ow > 0 { mem.store(REG_OPEN_WINS, ow - 1) }
+    emit_u32(WOP_CLOSE_WINDOW); emit_u32(win)
+}
+
+pub fn window_count() -> i64 { ensure_init(); mem.load(REG_OPEN_WINS) }
+
+pub fn post_event(win: i64, ev_id: i64, val: i64) {
+    dispatch(NUI_EV_POST, ev_id, win, val)
+}
+
+pub fn set_wrap(wid: i64, on: i64) { emit_style(wid, SP_WRAP, if on != 0 { 1 } else { 0 }, 0) }
+pub fn set_max_size(wid: i64, mw: i64, mh: i64) { emit_style(wid, SP_MAX_SZ, mw, mh) }
+
+fn ensure_aux_tables() {
+    if mem.load(REG_AUX_EV2) == 0 {
+        mem.store(REG_AUX_EV2, arr_new(512))
+        mem.store(REG_AUX_DROP, arr_new(512))
+        mem.store(REG_AUX_PAR, arr_new(512))
+        mem.store(REG_A11Y_LBL, sarr_new(512))
+        mem.store(REG_A11Y_ROLE, sarr_new(512))
+    }
+}
+
+pub fn set_a11y_label(wid: i64, lbl: str) {
+    ensure_init(); ensure_aux_tables()
+    sarr_set(mem.load(REG_A11Y_LBL), wid & 511, lbl)
+    emit_u32(WOP_A11Y); emit_u32(wid); emit_str(lbl); emit_str(get_a11y_role(wid))
+}
+
+pub fn set_a11y_role(wid: i64, role: str) {
+    ensure_init(); ensure_aux_tables()
+    sarr_set(mem.load(REG_A11Y_ROLE), wid & 511, role)
+    emit_u32(WOP_A11Y); emit_u32(wid); emit_str(get_a11y_label(wid)); emit_str(role)
+}
+
+pub fn get_a11y_label(wid: i64) -> str {
+    ensure_init(); ensure_aux_tables()
+    sarr_get(mem.load(REG_A11Y_LBL), wid & 511)
+}
+
+pub fn get_a11y_role(wid: i64) -> str {
+    ensure_init(); ensure_aux_tables()
+    sarr_get(mem.load(REG_A11Y_ROLE), wid & 511)
+}
+
+pub fn focus_next(win: i64) -> i64 {
+    emit_u32(WOP_FOCUS_STEP); emit_u32(win); emit_u32(1)
+    let cur = mem.load(REG_FOCUS_CUR) + 1
+    mem.store(REG_FOCUS_CUR, cur)
+    cur
+}
+
+pub fn focus_prev(win: i64) -> i64 {
+    emit_u32(WOP_FOCUS_STEP); emit_u32(win); emit_u32(-1)
+    let cur = mem.load(REG_FOCUS_CUR) - 1
+    mem.store(REG_FOCUS_CUR, if cur > 0 { cur } else { 1 })
+    mem.load(REG_FOCUS_CUR)
+}
+
+pub fn is_ime_composing(wid: i64) -> i64 { let _ = wid; mem.load(REG_IME_COMP) }
+
+pub fn enable_drop(wid: i64, ev_id: i64) {
+    ensure_init(); ensure_aux_tables()
+    arr_set(mem.load(REG_AUX_DROP), wid & 511, ev_id)
+    emit_u32(WOP_ENABLE_DROP); emit_u32(wid); emit_u32(ev_id)
+}
+
+pub fn drop_paths() -> str {
+    let packed = mem.load(REG_DROP_STR)
+    str.from_parts((packed >> 32) & 4294967295, packed & 4294967295)
+}
+
+pub fn context_menu_begin(win: i64) { emit_u32(WOP_CTX_BEGIN); emit_u32(win) }
+pub fn context_menu_add(lbl: str, shortcut: str, ev_id: i64) {
+    emit_u32(WOP_CTX_ADD); emit_u32(ev_id); emit_str(lbl); emit_str(shortcut)
+}
+pub fn context_menu_show(win: i64, x: i64, y: i64) {
+    emit_u32(WOP_CTX_SHOW); emit_u32(win); emit_u32(x); emit_u32(y)
+}
+
+// TableView (WK_TABLE) on Wasm32
+fn ensure_tbl_data() {
+    if mem.load(REG_TBL_DATA) == 0 {
+        mem.store(REG_TBL_DATA, sarr_new(1024))
+        mem.store(REG_TBL_SORT_C, -1)
+        mem.store(REG_TBL_SORT_A, 1)
+    }
+}
+
+pub fn table(parent: i64, ev_sel: i64, ev_sort: i64) -> i64 {
+    ensure_init(); ensure_aux_tables(); ensure_tbl_data()
+    let id = create_node(parent, W_TABLE, "", "", ev_sel)
+    arr_set(mem.load(REG_AUX_EV2), id & 511, ev_sort)
+    mem.store(REG_TBL_ROWS, 0)
+    mem.store(REG_TBL_COLS, 0)
+    mem.store(REG_TBL_SORT_C, -1)
+    mem.store(REG_TBL_SORT_A, 1)
+    id
+}
+
+pub fn table_add_col(wid: i64, title: str, weight: i64) -> i64 {
+    let c = mem.load(REG_TBL_COLS)
+    mem.store(REG_TBL_COLS, c + 1)
+    emit_u32(WOP_TABLE_COL); emit_u32(wid); emit_u32(if weight > 0 { weight } else { 1 }); emit_str(title)
+    c
+}
+
+pub fn table_clear(wid: i64) {
+    mem.store(REG_TBL_ROWS, 0)
+    emit_u32(WOP_TABLE_CLEAR); emit_u32(wid)
+}
+
+pub fn table_add_row(wid: i64, cells_tab: str) -> i64 {
+    ensure_tbl_data()
+    let r = mem.load(REG_TBL_ROWS)
+    mem.store(REG_TBL_ROWS, r + 1)
+    if r < 1024 { sarr_set(mem.load(REG_TBL_DATA), r, cells_tab) }
+    emit_u32(WOP_TABLE_ROW); emit_u32(wid); emit_str(cells_tab)
+    r
+}
+
+fn wasm_tab_slice(raw: str, col: i64) -> str {
+    let n = str.len(raw)
+    var cur: i64 = 0
+    var start: i64 = 0
+    var i: i64 = 0
+    while i <= n {
+        if i == n || str.byte_at(raw, i) == 9 {
+            if cur == col { return str_slice(raw, start, i) }
+            cur += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn table_cell(wid: i64, row: i64, col: i64) -> str {
+    let _ = wid
+    ensure_tbl_data()
+    if row < 0 || row >= mem.load(REG_TBL_ROWS) || row >= 1024 { return "" }
+    wasm_tab_slice(sarr_get(mem.load(REG_TBL_DATA), row), col)
+}
+
+pub fn table_set_cell(wid: i64, row: i64, col: i64, val: str) {
+    ensure_tbl_data()
+    if row >= 0 && row < 1024 {
+        let raw = sarr_get(mem.load(REG_TBL_DATA), row)
+        let cols = mem.load(REG_TBL_COLS)
+        let lim = if col + 1 > cols { col + 1 } else { cols }
+        fmt_begin()
+        var c: i64 = 0
+        while c < lim {
+            if c > 0 { fmt_byte(9) }
+            if c == col { fmt_str(val) } else { fmt_str(wasm_tab_slice(raw, c)) }
+            c += 1
+        }
+        sarr_set(mem.load(REG_TBL_DATA), row, fmt_end())
+    }
+    emit_u32(WOP_TABLE_CELL); emit_u32(wid); emit_u32(row); emit_u32(col); emit_str(val)
+}
+
+pub fn table_row_count(wid: i64) -> i64 { let _ = wid; mem.load(REG_TBL_ROWS) }
+pub fn table_sort_col(wid: i64) -> i64 { let _ = wid; mem.load(REG_TBL_SORT_C) }
+pub fn table_sort_asc(wid: i64) -> i64 { let _ = wid; mem.load(REG_TBL_SORT_A) }
+
+fn wasm_cmp_ci(a: str, b: str) -> i64 {
+    let an = str.len(a); let bn = str.len(b)
+    let lim = if an < bn { an } else { bn }
+    var i: i64 = 0
+    while i < lim {
+        var ca = str.byte_at(a, i); var cb = str.byte_at(b, i)
+        if ca >= 65 && ca <= 90 { ca += 32 }
+        if cb >= 65 && cb <= 90 { cb += 32 }
+        if ca < cb { return -1 }
+        if ca > cb { return 1 }
+        i += 1
+    }
+    if an < bn { return -1 }
+    if an > bn { return 1 }
+    0
+}
+
+pub fn table_sort(wid: i64, col: i64, asc: i64) {
+    ensure_tbl_data()
+    mem.store(REG_TBL_SORT_C, col)
+    mem.store(REG_TBL_SORT_A, if asc != 0 { 1 } else { 0 })
+    let n = mem.load(REG_TBL_ROWS)
+    let lim = if n < 1024 { n } else { 1024 }
+    let arr = mem.load(REG_TBL_DATA)
+    var gap = lim / 2
+    while gap > 0 {
+        var j = gap
+        while j < lim {
+            let tmp = sarr_get(arr, j)
+            let tk = wasm_tab_slice(tmp, col)
+            var k = j
+            while k >= gap {
+                let prev = sarr_get(arr, k - gap)
+                let pk = wasm_tab_slice(prev, col)
+                let c = wasm_cmp_ci(pk, tk)
+                let sw = if asc != 0 { if c > 0 { 1 } else { 0 } } else { if c < 0 { 1 } else { 0 } }
+                if sw == 0 { break }
+                sarr_set(arr, k, prev)
+                k -= gap
+            }
+            sarr_set(arr, k, tmp)
+            j += 1
+        }
+        gap = gap / 2
+    }
+    emit_u32(WOP_TABLE_SORT); emit_u32(wid); emit_u32(col); emit_u32(if asc != 0 { 1 } else { 0 })
+}
+
+pub fn table_commit(wid: i64) { let _ = wid }
+
+// TreeView (WK_TREE) on Wasm32
+fn ensure_tr_data() {
+    if mem.load(REG_TR_LBLS) == 0 {
+        mem.store(REG_TR_LBLS, sarr_new(512))
+        mem.store(REG_TR_PARS, arr_new(512))
+        mem.store(REG_TR_EXPS, arr_new(512))
+        mem.store(REG_TR_SEL, -1)
+    }
+}
+
+fn wasm_tr_recount() {
+    let n = mem.load(REG_TR_CNT)
+    let pars = mem.load(REG_TR_PARS)
+    let exps = mem.load(REG_TR_EXPS)
+    var vis: i64 = 0
+    var i: i64 = 0
+    while i < n && i < 512 {
+        var ok: i64 = 1
+        var p = arr_get(pars, i)
+        var guard: i64 = 0
+        while p >= 0 && guard < 32 {
+            if arr_get(exps, p) == 0 { ok = 0; break }
+            p = arr_get(pars, p)
+            guard += 1
+        }
+        if ok == 1 { vis += 1 }
+        i += 1
+    }
+    mem.store(REG_TR_VIS, vis)
+}
+
+pub fn tree(parent: i64, ev_sel: i64, ev_toggle: i64) -> i64 {
+    ensure_init(); ensure_aux_tables(); ensure_tr_data()
+    let id = create_node(parent, W_TREE, "", "", ev_sel)
+    arr_set(mem.load(REG_AUX_EV2), id & 511, ev_toggle)
+    mem.store(REG_TR_CNT, 0)
+    mem.store(REG_TR_VIS, 0)
+    mem.store(REG_TR_SEL, -1)
+    id
+}
+
+pub fn tree_clear(wid: i64) {
+    mem.store(REG_TR_CNT, 0); mem.store(REG_TR_VIS, 0); mem.store(REG_TR_SEL, -1)
+    emit_u32(WOP_TREE_CLEAR); emit_u32(wid)
+}
+
+pub fn tree_add_node(wid: i64, parent_node: i64, icon: str, lbl: str, expandable: i64) -> i64 {
+    ensure_tr_data()
+    let nid = mem.load(REG_TR_CNT)
+    mem.store(REG_TR_CNT, nid + 1)
+    if nid < 512 {
+        sarr_set(mem.load(REG_TR_LBLS), nid, lbl)
+        arr_set(mem.load(REG_TR_PARS), nid, parent_node)
+        arr_set(mem.load(REG_TR_EXPS), nid, 0)
+    }
+    wasm_tr_recount()
+    emit_u32(WOP_TREE_NODE); emit_u32(wid); emit_u32(nid); emit_u32(parent_node); emit_u32(if expandable != 0 { 1 } else { 0 }); emit_str(icon); emit_str(lbl)
+    nid
+}
+
+pub fn tree_set_expanded(wid: i64, node_id: i64, exp: i64) {
+    ensure_tr_data()
+    let e = if exp != 0 { 1 } else { 0 }
+    if node_id >= 0 && node_id < 512 { arr_set(mem.load(REG_TR_EXPS), node_id, e) }
+    wasm_tr_recount()
+    emit_u32(WOP_TREE_EXP); emit_u32(wid); emit_u32(node_id); emit_u32(e)
+}
+
+pub fn tree_is_expanded(wid: i64, node_id: i64) -> i64 {
+    let _ = wid; ensure_tr_data()
+    if node_id < 0 || node_id >= 512 { return 0 }
+    arr_get(mem.load(REG_TR_EXPS), node_id)
+}
+
+pub fn tree_selected_node(wid: i64) -> i64 { let _ = wid; mem.load(REG_TR_SEL) }
+pub fn tree_node_label(wid: i64, node_id: i64) -> str {
+    let _ = wid; ensure_tr_data()
+    if node_id < 0 || node_id >= 512 { return "" }
+    sarr_get(mem.load(REG_TR_LBLS), node_id)
+}
+pub fn tree_vis_count(wid: i64) -> i64 { let _ = wid; mem.load(REG_TR_VIS) }
+pub fn tree_commit(wid: i64) { let _ = wid }
+
+// 2D Vector Canvas (WK_CANVAS) on Wasm32
+pub fn canvas(parent: i64, w: i64, h: i64, ev_click: i64) -> i64 {
+    let id = create_node(parent, W_CANVAS, "", "", ev_click)
+    if w > 0 || h > 0 { set_size(id, w, h) }
+    id
+}
+
+pub fn canvas_clear(wid: i64, rgb: i64) { emit_u32(WOP_CANVAS_CLEAR); emit_u32(wid); emit_u32(rgb) }
+pub fn canvas_rect(wid: i64, x: i64, y: i64, w: i64, h: i64, rgb: i64, alpha_pct: i64) {
+    emit_u32(WOP_CANVAS_DRAW); emit_u32(wid); emit_u32(NUI_CANVAS_RECT); emit_u32(x); emit_u32(y); emit_u32(w); emit_u32(h); emit_u32(0); emit_u32(rgb); emit_u32(alpha_pct); emit_str("")
+}
+pub fn canvas_rrect(wid: i64, x: i64, y: i64, w: i64, h: i64, rad: i64, rgb: i64, alpha_pct: i64) {
+    emit_u32(WOP_CANVAS_DRAW); emit_u32(wid); emit_u32(NUI_CANVAS_RRECT); emit_u32(x); emit_u32(y); emit_u32(w); emit_u32(h); emit_u32(rad); emit_u32(rgb); emit_u32(alpha_pct); emit_str("")
+}
+pub fn canvas_circle(wid: i64, cx: i64, cy: i64, r: i64, rgb: i64, alpha_pct: i64) {
+    emit_u32(WOP_CANVAS_DRAW); emit_u32(wid); emit_u32(NUI_CANVAS_CIRCLE); emit_u32(cx); emit_u32(cy); emit_u32(r); emit_u32(0); emit_u32(0); emit_u32(rgb); emit_u32(alpha_pct); emit_str("")
+}
+pub fn canvas_line(wid: i64, x1: i64, y1: i64, x2: i64, y2: i64, width: i64, rgb: i64, alpha_pct: i64) {
+    emit_u32(WOP_CANVAS_DRAW); emit_u32(wid); emit_u32(NUI_CANVAS_LINE); emit_u32(x1); emit_u32(y1); emit_u32(x2); emit_u32(y2); emit_u32(width); emit_u32(rgb); emit_u32(alpha_pct); emit_str("")
+}
+pub fn canvas_text(wid: i64, x: i64, y: i64, text: str, size: i64, rgb: i64) {
+    emit_u32(WOP_CANVAS_DRAW); emit_u32(wid); emit_u32(NUI_CANVAS_TEXT); emit_u32(x); emit_u32(y); emit_u32(size); emit_u32(0); emit_u32(0); emit_u32(rgb); emit_u32(100); emit_str(text)
+}
+pub fn canvas_commit(wid: i64) { emit_u32(WOP_CANVAS_COMMIT); emit_u32(wid) }
+
+pub fn simulate_drop(wid: i64, paths: str) {
+    ensure_aux_tables()
+    mem.store(REG_DROP_STR, persist_str(paths))
+    let ev = arr_get(mem.load(REG_AUX_DROP), wid & 511)
+    if ev > 0 { dispatch(NUI_EV_DROP, ev, wid, str.len(paths)) }
+}
+
+pub fn simulate_table_sort(wid: i64, col: i64) {
+    ensure_aux_tables()
+    let cur_col = table_sort_col(wid)
+    let next_asc = if cur_col == col { 1 - table_sort_asc(wid) } else { 1 }
+    table_sort(wid, col, next_asc)
+    let ev = arr_get(mem.load(REG_AUX_EV2), wid & 511)
+    if ev > 0 { dispatch(NUI_EV_TABLE_SORT, ev, wid, col) }
+}
+
+pub fn simulate_tree_toggle(wid: i64, node_id: i64) {
+    ensure_aux_tables()
+    let next = 1 - tree_is_expanded(wid, node_id)
+    tree_set_expanded(wid, node_id, next)
+    mem.store(REG_TR_SEL, node_id)
+    let ev = arr_get(mem.load(REG_AUX_EV2), wid & 511)
+    if ev > 0 { dispatch(NUI_EV_TREE_TOGGLE, ev, wid, node_id) }
+}
+
+pub fn simulate_canvas_click(wid: i64, x: i64, y: i64) {
+    let ev = mem.load(wmeta(wid) + 40)
+    if ev > 0 { dispatch(NUI_EV_CANVAS_CLICK, ev, wid, (x << 16) | (y & 65535)) }
+}
