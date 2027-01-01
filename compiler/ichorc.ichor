@@ -344,6 +344,8 @@ static mut g_wasm_mode: i64 = 0
 static mut g_wasm_uses_fnref: i64 = 0
 static mut g_wasm_fn3_tid: i64 = 0
 static mut g_wasm_fns_count: i64 = 0
+static mut g_wasm_clos_id: Vec = 0
+static mut g_wasm_thunk_sigs: Vec = 0
 static mut g_test_names: StrVec = 0
 static mut g_test_fns: StrVec = 0
 static mut g_test_mode: i64 = 0
@@ -612,6 +614,8 @@ fn init_pools() {
     g_wasm_loc_cnt = 0
     g_wasm_loc_types = Vec.with_capacity(128)
     g_wasm_node_vt = Vec.with_capacity(1024)
+    g_wasm_clos_id = Vec.with_capacity(1024)
+    g_wasm_thunk_sigs = Vec.with_capacity(16)
     g_wasm_bind_lidx = StrMap.with_capacity(128)
     g_wasm_sc_names = StrVec.with_capacity(128)
     g_wasm_sc_prev_idx = Vec.with_capacity(128)
@@ -1609,6 +1613,15 @@ fn intern_fsig(rvt: i64, pvts: Vec) -> i64 {
     VT_FN_BASE + id
 }
 
+fn named_fn_vt(name: str) -> i64 {
+    let arity = g_fn_arity.get_or(name, 0)
+    let off = g_fn_poff.get_or(name, 0)
+    var pvts = Vec.with_capacity(arity + 1)
+    var i: i64 = 0
+    while i < arity { pvts.push(g_fn_pvts[off + i]); i += 1 }
+    intern_fsig(g_fn_ret.get_or(name, VT_VOID), pvts)
+}
+
 fn dir_of_path(path: str) -> str {
     var i = str.len(path) - 1
     while i >= 0 {
@@ -2519,11 +2532,11 @@ fn parse_primary() -> i64 {
             }
             let _ = eat(TK_PIPE)
         }
-        var rvt = VT_I64
-        if eat(TK_ARROW) == 1 { rvt = parse_type_vt() }
+        let annotated = eat(TK_ARROW)
+        let rvt = if annotated == 1 { parse_type_vt() } else { VT_I64 }
         let cbody = if cur_k() == TK_LBRACE { parse_block() } else { parse_expr() }
         let sig_vt = intern_fsig(rvt, cpvts)
-        let cn = new_node(NK_CLOSURE, rvt, cbody, sig_vt, "", "")
+        let cn = new_node(NK_CLOSURE, rvt, cbody, sig_vt, "", if annotated == 0 { "implicit" } else { "" })
         set_children(cn, cparams)
         return cn
     }
@@ -4047,7 +4060,7 @@ fn ver_infer_vt(e: i64) -> i64 {
         let vt = ver_lookup_vt(nm)
         if vt >= 0 { return vt }
         let cn = oct_resolve_callee_name(e, g_cur_mod)
-        if g_fn_ret.contains(cn) == 1 { return VT_FN_BASE }
+        if g_fn_ret.contains(cn) == 1 { return named_fn_vt(cn) }
         return -1
     }
     if k == NK_STRUCT_LIT { return VT_STRUCT_BASE + g_ni0[e] }
@@ -5450,6 +5463,53 @@ fn cap_bit_for_mcall(rnm: str, m: str) -> i64 {
     0
 }
 
+// During the lexical walk, distinguish arrowless callbacks from the existing
+// implicit i64 expressions. A nested function's returns do not affect this one.
+fn closure_void_tail(e: i64) -> i64 {
+    if e < 0 { return 1 }
+    let k = g_nk[e]
+    if k == NK_RETURN { return g_ni0[e] < 0 }
+    if k == NK_ASSIGN || k == NK_LOOP || k == NK_WHILE || k == NK_FOR { return 1 }
+    if k == NK_IF {
+        if g_ni2[e] < 0 { return 1 }
+        return closure_void_tail(g_ni1[e]) && closure_void_tail(g_ni2[e])
+    }
+    if k == NK_BLOCK {
+        let mark = g_ver_b_vt.len()
+        var tail = g_ni0[e]
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            let st = child_at(e, i)
+            if g_nk[st] == NK_LET || g_nk[st] == NK_VAR {
+                let vt = if g_ni0[st] < 0 { ver_infer_vt(g_ni1[st]) } else { g_ni0[st] }
+                let _ = ver_bind(g_ns0.get(st), vt)
+            } else if g_nk[st] == NK_EXPR_STMT && ast_always_returns(g_ni0[st]) == 1 {
+                tail = g_ni0[st]
+                break
+            }
+            i += 1
+        }
+        let is_void = closure_void_tail(tail)
+        ver_pop_to(mark)
+        return is_void
+    }
+    if k == NK_MCALL && g_nk[g_ni0[e]] == NK_IDENT && str.eq(g_ns0.get(g_ni0[e]), "mem") == 1 {
+        let m = g_ns0.get(e)
+        if str.eq(m, "store") == 1 || str.eq(m, "store32") == 1 || str.eq(m, "store8") == 1 || str.eq(m, "call_fn3") == 1 { return 1 }
+    }
+    ver_infer_vt(e) == VT_VOID
+}
+
+fn resolve_closure_result(e: i64) {
+    if g_ni0[e] != VT_I64 || str.eq(g_ns1.get(e), "implicit") == 0 { return }
+    if closure_void_tail(g_ni1[e]) == 0 { return }
+    var pvts = Vec.with_capacity(g_nc_len[e] + 1)
+    var i: i64 = 0
+    while i < g_nc_len[e] { pvts.push(g_ni0[child_at(e, i)]); i += 1 }
+    g_ni0[e] = VT_VOID
+    g_ni2[e] = intern_fsig(VT_VOID, pvts)
+}
+
 fn cap_scan_expr(fname: str, cur_mod: str, e: i64, bits_out: Vec[i64]) {
     if e < 0 { return }
     let k = g_nk[e]
@@ -5630,6 +5690,7 @@ fn cap_scan_expr(fname: str, cur_mod: str, e: i64, bits_out: Vec[i64]) {
             pi += 1
         }
         cap_scan_expr(fname, cur_mod, g_ni1[e], bits_out)
+        resolve_closure_result(e)
         ver_pop_to(mark)
         return
     }
@@ -10082,6 +10143,65 @@ fn cg_cond(e: i64, tL: i64, fL: i64) {
     mir.emit_br(g_last_vr, tL, fL)
 }
 
+// Collect the free identifiers of a closure, including those needed only to
+// construct nested closures. A binding shadows its outer name only after its
+// initializer, and only for the remainder of its lexical scope.
+fn closure_refs(e: i64, bound: StrVec, seen: StrMap, refs: Vec) {
+    if e < 0 { return }
+    let k = g_nk[e]
+    let mark = bound.len()
+    var i: i64 = 0
+    if k == NK_IDENT {
+        let nm = g_ns0.get(e)
+        if seen.contains(nm) == 1 { return }
+        while i < mark {
+            if str.eq(bound.get(i), nm) == 1 { return }
+            i += 1
+        }
+        seen.insert(nm, 1)
+        refs.push(e)
+    } else if k == NK_CLOSURE || k == NK_ARM {
+        while i < g_nc_len[e] { bound.push(g_ns0.get(child_at(e, i))); i += 1 }
+        closure_refs(if k == NK_CLOSURE { g_ni1[e] } else { g_ni2[e] }, bound, seen, refs)
+    } else if k == NK_BLOCK {
+        while i < g_nc_len[e] {
+            let st = child_at(e, i)
+            if g_nk[st] == NK_LET || g_nk[st] == NK_VAR {
+                closure_refs(g_ni1[st], bound, seen, refs)
+                bound.push(g_ns0.get(st))
+            } else {
+                closure_refs(g_ni0[st], bound, seen, refs)
+            }
+            i += 1
+        }
+        closure_refs(g_ni0[e], bound, seen, refs)
+    } else if k == NK_IF || k == NK_FOR || k == NK_INDEX || k == NK_WHILE {
+        closure_refs(g_ni0[e], bound, seen, refs)
+        closure_refs(g_ni1[e], bound, seen, refs)
+        if k == NK_FOR { bound.push(g_ns0.get(e)) }
+        if k == NK_IF || k == NK_FOR { closure_refs(g_ni2[e], bound, seen, refs) }
+    } else if k == NK_UNARY || k == NK_BINARY || k == NK_ASSIGN {
+        closure_refs(g_ni1[e], bound, seen, refs)
+        if k != NK_UNARY { closure_refs(g_ni2[e], bound, seen, refs) }
+    } else if k == NK_CAST || k == NK_TAKE || k == NK_FIELD || k == NK_RETURN || k == NK_LOOP || k == NK_BECOME {
+        closure_refs(g_ni0[e], bound, seen, refs)
+    } else if k == NK_CALL || k == NK_MCALL || k == NK_MATCH || k == NK_ENUM_LIT || k == NK_STRUCT_LIT {
+        if k != NK_ENUM_LIT && k != NK_STRUCT_LIT { closure_refs(g_ni0[e], bound, seen, refs) }
+        while i < g_nc_len[e] {
+            let ch = child_at(e, i)
+            closure_refs(if k == NK_STRUCT_LIT { g_ni1[ch] } else { ch }, bound, seen, refs)
+            i += 1
+        }
+    }
+    while bound.len() > mark { let _ = bound.pop() }
+}
+
+fn closure_free_vars(e: i64) -> Vec {
+    var refs = Vec.with_capacity(8)
+    closure_refs(e, StrVec.with_capacity(8), StrMap.with_capacity(16), refs)
+    refs
+}
+
 fn cg_expr(e: i64) {
     if e < 0 { g_last_vr = mir.emit_const_i64(0); g_last_vt = VT_I64; return }
     let k = g_nk[e]
@@ -10164,73 +10284,28 @@ fn cg_expr(e: i64) {
         return
     }
     if k == NK_CLOSURE {
-        let cbody = g_ni1[e]
         let sig_vt = g_ni2[e]
         let cid = g_clos_cnt
         g_clos_cnt += 1
         let cname = str.concat("__clos_", str.from_i64(cid))
-        var param_set = StrMap.with_capacity(8)
-        var pi: i64 = 0
-        while pi < g_nc_len[e] {
-            param_set.insert(g_ns0.get(child_at(e, pi)), 1)
-            pi += 1
-        }
         let coff = g_clos_cnames.len()
-        var ccnt: i64 = 0
+        let refs = closure_free_vars(e)
         var cap_slots = Vec.with_capacity(8)
-        var seen_cap = StrMap.with_capacity(16)
-        var scan_stack = Vec.with_capacity(64)
-        scan_stack.push(cbody)
-        while scan_stack.len() > 0 {
-            let nd = scan_stack.pop()
-            if nd < 0 { continue }
-            let nk = g_nk[nd]
-            if nk == NK_IDENT {
-                let inm = g_ns0.get(nd)
-                let lidx = loc_find(inm)
-                if param_set.contains(inm) == 0 && seen_cap.contains(inm) == 0 && lidx >= 0 {
-                    seen_cap.insert(inm, 1)
-                    g_clos_cnames.push(inm)
-                    g_clos_cvts.push(g_loc_vt[lidx])
-                    cap_slots.push(g_loc_slot[lidx])
-                    ccnt += 1
+        var ri: i64 = 0
+        while ri < refs.len() {
+            let nm = g_ns0.get(refs[ri])
+            let lidx = loc_find(nm)
+            if lidx >= 0 {
+                if g_loc_moved[lidx] != 0 {
+                    diag_err(refs[ri], "use_after_move", str.concat("capture of moved value `", str.concat(nm, "`")))
                 }
-            } else if nk == NK_BLOCK {
-                var bi: i64 = 0
-                while bi < g_nc_len[nd] {
-                    let st = child_at(nd, bi)
-                    if g_nk[st] == NK_LET || g_nk[st] == NK_VAR {
-                        param_set.insert(g_ns0.get(st), 1)
-                        scan_stack.push(g_ni1[st])
-                    } else if g_nk[st] == NK_EXPR_STMT || g_nk[st] == NK_ASSERT {
-                        scan_stack.push(g_ni0[st])
-                    }
-                    bi += 1
-                }
-                if g_ni0[nd] >= 0 { scan_stack.push(g_ni0[nd]) }
-            } else if nk == NK_BINARY || nk == NK_ASSIGN {
-                scan_stack.push(g_ni1[nd]); scan_stack.push(g_ni2[nd])
-            } else if nk == NK_UNARY {
-                scan_stack.push(g_ni1[nd])
-            } else if nk == NK_CAST || nk == NK_TAKE || nk == NK_FIELD || nk == NK_RETURN || nk == NK_LOOP {
-                scan_stack.push(g_ni0[nd])
-            } else if nk == NK_INDEX || nk == NK_WHILE {
-                scan_stack.push(g_ni0[nd]); scan_stack.push(g_ni1[nd])
-            } else if nk == NK_IF || nk == NK_FOR {
-                scan_stack.push(g_ni0[nd]); scan_stack.push(g_ni1[nd]); scan_stack.push(g_ni2[nd])
-            } else if nk == NK_CALL || nk == NK_MCALL || nk == NK_ENUM_LIT {
-                scan_stack.push(g_ni0[nd])
-                var ci: i64 = 0
-                while ci < g_nc_len[nd] { scan_stack.push(child_at(nd, ci)); ci += 1 }
-            } else if nk == NK_STRUCT_LIT {
-                var ci: i64 = 0
-                while ci < g_nc_len[nd] { scan_stack.push(g_ni1[child_at(nd, ci)]); ci += 1 }
-            } else if nk == NK_MATCH {
-                scan_stack.push(g_ni0[nd])
-                var ci: i64 = 0
-                while ci < g_nc_len[nd] { scan_stack.push(g_ni2[child_at(nd, ci)]); ci += 1 }
+                g_clos_cnames.push(nm)
+                g_clos_cvts.push(g_loc_vt[lidx])
+                cap_slots.push(g_loc_slot[lidx])
             }
+            ri += 1
         }
+        let ccnt = cap_slots.len()
         g_clos_nodes.push(e)
         g_clos_owner_fn.push(g_cur_fn_node)
         g_clos_names.push(cname)
@@ -10301,13 +10376,7 @@ fn cg_expr(e: i64) {
             fn_key = g_sym_target_v.get(g_sym_alias.get_or(nm, 0))
         }
         if g_fn_ret.contains(fn_key) == 1 {
-            let rvt = g_fn_ret.get_or(fn_key, VT_VOID)
-            let ar = g_fn_arity.get_or(fn_key, 0)
-            let po = g_fn_poff.get_or(fn_key, 0)
-            var pvts = Vec.with_capacity(ar)
-            var pi: i64 = 0
-            while pi < ar { pvts.push(g_fn_pvts[po + pi]); pi += 1 }
-            let sig_vt = intern_fsig(rvt, pvts)
+            let sig_vt = named_fn_vt(fn_key)
             if g_thunk_done.contains(fn_key) == 0 {
                 g_thunk_done.insert(fn_key, 1)
                 g_thunk_fns.push(fn_key)
@@ -14568,6 +14637,10 @@ fn compile_to_native_bytes(src: str, target_arch: i64, target_os: i64, ident: st
 // 5. 100% Self-Hosted Zero-Dependency Wasm32 Binary Emitter (Pure Ichor!)
 // ===========================================================================
 fn wasm_u32(b: Bytes, val: i64) {
+    if val < 0 || val > 4294967295 {
+        diag_err(-1, "unsupported_wasm32", "Wasm index or size out of range")
+        return
+    }
     var v = val
     loop {
         var byte = v & 127
@@ -14616,7 +14689,7 @@ fn wasm_section(out: Bytes, sec_id: i64, payload: Bytes) {
     wasm_append(out, payload)
 }
 
-fn wasm_f64_bits(b: Bytes, bits: i64) {
+fn wasm_le64(b: Bytes, bits: i64) {
     var bi: i64 = 0
     while bi < 8 {
         b.push((bits >> (bi * 8)) & 255)
@@ -14632,7 +14705,16 @@ fn wasm_valtype_byte(vt: i64) -> i64 {
 fn wasm_vt_is_supported(vt: i64) -> i64 {
     if vt == VT_VOID || vt == VT_I64 || vt == VT_F64 || vt == VT_STR { return 1 }
     if vt >= VT_STRUCT_BASE && vt < VT_ENUM_BASE { return 1 }
-    if vt >= VT_FN_BASE { return 1 }
+    if vt >= VT_FN_BASE {
+        let sig = vt - VT_FN_BASE
+        var i: i64 = 0
+        while i < g_fsig_pcnt[sig] {
+            let pvt = g_fsig_pvts[g_fsig_poff[sig] + i]
+            if pvt == VT_VOID || wasm_vt_is_supported(pvt) == 0 { return 0 }
+            i += 1
+        }
+        return wasm_vt_is_supported(g_fsig_ret[sig])
+    }
     0
 }
 
@@ -14824,6 +14906,12 @@ fn wasm_alloc_local(vty: i64) -> i64 {
 fn wasm_collect_locals(e: i64) {
     if e < 0 { return }
     let k = g_nk[e]
+    if k == NK_CLOSURE {
+        if g_clos_ccnt[g_wasm_clos_id[e]] > 0 {
+            g_wasm_bind_lidx.insert(str.from_i64(e), wasm_alloc_local(126))
+        }
+        return // The closure body has its own local index space.
+    }
     if k == NK_STRUCT_LIT {
         let lnm = str.concat("__st_", str.from_i64(e))
         if g_wasm_bind_lidx.contains(lnm) == 0 {
@@ -14845,6 +14933,11 @@ fn wasm_collect_locals(e: i64) {
     if k == NK_BINARY { wasm_collect_locals(g_ni1[e]); wasm_collect_locals(g_ni2[e]); return }
     if k == NK_UNARY { wasm_collect_locals(g_ni1[e]); return }
     if k == NK_CALL || k == NK_MCALL {
+        // The callee must survive nested calls (and argument side effects).
+        if (k == NK_CALL && wasm_node_vt(g_ni0[e]) >= VT_FN_BASE) ||
+           (k == NK_MCALL && str.eq(g_ns0.get(e), "call_fn3") == 1) {
+            g_wasm_bind_lidx.insert(str.from_i64(e), wasm_alloc_local(126))
+        }
         wasm_collect_locals(g_ni0[e])
         var i: i64 = 0
         while i < g_nc_len[e] { wasm_collect_locals(child_at(e, i)); i += 1 }
@@ -14963,6 +15056,46 @@ fn wasm_intern_str(s: str) -> i64 {
     packed
 }
 
+// Page 0 belongs to the application. The first word of page 1 is the bump
+// cursor. Trap before writing the cursor or payload if the whole object won't
+// fit below static data, including when the cursor was corrupted by mem.store.
+fn wasm_emit_alloc(b: Bytes, lidx: i64, nbytes: i64) {
+    b.push(66); wasm_s64(b, 65536); b.push(167)
+    b.push(41); b.push(3); b.push(0)
+    b.push(34); wasm_u32(b, lidx)
+    b.push(80) // i64.eqz
+    b.push(4); b.push(64)
+    b.push(66); wasm_s64(b, 65544)
+    b.push(33); wasm_u32(b, lidx)
+    b.push(11)
+    b.push(32); wasm_u32(b, lidx)
+    b.push(66); wasm_s64(b, 65544); b.push(83) // i64.lt_s
+    b.push(4); b.push(64); b.push(0); b.push(11)
+    b.push(32); wasm_u32(b, lidx)
+    b.push(66); wasm_s64(b, g_wasm_data_base - nbytes); b.push(85) // i64.gt_s
+    b.push(4); b.push(64); b.push(0); b.push(11)
+    b.push(66); wasm_s64(b, 65536); b.push(167)
+    b.push(32); wasm_u32(b, lidx)
+    b.push(66); wasm_s64(b, nbytes); b.push(124)
+    b.push(55); b.push(3); b.push(0)
+}
+
+// A fn value is the address of [table index, capture 0, ...]. The descriptor
+// itself is the hidden first argument, so forwarding a fn never loses its env.
+fn wasm_emit_indirect(b: Bytes, e: i64, cal: i64, first: i64, tid: i64) {
+    let tmp = g_wasm_bind_lidx.get_or(str.from_i64(e), -1)
+    wasm_emit_expr(b, cal, 1)
+    b.push(34); wasm_u32(b, tmp) // local.tee env
+    var i = first
+    while i < g_nc_len[e] {
+        wasm_emit_expr(b, child_at(e, i), 1)
+        i += 1
+    }
+    b.push(32); wasm_u32(b, tmp); b.push(167)
+    b.push(41); b.push(3); b.push(0); b.push(167)
+    b.push(17); wasm_u32(b, tid); b.push(0)
+}
+
 fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
     if e < 0 {
         if want_val == 1 { b.push(66); wasm_s64(b, 0) }
@@ -14976,7 +15109,7 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
     if k == NK_FLOAT {
         if want_val == 1 {
             b.push(68) // f64.const
-            wasm_f64_bits(b, f64_str_to_bits(g_ns0.get(e)))
+            wasm_le64(b, f64_str_to_bits(g_ns0.get(e)))
         }
         return
     }
@@ -14985,6 +15118,34 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
             let packed = wasm_intern_str(g_ns0.get(e))
             b.push(66); wasm_s64(b, packed)
         }
+        return
+    }
+    if k == NK_CLOSURE {
+        if want_val == 0 { return }
+        let cid = g_wasm_clos_id[e]
+        let count = g_clos_ccnt[cid]
+        if count == 0 {
+            // A non-capturing literal can share a static descriptor forever.
+            b.push(66); wasm_s64(b, g_wasm_data_base + g_wasm_data.len())
+            wasm_le64(g_wasm_data, cid)
+            return
+        }
+        let tmp = g_wasm_bind_lidx.get_or(str.from_i64(e), -1)
+        wasm_emit_alloc(b, tmp, (count + 1) * 8)
+        b.push(32); wasm_u32(b, tmp); b.push(167)
+        b.push(66); wasm_s64(b, cid)
+        b.push(55); b.push(3); b.push(0)
+        var i: i64 = 0
+        while i < count {
+            let cap = g_clos_coff[cid] + i
+            let local = g_wasm_loc_map.get_or(g_clos_cnames.get(cap), -1)
+            b.push(32); wasm_u32(b, tmp); b.push(167)
+            b.push(32); wasm_u32(b, local)
+            b.push(if g_clos_cvts[cap] == VT_F64 { 57 } else { 55 })
+            b.push(3); wasm_u32(b, (i + 1) * 8)
+            i += 1
+        }
+        b.push(32); wasm_u32(b, tmp)
         return
     }
     if k == NK_TAKE {
@@ -15010,7 +15171,7 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
             b.push(172) // i64.extend_i32_s
         } else if ck == CAST_BOOL {
             if svt == VT_F64 {
-                b.push(68); wasm_f64_bits(b, 0)
+                b.push(68); wasm_le64(b, 0)
                 b.push(98)  // f64.ne
                 b.push(173) // i64.extend_i32_u
             } else {
@@ -15030,14 +15191,14 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
                 b.push(32); wasm_u32(b, lidx)
             } else if g_const_has.contains(nm) == 1 {
                 if g_const_vt.get_or(nm, VT_I64) == VT_F64 {
-                    b.push(68); wasm_f64_bits(b, g_const_val.get_or(nm, 0))
+                    b.push(68); wasm_le64(b, g_const_val.get_or(nm, 0))
                 } else {
                     b.push(66); wasm_s64(b, g_const_val.get_or(nm, 0))
                 }
             } else {
                 let cn = oct_resolve_callee_name(e, g_cur_mod)
                 if g_wasm_fn_map.contains(cn) == 1 {
-                    b.push(66); wasm_s64(b, g_wasm_fn_map.get_or(cn, 0))
+                    b.push(66); wasm_s64(b, g_wasm_data_base + 8 * g_thunk_done.get_or(cn, 0))
                 } else {
                     diag_err(e, "unsupported_wasm32", str.concat("unresolved identifier `", str.concat(nm, "` in wasm32 emitter")))
                     b.push(66); wasm_s64(b, 0)
@@ -15169,7 +15330,7 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
             let fkey = str.concat(g_st_names.get(ovt - VT_STRUCT_BASE), str.concat(".", g_ns0.get(tgt)))
             let fi = g_st_fidx.get_or(fkey, 0)
             let fvt = g_st_fvt.get_or(fkey, VT_I64)
-            let tmp_idx = g_wasm_loc_map.get_or("__wtmp", 0)
+            let tmp_idx = g_wasm_bind_lidx.get_or("__wtmp", 0)
             wasm_emit_expr(b, g_ni0[tgt], 1)
             b.push(34); wasm_u32(b, tmp_idx) // local.tee __wtmp
             b.push(167) // i32.wrap_i64
@@ -15210,20 +15371,7 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
         let fcnt = g_st_fcount[sid]
         let nbytes = if fcnt > 0 { fcnt * 8 } else { 8 }
         let lidx = g_wasm_bind_lidx.get_or(str.concat("__st_", str.from_i64(e)), 0)
-        // Bump allocate from linear memory offset 65536 (init to 65544 if 0)
-        b.push(66); wasm_s64(b, 65536); b.push(167)
-        b.push(41); b.push(3); b.push(0) // i64.load [65536]
-        b.push(34); wasm_u32(b, lidx)    // local.tee lidx
-        b.push(80)                       // i64.eqz
-        b.push(4); b.push(64)            // if void
-        b.push(66); wasm_s64(b, 65544)
-        b.push(33); wasm_u32(b, lidx)
-        b.push(11)                       // end
-        b.push(66); wasm_s64(b, 65536); b.push(167)
-        b.push(32); wasm_u32(b, lidx)
-        b.push(66); wasm_s64(b, nbytes)
-        b.push(124)                      // i64.add
-        b.push(55); b.push(3); b.push(0) // i64.store [65536]
+        wasm_emit_alloc(b, lidx, nbytes)
         var i: i64 = 0
         while i < g_nc_len[e] {
             let ch = child_at(e, i)
@@ -15413,16 +15561,13 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
                     return
                 }
                 if str.eq(m, "fn_idx") == 1 {
+                    // NUI round-trips this opaque i64 through linear memory.
+                    // Keep the descriptor so call_fn3 also works for captures.
                     wasm_emit_expr(b, child_at(e, 0), want_val)
                     return
                 }
                 if str.eq(m, "call_fn3") == 1 {
-                    wasm_emit_expr(b, child_at(e, 1), 1)
-                    wasm_emit_expr(b, child_at(e, 2), 1)
-                    wasm_emit_expr(b, child_at(e, 3), 1)
-                    wasm_emit_expr(b, child_at(e, 0), 1)
-                    b.push(167) // i32.wrap_i64
-                    b.push(17); wasm_u32(b, g_wasm_fn3_tid); b.push(0) // call_indirect
+                    wasm_emit_indirect(b, e, child_at(e, 0), 1, g_wasm_fns_count + g_wasm_fn3_tid)
                     return
                 }
             }
@@ -15453,8 +15598,8 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
                     return
                 }
                 if str.eq(m, "byte_at") == 1 {
-                    let t_str = g_wasm_loc_map.get_or("__wtmp", 0)
-                    let t_idx = g_wasm_loc_map.get_or("__wtmp2", 0)
+                    let t_str = g_wasm_bind_lidx.get_or("__wtmp", 0)
+                    let t_idx = g_wasm_bind_lidx.get_or("__wtmp2", 0)
                     wasm_emit_expr(b, child_at(e, 0), 1)
                     b.push(33); wasm_u32(b, t_str)       // local.set __wtmp
                     wasm_emit_expr(b, child_at(e, 1), 1)
@@ -15523,30 +15668,14 @@ fn wasm_emit_expr(b: Bytes, e: i64, want_val: i64) {
     }
     if k == NK_CALL {
         let cal = g_ni0[e]
-        let cn0 = g_ns0.get(cal)
-        let loc_idx = g_wasm_loc_map.get_or(cn0, -1)
-        let loc_vt = g_wasm_loc_vt.get_or(cn0, -1)
-        if loc_idx >= 0 && loc_vt >= VT_FN_BASE {
-            let sig = loc_vt - VT_FN_BASE
-            var i: i64 = 0
-            while i < g_nc_len[e] {
-                wasm_emit_expr(b, child_at(e, i), 1)
-                i += 1
-            }
-            b.push(32); wasm_u32(b, loc_idx) // local.get fn_idx
-            b.push(167) // i32.wrap_i64
-            b.push(17); wasm_u32(b, g_wasm_fns_count + sig); b.push(0) // call_indirect
+        let cvt = wasm_node_vt(cal)
+        if cvt >= VT_FN_BASE {
+            let sig = cvt - VT_FN_BASE
+            wasm_emit_indirect(b, e, cal, 0, g_wasm_fns_count + sig)
             if want_val == 0 && g_fsig_ret[sig] != VT_VOID { b.push(26) }
             return
         }
-        var cn = cn0
-        if g_wasm_fn_map.contains(cn) == 0 && str.len(g_cur_mod) > 0 {
-            let mod_fn = str.concat(g_cur_mod, str.concat("__", cn))
-            if g_wasm_fn_map.contains(mod_fn) == 1 { cn = mod_fn }
-        }
-        if g_wasm_fn_map.contains(cn) == 0 && g_sym_alias.contains(cn) == 1 {
-            cn = g_sym_target_v.get(g_sym_alias.get_or(cn, 0))
-        }
+        let cn = oct_resolve_callee_name(cal, g_cur_mod)
         var i: i64 = 0
         while i < g_nc_len[e] {
             wasm_emit_expr(b, child_at(e, i), 1)
@@ -15655,6 +15784,42 @@ fn wasm_typecheck_block(blk: i64) -> i64 {
 fn wasm_typecheck_expr(e: i64) -> i64 {
     if e < 0 { return VT_VOID }
     let k = g_nk[e]
+    if k == NK_CLOSURE {
+        // Freeze the visible bindings in the enclosing scope. Rebinding the
+        // copies isolates moves, mutability and shadowing inside the callback.
+        let mark = g_wasm_sc_names.len()
+        let coff = g_clos_cnames.len()
+        let refs = closure_free_vars(e)
+        var ri: i64 = 0
+        while ri < refs.len() {
+            let nm = g_ns0.get(refs[ri])
+            let vt = g_wasm_loc_vt.get_or(nm, -1)
+            if vt >= 0 {
+                if g_wasm_loc_moved.get_or(nm, 0) == 1 {
+                    diag_err(refs[ri], "use_after_move", str.concat("capture of moved value `", str.concat(nm, "`")))
+                }
+                g_clos_cnames.push(nm)
+                g_clos_cvts.push(vt)
+                wasm_sc_push(nm, 0, vt, 0)
+            }
+            ri += 1
+        }
+        g_wasm_uses_fnref = 1
+        g_wasm_clos_id[e] = g_clos_nodes.len()
+        g_clos_nodes.push(e)
+        g_clos_mods.push(g_cur_mod)
+        g_clos_coff.push(coff)
+        g_clos_ccnt.push(g_clos_cnames.len() - coff)
+        let outer_ret = g_cur_ret
+        let outer_term = g_wasm_term
+        let outer_depth = g_wasm_tc_loop_depth
+        wasm_typecheck_body(e, "closure")
+        g_cur_ret = outer_ret
+        g_wasm_term = outer_term
+        g_wasm_tc_loop_depth = outer_depth
+        wasm_sc_pop_to(mark)
+        return wasm_tc_ret(e, g_ni2[e])
+    }
     if k == NK_INT || k == NK_BOOL { return wasm_tc_ret(e, VT_I64) }
     if k == NK_FLOAT { return wasm_tc_ret(e, VT_F64) }
     if k == NK_STR { return wasm_tc_ret(e, VT_STR) }
@@ -15676,6 +15841,7 @@ fn wasm_typecheck_expr(e: i64) -> i64 {
             }
             return wasm_tc_ret(e, VT_F64)
         }
+        if ck == CAST_I64 && svt >= VT_FN_BASE { return wasm_tc_ret(e, VT_I64) }
         if ck == CAST_I64 || ck == CAST_U8 || ck == CAST_I32 || ck == CAST_BOOL {
             if svt != VT_I64 && svt != VT_F64 {
                 diag_err(e, "invalid_cast", str.concat("cannot cast ", str.concat(vt_name(svt), " to integer/bool")))
@@ -15703,12 +15869,12 @@ fn wasm_typecheck_expr(e: i64) -> i64 {
         }
         let fn_cn = oct_resolve_callee_name(e, g_cur_mod)
         if g_wasm_fn_map.contains(fn_cn) == 1 {
-            let ar = g_fn_arity.get_or(fn_cn, 0)
-            let po = g_fn_poff.get_or(fn_cn, 0)
-            var pv = Vec.with_capacity(ar + 1)
-            var pi: i64 = 0
-            while pi < ar { pv.push(g_fn_pvts[po + pi]); pi += 1 }
-            let svt = intern_fsig(g_fn_ret.get_or(fn_cn, VT_VOID), pv)
+            let svt = named_fn_vt(fn_cn)
+            if g_thunk_done.contains(fn_cn) == 0 {
+                g_thunk_done.insert(fn_cn, g_thunk_fns.len())
+                g_thunk_fns.push(fn_cn)
+                g_wasm_thunk_sigs.push(svt - VT_FN_BASE)
+            }
             g_wasm_uses_fnref = 1
             return wasm_tc_ret(e, svt)
         }
@@ -15988,33 +16154,31 @@ fn wasm_typecheck_expr(e: i64) -> i64 {
     }
     if k == NK_CALL {
         let cal = g_ni0[e]
-        if cal >= 0 && g_nk[cal] == NK_IDENT {
-            let lvt = g_wasm_loc_vt.get_or(g_ns0.get(cal), -1)
-            if lvt >= VT_FN_BASE {
-                let sig = lvt - VT_FN_BASE
-                let ar = g_fsig_pcnt[sig]
-                let po = g_fsig_poff[sig]
-                if g_nc_len[e] != ar {
-                    diag_err(e, "arity_mismatch", "indirect function call argument count mismatch")
-                }
-                var ai: i64 = 0
-                while ai < g_nc_len[e] {
-                    let avt = wasm_typecheck_expr(child_at(e, ai))
-                    if ai < ar && vt_compatible(g_fsig_pvts[po + ai], avt) == 0 {
-                        diag_err(child_at(e, ai), "type_mismatch", "indirect call argument type mismatch")
-                    }
-                    ai += 1
-                }
-                g_wasm_uses_fnref = 1
-                return wasm_tc_ret(e, g_fsig_ret[sig])
-            }
+        if cal >= 0 && g_nk[cal] == NK_IDENT && g_wasm_loc_vt.get_or(g_ns0.get(cal), -1) < 0 {
+            let cn = oct_resolve_callee_name(cal, g_cur_mod)
+            return wasm_tc_ret(e, wasm_check_call_sig(e, cn, e, 0))
         }
-        if cal < 0 || g_nk[cal] != NK_IDENT || g_wasm_loc_vt.get_or(g_ns0.get(cal), -1) >= 0 {
-            diag_err(e, "unsupported_wasm32", "indirect function calls are not supported on wasm32 target")
+        let cvt = wasm_typecheck_expr(cal)
+        if cvt < VT_FN_BASE {
+            diag_err(e, "not_callable", str.concat("value of type ", str.concat(vt_name(cvt), " is not callable")))
             return wasm_tc_ret(e, VT_I64)
         }
-        let cn = oct_resolve_callee_name(cal, g_cur_mod)
-        return wasm_tc_ret(e, wasm_check_call_sig(e, cn, e, 0))
+        let sig = cvt - VT_FN_BASE
+        let ar = g_fsig_pcnt[sig]
+        let po = g_fsig_poff[sig]
+        if g_nc_len[e] != ar {
+            diag_err(e, "arity_mismatch", "indirect function call argument count mismatch")
+        }
+        var ai: i64 = 0
+        while ai < g_nc_len[e] {
+            let avt = wasm_typecheck_expr(child_at(e, ai))
+            if ai < ar && vt_compatible(g_fsig_pvts[po + ai], avt) == 0 {
+                diag_err(child_at(e, ai), "type_mismatch", "indirect call argument type mismatch")
+            }
+            ai += 1
+        }
+        g_wasm_uses_fnref = 1
+        return wasm_tc_ret(e, g_fsig_ret[sig])
     }
     if k == NK_MCALL {
         let recv = g_ni0[e]
@@ -16040,7 +16204,10 @@ fn wasm_typecheck_expr(e: i64) -> i64 {
                     if g_nc_len[e] != 2 { diag_err(e, "arity_mismatch", str.concat("mem.", str.concat(m, " expects 2 arguments"))) }
                     else {
                         if wasm_typecheck_expr(child_at(e, 0)) != VT_I64 { diag_err(child_at(e, 0), "type_mismatch", "mem address must be i64") }
-                        if wasm_typecheck_expr(child_at(e, 1)) != VT_I64 { diag_err(child_at(e, 1), "type_mismatch", "mem value must be i64") }
+                        let val_vt = wasm_typecheck_expr(child_at(e, 1))
+                        if val_vt != VT_I64 && (val_vt < VT_FN_BASE || str.eq(m, "store") == 0) {
+                            diag_err(child_at(e, 1), "type_mismatch", "mem value must be i64 or a full-width function handle")
+                        }
                     }
                     return wasm_tc_ret(e, VT_VOID)
                 }
@@ -16051,6 +16218,9 @@ fn wasm_typecheck_expr(e: i64) -> i64 {
                     return wasm_tc_ret(e, VT_I64)
                 }
                 if str.eq(m, "call_fn3") == 1 {
+                    var pvts = Vec.with_capacity(3)
+                    pvts.push(VT_I64); pvts.push(VT_I64); pvts.push(VT_I64)
+                    g_wasm_fn3_tid = intern_fsig(VT_VOID, pvts) - VT_FN_BASE
                     if g_nc_len[e] != 4 { diag_err(e, "arity_mismatch", "mem.call_fn3 expects 4 arguments") }
                     else {
                         var ci: i64 = 0
@@ -16115,34 +16285,39 @@ fn wasm_typecheck_expr(e: i64) -> i64 {
 
 fn wasm_typecheck_fn(fn_id: i64) {
     let cur_fnm = g_ns0.get(fn_id)
+    g_cur_mod = if g_fn_mod.contains(cur_fnm) == 1 { g_fn_mod_v.get(g_fn_mod.get_or(cur_fnm, 0)) } else { "" }
+    g_cur_is_rt = 0
+    wasm_sc_clear()
+    wasm_typecheck_body(fn_id, cur_fnm)
+}
+
+fn wasm_typecheck_body(fn_id: i64, cur_fnm: str) {
     let rvt = g_ni0[fn_id]
     let body_id = g_ni1[fn_id]
     g_cur_ret = rvt
-    g_cur_is_rt = 0
     g_wasm_tc_loop_depth = 0
     g_wasm_term = 0
-    g_cur_mod = if g_fn_mod.contains(cur_fnm) == 1 { g_fn_mod_v.get(g_fn_mod.get_or(cur_fnm, 0)) } else { "" }
     if wasm_vt_is_supported(rvt) == 0 {
         diag_err(fn_id, "unsupported_wasm32", str.concat("return type `", str.concat(vt_name(rvt), "` is not supported on wasm32 target")))
     }
-    wasm_sc_clear()
     let np = g_nc_len[fn_id]
     var pi: i64 = 0
     while pi < np {
         let p = child_at(fn_id, pi)
         let pnm = g_ns0.get(p)
         let pvt = g_ni0[p]
-        if wasm_vt_is_supported(pvt) == 0 {
+        if pvt == VT_VOID || wasm_vt_is_supported(pvt) == 0 {
             diag_err(p, "unsupported_wasm32", str.concat("parameter type `", str.concat(vt_name(pvt), "` is not supported on wasm32 target")))
         }
         wasm_sc_push(pnm, pi, pvt, g_ni1[p])
         pi += 1
     }
-    let tail_vt = wasm_typecheck_block(body_id)
+    let tail_vt = wasm_typecheck_expr(body_id)
     if rvt != VT_VOID {
-        if g_ni0[body_id] >= 0 {
-            if ast_always_returns(g_ni0[body_id]) == 0 && vt_compatible(rvt, tail_vt) == 0 {
-                diag_err(g_ni0[body_id], "type_mismatch", str.concat("function `", str.concat(cur_fnm, str.concat("` returns ", str.concat(vt_name(tail_vt), str.concat(", expected ", vt_name(rvt)))))))
+        let tail = if g_nk[body_id] == NK_BLOCK { g_ni0[body_id] } else { body_id }
+        if tail >= 0 {
+            if ast_always_returns(tail) == 0 && vt_compatible(rvt, tail_vt) == 0 {
+                diag_err(tail, "type_mismatch", str.concat("function `", str.concat(cur_fnm, str.concat("` returns ", str.concat(vt_name(tail_vt), str.concat(", expected ", vt_name(rvt)))))))
             }
         } else if ast_always_returns(body_id) == 0 {
             diag_err(fn_id, "missing_return", str.concat("function `", str.concat(cur_fnm, str.concat("` may exit without returning ", vt_name(rvt)))))
@@ -16214,6 +16389,7 @@ fn compile_to_wasm(src: str) -> Bytes {
     i = 0
     while i < g_nk.len() {
         g_wasm_node_vt.push(-1)
+        g_wasm_clos_id.push(-1)
         i += 1
     }
 
@@ -16238,7 +16414,7 @@ fn compile_to_wasm(src: str) -> Bytes {
     // Section 1: Type Section
     g_wasm_fns_count = fns.len()
     var tsec = Bytes.with_capacity(256)
-    let extra_types = if g_wasm_uses_fnref == 1 { g_fsig_ret.len() + 1 } else { 0 }
+    let extra_types = if g_wasm_uses_fnref == 1 { g_fsig_ret.len() } else { 0 }
     wasm_u32(tsec, fns.len() + extra_types)
     i = 0
     while i < fns.len() {
@@ -16266,7 +16442,8 @@ fn compile_to_wasm(src: str) -> Bytes {
             tsec.push(96)
             let npc = g_fsig_pcnt[si]
             let po = g_fsig_poff[si]
-            wasm_u32(tsec, npc)
+            wasm_u32(tsec, npc + 1)
+            tsec.push(126) // hidden i64 env
             var pi: i64 = 0
             while pi < npc {
                 tsec.push(wasm_valtype_byte(g_fsig_pvts[po + pi]))
@@ -16280,16 +16457,29 @@ fn compile_to_wasm(src: str) -> Bytes {
             }
             si += 1
         }
-        g_wasm_fn3_tid = fns.len() + g_fsig_ret.len()
-        tsec.push(96); tsec.push(3); tsec.push(126); tsec.push(126); tsec.push(126); tsec.push(0)
     }
     wasm_section(out, 1, tsec)
 
-    // Section 3: Function Section
+    // Source functions retain their direct signatures and export indices.
+    // Only closures and adapters use the additional env-first types.
+    let thunk_base = fns.len() + g_clos_nodes.len()
+    let total = thunk_base + g_thunk_fns.len()
     var fsec = Bytes.with_capacity(64)
-    wasm_u32(fsec, fns.len())
+    wasm_u32(fsec, total)
     i = 0
     while i < fns.len() { wasm_u32(fsec, i); i += 1 }
+    i = 0
+    while i < g_clos_nodes.len() {
+        wasm_u32(fsec, fns.len() + g_ni2[g_clos_nodes[i]] - VT_FN_BASE)
+        i += 1
+    }
+    i = 0
+    while i < g_thunk_fns.len() {
+        wasm_u32(fsec, fns.len() + g_wasm_thunk_sigs[i])
+        // Named function descriptors precede all literals in static data.
+        wasm_le64(g_wasm_data, g_clos_nodes.len() + i)
+        i += 1
+    }
     wasm_section(out, 3, fsec)
 
     // Section 4: Table Section (only emitted when first-class function refs are used)
@@ -16298,18 +16488,24 @@ fn compile_to_wasm(src: str) -> Bytes {
         tbsec.push(1)   // 1 table
         tbsec.push(112) // 0x70 funcref
         tbsec.push(0)   // min limit only
-        wasm_u32(tbsec, fns.len())
+        wasm_u32(tbsec, total - fns.len())
         wasm_section(out, 4, tbsec)
     }
 
     // Section 10: Build Code Section first so g_wasm_data (string literals) is fully populated!
     var csec = Bytes.with_capacity(2048)
-    wasm_u32(csec, fns.len())
+    wasm_u32(csec, total)
     i = 0
-    while i < fns.len() {
-        let fn_id = fns[i]
-        let cur_fnm = g_ns0.get(fn_id)
-        g_cur_mod = if g_fn_mod.contains(cur_fnm) == 1 { g_fn_mod_v.get(g_fn_mod.get_or(cur_fnm, 0)) } else { "" }
+    while i < thunk_base {
+        let cid = i - fns.len()
+        let hidden = if cid >= 0 { 1 } else { 0 }
+        let fn_id = if cid >= 0 { g_clos_nodes[cid] } else { fns[i] }
+        if cid >= 0 {
+            g_cur_mod = g_clos_mods.get(cid)
+        } else {
+            let cur_fnm = g_ns0.get(fn_id)
+            g_cur_mod = if g_fn_mod.contains(cur_fnm) == 1 { g_fn_mod_v.get(g_fn_mod.get_or(cur_fnm, 0)) } else { "" }
+        }
         wasm_sc_clear()
         g_wasm_bind_lidx.clear()
         g_wasm_loc_types.clear()
@@ -16317,14 +16513,23 @@ fn compile_to_wasm(src: str) -> Bytes {
         var pi: i64 = 0
         while pi < np {
             let p = child_at(fn_id, pi)
-            wasm_sc_push(g_ns0.get(p), pi, g_ni0[p], g_ni1[p])
+            wasm_sc_push(g_ns0.get(p), pi + hidden, g_ni0[p], g_ni1[p])
             pi += 1
         }
-        g_wasm_loc_cnt = np
+        g_wasm_loc_cnt = np + hidden
+        let ncaps = if cid >= 0 { g_clos_ccnt[cid] } else { 0 }
+        var ci: i64 = 0
+        while ci < ncaps {
+            let cap = g_clos_coff[cid] + ci
+            let vt = g_clos_cvts[cap]
+            let local = wasm_alloc_local(wasm_valtype_byte(vt))
+            wasm_sc_push(g_clos_cnames.get(cap), local, vt, 0)
+            ci += 1
+        }
         let tmp1 = wasm_alloc_local(126)
         let tmp2 = wasm_alloc_local(126)
-        g_wasm_loc_map.insert("__wtmp", tmp1)
-        g_wasm_loc_map.insert("__wtmp2", tmp2)
+        g_wasm_bind_lidx.insert("__wtmp", tmp1)
+        g_wasm_bind_lidx.insert("__wtmp2", tmp2)
         wasm_collect_locals(g_ni1[fn_id])
 
         var fbody = Bytes.with_capacity(256)
@@ -16354,13 +16559,42 @@ fn compile_to_wasm(src: str) -> Bytes {
         } else {
             fbody.push(0)
         }
+        ci = 0
+        while ci < ncaps {
+            let vt = g_clos_cvts[g_clos_coff[cid] + ci]
+            fbody.push(32); fbody.push(0); fbody.push(167) // local.get env
+            fbody.push(if vt == VT_F64 { 43 } else { 41 })
+            fbody.push(3); wasm_u32(fbody, (ci + 1) * 8)
+            fbody.push(33); wasm_u32(fbody, np + hidden + ci)
+            ci += 1
+        }
         let want_ret = if g_ni0[fn_id] != VT_VOID { 1 } else { 0 }
-        let body_id = g_ni1[fn_id]
-        wasm_emit_block(fbody, body_id, want_ret)
+        let body = g_ni1[fn_id]
+        wasm_emit_expr(fbody, body, want_ret)
+        if want_ret == 1 && g_nk[body] != NK_BLOCK && wasm_expr_produces_val(body) == 0 {
+            fbody.push(0) // expression-bodied closure returned on every path
+        }
         fbody.push(11) // end fn
 
         wasm_u32(csec, fbody.len())
         wasm_append(csec, fbody)
+        i += 1
+    }
+    // Named adapters ignore env and forward the original typed arguments.
+    i = 0
+    while i < g_thunk_fns.len() {
+        let name = g_thunk_fns.get(i)
+        var adapter = Bytes.with_capacity(32)
+        adapter.push(0) // no locals
+        var pi: i64 = 0
+        while pi < g_fn_arity.get_or(name, 0) {
+            adapter.push(32); wasm_u32(adapter, pi + 1)
+            pi += 1
+        }
+        adapter.push(16); wasm_u32(adapter, g_wasm_fn_map.get_or(name, 0))
+        adapter.push(11)
+        wasm_u32(csec, adapter.len())
+        wasm_append(csec, adapter)
         i += 1
     }
     if g_oct_errors > 0 || g_type_errors > 0 {
@@ -16371,6 +16605,11 @@ fn compile_to_wasm(src: str) -> Bytes {
     var pages: i64 = 2
     if g_const_has.contains("WASM_PAGES") == 1 {
         pages = g_const_val.get_or("WASM_PAGES", 2)
+        // Static descriptors and literals must fit even with a small override.
+        if g_wasm_data.len() > 0 {
+            let needed = (g_wasm_data_base + g_wasm_data.len() + 65535) / 65536
+            if pages < needed { pages = needed }
+        }
     } else if g_wasm_data.len() > 0 {
         pages = 4 + ((g_wasm_data_base + g_wasm_data.len()) / 65536)
     }
@@ -16391,15 +16630,15 @@ fn compile_to_wasm(src: str) -> Bytes {
     }
     wasm_section(out, 7, esec)
 
-    // Section 9: Element Section (populate funcref table with 0..fns.len()-1)
+    // Section 9: Only env-first functions can be indirect call targets.
     if g_wasm_uses_fnref == 1 {
-        var elsec = Bytes.with_capacity(fns.len() * 2 + 16)
+        var elsec = Bytes.with_capacity((total - fns.len()) * 2 + 16)
         elsec.push(1) // 1 element segment
         elsec.push(0) // active, table 0
         elsec.push(65); elsec.push(0); elsec.push(11) // i32.const 0; end
-        wasm_u32(elsec, fns.len())
-        i = 0
-        while i < fns.len() { wasm_u32(elsec, i); i += 1 }
+        wasm_u32(elsec, total - fns.len())
+        i = fns.len()
+        while i < total { wasm_u32(elsec, i); i += 1 }
         wasm_section(out, 9, elsec)
     }
 

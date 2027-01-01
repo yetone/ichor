@@ -1,0 +1,101 @@
+// Run the same closure and callback checks natively and via WebAssembly.
+// Static descriptors must fit even when the requested minimum is two pages.
+const WASM_PAGES: i64 = 2
+
+struct Counter { value: i64 }
+struct Callbacks {
+    first: fn(i64) -> i64,
+    last: fn(i64) -> i64
+}
+
+fn twice(x: i64) -> i64 { x * 2 }
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+fn plus_half(x: f64) -> f64 { x + 0.5 }
+fn apply_float(f: fn(f64) -> f64, x: f64) -> f64 { f(x) }
+
+fn make_adder(k: i64) -> fn(i64) -> i64 {
+    |x: i64| -> i64 { x + k }
+}
+
+// Only the inner closure uses f. Both callbacks outlive their defining scope.
+fn make_shifted(f: fn(i64) -> i64) -> fn(i64) -> fn(i64) -> i64 {
+    |offset: i64| -> fn(i64) -> i64 {
+        |x: i64| -> i64 { f(x) + offset }
+    }
+}
+
+fn on_click(cb: fn(i64, i64)) {
+    cb(7, 3)
+    cb(4, 2)
+}
+
+pub fn main() -> i64 {
+    assert apply(twice, 6) == 12
+    assert apply(|x: i64| -> i64 { x + 1 }, 6) == 7
+    let half = |x: f64| -> f64 { x * 0.5 }
+    assert apply_float(half, 5.0) == 2.5
+    assert apply_float(plus_half, 5.0) == 5.5
+    let increment = |x: i64| x + 1
+    assert increment(5) == 6
+    on_click(|w: i64, v: i64| { assert w > v })
+
+    // Capture the value of a mutable binding before reassignment.
+    var scale: i64 = 3
+    let bias = 4
+    let affine = |x: i64| -> i64 { scale * x + bias }
+    scale = 100
+    assert apply(affine, 6) == 22
+    let snapshot = || -> i64 { scale }
+    assert snapshot() == 100
+    let shadow = |scale: i64| -> i64 { scale + bias }
+    assert shadow(8) == 12
+    let rebind = |n: i64| -> i64 { let bias = bias + n; bias }
+    assert rebind(3) == 7
+
+    let gain = 1.5
+    let delta = 0.25
+    let enabled: bool = true
+    let label = "Ichor"
+    let adjust = |x: f64, n: i64| -> f64 {
+        if enabled && str.len(label) == n && str.byte_at(label, 0) == 73 {
+            return x * gain + delta
+        }
+        0.0
+    }
+    assert adjust(4.0, 5) == 6.25
+    assert adjust(4.0, 1) == 0.0
+
+    // Capture the struct reference by value and update shared state twice.
+    let clicks = Counter { value: 1 }
+    on_click(|w: i64, v: i64| { clicks.value += w * bias + v })
+    assert clicks.value == 50
+    on_click(|w: i64, v: i64| {
+        let record = |n: i64| { clicks.value += n }
+        if v == 3 { record(w) } else { record(v) }
+    })
+    assert clicks.value == 59
+
+    let add10 = make_adder(10)
+    assert add10(5) == 15
+    assert add10(increment(5)) == 16
+    assert make_adder(1)(2) == 3
+    let shift = make_shifted(add10)
+    let plus13 = shift(3)
+    let plus16 = shift(6)
+    assert plus13(2) == 15
+    assert plus16(2) == 18
+    assert make_shifted(twice)(3)(5) == 13
+
+    // Keep callbacks from distinct iterations alive until after the loop.
+    let callbacks = Callbacks { first: twice, last: add10 }
+    assert (callbacks.first)(4) == 8
+    assert (callbacks.last)(4) == 14
+    for i in 1..5 {
+        let cb = |x: i64| -> i64 { x + i }
+        if i == 1 { callbacks.first = cb }
+        callbacks.last = cb
+    }
+    assert apply(callbacks.first, 7) == 8
+    assert apply(callbacks.last, 7) == 11
+    0
+}
