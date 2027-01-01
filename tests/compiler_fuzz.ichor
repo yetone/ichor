@@ -112,7 +112,13 @@ pub fn main() -> i64 {
     check_must_reject("ptr_confuse_vec",  "fn bad(v: Vec) -> Ptr { v }\npub fn main() -> i64 { 0 }\n", "type_mismatch", 1); total += 1
     check_must_reject("take_in_loop",     "pub fn main() -> i64 { var x = 10; var i = 0; while i < 3 { let y = take x; i += 1 }; 0 }\n", "use_after_move_in_loop", 1); total += 1
 
-    // 4. Deep-nesting recursion & pathological size bombs (MUST reject cleanly, ZERO stack overflow!)
+    // 4. Generic declaration parameter names must be unique.
+    check_must_reject("generic_fn_dup_param",     "fn dup[T, T](a: T) -> T { a }\npub fn main() -> i64 { dup[i64](3) }\n", "duplicate generic parameter", 1); total += 1
+    check_must_reject("generic_struct_dup_param", "struct Pair[T, T] { value: T }\npub fn main() -> i64 { let x = Pair[i64, i64] { value: 3 }; x.value }\n", "duplicate generic parameter", 1); total += 1
+    check_must_reject("generic_enum_dup_param",   "enum Box[T, T] { Value(T) }\npub fn main() -> i64 { let x = Box[i64, i64]::Value(3); 0 }\n", "duplicate generic parameter", 1); total += 1
+    check_must_reject("generic_impl_dup_param",   "struct Pair[T] { value: T }\nimpl[T, T] Pair[T] { pub fn get(self) -> T { self.value } }\npub fn main() -> i64 { let x = Pair[i64] { value: 3 }; x.get() }\n", "duplicate generic parameter", 1); total += 1
+
+    // 5. Deep-nesting recursion & pathological size bombs (MUST reject cleanly, ZERO stack overflow!)
     let deep_parens = str.concat("pub fn main() -> i64 { ", str.concat(repeat_str("(", 320), str.concat("1", str.concat(repeat_str(")", 320), " }\n"))))
     check_must_reject("deep_parens_320", deep_parens, "nesting_limit", 0); total += 1
     let deep_braces = str.concat("pub fn main() -> i64 ", str.concat(repeat_str("{ ", 320), str.concat("0", str.concat(repeat_str(" }", 320), "\n"))))
