@@ -1,9 +1,8 @@
-// NUI Studio · the same components and event router on desktop and Wasm32.
+// Ichor NUI Studio v1.0 · one component tree for desktop and Wasm32.
 use std.nui as ui
 use std.nui_ui as rx
 
-// Named references let the top-level handler reach component state without
-// closures or assumptions about the order in which the tabs are constructed.
+// Share signals by name across tabs. Local controls capture their own handles.
 fn signal(name: str) -> i64 { rx.named_i64(name, 0) }
 fn value(name: str) -> i64 { rx.get_i64(signal(name)) }
 fn remember(name: str, n: i64) { rx.set_i64(signal(name), n) }
@@ -76,19 +75,51 @@ fn telemetry_row(i: i64) -> str {
     ui.fmt_end()
 }
 
-fn inspect_row(grid: i64, row: i64, activated: i64) {
-    if row < 0 || row >= ui.table_row_count(grid) {
+fn inspect_row(grid: i64, row: i64, verb: str) {
+    remember("selected", ui.table_selected_count(grid))
+    if ui.table_row_count(grid) == 0 {
         rx.set_str(text("row"), "No matches. Try a run ID, stage or target.")
         return
     }
+    if row < 0 || row >= ui.table_row_count(grid) {
+        rx.set_str(text("row"), "Select a run to inspect it. Shift selects a range.")
+        return
+    }
     ui.fmt_begin()
-    ui.fmt_str(if activated == 1 { "Opened  " } else { "Selected  " })
+    ui.fmt_str(verb)
     ui.fmt_str(ui.table_cell(grid, row, 0))
     ui.fmt_str("   ·   "); ui.fmt_str(ui.table_cell(grid, row, 1))
     ui.fmt_str(" on "); ui.fmt_str(ui.table_cell(grid, row, 2))
     ui.fmt_str("   ·   p95  "); ui.fmt_str(ui.table_cell(grid, row, 4))
     ui.fmt_str(" μs   ·   "); ui.fmt_str(ui.table_cell(grid, row, 5)); ui.fmt_str(" KiB")
     rx.set_str(text("row"), ui.fmt_end())
+}
+
+// The visible index changes with sorting and filtering. Write through to the
+// canonical sample using its immutable RUN-xxxxx key. Both editable columns
+// come from the committed table, preserving earlier edits to the same run.
+fn save_edit(grid: i64) {
+    let row = ui.table_last_edit_row(grid)
+    let run = ui.table_cell(grid, row, 0)
+    let idx = ui.str_to_i64(ui.str_slice(run, 4, ui.str_len(run))) - 10000
+    if idx < 0 || idx >= SAMPLE_COUNT { return }
+    ui.fmt_begin()
+    ui.fmt_str(run)
+    var col: i64 = 1
+    while col < 6 {
+        ui.fmt_byte(9)
+        ui.fmt_str(ui.table_cell(grid, row, col))
+        col += 1
+    }
+    let sample = ui.fmt_end()
+    ui.clipboard_store(value("samples"), idx, sample)
+    ui.clipboard_dispose(sample)
+    inspect_row(grid, row, "Saved  ")
+}
+
+fn select_first(grid: i64) {
+    if ui.table_row_count(grid) > 0 { ui.table_select_row(grid, 0, 1) }
+    inspect_row(grid, ui.get_selected(grid), "Selected  ")
 }
 
 fn filter_rows(query: str) {
@@ -107,24 +138,38 @@ fn filter_rows(query: str) {
     }
     if col >= 0 { ui.table_sort(grid, col, asc) }
     ui.table_commit(grid)
-    let count = ui.table_row_count(grid)
-    remember("runs", count)
-    ui.set_selected(grid, if count > 0 { 0 } else { -1 })
-    inspect_row(grid, 0, 0)
+    remember("runs", ui.table_row_count(grid))
+    select_first(grid)
     ui.end_update()
 }
 
 fn data_grid(tabs: i64) {
     let page = ui.tab_page(tabs, "DataGrid")
     let bar = toolbar(page)
-    let _ = ui.heading(bar, "Sample telemetry")
+    let _ = ui.heading(bar, "Telemetry")
     rx.bind_text_i64(ui.badge(bar, ""), signal("runs"), "", " runs")
+    let selected = signal("selected")
+    rx.bind_text_i64(ui.badge(bar, ""), selected, "", " selected")
     let _ = ui.spacer(bar)
-    let search = ui.input(bar, "Filter runs, stages or targets…", action("filter"))
+    let search = rx.input(bar, "Filter runs, stages or targets…", |query: str| { filter_rows(query) })
     ui.set_a11y_label(search, "Filter telemetry")
-    ui.set_width(search, 280)
+    ui.set_width(search, 245)
     let grid = ui.table(page, action("select row"), action("sort"))
     remember("grid", grid)
+    let all = rx.button(bar, "Select Filtered", |w: i64, v: i64| {
+        ui.table_select_all(grid)
+        inspect_row(grid, ui.get_selected(grid), "Selected  ")
+    })
+    let clear = rx.button(bar, "Clear", |w: i64, v: i64| {
+        ui.table_clear_selection(grid)
+        inspect_row(grid, -1, "")
+    })
+    let edit = rx.primary_button(bar, "Edit Cell", |w: i64, v: i64| {
+        let _ = ui.table_begin_edit(grid, ui.get_selected(grid), 1)
+    })
+    rx.bind_enabled(all, signal("runs"))
+    rx.bind_enabled(clear, selected)
+    rx.bind_enabled(edit, selected)
     ui.set_a11y_label(grid, "Benchmark telemetry")
     ui.set_flex(grid, 1)
     ui.set_min_size(grid, 0, 300)
@@ -134,9 +179,15 @@ fn data_grid(tabs: i64) {
     let _ = ui.table_add_col(grid, "p50 (μs)", 15)
     let _ = ui.table_add_col(grid, "p95 (μs)", 15)
     let _ = ui.table_add_col(grid, "Peak (KiB)", 15)
+    ui.table_set_multi_select(grid, 1)
+    ui.table_set_editable(grid, (1 << 1) | (1 << 2))
+    ui.table_set_edit_event(grid, action("save edit"))
     let footer = ui.card(page)
     ui.set_padding_xy(footer, 16, 12)
-    status(footer, "row")
+    let line = toolbar(footer)
+    status(line, "row")
+    let _ = ui.spacer(line)
+    let _ = ui.label(line, "Double-click a stage or target to edit.")
     // Generate once. Filtering reuses the same strings even after the Wasm
     // formatting arena resets. The owned-string API uses a private array.
     let samples = ui.sarr_new(SAMPLE_COUNT)
@@ -160,15 +211,31 @@ fn node(tree: i64, parent: i64, name: str, folder: i64, summary: str) -> i64 {
 }
 
 fn inspect_node(tree: i64, id: i64) {
+    if id < 0 { return }
     let folder = ui.arr_get(value("folders"), id)
     let label = ui.tree_node_label(tree, id)
-    rx.set_str(text("filename"), label)
-    rx.set_str(text("description"), ui.sarr_get(value("descriptions"), id))
+    let inspector = value("inspector")
+    ui.richtext_clear(inspector)
+    ui.richtext_span(inspector, label, -1, -1, NUI_RT_BOLD, 0)
+    ui.richtext_span(inspector, "    ", -1, -1, 0, 0)
     if folder == 1 {
-        rx.set_str(text("type"), if ui.tree_is_expanded(tree, id) == 1 { "Open folder" } else { "Closed folder" })
+        let state = if ui.tree_is_expanded(tree, id) == 1 { "Open folder" } else { "Closed folder" }
+        ui.richtext_span(inspector, state, 0xe2b965, 0x362b20, NUI_RT_CODE, 0)
     } else {
-        rx.set_str(text("type"), if ui.str_eq(label, "worker.mjs") == 1 { "JavaScript module" } else { "Ichor source" })
+        let language = if ui.str_eq(label, "worker.mjs") == 1 { "JavaScript module" } else { "Ichor source" }
+        ui.richtext_span(inspector, language, 0xffb7a7, 0x462322, NUI_RT_CODE, 0)
     }
+    ui.richtext_span(inspector, "\n\n", -1, -1, 0, 0)
+    ui.richtext_span(inspector, ui.sarr_get(value("descriptions"), id), -1, -1, 0, 0)
+    ui.richtext_span(inspector, "\n\nSelection\n", -1, -1, NUI_RT_BOLD, 0)
+    ui.richtext_span(inspector, "let ", 0xffa294, 0x0b0c14, NUI_RT_MONO, 0)
+    ui.richtext_span(inspector, "node = ", 0xeae0cc, 0x0b0c14, NUI_RT_MONO, 0)
+    ui.richtext_span(inspector, "ui.get_selected(tree)", 0xe2b965, 0x0b0c14, NUI_RT_MONO, 0)
+    ui.richtext_span(inspector, "\n\nBenchmarks\n", -1, -1, NUI_RT_BOLD, 0)
+    ui.richtext_span(inspector, "Open DataGrid", -1, -1, NUI_RT_LINK | NUI_RT_UNDERLINE, 1)
+    ui.richtext_span(inspector, "    ·    ", -1, -1, 0, 0)
+    ui.richtext_span(inspector, "View motion", -1, -1, NUI_RT_LINK | NUI_RT_UNDERLINE, 2)
+    ui.richtext_commit(inspector)
     remember("visible nodes", ui.tree_vis_count(tree))
 }
 
@@ -177,21 +244,31 @@ fn explorer(tabs: i64) {
     let bar = toolbar(page)
     let _ = ui.heading(bar, "Ichor source")
     rx.bind_text_i64(ui.badge(bar, ""), signal("visible nodes"), "", " visible")
+    let _ = ui.spacer(bar)
+    let _ = ui.label(bar, "Drag the divider to resize")
     let split = ui.hsplit(page, 42)
     ui.set_flex(split, 1)
+    ui.set_split_resizable(split, 1)
+    ui.set_split_limits(split, 2200, 6800)
+    let ratio = rx.sig_i64(ui.split_ratio_bp(split) / 100)
+    rx.bind_text_i64(ui.badge(bar, ""), ratio, "Tree  ", "%")
+    let resize = rx.action_id()
+    ui.set_split_on_resize(split, resize)
+    rx.on_event_fn(resize, |w: i64, bp: i64| { rx.set_i64(ratio, (bp + 50) / 100) })
     let tree = ui.tree(split, action("select node"), action("toggle node"))
+    remember("tree", tree)
     ui.set_a11y_label(tree, "Project files")
     ui.set_flex(tree, 1)
     ui.set_min_size(tree, 0, 300)
     let details = ui.card(split)
     ui.set_flex(details, 1)
     ui.set_gap(details, 16)
-    let _ = ui.label(details, "NODE INSPECTOR")
-    rx.bind_text_str(ui.heading(details, ""), text("filename"), "", "")
-    let kind = ui.hstack(details)
-    rx.bind_text_str(ui.badge(kind, ""), text("type"), "", "")
+    let _ = ui.heading(details, "Node inspector")
     let _ = ui.separator(details)
-    status(details, "description")
+    let inspector = ui.richtext(details, action("inspect link"))
+    ui.set_a11y_label(inspector, "Node inspector")
+    ui.set_font_size(inspector, 16)
+    remember("inspector", inspector)
     remember("descriptions", ui.sarr_new(32))
     remember("folders", ui.arr_new(32))
     ui.begin_update()
@@ -272,14 +349,32 @@ fn draw_chart() {
     ui.canvas_commit(canvas)
 }
 
-fn chart_timer(active: i64) {
-    let timer = value("timer")
-    if active == 1 && timer == 0 {
-        remember("timer", ui.set_timer(value("window"), 100, action("animate")))
-    } else if active == 0 && timer != 0 {
-        ui.stop_timer(timer)
-        remember("timer", 0)
+// NUI advances the spring on its frame clock. The custom chart samples the
+// slider at 60 Hz only during a spring. The live bar series needs just 10 Hz.
+fn chart_timer() {
+    var ms: i64 = 0
+    if value("canvas active") == 1 {
+        if value("animate chart") == 1 { ms = 100 }
+        if ui.anim_is_running(value("spring")) == 1 { ms = 16 }
     }
+    if ms == value("interval") { return }
+    let timer = value("timer")
+    if timer != 0 { ui.stop_timer(timer) }
+    remember("interval", ms)
+    remember("timer", if ms == 0 { 0 } else { ui.set_timer(value("window"), ms, action("animate")) })
+}
+
+fn show_tab(index: i64) {
+    if index == 2 {
+        remember("canvas active", 1)
+        draw_chart()
+    } else if value("canvas active") == 1 {
+        remember("canvas active", 0)
+        ui.anim_cancel(value("spring"))
+        ui.anim_cancel_widget(value("chart"))
+        ui.set_opacity(value("chart"), 1000)
+    }
+    chart_timer()
 }
 
 fn inspect_point(xy: i64) {
@@ -290,14 +385,17 @@ fn inspect_point(xy: i64) {
 }
 
 fn vector_canvas(tabs: i64) {
-    let page = ui.tab_page(tabs, "Vector Canvas")
+    let page = ui.tab_page(tabs, "Vector Canvas & Motion")
     let bar = toolbar(page)
     let _ = ui.heading(bar, "Vector benchmark")
     let _ = ui.spacer(bar)
-    let _ = rx.toggle_sig(bar, "Animate", rx.named_i64("animate chart", 1))
+    let live = rx.named_i64("animate chart", 1)
+    let _ = rx.toggle_sig(bar, "Live", live)
+    rx.effect_i64(live, |on: i64| { chart_timer() })
     let load = rx.named_i64("load", 72)
     let slider = rx.slider_sig(bar, 0, 100, load)
     ui.set_a11y_label(slider, "Simulated load")
+    remember("slider", slider)
     rx.bind_text_i64(ui.label(bar, ""), load, "Load  ", "%")
     let panel = ui.card(page)
     ui.set_align(panel, NUI_ALIGN_CENTER)
@@ -305,6 +403,16 @@ fn vector_canvas(tabs: i64) {
     ui.set_a11y_label(chart, "Benchmark chart")
     ui.set_radius(chart, 10)
     remember("chart", chart)
+    let _ = rx.primary_button(bar, "Animate Spring", |w: i64, v: i64| {
+        let start = ui.get_value(slider)
+        let goal = if start > 50 { 24 } else { 84 }
+        let spring = ui.anim_spring(slider, NUI_ANIM_VALUE, start * 1000, goal * 1000, 140, 15, action("settle"))
+        remember("spring", spring)
+        chart_timer()
+    })
+    let _ = rx.button(bar, "Fade Pulse", |w: i64, v: i64| {
+        let _ = ui.anim_tween(chart, NUI_ANIM_OPACITY, ui.get_opacity(chart), 240, 380, NUI_EASE_IN_OUT, action("fade in"))
+    })
     // The timer reuses the labels instead of allocating a string every frame.
     let labels = ui.sarr_new(101)
     remember("percentages", labels)
@@ -316,7 +424,7 @@ fn vector_canvas(tabs: i64) {
         ui.clipboard_dispose(pct)
         i += 1
     }
-    draw_chart()
+    rx.effect_i64(load, |percent: i64| { draw_chart() })
     status(panel, "point")
     rx.set_str(text("point"), "Click the chart to inspect its coordinates.")
 }
@@ -328,10 +436,47 @@ const MAX_CARDS: i64 = 32
 fn build_card(row: i64, index: i64) {
     let card = ui.card(row)
     let line = toolbar(card)
-    let _ = ui.badge(line, ui.str_concat("Run ", ui.str_from_i64(index + 1)))
+    let _ = ui.badge(line, ui.sarr_get(value("card labels"), index))
     let _ = ui.label(line, stage_name(index % 6))
     let _ = ui.spacer(line)
     let _ = ui.label(line, target_name(index % 5))
+    let pin = ui.button(line, "Pin", action("pin"))
+    ui.arr_set(value("pin buttons"), index, pin)
+}
+
+// Allocate labels and callback environments just once. Rebuilding a row
+// replaces only its button ID, and callbacks visit only the live prefix.
+fn setup_pins(count: i64) {
+    let labels = ui.sarr_new(MAX_CARDS)
+    remember("card labels", labels)
+    var i: i64 = 0
+    while i < MAX_CARDS {
+        ui.fmt_begin(); ui.fmt_str("Run "); ui.fmt_i64(i + 1)
+        let label = ui.fmt_end()
+        ui.clipboard_store(labels, i, label)
+        ui.clipboard_dispose(label)
+        i += 1
+    }
+    let pins = ui.arr_new(MAX_CARDS)
+    remember("pin buttons", pins)
+    let pinned = signal("pinned")
+    rx.on_click(action("pin"), |w: i64, v: i64| {
+        var row: i64 = 0
+        while row < rx.get_i64(count) {
+            if ui.arr_get(pins, row) == w {
+                rx.set_i64(pinned, if rx.get_i64(pinned) == row + 1 { 0 } else { row + 1 })
+                break
+            }
+            row += 1
+        }
+    })
+    rx.effect_i64(pinned, |current: i64| {
+        var row: i64 = 0
+        while row < rx.get_i64(count) {
+            ui.set_text(ui.arr_get(pins, row), if current == row + 1 { "Unpin" } else { "Pin" })
+            row += 1
+        }
+    })
 }
 
 fn resize_cards(count: i64) {
@@ -340,7 +485,7 @@ fn resize_cards(count: i64) {
     if count == 0 { rx.list_box_clear(list) }
     else { rx.list_box_resize(list, count, build_card) }
     remember("card count", count)
-    remember("space", MAX_CARDS - count)
+    if value("pinned") > count { remember("pinned", 0) }
     remember("widgets", ui.live_widget_count())
 }
 
@@ -390,10 +535,15 @@ fn lifecycle(tabs: i64) {
     let _ = ui.heading(top, "Dynamic cards")
     rx.bind_text_i64(ui.badge(top, ""), signal("widgets"), "", " live widgets")
     let _ = ui.spacer(top)
-    rx.bind_text_i64(ui.label(top, ""), signal("card count"), "", " cards")
-    rx.bind_enabled(ui.primary_button(top, "Add Card", action("add")), signal("space"))
-    rx.bind_enabled(ui.button(top, "Remove Card", action("remove")), signal("card count"))
-    rx.bind_enabled(ui.danger_button(top, "Clear All", action("clear")), signal("card count"))
+    let count = signal("card count")
+    let space = rx.computed_i64(count, |n: i64| -> i64 { MAX_CARDS - n })
+    rx.bind_text_i64(ui.label(top, ""), count, "", " cards")
+    let add = rx.primary_button(top, "Add Card", |w: i64, v: i64| { resize_cards(rx.get_i64(count) + 1) })
+    let remove = rx.button(top, "Remove Card", |w: i64, v: i64| { resize_cards(rx.get_i64(count) - 1) })
+    let clear = rx.danger_button(top, "Clear All", |w: i64, v: i64| { resize_cards(0) })
+    rx.bind_enabled(add, space)
+    rx.bind_enabled(remove, count)
+    rx.bind_enabled(clear, count)
     let tools = ui.card(page)
     let buttons = toolbar(tools)
     let _ = ui.button(buttons, "Open Inspector Window", action("open"))
@@ -418,10 +568,29 @@ fn lifecycle(tabs: i64) {
     rx.set_str(text("files"), "Drop files here to inspect their names.")
     let scroll = ui.scroll(page)
     ui.set_flex(scroll, 1)
+    ui.set_max_size(scroll, 0, 280)
+    let _ = ui.spacer(buttons)
+    let _ = ui.label(buttons, "Scrollbars")
+    let policy = rx.sig_i64(NUI_SCROLL_THIN)
+    let change = rx.action_id()
+    let picker = ui.select(buttons, change)
+    ui.set_a11y_label(picker, "Scrollbars")
+    ui.select_add(picker, "Auto")
+    ui.select_add(picker, "Always")
+    ui.select_add(picker, "Hidden")
+    ui.select_add(picker, "Thin")
+    rx.bind_selected(picker, policy)
+    rx.on_event_fn(change, |w: i64, mode: i64| { rx.set_i64(policy, mode) })
+    rx.effect_i64(policy, |mode: i64| {
+        ui.set_scrollbar_style(scroll, mode)
+        ui.set_scrollbar_style(value("tree"), mode)
+        ui.set_scrollbar_style(value("grid"), mode)
+    })
     let cards = ui.vstack(scroll)
     ui.set_a11y_label(cards, "Dynamic cards")
     ui.set_a11y_role(cards, "group")
     remember("cards", cards)
+    setup_pins(count)
     resize_cards(2)
 }
 
@@ -449,7 +618,7 @@ fn controls(tabs: i64) {
     let slider = rx.slider_sig(bar, 0, 100, load)
     ui.set_flex(slider, 1)
     ui.set_a11y_label(slider, "Load percentage")
-    let _ = rx.btn_set_i64(bar, "Reset", load, 72)
+    let _ = rx.button(bar, "Reset", |w: i64, v: i64| { rx.set_i64(load, 72) })
     let show_meter = rx.sig_i64(1)
     let _ = rx.toggle_sig(bar, "Show meter", show_meter)
     let meter = ui.progress(panel, 0, 100)
@@ -462,11 +631,14 @@ fn controls(tabs: i64) {
     let tools = toolbar(scratch)
     let _ = ui.heading(tools, "Scratchpad")
     let _ = ui.spacer(tools)
-    let find = ui.input(tools, "Find in scratchpad…", action("notes"))
+    let find = rx.input(tools, "Find in scratchpad…", |query: str| { search_notes() })
     ui.set_a11y_label(find, "Find in scratchpad")
     remember("find", find)
-    let _ = ui.primary_button(tools, "Copy to Clipboard", action("copy"))
     let editor = ui.textarea(scratch, "Ichor NUI Studio\n\nUse the load slider to change the chart in Vector Canvas.\nTry a search in any language.  世界  ·  世界へようこそ", action("notes"))
+    let _ = rx.primary_button(tools, "Copy to Clipboard", |w: i64, v: i64| {
+        ui.clipboard_set(ui.get_text(editor))
+        rx.set_str(text("result"), "Copied to clipboard")
+    })
     ui.set_a11y_label(editor, "Scratchpad")
     ui.set_flex(editor, 1)
     ui.set_mono(editor, 1)
@@ -487,36 +659,43 @@ pub fn on_event(ev: i64, wid: i64, val: i64) {
         if wid == value("dialog") { close_inspector() }
         return
     }
-    if rx.handle(ev, wid, val) != 0 {
-        if value("canvas active") == 1 {
-            chart_timer(value("animate chart"))
+    if kind == NUI_EV_CHANGE && wid == value("slider") {
+        ui.anim_cancel(value("spring"))
+        chart_timer()
+    }
+    if rx.handle(ev, wid, val) != 0 { return }
+    if kind == NUI_EV_TAB {
+        show_tab(val)
+    } else if kind == NUI_EV_LINK {
+        let page = if val == 1 { 0 } else { 2 }
+        ui.set_selected(value("tabs"), page)
+        show_tab(page)
+    } else if kind == NUI_EV_TIMER && value("canvas active") == 1 {
+        if ui.anim_is_running(value("spring")) == 1 {
+            remember("load", ui.get_value(value("slider")))
+        } else {
+            let _ = rx.inc_i64(signal("tick"), 1)
             draw_chart()
         }
-        return
-    }
-    if kind == NUI_EV_TAB {
-        let active = if val == 2 { 1 } else { 0 }
-        remember("canvas active", active)
-        chart_timer(active * value("animate chart"))
-        if active == 1 { draw_chart() }
-    } else if kind == NUI_EV_TIMER {
-        let _ = rx.inc_i64(signal("tick"), 1)
-        draw_chart()
+    } else if kind == NUI_EV_ANIM {
+        if ev == action("settle") {
+            remember("load", val / 1000)
+            chart_timer()
+        } else if ev == action("fade in") {
+            let _ = ui.anim_tween(wid, NUI_ANIM_OPACITY, val, 1000, 540, NUI_EASE_CUBIC_OUT, 0)
+        }
     } else if kind == NUI_EV_CANVAS_CLICK {
         inspect_point(val)
     } else if kind == NUI_EV_TABLE_SORT {
-        ui.set_selected(wid, 0)
-        inspect_row(wid, 0, 0)
+        select_first(wid)
+    } else if kind == NUI_EV_CELL_EDIT {
+        save_edit(wid)
     } else if ev == action("select row") {
-        inspect_row(wid, val, if kind == NUI_EV_ACTIVATE { 1 } else { 0 })
-    } else if ev == action("filter") {
-        if kind == NUI_EV_CHANGE && ui.is_ime_composing(wid) == 0 { filter_rows(ui.get_text(wid)) }
+        inspect_row(wid, val, if kind == NUI_EV_ACTIVATE { "Opened  " } else { "Selected  " })
     } else if ev == action("select node") || kind == NUI_EV_TREE_TOGGLE {
         inspect_node(wid, val)
     } else if ev == action("add") {
         resize_cards(value("card count") + 1)
-    } else if ev == action("remove") {
-        resize_cards(value("card count") - 1)
     } else if ev == action("clear") {
         resize_cards(0)
     } else if ev == action("open") {
@@ -533,9 +712,6 @@ pub fn on_event(ev: i64, wid: i64, val: i64) {
         rx.set_str(text("files"), ui.str_concat("Dropped    ", ui.drop_paths()))
     } else if ev == action("notes") {
         if kind == NUI_EV_CHANGE || kind == NUI_EV_SUBMIT { search_notes() }
-    } else if ev == action("copy") {
-        ui.clipboard_set(ui.get_text(value("editor")))
-        rx.set_str(text("result"), "Copied to clipboard")
     }
 }
 
@@ -552,16 +728,20 @@ pub fn main() -> i64 {
     ui.set_a11y_role(header, "banner")
     let title = ui.heading(header, "Ichor NUI Studio")
     ui.set_font_size(title, 25)
+    let _ = ui.badge(header, "v1.0")
     let _ = ui.badge(header, ui.platform_name())
     let _ = ui.spacer(header)
     let clicks = rx.sig_i64(0)
+    let doubled = rx.computed_i64(clicks, |n: i64| -> i64 { n * 2 })
     rx.bind_text_i64(ui.label(header, ""), clicks, "Clicks  ", "")
-    let _ = rx.btn_inc(header, "+1", clicks, 1)
+    let _ = rx.button(header, "+1", |w: i64, v: i64| { let _ = rx.inc_i64(clicks, 1) })
+    rx.bind_text_i64(ui.badge(header, ""), doubled, "Double  ", "")
     let _ = ui.label(header, "Theme")
     let picker = rx.select_sig(header, theme)
     ui.set_a11y_label(picker, "Theme")
 
     let tabs = ui.tabs(root, rx.action_id())
+    remember("tabs", tabs)
     ui.set_flex(tabs, 1)
     data_grid(tabs)
     explorer(tabs)

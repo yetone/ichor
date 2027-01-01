@@ -112,6 +112,130 @@ fn check_signals(win: i64, root: i64) {
     assert ui.str_eq(ui.get_text(reused), "Reused") == 1
 }
 
+fn check_closures(root: i64) {
+    let count = rx.sig_i64(2)
+    let scale = 3
+    let product = rx.computed_i64(count, |n: i64| -> i64 { n * scale })
+    let total = rx.computed_i64(product, |n: i64| -> i64 { n + 1 })
+    let seen = rx.sig_i64(0)
+    let calls = rx.sig_i64(0)
+    rx.effect_i64(total, |n: i64| {
+        rx.set_i64(seen, n)
+        let _ = rx.inc_i64(calls, 1)
+    })
+    // Immediate subscription, followed by exactly one notification per change.
+    assert rx.get_i64(product) == 6 && rx.get_i64(seen) == 7 && rx.get_i64(calls) == 1
+    let badge = ui.badge(root, "")
+    rx.bind_text_i64(badge, total, "Total ", "")
+    let clicked = rx.sig_i64(0)
+    let plus = rx.button(root, "+1", |w: i64, v: i64| {
+        rx.set_i64(clicked, w)
+        let _ = rx.inc_i64(count, v)
+    })
+    let apply = rx.primary_button(root, "Apply", |w: i64, v: i64| { rx.set_i64(count, 42) })
+    let clear = rx.danger_button(root, "Clear", |w: i64, v: i64| { rx.set_i64(count, 0) })
+    ui.simulate_click(plus)
+    assert rx.get_i64(clicked) == plus && rx.get_i64(count) == 3
+    assert ui.str_eq(ui.get_text(badge), "Total 10") == 1 && rx.get_i64(seen) == 10
+    ui.simulate_click(apply)
+    ui.simulate_click(apply)
+    assert rx.get_i64(seen) == 127 && rx.get_i64(calls) == 3
+    ui.simulate_click(clear)
+    assert rx.get_i64(seen) == 1 && rx.get_i64(calls) == 4
+
+    let ev = rx.action_id()
+    let custom = ui.button(root, "Custom", ev)
+    rx.on_click(ev, |w: i64, v: i64| { rx.set_i64(clicked, w) })
+    ui.simulate_click(custom)
+    assert rx.get_i64(clicked) == custom
+
+    let query = rx.sig_str("All")
+    let text_calls = rx.sig_i64(0)
+    let preview = ui.label(root, "")
+    rx.effect_str(query, |s: str| {
+        ui.set_text(preview, s)
+        let _ = rx.inc_i64(text_calls, 1)
+    })
+    assert ui.str_eq(ui.get_text(preview), "All") == 1 && rx.get_i64(text_calls) == 1
+    let input = rx.input(root, "Search", |s: str| { rx.set_str(query, s) })
+    let change = rx.action_id()
+    let other = ui.input(root, "Filter", change)
+    rx.on_change_str(change, |s: str| { rx.set_str(query, s) })
+    ui.simulate_text(input, "编译 ✓")
+    ui.simulate_text(other, "编译 ✓")
+    assert ui.str_eq(ui.get_text(preview), "编译 ✓") == 1 && rx.get_i64(text_calls) == 2
+    ui.simulate_text(other, "")
+    assert ui.str_len(rx.get_str(query)) == 0 && rx.get_i64(text_calls) == 3
+}
+
+fn check_scoped_closures(root: i64) {
+    let baseline = ui.live_widget_count()
+    let source = rx.sig_i64(1)
+    let sum = rx.sig_i64(0)
+    let box = ui.vstack(root)
+    let build = |row: i64, index: i64| {
+        let local = rx.computed_i64(source, |n: i64| -> i64 { n + index })
+        rx.effect_i64(local, |n: i64| { let _ = rx.inc_i64(sum, n) })
+    }
+    rx.list_box_rebuild(box, 3, build)
+    assert rx.get_i64(sum) == 6
+    rx.list_box_resize(box, 1, build)
+    rx.set_i64(source, 10)
+    assert rx.get_i64(sum) == 16
+    rx.list_box_clear(box)
+    rx.set_i64(source, 20)
+    assert rx.get_i64(sum) == 16
+
+    // Rebuild past both the signal and subscription capacities. The supplied
+    // closures are shared across iterations and must remain callable after
+    // the framework releases every subscription to them.
+    let tripled = |n: i64| -> i64 { n * 3 }
+    let observe = |n: i64| { rx.set_i64(sum, n) }
+    let message = rx.sig_str("hello")
+    let length = |s: str| { rx.set_i64(sum, str.len(s)) }
+    let reset = |w: i64, v: i64| { rx.set_i64(sum, v) }
+    let refresh = rx.action_id()
+    let install = |owner: i64| {
+        rx.effect_str(message, length)
+        let derived = rx.computed_i64(source, tripled)
+        assert derived >= 0
+        rx.effect_i64(derived, observe)
+        rx.on_event_fn(refresh, reset)
+    }
+    var pass: i64 = 0
+    while pass < 1400 {
+        rx.scope(box, install)
+        assert rx.get_i64(sum) == 60
+        rx.set_str(message, if pass % 2 == 0 { "test" } else { "data" })
+        assert rx.get_i64(sum) == 4
+        rx.set_i64(source, 21)
+        assert rx.get_i64(sum) == 63
+        rx.set_i64(source, 20)
+        assert rx.dispatch(refresh, box, pass) == 1 && rx.get_i64(sum) == pass
+        rx.list_box_clear(box)
+        assert rx.dispatch(refresh, box, 0) == 0
+        pass += 1
+    }
+    rx.set_i64(source, 21)
+    rx.set_str(message, "released")
+    assert rx.get_i64(sum) == 1399
+    rx.set_i64(sum, 16)
+
+    // A callback on a custom event belongs to its component, even if the
+    // sender is another widget. Old IDs must stop dispatching on destruction.
+    let event = rx.action_id()
+    let text = rx.sig_str("before")
+    rx.scope(box, |owner: i64| {
+        rx.on_event_fn(event, |w: i64, v: i64| { let _ = rx.inc_i64(sum, v) })
+        rx.effect_str(text, |s: str| { let _ = rx.inc_i64(sum, str.len(s)) })
+    })
+    assert rx.dispatch(event, root, 1) == 1 && rx.get_i64(sum) == 23
+    rx.destroy_widget(box)
+    assert ui.live_widget_count() == baseline && rx.dispatch(event, root, 1) == 0
+    rx.set_str(text, "after")
+    assert rx.get_i64(sum) == 23
+}
+
 fn build_row(row: i64, index: i64) {
     let count = rx.named_i64("row count", 0)
     let label = ui.label(row, "")
@@ -233,8 +357,96 @@ fn check_table(root: i64) {
     assert ui.str_eq(ui.table_cell(grid, 9999, 1), "1") == 1
     ui.table_sort(grid, 1, 1)
     assert ui.str_eq(ui.table_cell(grid, 0, 1), "1") == 1
-    ui.table_clear(grid)
     ui.end_update()
+    ui.table_commit(grid)
+    ui.table_set_multi_select(grid, 1)
+    ui.table_select_row(grid, 0, 1)
+    ui.table_select_range(grid, 9999, 9995)
+    ui.table_toggle_row(grid, 9998)
+    assert ui.table_selected_count(grid) == 5 && ui.table_selected_at(grid, 4) == 9999
+    assert ui.table_is_selected(grid, 9998) == 0
+    let edit = rx.action_id()
+    ui.table_set_edit_event(grid, edit)
+    ui.table_set_editable(grid, (1 << 1) | (1 << 2))
+    assert ui.table_begin_edit(grid, 9999, 0) == 0
+    assert ui.table_begin_edit(grid, 9999, 2) == 1
+    assert ui.table_editing_row(grid) == 9999 && ui.table_editing_col(grid) == 2
+    assert ui.table_commit_edit(grid, "已完成") == 1
+    expect_event(NUI_EV_CELL_EDIT, edit, grid, 9999 * 256 + 2)
+    assert ui.table_editing_row(grid) == -1 && ui.table_last_edit_col(grid) == 2
+    assert ui.str_eq(ui.table_last_edit_text(grid), "已完成") == 1
+    assert ui.table_begin_edit(grid, 9999, 2) == 1
+    ui.table_cancel_edit(grid)
+    assert ui.table_commit_edit(grid, "Ignored") == 0
+    assert ui.str_eq(ui.table_cell(grid, 9999, 2), "已完成") == 1
+    assert ui.table_selected_count(grid) == 5 && ui.table_is_selected(grid, 9999) == 1
+    ui.table_select_all(grid)
+    assert ui.table_selected_count(grid) == 10000
+    ui.table_clear_selection(grid)
+    assert ui.table_selected_count(grid) == 0
+    ui.table_clear(grid)
+}
+
+fn check_inspector(root: i64) {
+    let split = ui.hsplit(root, 40)
+    let pane = ui.scroll(split)
+    let link = rx.action_id()
+    let info = ui.richtext(split, link)
+    let resize = rx.action_id()
+    ui.set_split_on_resize(split, resize)
+    ui.set_split_resizable(split, 1)
+    ui.set_split_limits(split, 2000, 8000)
+    ui.split_drag_to(split, 4723)
+    expect_event(NUI_EV_SPLIT_RESIZE, resize, split, 4723)
+    assert ui.split_ratio_bp(split) == 4723
+    ui.split_drag_to(split, 9999)
+    expect_event(NUI_EV_SPLIT_RESIZE, resize, split, 8000)
+    ui.richtext_span(info, "Run ", -1, -1, NUI_RT_BOLD, 0)
+    ui.richtext_span(info, "<build>", 0xFFFFFF, 0x334455, NUI_RT_CODE | NUI_RT_MONO, 0)
+    ui.richtext_newline(info)
+    ui.richtext_span(info, "Inspect", -1, -1, NUI_RT_LINK | NUI_RT_UNDERLINE, 17)
+    ui.richtext_commit(info)
+    assert ui.richtext_span_count(info) == 4 && ui.richtext_span_flags(info, 0) == NUI_RT_BOLD
+    assert ui.richtext_span_bg(info, 1) == 0x334455 && ui.richtext_span_link(info, 3) == 17
+    assert ui.str_eq(ui.richtext_plain_text(info), "Run <build>\nInspect") == 1
+    let selected = rx.sig_i64(0)
+    rx.on_event_fn(link, |w: i64, v: i64| {
+        assert w == info && ui.last_event_kind() == NUI_EV_LINK
+        rx.set_i64(selected, v)
+    })
+    ui.richtext_click_link(info, 17)
+    assert rx.get_i64(selected) == 17
+    ui.richtext_clear(info)
+    assert ui.richtext_span_count(info) == 0
+
+    let style = rx.sig_i64(NUI_SCROLL_THIN)
+    rx.effect_i64(style, |mode: i64| { ui.set_scrollbar_style(pane, mode) })
+    assert ui.scrollbar_style(pane) == NUI_SCROLL_THIN
+    rx.set_i64(style, NUI_SCROLL_HIDDEN)
+    assert ui.scrollbar_style(pane) == NUI_SCROLL_HIDDEN
+    rx.set_i64(style, NUI_SCROLL_ALWAYS)
+    assert ui.scrollbar_style(pane) == NUI_SCROLL_ALWAYS
+    rx.set_i64(style, NUI_SCROLL_AUTO)
+    assert ui.scrollbar_style(pane) == NUI_SCROLL_AUTO
+}
+
+fn check_motion(root: i64) {
+    let meter = ui.progress(root, 0, 100)
+    let done = rx.action_id()
+    let spring = ui.anim_spring(meter, NUI_ANIM_VALUE, 0, 80000, 180, 22, done)
+    let fade = ui.anim_tween(meter, NUI_ANIM_OPACITY, 1000, 200, 32, NUI_EASE_IN_OUT, 0)
+    assert spring > 0 && fade > 0 && ui.anim_step(16) == 2
+    assert ui.get_value(meter) > 0 && ui.get_value(meter) < 80
+    assert ui.get_opacity(meter) == 600
+    assert ui.anim_step(16) == 1 && ui.anim_is_running(fade) == 0
+    assert ui.get_opacity(meter) == 200
+    var frames: i64 = 2
+    while ui.anim_is_running(spring) == 1 && frames < 313 {
+        let _ = ui.anim_step(16)
+        frames += 1
+    }
+    assert ui.anim_active_count() == 0 && ui.get_value(meter) == 80
+    expect_event(NUI_EV_ANIM, done, meter, 80000)
 }
 
 fn check_tree(root: i64) {
@@ -325,8 +537,12 @@ pub fn main() -> i64 {
     expect_event(NUI_EV_POST, post_ev, win, 123456)
     let root = ui.vstack(win)
     check_signals(win, root)
+    check_closures(root)
+    check_scoped_closures(root)
     check_lifecycle(root)
     check_table(root)
+    check_inspector(root)
+    check_motion(root)
     check_tree(root)
     check_canvas(root)
     check_interactions(win, root)

@@ -2,15 +2,63 @@
 // arguments to handle(). The returned 1 means the control handled the event.
 //
 //     let clicks = rx.sig_i64(0)
-//     rx.bind_text_i64(ui.label(row, ""), clicks, "Clicks: ", "")
-//     let _ = rx.btn_inc(row, "+1", clicks, 1)
+//     let doubled = rx.computed_i64(clicks, |n: i64| -> i64 { 2 * n })
+//     rx.bind_text_i64(ui.badge(row, ""), doubled, "Double ", "")
+//     let _ = rx.button(row, "+1", |w: i64, v: i64| { let _ = rx.inc_i64(clicks, 1) })
 //     rx.run(win)
 //
 // Bindings are indexed by signal, so updates visit only their subscribers.
-// A list owns all controls bound inside its builder, including nested lists.
-// Remove them via list_box_resize / list_box_clear before reusing widget IDs.
+// List rows and scope() own bindings, subscriptions and computed signals
+// created by their builders. Destroy them via rx rather than raw ui methods.
 
 use std.nui as ui
+
+// ui.arr_* stores i64 handles. Use the same three-argument callback ABI as
+// ui.set_handler for the subscription table. Native lowers __raw directly,
+// while wasm32 lowers mem.fn_idx and mem.call_fn3 directly. These small
+// adapters supply the other target's spelling in this shared source file.
+struct mem {}
+impl mem {
+    fn fn_idx(cb: fn(i64, i64, i64)) -> i64 with sys.Ffi {
+        __raw.ptr_to_i64(cb)
+    }
+    fn call_fn3(h: i64, a: i64, b: i64, c: i64) with sys.Ffi {
+        // Native descriptors hold the entry point and its hidden environment.
+        let _ = __raw.call_c4_i64(__raw.load_ptr(h, 0), __raw.load_ptr(h, 8), a, b, c)
+    }
+    fn store(p: i64, v: i64) with sys.Ffi { __raw.store64(p, 0, v) }
+}
+
+struct __raw {}
+impl __raw {
+    fn ptr_to_i64(cb: fn(i64, i64, i64)) -> i64 { mem.fn_idx(cb) }
+    // Wasm stores the captures inline, native has a separate environment.
+    fn load_ptr(h: i64, offset: i64) -> i64 { h + offset }
+    fn call_c4_i64(h: i64, env: i64, a: i64, b: i64, c: i64) -> i64 {
+        mem.call_fn3(h, a, b, c)
+        0
+    }
+    fn store64(p: i64, off: i64, v: i64) { mem.store(p + off, v) }
+
+    // Wasm supports fn as i64, native uses its typed store intrinsics. Each
+    // signature has its own adapter so the callback's type is checked here.
+    fn load64(cb: fn(i64, i64), off: i64) -> fn(i64, i64) { cb }
+    fn load_hdr64(cb: fn(i64), off: i64) -> fn(i64) { cb }
+    fn load_elem64(cb: fn(str), off: i64) -> fn(str) { cb }
+    fn load64_u(cb: fn(i64) -> i64, off: i64) -> fn(i64) -> i64 { cb }
+    fn store_ptr(p: i64, off: i64, cb: fn(i64, i64)) with sys.Ffi {
+        mem.store(p + off, __raw.load64(cb, 0) as i64)
+    }
+    fn store_hdr64(p: i64, off: i64, cb: fn(i64)) with sys.Ffi {
+        mem.store(p + off, __raw.load_hdr64(cb, 0) as i64)
+    }
+    fn store_elem64(p: i64, off: i64, cb: fn(str)) with sys.Ffi {
+        mem.store(p + off, __raw.load_elem64(cb, 0) as i64)
+    }
+    fn store_hdr_ptr(p: i64, off: i64, cb: fn(i64) -> i64) with sys.Ffi {
+        mem.store(p + off, __raw.load64_u(cb, 0) as i64)
+    }
+}
 
 // Wasm32 has no mutable globals. One auto-allocated, tagged state cell points
 // to our private tables. It may follow arbitrary application state cells.
@@ -35,6 +83,26 @@ const RX_PREV: i64 = 13
 const RX_COUNT: i64 = 14
 const RX_USED_NUMBERS: i64 = 15
 const RX_USED_STRINGS: i64 = 16
+const RX_SUBS: i64 = 17
+const RX_LIMIT: i64 = 18
+const RX_GENERATION: i64 = 19
+const RX_FREE_SIGNALS: i64 = 20
+const RX_FREE_COUNT: i64 = 21
+const RX_ADAPTERS: i64 = 22
+const AD_EVENT: i64 = 0
+const AD_NUMBER: i64 = 1
+const AD_TEXT: i64 = 2
+const AD_MAP: i64 = 3
+
+// Positive keys are signal channels. Negative keys identify event IDs.
+const SUB_KEY: i64 = 0
+const SUB_CALLBACK: i64 = 1
+const SUB_OWNER: i64 = 2
+const SUB_WIDGET: i64 = 3
+const SUB_DERIVED: i64 = 4
+const SUB_GENERATION: i64 = 5
+const SUB_KIND: i64 = 6
+const SUB_STRIDE: i64 = 7
 
 const RX_TEXT: i64 = 0
 const RX_VALUE: i64 = 1
@@ -55,7 +123,7 @@ fn registry() -> i64 {
         }
         i += 1
     }
-    let r = ui.arr_new(RX_USED_STRINGS + 1)
+    let r = ui.arr_new(RX_ADAPTERS + 1)
     ui.arr_set(r, RX_SIGNATURE, RX_TAG)
     ui.arr_set(r, RX_NEXT_EVENT, 10000)
     ui.arr_set(r, RX_HEAD, ui.arr_new(2 * RX_SLOTS + 2))
@@ -70,6 +138,9 @@ fn registry() -> i64 {
     ui.arr_set(r, RX_TAIL, ui.arr_new(RX_WIDGETS))
     ui.arr_set(r, RX_PREV, ui.arr_new(RX_WIDGETS))
     ui.arr_set(r, RX_COUNT, ui.arr_new(RX_WIDGETS))
+    ui.arr_set(r, RX_SUBS, ui.arr_new(RX_SLOTS * SUB_STRIDE))
+    ui.arr_set(r, RX_FREE_SIGNALS, ui.arr_new(RX_SLOTS))
+    ui.arr_set(r, RX_ADAPTERS, ui.arr_new(4 * RX_SLOTS))
     let slot = ui.state_new(RX_TAG + r)
     ui.arr_set(r, RX_USED_NUMBERS, slot + 1)
     r
@@ -135,6 +206,7 @@ fn publish(channel: i64) {
         apply_binding(r, key, channel)
         key = ui.arr_get(links, key)
     }
+    let _ = notify(r, channel, 0, channel / 2 - 1, 0)
 }
 
 pub fn set_i64(sig: i64, v: i64) {
@@ -176,6 +248,156 @@ fn detach(r: i64, key: i64) {
 fn track(r: i64, wid: i64) {
     let row = ui.arr_get(r, RX_SCOPE)
     if row != 0 && row != wid { ui.arr_set(ui.arr_get(r, RX_OWNER), wid, row) }
+}
+
+// A component has the same ownership rules as a managed list row. Nested
+// builders restore the enclosing scope, including during synchronous effects.
+pub fn scope(owner: i64, build: fn(i64)) {
+    if owner <= 0 || owner >= RX_WIDGETS { return }
+    let r = registry()
+    let parent = ui.arr_get(r, RX_SCOPE)
+    track(r, owner)
+    ui.arr_set(r, RX_SCOPE, owner)
+    build(owner)
+    ui.arr_set(r, RX_SCOPE, parent)
+}
+
+// Reuse vacant records. Snapshot the generation during delivery so a callback
+// can remove a component or rebuild a list without dispatching to its replacement.
+fn reserve(r: i64, key: i64, wid: i64, kind: i64, derived: i64) -> i64 {
+    let subs = ui.arr_get(r, RX_SUBS)
+    let limit = ui.arr_get(r, RX_LIMIT)
+    var p: i64 = 0
+    while p < limit && ui.arr_get(subs, p + SUB_KEY) != 0 { p += SUB_STRIDE }
+    if p >= RX_SLOTS * SUB_STRIDE { return -1 }
+    let owner = if wid != 0 { wid } else { ui.arr_get(r, RX_SCOPE) }
+    let generation = ui.arr_get(r, RX_GENERATION) + 1
+    ui.arr_set(r, RX_GENERATION, generation)
+    ui.arr_set(subs, p + SUB_KEY, key)
+    ui.arr_set(subs, p + SUB_OWNER, owner)
+    ui.arr_set(subs, p + SUB_WIDGET, wid)
+    ui.arr_set(subs, p + SUB_DERIVED, derived)
+    ui.arr_set(subs, p + SUB_GENERATION, generation)
+    ui.arr_set(subs, p + SUB_KIND, kind)
+    if p == limit { ui.arr_set(r, RX_LIMIT, limit + SUB_STRIDE) }
+    p
+}
+
+// Every private adapter captures exactly one user callback. Rebind that word
+// when a vacant record is reused, and clear it on disposal. The adapter itself
+// is allocated only once per slot/signature, even with Wasm's bump-only heap.
+// Never dispose user functions, which can be shared with other components.
+fn adapter(r: i64, p: i64, kind: i64) -> i64 {
+    ui.arr_get(ui.arr_get(r, RX_ADAPTERS), p / SUB_STRIDE * 4 + kind)
+}
+fn install(r: i64, p: i64, kind: i64, h: i64) {
+    ui.arr_set(ui.arr_get(r, RX_ADAPTERS), p / SUB_STRIDE * 4 + kind, h)
+    ui.arr_set(ui.arr_get(r, RX_SUBS), p + SUB_CALLBACK, h)
+}
+fn clear_adapter(h: i64) with sys.Ffi { __raw.store64(__raw.load_ptr(h, 8), 0, 0) }
+fn set_event(h: i64, cb: fn(i64, i64)) with sys.Ffi { __raw.store_ptr(__raw.load_ptr(h, 8), 0, cb) }
+fn set_number(h: i64, cb: fn(i64)) with sys.Ffi { __raw.store_hdr64(__raw.load_ptr(h, 8), 0, cb) }
+fn set_string(h: i64, cb: fn(str)) with sys.Ffi { __raw.store_elem64(__raw.load_ptr(h, 8), 0, cb) }
+fn set_map(h: i64, cb: fn(i64) -> i64) with sys.Ffi { __raw.store_hdr_ptr(__raw.load_ptr(h, 8), 0, cb) }
+
+fn notify(r: i64, key: i64, wid: i64, val: i64, kind: i64) -> i64 {
+    let subs = ui.arr_get(r, RX_SUBS)
+    let limit = ui.arr_get(r, RX_LIMIT)
+    let generation = ui.arr_get(r, RX_GENERATION)
+    var handled: i64 = 0
+    var p: i64 = 0
+    while p < limit {
+        if ui.arr_get(subs, p + SUB_KEY) == key && ui.arr_get(subs, p + SUB_GENERATION) <= generation {
+            let target = ui.arr_get(subs, p + SUB_WIDGET)
+            let expected = ui.arr_get(subs, p + SUB_KIND)
+            if (target == 0 || target == wid) && (expected == 0 || kind == 0 || kind == expected) {
+                mem.call_fn3(ui.arr_get(subs, p + SUB_CALLBACK), wid, val, ui.arr_get(subs, p + SUB_DERIVED))
+                handled = 1
+            }
+        }
+        p += SUB_STRIDE
+    }
+    handled
+}
+
+fn recycle_signal(r: i64, sig: i64) {
+    let free = ui.arr_get(r, RX_FREE_COUNT)
+    ui.arr_set(ui.arr_get(r, RX_FREE_SIGNALS), free, sig)
+    ui.arr_set(r, RX_FREE_COUNT, free + 1)
+}
+
+fn unsubscribe(r: i64, owner: i64) {
+    let subs = ui.arr_get(r, RX_SUBS)
+    let limit = ui.arr_get(r, RX_LIMIT)
+    var end: i64 = 0
+    var p: i64 = 0
+    while p < limit {
+        if ui.arr_get(subs, p + SUB_OWNER) == owner {
+            clear_adapter(ui.arr_get(subs, p + SUB_CALLBACK))
+            let sig = ui.arr_get(subs, p + SUB_DERIVED)
+            if sig >= 0 { recycle_signal(r, sig) }
+            var i: i64 = 0
+            while i < SUB_STRIDE { ui.arr_set(subs, p + i, 0); i += 1 }
+        } else if ui.arr_get(subs, p + SUB_KEY) != 0 { end = p + SUB_STRIDE }
+        p += SUB_STRIDE
+    }
+    ui.arr_set(r, RX_LIMIT, end)
+}
+
+// Effects subscribe synchronously, run once with the current value, then
+// once per distinct update. Ordinary sig_* handles retain application lifetime.
+pub fn effect_i64(sig: i64, cb: fn(i64)) {
+    if sig < 0 || sig >= RX_SLOTS { return }
+    let r = registry()
+    let p = reserve(r, 2 * sig + 2, 0, 0, -1)
+    if p < 0 { return }
+    var h = adapter(r, p, AD_NUMBER)
+    if h == 0 { h = mem.fn_idx(|w: i64, src: i64, dst: i64| { cb(get_i64(src)) }) }
+    else { set_number(h, cb) }
+    install(r, p, AD_NUMBER, h)
+    cb(get_i64(sig))
+}
+
+fn watch_text(key: i64, wid: i64, kind: i64, cb: fn(str)) -> i64 {
+    let r = registry()
+    let p = reserve(r, key, wid, kind, -1)
+    if p < 0 { return 0 }
+    var h = adapter(r, p, AD_TEXT)
+    if h == 0 {
+        h = mem.fn_idx(|w: i64, src: i64, dst: i64| {
+            if w == 0 { cb(get_str(src)) } else { cb(ui.get_text(w)) }
+        })
+    } else { set_string(h, cb) }
+    install(r, p, AD_TEXT, h)
+    1
+}
+
+pub fn effect_str(sig: i64, cb: fn(str)) {
+    if sig < 0 || sig >= RX_SLOTS { return }
+    if watch_text(2 * sig + 3, 0, 0, cb) != 0 { cb(get_str(sig)) }
+}
+
+// A computed signal belongs to its scope. Its ID can be reused after disposal.
+pub fn computed_i64(src_sig: i64, transform: fn(i64) -> i64) -> i64 {
+    if src_sig < 0 || src_sig >= RX_SLOTS { return -1 }
+    let r = registry()
+    let init = transform(get_i64(src_sig))
+    let free = ui.arr_get(r, RX_FREE_COUNT)
+    var sig: i64 = -1
+    if free > 0 {
+        ui.arr_set(r, RX_FREE_COUNT, free - 1)
+        sig = ui.arr_get(ui.arr_get(r, RX_FREE_SIGNALS), free - 1)
+        ui.state_set(sig, init)
+    } else { sig = sig_i64(init) }
+    if sig < 0 { return -1 }
+    let p = reserve(r, 2 * src_sig + 2, 0, 0, sig)
+    if p < 0 { recycle_signal(r, sig); return -1 }
+    var h = adapter(r, p, AD_MAP)
+    if h == 0 {
+        h = mem.fn_idx(|w: i64, src: i64, dst: i64| { set_i64(dst, transform(get_i64(src))) })
+    } else { set_map(h, transform) }
+    install(r, p, AD_MAP, h)
+    sig
 }
 
 fn attach(wid: i64, sig: i64, prop: i64, is_str: i64, prefix: str, suffix: str) {
@@ -277,28 +499,91 @@ fn wire(wid: i64, ev: i64, op: i64, sig: i64, arg: i64) -> i64 {
     wid
 }
 
-pub fn dispatch(ev_id: i64, wid: i64, val: i64) -> i64 {
-    if ev_id <= 0 || wid <= 0 || wid >= RX_WIDGETS { return 0 }
-    let a = ui.arr_get(registry(), RX_ACTIONS)
-    if match_ev(ev_id, ui.arr_get(a, wid * 4)) == 0 { return 0 }
+fn route(ev_id: i64, wid: i64, val: i64, kind: i64) -> i64 {
+    if ev_id <= 0 { return 0 }
+    let r = registry()
+    let handled = notify(r, -ev_id, wid, val, kind)
+    if kind == NUI_EV_KEY || wid <= 0 || wid >= RX_WIDGETS { return handled }
+    let a = ui.arr_get(r, RX_ACTIONS)
+    if match_ev(ev_id, ui.arr_get(a, wid * 4)) == 0 { return handled }
     let op = ui.arr_get(a, wid * 4 + 1)
     let sig = ui.arr_get(a, wid * 4 + 2)
     let arg = ui.arr_get(a, wid * 4 + 3)
     if op == RX_INCREMENT { let _ = inc_i64(sig, arg) }
     else if op == RX_ASSIGN { set_i64(sig, arg) }
     else if op == RX_CHANGE { set_i64(sig, val) }
-    else { return 0 }
+    else { return handled }
     1
 }
 
-pub fn handle(ev_id: i64, wid: i64, val: i64) -> i64 {
-    if ui.last_event_kind() == NUI_EV_KEY { return 0 }
-    dispatch(ev_id, wid, val)
-}
+// Direct dispatch has no event kind. handle() additionally filters keyboard,
+// submit and IME events that share a text control's change event ID.
+pub fn dispatch(ev_id: i64, wid: i64, val: i64) -> i64 { route(ev_id, wid, val, 0) }
+pub fn handle(ev_id: i64, wid: i64, val: i64) -> i64 { route(ev_id, wid, val, ui.last_event_kind()) }
 
 // Apps using only the built-in actions need no event handler at all.
 fn route_action(ev: i64, wid: i64, val: i64) { let _ = handle(ev, wid, val) }
 pub fn run(win: i64) -> i64 { ui.run(win, route_action) }
+
+// Listen by event ID for controls created via ui.*. The convenience
+// constructors below additionally check the widget ID on delivery.
+fn watch_event(ev: i64, wid: i64, kind: i64, cb: fn(i64, i64)) -> i64 {
+    let r = registry()
+    let p = reserve(r, -ev, wid, kind, -1)
+    if p < 0 { return 0 }
+    var h = adapter(r, p, AD_EVENT)
+    if h == 0 { h = mem.fn_idx(|w: i64, v: i64, dst: i64| { cb(w, v) }) }
+    else { set_event(h, cb) }
+    install(r, p, AD_EVENT, h)
+    1
+}
+
+pub fn on_event_fn(ev_id: i64, cb: fn(i64, i64)) {
+    if ev_id > 0 { let _ = watch_event(ev_id, 0, 0, cb) }
+}
+
+pub fn on_click(ev_id: i64, cb: fn(i64, i64)) {
+    if ev_id > 0 { let _ = watch_event(ev_id, 0, NUI_EV_CLICK, cb) }
+}
+
+pub fn on_change_str(inp_ev: i64, cb: fn(str)) {
+    if inp_ev > 0 { let _ = watch_text(-inp_ev, 0, NUI_EV_CHANGE, cb) }
+}
+
+fn managed(parent: i64, wid: i64, ok: i64) -> i64 {
+    if ok == 0 { destroy_widget(wid); return 0 }
+    let r = registry()
+    if ui.arr_get(r, RX_SCOPE) != 0 { track(r, wid) }
+    else { ui.arr_set(ui.arr_get(r, RX_OWNER), wid, parent) }
+    wid
+}
+
+fn listen(parent: i64, wid: i64, ev: i64, cb: fn(i64, i64)) -> i64 {
+    if wid <= 0 || wid >= RX_WIDGETS { return wid }
+    managed(parent, wid, watch_event(ev, wid, NUI_EV_CLICK, cb))
+}
+
+pub fn button(parent: i64, label: str, cb: fn(i64, i64)) -> i64 {
+    let ev = action_id()
+    listen(parent, ui.button(parent, label, ev), ev, cb)
+}
+
+pub fn primary_button(parent: i64, label: str, cb: fn(i64, i64)) -> i64 {
+    let ev = action_id()
+    listen(parent, ui.primary_button(parent, label, ev), ev, cb)
+}
+
+pub fn danger_button(parent: i64, label: str, cb: fn(i64, i64)) -> i64 {
+    let ev = action_id()
+    listen(parent, ui.danger_button(parent, label, ev), ev, cb)
+}
+
+pub fn input(parent: i64, placeholder: str, cb: fn(str)) -> i64 {
+    let ev = action_id()
+    let wid = ui.input(parent, placeholder, ev)
+    if wid <= 0 || wid >= RX_WIDGETS { return wid }
+    managed(parent, wid, watch_text(-ev, wid, NUI_EV_CHANGE, cb))
+}
 
 pub fn btn_inc(parent: i64, label: str, sig: i64, delta: i64) -> i64 {
     let ev = action_id()
@@ -340,12 +625,25 @@ pub fn select_sig(parent: i64, sig: i64) -> i64 {
     wire(wid, ev, RX_CHANGE, sig, 0)
 }
 
-// Dispose bindings and their text buffers immediately before destruction.
+// Dispose nested scopes, bindings and their text buffers before ID reuse.
+fn release_scope(r: i64, owner: i64) {
+    unsubscribe(r, owner)
+    let tails = ui.arr_get(r, RX_TAIL)
+    while ui.arr_get(tails, owner) != 0 { let _ = pop_row(r, owner) }
+    let owners = ui.arr_get(r, RX_OWNER)
+    var w: i64 = 1
+    while w < RX_WIDGETS {
+        if ui.arr_get(owners, w) == owner { release_widget(r, w) }
+        w += 1
+    }
+}
+
 fn release_widget(r: i64, wid: i64) {
+    ui.arr_set(ui.arr_get(r, RX_OWNER), wid, 0)
+    release_scope(r, wid)
     var p: i64 = 0
     while p < RX_PROPS { detach(r, wid * RX_PROPS + p); p += 1 }
     ui.arr_set(ui.arr_get(r, RX_ACTIONS), wid * 4, 0)
-    ui.arr_set(ui.arr_get(r, RX_OWNER), wid, 0)
     let strings = ui.arr_get(r, RX_TEXTS)
     ui.clipboard_store(strings, wid * 3, "")
     ui.clipboard_store(strings, wid * 3 + 1, "")
@@ -360,35 +658,20 @@ fn pop_row(r: i64, container: i64) -> i64 {
     ui.arr_set(tails, container, ui.arr_get(prev, row))
     ui.arr_set(prev, row, 0)
     ui.arr_set(counts, container, ui.arr_get(counts, container) - 1)
-    while ui.arr_get(tails, row) != 0 { let _ = pop_row(r, row) }
-    let owners = ui.arr_get(r, RX_OWNER)
-    var w: i64 = 1
-    while w < RX_WIDGETS {
-        if ui.arr_get(owners, w) == row {
-            while ui.arr_get(tails, w) != 0 { let _ = pop_row(r, w) }
-            release_widget(r, w)
-        }
-        w += 1
-    }
     release_widget(r, row)
     row
 }
 
 pub fn list_box_clear(container: i64) {
     if container <= 0 || container >= RX_WIDGETS { return }
-    let r = registry()
-    let tails = ui.arr_get(r, RX_TAIL)
-    while ui.arr_get(tails, container) != 0 { let _ = pop_row(r, container) }
+    release_scope(registry(), container)
     ui.clear_children(container)
 }
 
 // Use for a standalone bound control or a container of managed rows.
 pub fn destroy_widget(wid: i64) {
     if wid <= 0 || wid >= RX_WIDGETS { return }
-    let r = registry()
-    let tails = ui.arr_get(r, RX_TAIL)
-    while ui.arr_get(tails, wid) != 0 { let _ = pop_row(r, wid) }
-    release_widget(r, wid)
+    release_widget(registry(), wid)
     ui.destroy_widget(wid)
 }
 
