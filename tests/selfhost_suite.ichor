@@ -190,3 +190,186 @@ test "sb_view_and_strmap_cache_soundness" {
     assert sm.get_or("grow_key_0", -1) == 11
     assert sm.get_or("grow_key_299", -1) == 1506
 }
+
+fn w9_is_ws(ch: i64) -> i64 {
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 { return 1 }
+    0
+}
+
+fn w9_not_ws(flag: i64, ch: i64) -> i64 {
+    if flag == 1 && ch != 32 && ch != 9 && ch != 10 && ch != 13 { return 1 }
+    0
+}
+
+fn w9_span63(ch: i64) -> i64 {
+    if ch == 10 || ch == 42 || ch == 73 { return 1 }
+    0
+}
+
+fn w9_neg_set(ch: i64) -> i64 {
+    if ch == -5 || ch == 0 || ch == 7 { return 1 }
+    0
+}
+
+fn w9_dense_set(ch: i64) -> i64 {
+    if ch == 10 || ch == 11 || ch == 12 { return 1 }
+    0
+}
+
+fn w9_pow2_pair(ch: i64) -> i64 {
+    if ch == 60 || ch == 62 { return 1 }
+    0
+}
+
+fn w9_is_alpha(ch: i64) -> i64 {
+    if (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) { return 1 }
+    0
+}
+
+fn w9_is_alnum_reordered(ch: i64) -> i64 {
+    if (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) { return 1 }
+    0
+}
+
+fn w9_non_pow2_dual_range(x: i64) -> i64 {
+    // Spans bit-5 boundary (32) inside [20..40]: MUST NOT fuse with x | 32!
+    if (x >= 20 && x <= 40) || (x >= 52 && x <= 72) { return 1 }
+    0
+}
+
+fn w9_ro_bytes_uncond(buf: Bytes) -> i64 {
+    let n = buf.len()
+    var s: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        s += buf[i]
+        i += 1
+    }
+    s
+}
+
+fn w9_ro_bytes_cond(buf: Bytes, start: i64, end: i64) -> i64 {
+    if start >= end { return 0 }
+    var s: i64 = 0
+    var i = start
+    while i < end {
+        s += buf[i]
+        i += 1
+    }
+    s
+}
+
+fn w9_ro_vec(v: Vec[i64]) -> i64 {
+    let n = v.len()
+    var s: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        s += v[i]
+        i += 1
+    }
+    s
+}
+
+fn w9_alias_bytes_mut(a: Bytes, b: Bytes) -> i64 {
+    let n0 = a.len()
+    var i: i64 = 0
+    while i < 200 {
+        b.push((i + 17) & 255)
+        i += 1
+    }
+    let n1 = a.len()
+    return n0 * 100000 + n1 * 1000 + a[n1 - 1]
+}
+
+fn w9_push_many_bytes(b: Bytes, cnt: i64) {
+    var i: i64 = 0
+    while i < cnt {
+        b.push((i + 31) & 255)
+        i += 1
+    }
+}
+
+fn w9_callee_bytes_mut(a: Bytes) -> i64 {
+    let n0 = a.len()
+    w9_push_many_bytes(a, 200)
+    let n1 = a.len()
+    return n0 * 100000 + n1 * 1000 + a[n1 - 1]
+}
+
+fn w9_alias_vec_mut(a: Vec[i64], b: Vec[i64]) -> i64 {
+    let n0 = a.len()
+    var i: i64 = 0
+    while i < 200 {
+        b.push(i * 3 + 7)
+        i += 1
+    }
+    let n1 = a.len()
+    return n0 * 1000000 + n1 * 1000 + a[n1 - 1]
+}
+
+test "wave9_bitmask_dual_range_and_ro_cache_soundness" {
+    let i64_min: i64 = -9223372036854775807 - 1
+    let i64_max: i64 = 9223372036854775807
+
+    // 1. 64-bit bitmask constant-set (|| and prefixed != && !=)
+    assert w9_is_ws(32) == 1 && w9_is_ws(9) == 1 && w9_is_ws(10) == 1 && w9_is_ws(13) == 1
+    assert w9_is_ws(8) == 0 && w9_is_ws(11) == 0 && w9_is_ws(12) == 0 && w9_is_ws(14) == 0
+    assert w9_is_ws(31) == 0 && w9_is_ws(33) == 0 && w9_is_ws(0) == 0 && w9_is_ws(-1) == 0
+    assert w9_is_ws(i64_min) == 0 && w9_is_ws(i64_max) == 0
+
+    assert w9_not_ws(0, 65) == 0 && w9_not_ws(1, 65) == 1
+    assert w9_not_ws(1, 32) == 0 && w9_not_ws(1, 9) == 0 && w9_not_ws(1, 10) == 0 && w9_not_ws(1, 13) == 0
+    assert w9_not_ws(1, 11) == 1 && w9_not_ws(1, -1) == 1 && w9_not_ws(1, i64_min) == 1 && w9_not_ws(1, i64_max) == 1
+
+    // 2. Max span == 63 (bit 63 set!) + negative constants + dense set + pow2 pair
+    assert w9_span63(10) == 1 && w9_span63(42) == 1 && w9_span63(73) == 1
+    assert w9_span63(9) == 0 && w9_span63(11) == 0 && w9_span63(41) == 0 && w9_span63(43) == 0
+    assert w9_span63(72) == 0 && w9_span63(74) == 0 && w9_span63(-1) == 0 && w9_span63(i64_min) == 0 && w9_span63(i64_max) == 0
+
+    assert w9_neg_set(-5) == 1 && w9_neg_set(0) == 1 && w9_neg_set(7) == 1
+    assert w9_neg_set(-6) == 0 && w9_neg_set(-4) == 0 && w9_neg_set(-1) == 0 && w9_neg_set(1) == 0
+    assert w9_neg_set(6) == 0 && w9_neg_set(8) == 0 && w9_neg_set(i64_min) == 0 && w9_neg_set(i64_max) == 0
+
+    assert w9_dense_set(10) == 1 && w9_dense_set(11) == 1 && w9_dense_set(12) == 1
+    assert w9_dense_set(9) == 0 && w9_dense_set(13) == 0 && w9_dense_set(-1) == 0 && w9_dense_set(i64_min) == 0
+
+    assert w9_pow2_pair(60) == 1 && w9_pow2_pair(62) == 1
+    assert w9_pow2_pair(59) == 0 && w9_pow2_pair(61) == 0 && w9_pow2_pair(63) == 0
+    assert w9_pow2_pair(-1) == 0 && w9_pow2_pair(i64_min) == 0 && w9_pow2_pair(i64_max) == 0
+
+    // 3. Single-bit dual-range OR (valid ASCII alpha + reordered alnum + invalid boundary-crossing range)
+    assert w9_is_alpha(64) == 0 && w9_is_alpha(65) == 1 && w9_is_alpha(90) == 1 && w9_is_alpha(91) == 0
+    assert w9_is_alpha(96) == 0 && w9_is_alpha(97) == 1 && w9_is_alpha(122) == 1 && w9_is_alpha(123) == 0
+    assert w9_is_alpha(32) == 0 && w9_is_alpha(33) == 0 && w9_is_alpha(0) == 0 && w9_is_alpha(-1) == 0
+    assert w9_is_alpha(i64_min) == 0 && w9_is_alpha(i64_max) == 0
+
+    assert w9_is_alnum_reordered(47) == 0 && w9_is_alnum_reordered(48) == 1 && w9_is_alnum_reordered(57) == 1 && w9_is_alnum_reordered(58) == 0
+    assert w9_is_alnum_reordered(65) == 1 && w9_is_alnum_reordered(90) == 1 && w9_is_alnum_reordered(97) == 1 && w9_is_alnum_reordered(122) == 1
+    assert w9_is_alnum_reordered(91) == 0 && w9_is_alnum_reordered(96) == 0 && w9_is_alnum_reordered(-1) == 0
+
+    assert w9_non_pow2_dual_range(19) == 0 && w9_non_pow2_dual_range(20) == 1 && w9_non_pow2_dual_range(32) == 1 && w9_non_pow2_dual_range(40) == 1
+    assert w9_non_pow2_dual_range(41) == 0 && w9_non_pow2_dual_range(51) == 0 && w9_non_pow2_dual_range(52) == 1 && w9_non_pow2_dual_range(72) == 1
+    assert w9_non_pow2_dual_range(73) == 0 && w9_non_pow2_dual_range(0) == 0 && w9_non_pow2_dual_range(-1) == 0
+
+    // 4. Read-only Bytes/Vec header caching + aliased/callee mutation soundness!
+    var b = Bytes.with_capacity(4)
+    b.push(10); b.push(20); b.push(30); b.push(40)
+    assert w9_ro_bytes_uncond(b) == 100
+    assert w9_ro_bytes_cond(b, 1, 3) == 50
+    assert w9_ro_bytes_cond(b, 3, 1) == 0
+
+    let am_b = w9_alias_bytes_mut(b, b)
+    assert am_b == 4 * 100000 + 204 * 1000 + ((199 + 17) & 255)
+    assert b.len() == 204
+
+    let cm_b = w9_callee_bytes_mut(b)
+    assert cm_b == 204 * 100000 + 404 * 1000 + ((199 + 31) & 255)
+    assert b.len() == 404
+
+    var v = Vec.with_capacity(4)
+    v.push(5); v.push(15); v.push(25); v.push(35)
+    assert w9_ro_vec(v) == 80
+    let am_v = w9_alias_vec_mut(v, v)
+    assert am_v == 4 * 1000000 + 204 * 1000 + (199 * 3 + 7)
+    assert v.len() == 204
+}

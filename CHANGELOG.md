@@ -4,6 +4,32 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.38.0] - 2027-01-02
+
+### Summary — Wave 9 General Compiler & Codegen Optimizations (**-9.6% Instructions vs `v0.37.0`**, **-11.5% Instructions & 1.30× Faster Cycles vs Clang `-O3`** on Real-World HTML Corpus)
+
+Implemented a 100% general, zero-LLVM wave of frontend IR, ARM64/x86-64 codegen, register allocation, and runtime ABI optimizations across all 4 native targets (`darwin-arm64`, `linux-arm64`, `linux-x64`, `windows-x64`), pushing Ichor further ahead of Clang `-O3` on single-thread execution (`14.61B` vs `16.50B` instructions; `3.26B` vs `4.23B` cycles) while maintaining wall parity at `t=8` (`169.2 ms` vs `169.1 ms`) and improving cycles across **6/6** Track 1/2 microbenchmarks with **0 regressions**:
+
+- **64-Bit Bitmask Constant-Set & Single-Bit Dual-Range Fusion ([`compiler/ichorc.ichor`](compiler/ichorc.ichor))**:
+  - Added logic-spine flattening and sound constant-set fusion in `cg_cond`: chains of `x == c1 || ... || x == ck` (and negated `x != c1 && ...`, including prefixed chains like `flag == 1 && ch != 32 && ch != 9 && ...`) with `span <= 63` collapse into a single unsigned range guard + 64-bit bitmask shift (`(mask >> (x - min)) & 1`) or contiguous range test; 2-element power-of-2 single-bit pairs (`'<' || '>'`, `'A' || 'a'`) fold to `(x | bit) == hi`.
+  - Added sound single-bit dual-range OR fusion (`(x >= lo1 && x <= hi1) || (x >= lo2 && x <= hi2)` differing by power-of-2 `bit` with zero boundary crossing, e.g. ASCII `('a'..'z' || 'A'..'Z') -> ((x | 32) - 97) <=u 25`).
+- **Fail-Closed Read-Only `Bytes` / `Vec` Parameter Header Caching ([`compiler/ichorc.ichor`](compiler/ichorc.ichor))**:
+  - Added interprocedural fail-closed container mutation analysis (`ast_may_mutate_ctr_mask`, handling aliasing conservatively by container type up to depth 4) and entry-dereference proof (`ast_body_uncond_deref_ctr`).
+  - Preloads `data = [p + 0]` and `len = [p + 8]` once at function entry into single-store SSA slots (`mem2reg` promoted) for unconditionally-dereferenced read-only `Bytes`/`Vec` params (and inlines demand bounds-checked loads without early-exit overhead for conditional helpers), eliminating per-iteration header reloads and `ichor_bytes_get_checked` call overhead.
+- **ARM64 & x86-64 Codegen, Peepholes & Exact Peak-Concurrent Slot Promotion ([`compiler/arm64_enc.ichor`](compiler/arm64_enc.ichor), [`compiler/arm64_isel.ichor`](compiler/arm64_isel.ichor), [`compiler/x64_isel.ichor`](compiler/x64_isel.ichor), [`runtime/runtime.ichor`](runtime/runtime.ichor))**:
+  - Added ARM64 `orr_pow2` single-instruction logical immediate encoding (`ORR Xd, Xn, #(1 << k)`), `STP`/`LDP` paired callee-saved frame prologues & epilogues (`off <= 504`), and reordered `rt_strmap_insert_miss(m, k, val, klen)` parameters so `ichor_strmap_insert` compiles 100% frameless (`omit_fp = 1`) on ARM64 & x86-64.
+  - Added NOP-skipping fallthrough elimination in `MOP_JMP`/`MOP_BR`/`MOP_BR_CMP`/`MOP_BR_FCMP` (eliminating all 70 dead `b .+4` jumps in `realworld_web_corpus` after cold-trap sinking), redundant consecutive `CMP` elision across non-joined fallthrough labels & 0-byte coalesced slot loads (collapsing `while i < n { buf[i] }` header + bounds check to 3 instructions `cmp; b.ge; b.hs`), consecutive spill-store -> immediate-reload forwarding into `MOP_BR_CMP`/`MOP_BR`, and exact peak-concurrent `hotter_cc_v` pressure calculation in slot promotion.
+- **Soundness Regressions & Reproducible Benchmarks ([`tests/selfhost_suite.ichor`](tests/selfhost_suite.ichor), `bootstrap/ichor_stage0.*.gz`)**:
+  - Added `wave9_bitmask_dual_range_and_ro_cache_soundness` testing `i64::MIN`/`i64::MAX`, `span == 63` (bit 63), negative constants, boundary-crossing non-fusible dual ranges, and aliased/callee-mutated `Bytes`/`Vec` reallocation safety.
+  - **Real-world HTML corpus (`2,000` pages / `234.86 MB`, bit-exact checksum `-8664732099353083975`, interleaved 3-round median on `hq.local` M-series macOS ARM64)**:
+    - `t=1`: `v0.37.0` `16.15B` insts / `3.35B` cycles / `1133.8 ms` → **`v0.38.0` `14.61B` insts (`-9.6%`) / `3.26B` cycles (`3.16B` best) / `1067.9 ms` (`936.2 ms` best)** vs Clang `-O3` `16.50B` insts / `4.23B` cycles / `1229.3 ms` (**`-11.5%` insts, `1.30×` faster cycles vs Clang `-O3`**).
+    - `t=8`: `v0.37.0` `16.17B` insts / `168.3 ms` → **`v0.38.0` `14.63B` insts (`-9.5%`) / `169.2 ms` (`1,388.3 MB/s`)** vs Clang `-O3` `169.1 ms` (`1,388.7 MB/s`).
+  - **Track 1/2 PMU (`v0.37.0` → `v0.38.0`, `hq.local`)**: `std_ichor/json` `-3.2%` insts / `-8.7%` cycles, `bench_map` `-3.0%` insts / `-8.7%` cycles, `bench_sum_proved` `-0.4%` insts / `-4.6%` cycles, `bench_tailcall` `-1.2%` cycles, `bench_sort` `-0.7%` cycles, `std_ichor/churn` `-0.5%` cycles; **18/18** `bench/run_vs_grace.ichor` bit-exact PASS.
+  - **Cross-Platform Verification**: Refreshed all 4 deterministic `bootstrap/ichor_stage0.*.gz` seeds (`PATH=/nonexistent`), verified `Stage-0 == Stage-1 == Stage-2` bit-exact on macOS ARM64 (`92483b2a...`) and native Windows 11 x64 (`xiaomi-gpu`, `09f92309...`, bit-identical to macOS cross-build, `274.73 ms` / `854.9 MB/s` at `t=16`), **`35/35 soundness_audit`**, **`7/7 selfhost_suite`**, **`12/12 browser test-standards`**, **`ed25519_test` & `nui_updater_test`** (native + Wasm32 + Windows), **`wasm_closures_test`**, and **`themes_test` / `raycast_test` / `clipboard_pro_test`**.
+- **IchorCast Updater Version Bump ([`raycast/app.ichor`](raycast/app.ichor), [`tests/nui_updater_test.ichor`](tests/nui_updater_test.ichor))**: Bumped `updater.configure` version to `0.38.0` and shipped Developer ID notarized `IchorCast-0.38.0-arm64.dmg` + Ed25519-signed `SHA256SUMS.txt.sig`.
+
+---
+
 ## [0.37.0] - 2027-01-02
 
 ### Summary — `std.nui` v1.0 Production-Complete Cross-Platform Native UI + Wasm32 First-Class Closures + RFC 8032 Ed25519 Signed & Apple-Notarized Distribution

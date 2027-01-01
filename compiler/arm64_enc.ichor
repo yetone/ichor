@@ -198,6 +198,12 @@ pub fn orr_r(buf: Bytes, rd: i64, rn: i64, rm: i64) {
     emit32(buf, 0xAA000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31))
 }
 
+// ORR Xd, Xn, #(1 << bit_pos) for 0 <= bit_pos <= 63
+pub fn orr_pow2(buf: Bytes, rd: i64, rn: i64, bit_pos: i64) {
+    let immr = (64 - bit_pos) & 63
+    emit32(buf, 0xB2400000 | (immr << 16) | ((rn & 31) << 5) | (rd & 31))
+}
+
 pub fn eor_r(buf: Bytes, rd: i64, rn: i64, rm: i64) {
     emit32(buf, 0xCA000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31))
 }

@@ -1092,16 +1092,31 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 }
             }
             if picked_sr < 0 {
-                var hotter_cc_v: i64 = 0
+                var hot_lo = Vec.with_capacity(16)
+                var hot_hi = Vec.with_capacity(16)
                 var cvi: i64 = 0
                 while cvi < cc_v_id.len() {
                     let cv0 = cc_v_id[cvi]
                     if v_weight[cv0] > slot_weight[best_s] &&
                        spans_overlap_x64(slo, shi, def_pos[cv0], last_use[cv0]) == 1 {
-                        hotter_cc_v += 1
-                        if ov_cc_slots + hotter_cc_v >= num_cc_gprs { break }
+                        hot_lo.push(if def_pos[cv0] > slo { def_pos[cv0] } else { slo })
+                        hot_hi.push(if last_use[cv0] < shi { last_use[cv0] } else { shi })
                     }
                     cvi += 1
+                }
+                var hotter_cc_v: i64 = 0
+                var hia: i64 = 0
+                while hia < hot_lo.len() {
+                    let pt = hot_lo[hia]
+                    var cur_ov: i64 = 0
+                    var hib: i64 = 0
+                    while hib < hot_lo.len() {
+                        if hot_lo[hib] <= pt && pt <= hot_hi[hib] { cur_ov += 1 }
+                        hib += 1
+                    }
+                    if cur_ov > hotter_cc_v { hotter_cc_v = cur_ov }
+                    if ov_cc_slots + hotter_cc_v >= num_cc_gprs { break }
+                    hia += 1
                 }
                 if ov_cc_slots + hotter_cc_v < num_cc_gprs {
                     var pgi: i64 = 0
@@ -1556,12 +1571,43 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
         x64.patch32(code, j_sse_fb, code.len() - (j_sse_fb + 4))
     }
 
-    // 5. Branch fixup tables
+    // 5. Branch fixup tables + non-fallthrough incoming branch counts for redundant CMP elision
     var lbl_code_off = Vec.with_capacity(nlbls + 4)
+    var lbl_in_cnt = Vec.with_capacity(nlbls + 4)
     li = 0
-    while li < nlbls { lbl_code_off.push(-1); li += 1 }
+    while li < nlbls { lbl_code_off.push(-1); lbl_in_cnt.push(0); li += 1 }
+    k = 0
+    while k < ilen {
+        let idx0 = ioff + k
+        let op0 = mir.inst_op(idx0)
+        if op0 == MOP_JMP {
+            var nk0 = k + 1
+            while nk0 < ilen && mir.inst_op(ioff + nk0) == MOP_NOP { nk0 += 1 }
+            let nl0 = if nk0 < ilen && mir.inst_op(ioff + nk0) == MOP_LABEL { mir.inst_imm(ioff + nk0) } else { -1 }
+            let t0 = mir.inst_imm(idx0)
+            if t0 >= 0 && t0 < nlbls && t0 != nl0 { lbl_in_cnt[t0] = lbl_in_cnt[t0] + 1 }
+        } else if op0 == MOP_BR || op0 == MOP_BR_CMP || op0 == MOP_BR_FCMP {
+            var nk0 = k + 1
+            while nk0 < ilen && mir.inst_op(ioff + nk0) == MOP_NOP { nk0 += 1 }
+            let nl0 = if nk0 < ilen && mir.inst_op(ioff + nk0) == MOP_LABEL { mir.inst_imm(ioff + nk0) } else { -1 }
+            let t0 = if op0 == MOP_BR { mir.inst_b(idx0) } else { mir.inst_aoff(idx0) }
+            let f0 = if op0 == MOP_BR { mir.inst_c(idx0) } else { mir.inst_alen(idx0) }
+            if t0 >= 0 && t0 < nlbls && !(op0 == MOP_BR_CMP && t0 == nl0) { lbl_in_cnt[t0] = lbl_in_cnt[t0] + 1 }
+            if f0 >= 0 && f0 < nlbls && f0 != nl0 { lbl_in_cnt[f0] = lbl_in_cnt[f0] + 1 }
+        }
+        k += 1
+    }
     var fix_off = Vec.with_capacity(128)
     var fix_lbl = Vec.with_capacity(128)
+
+    // Consecutive spill-store -> immediate-reload forwarding & redundant consecutive CMP elimination
+    var sc_vr: i64 = -1
+    var sc_reg: i64 = -1
+    var cmp_valid: i64 = 0
+    var cmp_ra: i64 = -1
+    var cmp_rb: i64 = -1
+    var cmp_is_imm: i64 = 0
+    var cmp_imm: i64 = 0
 
     // 6. Emit instructions
     var last_emitted_op: i64 = MOP_NOP
@@ -1570,13 +1616,22 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
         let idx = ioff + k
         let op = mir.inst_op(idx)
         if op == MOP_NOP || op == MOP_PARAM { k += 1; continue }
-        last_emitted_op = op
-        let ty = mir.inst_ty(idx)
+        let prev_sc_vr = sc_vr
+        let prev_sc_reg = sc_reg
+        sc_vr = -1
         let dst = mir.inst_dst(idx)
         let a = mir.inst_a(idx)
+        let imm = mir.inst_imm(idx)
+        var keep_cmp: i64 = 0
+        if op == MOP_BR_CMP { keep_cmp = 1 }
+        else if op == MOP_LABEL && imm >= 0 && imm < nlbls && lbl_in_cnt[imm] == 0 { keep_cmp = 1 }
+        else if op == MOP_SLOT_LOAD && imm >= 0 && imm < nslots && slot_reg[imm] >= 0 && dst >= 0 && vloc[dst] == slot_reg[imm] { keep_cmp = 1 }
+        else if op == MOP_COPY && dst >= 0 && a >= 0 && vloc[dst] >= 0 && vloc[dst] == vloc[a] { keep_cmp = 1 }
+        if keep_cmp == 0 { cmp_valid = 0 }
+        last_emitted_op = op
+        let ty = mir.inst_ty(idx)
         let b = mir.inst_b(idx)
         let c = mir.inst_c(idx)
-        let imm = mir.inst_imm(idx)
 
         if op == MOP_LABEL {
             if is_loop_hdr[imm] == 1 { x64.nop_align(code, 16) }
@@ -1710,8 +1765,11 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                         }
                     }
                 }
-                if fused_slot == 0 {
+                if fused_slot == 1 {
+                    cmp_valid = 0
+                } else {
                     if dst >= 0 && vloc[dst] != sreg {
+                        cmp_valid = 0
                         if ty == MTY_F64 { store_fpr(code, sreg, dst, vloc, spills_base_disp, use_avx_fp) }
                         else { store_gpr(code, sreg, dst, vloc, spills_base_disp) }
                     }
@@ -1743,6 +1801,7 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 } else {
                     let sr = load_gpr(code, X64_RAX, a, vloc, spills_base_disp)
                     x64.mov_mr64(code, X64_RBP, sd, sr)
+                    if a >= 0 && vloc[a] < 0 { sc_vr = a; sc_reg = sr }
                 }
             }
         } else if op == MOP_SLOT_ADDR {
@@ -5073,13 +5132,20 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
             let coff = x64.call_rel32(code, 0)
             obj.w_add_reloc(wid, REL_X64_CALL32, coff, 0, sym, 0)
         } else if op == MOP_JMP {
-            let joff = x64.jmp_rel32(code, 0)
-            fix_off.push(joff); fix_lbl.push(imm)
+            var nkj = k + 1
+            while nkj < ilen && mir.inst_op(ioff + nkj) == MOP_NOP { nkj += 1 }
+            if !(nkj < ilen && mir.inst_op(ioff + nkj) == MOP_LABEL && mir.inst_imm(ioff + nkj) == imm) {
+                let joff = x64.jmp_rel32(code, 0)
+                fix_off.push(joff); fix_lbl.push(imm)
+            }
         } else if op == MOP_BR {
-            let ra = load_gpr(code, X64_RAX, a, vloc, spills_base_disp)
+            let ra = if a >= 0 && vloc[a] < 0 && a == prev_sc_vr && prev_sc_reg != X64_R10 { prev_sc_reg }
+                     else { load_gpr(code, X64_RAX, a, vloc, spills_base_disp) }
             x64.test_rr(code, ra, ra)
+            var nkb = k + 1
+            while nkb < ilen && mir.inst_op(ioff + nkb) == MOP_NOP { nkb += 1 }
             var fall_f: i64 = 0
-            if k + 1 < ilen && mir.inst_op(ioff + k + 1) == MOP_LABEL && mir.inst_imm(ioff + k + 1) == c { fall_f = 1 }
+            if nkb < ilen && mir.inst_op(ioff + nkb) == MOP_LABEL && mir.inst_imm(ioff + nkb) == c { fall_f = 1 }
             let jt = x64.jcc_rel32(code, XCC_NE, 0)
             fix_off.push(jt); fix_lbl.push(b)
             if fall_f == 0 {
@@ -5087,21 +5153,34 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 fix_off.push(jf); fix_lbl.push(c)
             }
         } else if op == MOP_BR_CMP {
-            let ra = load_gpr(code, X64_RAX, a, vloc, spills_base_disp)
+            let ra = if a >= 0 && vloc[a] < 0 && a == prev_sc_vr && prev_sc_reg != X64_R10 { prev_sc_reg }
+                     else { load_gpr(code, X64_RAX, a, vloc, spills_base_disp) }
             let t_lbl = mir.inst_aoff(idx)
             let f_lbl = mir.inst_alen(idx)
             if b < 0 {
-                if imm == 0 { x64.test_rr(code, ra, ra) }
-                else { x64.cmp_ri32(code, ra, imm) }
+                if cmp_valid == 1 && cmp_is_imm == 1 && vloc[a] >= 0 && cmp_ra == ra && cmp_imm == imm {
+                    // Flags already reflect cmp/test ra, imm!
+                } else {
+                    if imm == 0 { x64.test_rr(code, ra, ra) }
+                    else { x64.cmp_ri32(code, ra, imm) }
+                    if vloc[a] >= 0 { cmp_valid = 1; cmp_ra = ra; cmp_is_imm = 1; cmp_imm = imm } else { cmp_valid = 0 }
+                }
             } else {
                 let rb = load_gpr(code, X64_R10, b, vloc, spills_base_disp)
-                x64.cmp_rr(code, ra, rb)
+                if cmp_valid == 1 && cmp_is_imm == 0 && vloc[a] >= 0 && vloc[b] >= 0 && cmp_ra == ra && cmp_rb == rb {
+                    // Flags already reflect cmp ra, rb!
+                } else {
+                    x64.cmp_rr(code, ra, rb)
+                    if vloc[a] >= 0 && vloc[b] >= 0 { cmp_valid = 1; cmp_ra = ra; cmp_rb = rb; cmp_is_imm = 0 } else { cmp_valid = 0 }
+                }
             }
             let cc = icmp_to_x64_cc(c)
+            var nkc = k + 1
+            while nkc < ilen && mir.inst_op(ioff + nkc) == MOP_NOP { nkc += 1 }
             var fall_f: i64 = 0
             var fall_t: i64 = 0
-            if k + 1 < ilen && mir.inst_op(ioff + k + 1) == MOP_LABEL {
-                let nl = mir.inst_imm(ioff + k + 1)
+            if nkc < ilen && mir.inst_op(ioff + nkc) == MOP_LABEL {
+                let nl = mir.inst_imm(ioff + nkc)
                 if nl == f_lbl { fall_f = 1 }
                 else if nl == t_lbl { fall_t = 1 }
             }
@@ -5121,8 +5200,10 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
             let fb = load_fpr(code, 15, b, vloc, spills_base_disp, use_avx_fp)
             let t_lbl = mir.inst_aoff(idx)
             let f_lbl = mir.inst_alen(idx)
+            var nkf = k + 1
+            while nkf < ilen && mir.inst_op(ioff + nkf) == MOP_NOP { nkf += 1 }
             var fall_f: i64 = 0
-            if k + 1 < ilen && mir.inst_op(ioff + k + 1) == MOP_LABEL && mir.inst_imm(ioff + k + 1) == f_lbl { fall_f = 1 }
+            if nkf < ilen && mir.inst_op(ioff + nkf) == MOP_LABEL && mir.inst_imm(ioff + nkf) == f_lbl { fall_f = 1 }
             if c == FCMP_OGT {
                 x64.ucomisd(code, fa, fb)
                 let jt = x64.jcc_rel32(code, XCC_A, 0); fix_off.push(jt); fix_lbl.push(t_lbl)
@@ -5160,7 +5241,10 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 if op == MOP_LOAD64_IDX { x64.mov_rm64_sib(code, dr, base, iv, 3, 0) }
                 else if op == MOP_LOAD16_IDX { x64.movzx_rm16_sib(code, dr, base, iv, 1, 0) }
                 else { x64.movzx_rm8_sib(code, dr, base, iv, 0, 0) }
-                if dst >= 0 && vloc[dst] < 0 { store_gpr(code, dr, dst, vloc, spills_base_disp) }
+                if dst >= 0 && vloc[dst] < 0 {
+                    store_gpr(code, dr, dst, vloc, spills_base_disp)
+                    sc_vr = dst; sc_reg = dr
+                }
             }
         } else if op == MOP_STORE64_IDX || op == MOP_STORE_F64_IDX || op == MOP_STORE8_IDX || op == MOP_STORE16_IDX {
             let base = load_gpr(code, X64_R10, a, vloc, spills_base_disp)
@@ -5379,7 +5463,10 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 obj.w_add_reloc(wid, REL_X64_CALL32, coff, 0, mir.sym_name(mir.inst_sym(idx)), 0)
                 if dst >= 0 {
                     if ty == MTY_F64 { store_fpr(code, 0, dst, vloc, spills_base_disp, use_avx_fp) }
-                    else { store_gpr(code, X64_RAX, dst, vloc, spills_base_disp) }
+                    else {
+                        store_gpr(code, X64_RAX, dst, vloc, spills_base_disp)
+                        if vloc[dst] < 0 { sc_vr = dst; sc_reg = X64_RAX }
+                    }
                 }
             }
         } else if op == MOP_RET {

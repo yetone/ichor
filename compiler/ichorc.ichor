@@ -288,6 +288,8 @@ static mut g_loc_mut: Vec = 0
 static mut g_loc_moved: Vec = 0
 static mut g_loc_dflag: Vec = 0
 static mut g_loc_sb_view: Vec = 0
+static mut g_loc_ro_data: Vec = 0
+static mut g_loc_ro_len: Vec = 0
 static mut g_loc_prev: Vec = 0
 static mut g_loc_map: StrMap = 0
 static mut g_loop_cond: Vec = 0
@@ -591,6 +593,8 @@ fn init_pools() {
     g_loc_moved = Vec.with_capacity(256)
     g_loc_dflag = Vec.with_capacity(256)
     g_loc_sb_view = Vec.with_capacity(256)
+    g_loc_ro_data = Vec.with_capacity(256)
+    g_loc_ro_len = Vec.with_capacity(256)
     g_loc_prev = Vec.with_capacity(256)
     g_loc_map = StrMap.with_capacity(256)
     g_type_errors = 0
@@ -7318,6 +7322,8 @@ fn loc_alloc_ex(nm: str, vt: i64, is_mut: i64) -> i64 {
     g_loc_moved.push(0)
     g_loc_dflag.push(-1)
     g_loc_sb_view.push(0)
+    g_loc_ro_data.push(-1)
+    g_loc_ro_len.push(-1)
     g_loc_prev.push(prev)
     g_loc_map.insert(nm, idx)
     sid
@@ -8397,6 +8403,353 @@ fn ast_expr_may_mutate_sb(e: i64, cur_mod: str, depth: i64) -> i64 {
         return 1
     }
     1
+}
+
+// Fail-closed read-only container header analysis (mask bit0 = Bytes, bit1 = Vec):
+// returns 0 ONLY if no expression or transitive callee (depth < 4) can mutate any header (data/len)
+// of a container matching `mask`. Aliasing is handled soundly by checking container type globally.
+fn ctr_is_safe_ns(rns: str) -> i64 {
+    if str.eq(rns, "str") == 1 || str.eq(rns, "math") == 1 || str.eq(rns, "hash") == 1 ||
+       str.eq(rns, "enc") == 1 || str.eq(rns, "crypto") == 1 || str.eq(rns, "time") == 1 ||
+       str.eq(rns, "os") == 1 || str.eq(rns, "fs") == 1 || str.eq(rns, "json") == 1 ||
+       str.eq(rns, "Vec") == 1 || str.eq(rns, "Bytes") == 1 || str.eq(rns, "StrVec") == 1 ||
+       str.eq(rns, "StrMap") == 1 || str.eq(rns, "Map") == 1 || str.eq(rns, "HashMap") == 1 ||
+       str.eq(rns, "BinaryHeap") == 1 || str.eq(rns, "Arena") == 1 || str.eq(rns, "StringBuilder") == 1 {
+        return 1
+    }
+    0
+}
+
+fn ctr_callee_may_mutate(fnm: str, cur_mod: str, mask: i64, depth: i64) -> i64 {
+    if str.len(fnm) == 0 || depth >= 4 { return 1 }
+    if g_ext_fn_map.contains(fnm) == 1 || g_rt_fns.contains(fnm) == 1 { return 1 }
+    let fn_nd = sb_find_fn_node(fnm)
+    if fn_nd < 0 || g_nk[fn_nd] != NK_FN { return 1 }
+    let saved_cg = g_esc_use_cg_locs
+    g_esc_use_cg_locs = 0
+    let bmark = g_esc_b_vt.len()
+    var pi: i64 = 0
+    while pi < g_nc_len[fn_nd] {
+        let p = child_at(fn_nd, pi)
+        esc_bind_ex(g_ns0.get(p), g_ni0[p], 0)
+        pi += 1
+    }
+    let tmod = if g_fn_mod.contains(fnm) == 1 { g_fn_mod_v.get(g_fn_mod.get_or(fnm, 0)) } else { cur_mod }
+    let res = ast_may_mutate_ctr_mask(g_ni1[fn_nd], tmod, mask, depth + 1)
+    esc_pop_to(bmark)
+    g_esc_use_cg_locs = saved_cg
+    res
+}
+
+fn ast_may_mutate_ctr_mask(e: i64, cur_mod: str, mask: i64, depth: i64) -> i64 {
+    if e < 0 { return 0 }
+    let k = g_nk[e]
+    if k == NK_INT || k == NK_BOOL || k == NK_FLOAT || k == NK_STR || k == NK_IDENT || k == NK_BREAK || k == NK_CONT {
+        return 0
+    }
+    if k == NK_UNARY { return ast_may_mutate_ctr_mask(g_ni1[e], cur_mod, mask, depth) }
+    if k == NK_CAST || k == NK_FIELD || k == NK_RETURN {
+        return ast_may_mutate_ctr_mask(g_ni0[e], cur_mod, mask, depth)
+    }
+    if k == NK_BINARY {
+        if ast_may_mutate_ctr_mask(g_ni1[e], cur_mod, mask, depth) == 1 { return 1 }
+        return ast_may_mutate_ctr_mask(g_ni2[e], cur_mod, mask, depth)
+    }
+    if k == NK_INDEX {
+        if ast_may_mutate_ctr_mask(g_ni0[e], cur_mod, mask, depth) == 1 { return 1 }
+        return ast_may_mutate_ctr_mask(g_ni1[e], cur_mod, mask, depth)
+    }
+    if k == NK_ASSIGN {
+        if ast_may_mutate_ctr_mask(g_ni1[e], cur_mod, mask, depth) == 1 { return 1 }
+        return ast_may_mutate_ctr_mask(g_ni2[e], cur_mod, mask, depth)
+    }
+    if k == NK_STRUCT_LIT {
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_may_mutate_ctr_mask(g_ni1[child_at(e, i)], cur_mod, mask, depth) == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_ENUM_LIT {
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_may_mutate_ctr_mask(child_at(e, i), cur_mod, mask, depth) == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_IF {
+        if ast_may_mutate_ctr_mask(g_ni0[e], cur_mod, mask, depth) == 1 { return 1 }
+        if ast_may_mutate_ctr_mask(g_ni1[e], cur_mod, mask, depth) == 1 { return 1 }
+        return ast_may_mutate_ctr_mask(g_ni2[e], cur_mod, mask, depth)
+    }
+    if k == NK_WHILE {
+        if ast_may_mutate_ctr_mask(g_ni0[e], cur_mod, mask, depth) == 1 { return 1 }
+        return ast_may_mutate_ctr_mask(g_ni1[e], cur_mod, mask, depth)
+    }
+    if k == NK_FOR {
+        if ast_may_mutate_ctr_mask(g_ni0[e], cur_mod, mask, depth) == 1 { return 1 }
+        if ast_may_mutate_ctr_mask(g_ni1[e], cur_mod, mask, depth) == 1 { return 1 }
+        let fmark = g_esc_b_vt.len()
+        esc_bind_ex(g_ns0.get(e), VT_I64, 0)
+        let r = ast_may_mutate_ctr_mask(g_ni2[e], cur_mod, mask, depth)
+        esc_pop_to(fmark)
+        return r
+    }
+    if k == NK_LOOP { return ast_may_mutate_ctr_mask(g_ni0[e], cur_mod, mask, depth) }
+    if k == NK_MATCH {
+        if ast_may_mutate_ctr_mask(g_ni0[e], cur_mod, mask, depth) == 1 { return 1 }
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            let arm = child_at(e, i)
+            let amark = g_esc_b_vt.len()
+            if g_ni0[arm] == 2 {
+                var bi: i64 = 0
+                while bi < g_nc_len[arm] {
+                    esc_bind_ex(g_ns0.get(child_at(arm, bi)), -1, 0)
+                    bi += 1
+                }
+            }
+            let r = ast_may_mutate_ctr_mask(g_ni2[arm], cur_mod, mask, depth)
+            esc_pop_to(amark)
+            if r == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_BLOCK {
+        let bmark = g_esc_b_vt.len()
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            let st = child_at(e, i)
+            let sk = g_nk[st]
+            if sk == NK_LET || sk == NK_VAR {
+                if ast_may_mutate_ctr_mask(g_ni1[st], cur_mod, mask, depth) == 1 { esc_pop_to(bmark); return 1 }
+                var vt = g_ni0[st]
+                if vt < 0 { vt = esc_infer_vt(g_ni1[st], cur_mod) }
+                esc_bind_ex(g_ns0.get(st), vt, 0)
+            } else if sk == NK_EXPR_STMT || sk == NK_ASSERT {
+                if ast_may_mutate_ctr_mask(g_ni0[st], cur_mod, mask, depth) == 1 { esc_pop_to(bmark); return 1 }
+            } else {
+                esc_pop_to(bmark); return 1
+            }
+            i += 1
+        }
+        let tr = ast_may_mutate_ctr_mask(g_ni0[e], cur_mod, mask, depth)
+        esc_pop_to(bmark)
+        return tr
+    }
+    if k == NK_CALL {
+        let cal = g_ni0[e]
+        if ast_may_mutate_ctr_mask(cal, cur_mod, mask, depth) == 1 { return 1 }
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_may_mutate_ctr_mask(child_at(e, i), cur_mod, mask, depth) == 1 { return 1 }
+            i += 1
+        }
+        if cal >= 0 && g_nk[cal] == NK_IDENT && esc_is_shadowed_ns(g_ns0.get(cal)) == 0 {
+            let direct_cn = oct_resolve_callee_name(cal, cur_mod)
+            if str.eq(direct_cn, "println") == 1 || str.eq(direct_cn, "print") == 1 ||
+               str.eq(direct_cn, "eprintln") == 1 || str.eq(direct_cn, "panic") == 1 {
+                return 0
+            }
+            return ctr_callee_may_mutate(direct_cn, cur_mod, mask, depth)
+        }
+        return 1
+    }
+    if k == NK_MCALL {
+        let rc = g_ni0[e]
+        let m = g_ns0.get(e)
+        if ast_may_mutate_ctr_mask(rc, cur_mod, mask, depth) == 1 { return 1 }
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_may_mutate_ctr_mask(child_at(e, i), cur_mod, mask, depth) == 1 { return 1 }
+            i += 1
+        }
+        if rc >= 0 && g_nk[rc] == NK_IDENT && esc_is_shadowed_ns(g_ns0.get(rc)) == 0 {
+            let rns = g_ns0.get(rc)
+            if ctr_is_safe_ns(rns) == 1 { return 0 }
+            if g_st_map.contains(rns) == 1 {
+                return ctr_callee_may_mutate(str.concat(rns, str.concat("__", m)), cur_mod, mask, depth)
+            }
+            if g_mod_alias.contains(rns) == 1 {
+                let mpref = g_mod_prefix_v.get(g_mod_alias.get_or(rns, 0))
+                return ctr_callee_may_mutate(str.concat(mpref, str.concat("__", m)), cur_mod, mask, depth)
+            }
+            return 1
+        }
+        let rvt = esc_infer_vt(rc, cur_mod)
+        if rvt == VT_BYTES {
+            if (mask & 1) != 0 {
+                if str.eq(m, "len") == 1 || str.eq(m, "to_str") == 1 || str.eq(m, "slice") == 1 ||
+                   str.eq(m, "get_u16_be") == 1 || str.eq(m, "get_u32_be") == 1 || str.eq(m, "get_u32_le") == 1 {
+                    return 0
+                }
+                return 1
+            }
+            return 0
+        }
+        if is_vec_vt(rvt) == 1 {
+            if (mask & 2) != 0 {
+                if str.eq(m, "len") == 1 { return 0 }
+                return 1
+            }
+            return 0
+        }
+        if rvt == VT_SB || rvt == VT_STRVEC || rvt == VT_STRMAP ||
+           rvt == VT_MAP || rvt == VT_HEAP || rvt == VT_JSON || rvt == VT_ARENA {
+            return 0
+        }
+        if rvt >= VT_STRUCT_BASE && rvt < VT_ENUM_BASE {
+            return ctr_callee_may_mutate(str.concat(g_st_names.get(rvt - VT_STRUCT_BASE), str.concat("__", m)), cur_mod, mask, depth)
+        }
+        return 1
+    }
+    1
+}
+
+fn ast_uses_ctr_index(e: i64, nm: str) -> i64 {
+    if e < 0 { return 0 }
+    let k = g_nk[e]
+    if k == NK_INDEX {
+        let base = g_ni0[e]
+        if base >= 0 && g_nk[base] == NK_IDENT && str.eq(g_ns0.get(base), nm) == 1 { return 1 }
+        if ast_uses_ctr_index(base, nm) == 1 { return 1 }
+        return ast_uses_ctr_index(g_ni1[e], nm)
+    }
+    if k == NK_UNARY { return ast_uses_ctr_index(g_ni1[e], nm) }
+    if k == NK_CAST || k == NK_FIELD || k == NK_RETURN || k == NK_LOOP || k == NK_TAKE {
+        return ast_uses_ctr_index(g_ni0[e], nm)
+    }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        if ast_uses_ctr_index(g_ni1[e], nm) == 1 { return 1 }
+        return ast_uses_ctr_index(g_ni2[e], nm)
+    }
+    if k == NK_IF || k == NK_FOR {
+        if ast_uses_ctr_index(g_ni0[e], nm) == 1 { return 1 }
+        if ast_uses_ctr_index(g_ni1[e], nm) == 1 { return 1 }
+        return ast_uses_ctr_index(g_ni2[e], nm)
+    }
+    if k == NK_WHILE {
+        if ast_uses_ctr_index(g_ni0[e], nm) == 1 { return 1 }
+        return ast_uses_ctr_index(g_ni1[e], nm)
+    }
+    if k == NK_CALL || k == NK_MCALL || k == NK_ENUM_LIT {
+        if ast_uses_ctr_index(g_ni0[e], nm) == 1 { return 1 }
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_uses_ctr_index(child_at(e, i), nm) == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_STRUCT_LIT {
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_uses_ctr_index(g_ni1[child_at(e, i)], nm) == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_MATCH {
+        if ast_uses_ctr_index(g_ni0[e], nm) == 1 { return 1 }
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            if ast_uses_ctr_index(g_ni2[child_at(e, i)], nm) == 1 { return 1 }
+            i += 1
+        }
+        return 0
+    }
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        while i < g_nc_len[e] {
+            let st = child_at(e, i)
+            let sk = g_nk[st]
+            if sk == NK_LET || sk == NK_VAR {
+                if ast_uses_ctr_index(g_ni1[st], nm) == 1 { return 1 }
+            } else if sk == NK_EXPR_STMT || sk == NK_ASSERT {
+                if ast_uses_ctr_index(g_ni0[st], nm) == 1 { return 1 }
+            }
+            i += 1
+        }
+        return ast_uses_ctr_index(g_ni0[e], nm)
+    }
+    0
+}
+
+// Returns 1 if `e` unconditionally dereferences container param `nm` before any side-effect/branch/trap,
+// 0 if `e` is pure and does not dereference `nm`, -1 if `e` may branch/trap/call before dereferencing `nm`.
+fn ast_expr_uncond_deref_ctr(e: i64, nm: str) -> i64 {
+    if e < 0 { return 0 }
+    let k = g_nk[e]
+    if k == NK_INT || k == NK_BOOL || k == NK_FLOAT || k == NK_STR || k == NK_IDENT { return 0 }
+    if k == NK_UNARY { return ast_expr_uncond_deref_ctr(g_ni1[e], nm) }
+    if k == NK_CAST { return ast_expr_uncond_deref_ctr(g_ni0[e], nm) }
+    if k == NK_BINARY {
+        let op = g_ni0[e]
+        let r1 = ast_expr_uncond_deref_ctr(g_ni1[e], nm)
+        if r1 != 0 { return r1 }
+        if op == TK_ANDAND || op == TK_OROR || op == TK_SLASH || op == TK_PCT { return -1 }
+        return ast_expr_uncond_deref_ctr(g_ni2[e], nm)
+    }
+    if k == NK_INDEX {
+        let base = g_ni0[e]
+        if base >= 0 && g_nk[base] == NK_IDENT && str.eq(g_ns0.get(base), nm) == 1 {
+            let ri = ast_expr_uncond_deref_ctr(g_ni1[e], nm)
+            if ri < 0 { return -1 }
+            return 1
+        }
+        return -1
+    }
+    if k == NK_MCALL {
+        let rc = g_ni0[e]
+        let m = g_ns0.get(e)
+        if rc >= 0 && g_nk[rc] == NK_IDENT && str.eq(g_ns0.get(rc), nm) == 1 && g_nc_len[e] == 0 && str.eq(m, "len") == 1 {
+            return 1
+        }
+        return -1
+    }
+    return -1
+}
+
+fn ast_body_uncond_deref_ctr(body: i64, nm: str) -> i64 {
+    if body < 0 || g_nk[body] != NK_BLOCK { return 0 }
+    var i: i64 = 0
+    while i < g_nc_len[body] {
+        let st = child_at(body, i)
+        let sk = g_nk[st]
+        if sk == NK_LET || sk == NK_VAR {
+            let r = ast_expr_uncond_deref_ctr(g_ni1[st], nm)
+            if r == 1 { return 1 }
+            if r < 0 || str.eq(g_ns0.get(st), nm) == 1 { return 0 }
+        } else if sk == NK_EXPR_STMT {
+            let ex = g_ni0[st]
+            if ex >= 0 && g_nk[ex] == NK_WHILE {
+                if ast_expr_uncond_deref_ctr(g_ni0[ex], nm) == 1 { return 1 }
+                return 0
+            }
+            if ex >= 0 && g_nk[ex] == NK_IF {
+                if ast_expr_uncond_deref_ctr(g_ni0[ex], nm) == 1 { return 1 }
+                return 0
+            }
+            if ex >= 0 && g_nk[ex] == NK_FOR {
+                let r0 = ast_expr_uncond_deref_ctr(g_ni0[ex], nm)
+                if r0 == 1 { return 1 }
+                if r0 < 0 { return 0 }
+                if ast_expr_uncond_deref_ctr(g_ni1[ex], nm) == 1 { return 1 }
+                return 0
+            }
+            let r = ast_expr_uncond_deref_ctr(ex, nm)
+            if r == 1 { return 1 }
+            if r < 0 { return 0 }
+        } else {
+            return 0
+        }
+        i += 1
+    }
+    if g_ni0[body] >= 0 && ast_expr_uncond_deref_ctr(g_ni0[body], nm) == 1 { return 1 }
+    0
 }
 
 fn cg_can_use_sb_view(b: i64, stmt_i: i64, nm: str, val: i64) -> i64 {
@@ -10074,6 +10427,219 @@ fn try_cg_vec_for(e: i64) -> i64 {
 // Sound unsigned range-check fusion:
 //   `x >= lo && x <= hi` (0 <= lo <= hi <= 10^9) -> `(u64)(x - lo) <= (hi - lo)` (1 branch, enables branchless select!)
 //   `x < lo || x > hi`   (0 <= lo <= hi <= 10^9) -> `(u64)(x - lo) >  (hi - lo)` (1 branch!)
+fn cg_const_i64_node(nd: i64, out_v: Vec) -> i64 {
+    if nd < 0 { return 0 }
+    let k = g_nk[nd]
+    if k == NK_INT { out_v[0] = g_ni0[nd]; return 1 }
+    if k == NK_UNARY && g_ni0[nd] == TK_MINUS && g_ni1[nd] >= 0 && g_nk[g_ni1[nd]] == NK_INT {
+        out_v[0] = 0 - g_ni0[g_ni1[nd]]
+        return 1
+    }
+    if k == NK_IDENT {
+        let nm = g_ns0.get(nd)
+        if loc_find(nm) < 0 && g_const_has.contains(nm) == 1 && g_const_vt.get_or(nm, VT_I64) == VT_I64 {
+            out_v[0] = g_const_val.get_or(nm, 0)
+            return 1
+        }
+    }
+    0
+}
+
+fn cg_match_eq_term(nd: i64, want_op: i64, out_info: Vec) -> i64 {
+    if nd < 0 || g_nk[nd] != NK_BINARY || g_ni0[nd] != want_op { return 0 }
+    let l = g_ni1[nd]; let r = g_ni2[nd]
+    if l < 0 || r < 0 { return 0 }
+    var id_nd: i64 = -1
+    var cv_box = Vec.with_capacity(1); cv_box.push(0)
+    if g_nk[l] == NK_IDENT && cg_const_i64_node(r, cv_box) == 1 {
+        id_nd = l
+    } else if g_nk[r] == NK_IDENT && cg_const_i64_node(l, cv_box) == 1 {
+        id_nd = r
+    } else {
+        return 0
+    }
+    let lidx = loc_find(g_ns0.get(id_nd))
+    if lidx < 0 || g_loc_vt[lidx] != VT_I64 || g_loc_moved[lidx] != 0 { return 0 }
+    let cv = cv_box[0]
+    if cv < -1000000000 || cv > 1000000000 { return 0 }
+    out_info[0] = id_nd; out_info[1] = lidx; out_info[2] = cv
+    1
+}
+
+fn cg_match_cmp_bound(nd: i64, out_b: Vec) -> i64 {
+    // Returns 1 and fills out_b = [id_nd, lidx, kind(0=lo, 1=hi), bound_val] for x >= lo / x > lo-1 / x <= hi / x < hi+1
+    if nd < 0 || g_nk[nd] != NK_BINARY { return 0 }
+    let op = g_ni0[nd]; let l = g_ni1[nd]; let r = g_ni2[nd]
+    if l < 0 || r < 0 { return 0 }
+    var id_nd: i64 = -1
+    var eff_op = op
+    var cv_box = Vec.with_capacity(1); cv_box.push(0)
+    if g_nk[l] == NK_IDENT && cg_const_i64_node(r, cv_box) == 1 {
+        id_nd = l
+    } else if g_nk[r] == NK_IDENT && cg_const_i64_node(l, cv_box) == 1 {
+        id_nd = r
+        if op == TK_GE { eff_op = TK_LE }
+        else if op == TK_GT { eff_op = TK_LT }
+        else if op == TK_LE { eff_op = TK_GE }
+        else if op == TK_LT { eff_op = TK_GT }
+        else { return 0 }
+    } else {
+        return 0
+    }
+    let lidx = loc_find(g_ns0.get(id_nd))
+    if lidx < 0 || g_loc_vt[lidx] != VT_I64 || g_loc_moved[lidx] != 0 { return 0 }
+    let cv = cv_box[0]
+    if cv < -1000000000 || cv > 1000000000 { return 0 }
+    if eff_op == TK_GE { out_b[0] = id_nd; out_b[1] = lidx; out_b[2] = 0; out_b[3] = cv; return 1 }
+    if eff_op == TK_GT { out_b[0] = id_nd; out_b[1] = lidx; out_b[2] = 0; out_b[3] = cv + 1; return 1 }
+    if eff_op == TK_LE { out_b[0] = id_nd; out_b[1] = lidx; out_b[2] = 1; out_b[3] = cv; return 1 }
+    if eff_op == TK_LT { out_b[0] = id_nd; out_b[1] = lidx; out_b[2] = 1; out_b[3] = cv - 1; return 1 }
+    0
+}
+
+fn cg_match_range_term(nd: i64, out_r: Vec) -> i64 {
+    // Matches `(x >= lo && x <= hi)` (in either order) with 0 <= lo <= hi <= 10^9; fills [id_nd, lidx, lo, hi]
+    if nd < 0 || g_nk[nd] != NK_BINARY || g_ni0[nd] != TK_ANDAND { return 0 }
+    var b1 = Vec.with_capacity(4); b1.push(0); b1.push(0); b1.push(0); b1.push(0)
+    var b2 = Vec.with_capacity(4); b2.push(0); b2.push(0); b2.push(0); b2.push(0)
+    if cg_match_cmp_bound(g_ni1[nd], b1) == 0 || cg_match_cmp_bound(g_ni2[nd], b2) == 0 { return 0 }
+    if b1[1] != b2[1] || b1[2] == b2[2] { return 0 }
+    let lo = if b1[2] == 0 { b1[3] } else { b2[3] }
+    let hi = if b1[2] == 1 { b1[3] } else { b2[3] }
+    if lo < 0 || hi < lo || hi > 1000000000 { return 0 }
+    out_r[0] = b1[0]; out_r[1] = b1[1]; out_r[2] = lo; out_r[3] = hi
+    1
+}
+
+fn cg_dual_range_can_fuse(n1: i64, n2: i64, out_d: Vec) -> i64 {
+    // Checks `(x in [lo1, hi1]) || (x in [lo2, hi2])` differing by a single power-of-2 bit `bit`
+    // with all elements of [lo_min, lo_min + w] having `(v & bit) == 0`. Fills [id_nd, bit, lo_max, w].
+    var r1 = Vec.with_capacity(4); r1.push(0); r1.push(0); r1.push(0); r1.push(0)
+    var r2 = Vec.with_capacity(4); r2.push(0); r2.push(0); r2.push(0); r2.push(0)
+    if cg_match_range_term(n1, r1) == 0 || cg_match_range_term(n2, r2) == 0 { return 0 }
+    if r1[1] != r2[1] { return 0 }
+    let w1 = r1[3] - r1[2]
+    let w2 = r2[3] - r2[2]
+    if w1 != w2 { return 0 }
+    let lo_min = if r1[2] < r2[2] { r1[2] } else { r2[2] }
+    let lo_max = if r1[2] > r2[2] { r1[2] } else { r2[2] }
+    let bit = lo_max - lo_min
+    if bit <= 0 || (bit & (bit - 1)) != 0 { return 0 }
+    if (lo_min & bit) != 0 { return 0 }
+    if ((lo_min ^ (lo_min + w1)) & (0 - bit)) != 0 { return 0 }
+    out_d[0] = r1[0]; out_d[1] = bit; out_d[2] = lo_max; out_d[3] = w1
+    1
+}
+
+fn cg_emit_dual_range(id_nd: i64, bit: i64, lo_max: i64, w: i64, tL: i64, fL: i64) {
+    cg_expr(id_nd)
+    let xv = g_last_vr
+    let ov = mir.emit_bin(MOP_OR, MTY_I64, xv, mir.emit_const_i64(bit))
+    let dv = if lo_max == 0 { ov } else { mir.emit_bin(MOP_SUB, MTY_I64, ov, mir.emit_const_i64(lo_max)) }
+    let cv = mir.emit_icmp(ICMP_ULE, dv, mir.emit_const_i64(w))
+    mir.emit_br(cv, tL, fL)
+}
+
+fn cg_eq_set_kind(vals: Vec) -> i64 {
+    // Returns 0 (not fusible), 1 (single-val dup), 2 (pow2 single-bit pair), 3 (64-bit bitmask)
+    let n = vals.len()
+    if n < 2 { return 0 }
+    var min_c = vals[0]
+    var max_c = vals[0]
+    var i: i64 = 1
+    while i < n {
+        if vals[i] < min_c { min_c = vals[i] }
+        if vals[i] > max_c { max_c = vals[i] }
+        i += 1
+    }
+    let span = max_c - min_c
+    if span == 0 { return 1 }
+    if span > 63 {
+        // Still allow pow2 single-bit pair for distinct 2-element sets even if span > 63!
+        var ok2: i64 = 1
+        i = 0
+        while i < n {
+            if vals[i] != min_c && vals[i] != max_c { ok2 = 0; break }
+            i += 1
+        }
+        if ok2 == 1 && min_c >= 0 {
+            let bit = min_c ^ max_c
+            if bit > 0 && (bit & (bit - 1)) == 0 && (min_c & bit) == 0 && (min_c | bit) == max_c { return 2 }
+        }
+        return 0
+    }
+    var mask: i64 = 0
+    var ndist: i64 = 0
+    i = 0
+    while i < n {
+        let b = 1 << (vals[i] - min_c)
+        if (mask & b) == 0 { mask = mask | b; ndist += 1 }
+        i += 1
+    }
+    if ndist == 1 { return 1 }
+    if ndist == 2 {
+        if min_c >= 0 {
+            let bit = min_c ^ max_c
+            if bit > 0 && (bit & (bit - 1)) == 0 && (min_c & bit) == 0 && (min_c | bit) == max_c { return 2 }
+        }
+        return 0
+    }
+    if ndist >= 3 && span >= 2 && span <= 63 { return 3 }
+    0
+}
+
+fn cg_emit_eq_set(id_nd: i64, vals: Vec, is_or: i64, tL: i64, fL: i64) {
+    let eff_t = if is_or == 1 { tL } else { fL }
+    let eff_f = if is_or == 1 { fL } else { tL }
+    let n = vals.len()
+    var min_c = vals[0]
+    var max_c = vals[0]
+    var i: i64 = 1
+    while i < n {
+        if vals[i] < min_c { min_c = vals[i] }
+        if vals[i] > max_c { max_c = vals[i] }
+        i += 1
+    }
+    let kind = cg_eq_set_kind(vals)
+    cg_expr(id_nd)
+    let xv = g_last_vr
+    if kind == 1 {
+        let cv = mir.emit_icmp(ICMP_EQ, xv, mir.emit_const_i64(min_c))
+        mir.emit_br(cv, eff_t, eff_f)
+        return
+    }
+    if kind == 2 {
+        let bit = min_c ^ max_c
+        let ov = mir.emit_bin(MOP_OR, MTY_I64, xv, mir.emit_const_i64(bit))
+        let cv = mir.emit_icmp(ICMP_EQ, ov, mir.emit_const_i64(max_c))
+        mir.emit_br(cv, eff_t, eff_f)
+        return
+    }
+    let span = max_c - min_c
+    var mask: i64 = 0
+    i = 0
+    while i < n {
+        mask = mask | (1 << (vals[i] - min_c))
+        i += 1
+    }
+    let dv = if min_c == 0 { xv } else { mir.emit_bin(MOP_SUB, MTY_I64, xv, mir.emit_const_i64(min_c)) }
+    let is_dense = if (span == 63 && mask == -1) || (span < 63 && mask == ((1 << (span + 1)) - 1)) { 1 } else { 0 }
+    if is_dense == 1 {
+        let in_r = mir.emit_icmp(ICMP_ULE, dv, mir.emit_const_i64(span))
+        mir.emit_br(in_r, eff_t, eff_f)
+        return
+    }
+    let chkL = mir.new_label()
+    let in_r = mir.emit_icmp(ICMP_ULE, dv, mir.emit_const_i64(span))
+    mir.emit_br(in_r, chkL, eff_f)
+    mir.emit_label(chkL)
+    let mv = mir.emit_const_i64(mask)
+    let sh = mir.emit_bin(MOP_LSHR, MTY_I64, mv, dv)
+    let bt = mir.emit_bin(MOP_AND, MTY_I64, sh, mir.emit_const_i64(1))
+    let hit = mir.emit_icmp(ICMP_NE, bt, mir.emit_const_i64(0))
+    mir.emit_br(hit, eff_t, eff_f)
+}
+
 fn cg_try_range_check(l: i64, r: i64, is_and: i64, tL: i64, fL: i64) -> i64 {
     if l < 0 || r < 0 || g_nk[l] != NK_BINARY || g_nk[r] != NK_BINARY { return 0 }
     let lop = g_ni0[l]; let ll = g_ni1[l]; let lr = g_ni2[l]
@@ -10083,7 +10649,7 @@ fn cg_try_range_check(l: i64, r: i64, is_and: i64, tL: i64, fL: i64) -> i64 {
     let nm = g_ns0.get(ll)
     if str.eq(nm, g_ns0.get(rl)) == 0 { return 0 }
     let lidx = loc_find(nm)
-    if lidx < 0 || g_loc_vt[lidx] != VT_I64 { return 0 }
+    if lidx < 0 || g_loc_vt[lidx] != VT_I64 || g_loc_moved[lidx] != 0 { return 0 }
     var lo: i64 = -1
     var hi: i64 = -1
     if is_and == 1 {
@@ -10104,6 +10670,144 @@ fn cg_try_range_check(l: i64, r: i64, is_and: i64, tL: i64, fL: i64) -> i64 {
     1
 }
 
+fn cg_flatten_logic(e: i64, op: i64, out: Vec) {
+    if e >= 0 && g_nk[e] == NK_BINARY && g_ni0[e] == op {
+        cg_flatten_logic(g_ni1[e], op, out)
+        cg_flatten_logic(g_ni2[e], op, out)
+    } else {
+        out.push(e)
+    }
+}
+
+fn cg_find_logic_fusion(terms: Vec, start_i: i64, is_or: i64, out_run: Vec) -> i64 {
+    // Searches terms[start_i..] for the first fusible contiguous run; fills out_run = [kind, run_s, run_e, id_nd, a, b, c]
+    // kind: 1 = eq-set bitmask/pow2-pair, 2 = dual-range OR pair
+    let m = terms.len()
+    let want_eq = if is_or == 1 { TK_EQEQ } else { TK_NEQ }
+    var info = Vec.with_capacity(3); info.push(0); info.push(0); info.push(0)
+    var info2 = Vec.with_capacity(3); info2.push(0); info2.push(0); info2.push(0)
+    var dr = Vec.with_capacity(4); dr.push(0); dr.push(0); dr.push(0); dr.push(0)
+    var i = start_i
+    while i + 1 < m {
+        if is_or == 1 && cg_dual_range_can_fuse(terms[i], terms[i + 1], dr) == 1 {
+            out_run[0] = 2; out_run[1] = i; out_run[2] = i + 1
+            out_run[3] = dr[0]; out_run[4] = dr[1]; out_run[5] = dr[2]; out_run[6] = dr[3]
+            return 1
+        }
+        if cg_match_eq_term(terms[i], want_eq, info) == 1 {
+            let id0 = info[0]; let lidx0 = info[1]; let c0 = info[2]
+            var vals = Vec.with_capacity(8)
+            vals.push(c0)
+            var min_c = c0
+            var max_c = c0
+            var j = i
+            while j + 1 < m && cg_match_eq_term(terms[j + 1], want_eq, info2) == 1 && info2[1] == lidx0 {
+                let cv = info2[2]
+                let nmin = if cv < min_c { cv } else { min_c }
+                let nmax = if cv > max_c { cv } else { max_c }
+                if nmax - nmin > 63 && vals.len() >= 2 { break }
+                if nmax - nmin > 63 && vals.len() == 1 {
+                    let bit = nmin ^ nmax
+                    if !(nmin >= 0 && bit > 0 && (bit & (bit - 1)) == 0 && (nmin & bit) == 0 && (nmin | bit) == nmax) { break }
+                }
+                vals.push(cv)
+                min_c = nmin; max_c = nmax
+                j += 1
+            }
+            if j > i && cg_eq_set_kind(vals) > 0 {
+                out_run[0] = 1; out_run[1] = i; out_run[2] = j
+                out_run[3] = id0; out_run[4] = 0; out_run[5] = 0; out_run[6] = 0
+                return 1
+            }
+        }
+        i += 1
+    }
+    0
+}
+
+fn cg_emit_logic_terms(terms: Vec, start_i: i64, is_or: i64, tL: i64, fL: i64) {
+    let m = terms.len()
+    if start_i >= m { return }
+    if start_i == m - 1 {
+        cg_cond(terms[start_i], tL, fL)
+        return
+    }
+    var run = Vec.with_capacity(7)
+    var ri: i64 = 0
+    while ri < 7 { run.push(0); ri += 1 }
+    let has_f = cg_find_logic_fusion(terms, start_i, is_or, run)
+    let want_eq = if is_or == 1 { TK_EQEQ } else { TK_NEQ }
+    if has_f == 1 && run[1] == start_i {
+        let re = run[2]
+        let is_last = if re == m - 1 { 1 } else { 0 }
+        let step_t = if is_last == 1 { tL } else if is_or == 1 { tL } else { mir.new_label() }
+        let step_f = if is_last == 1 { fL } else if is_or == 1 { mir.new_label() } else { fL }
+        let midL = if is_or == 1 { step_f } else { step_t }
+        if run[0] == 2 {
+            cg_emit_dual_range(run[3], run[4], run[5], run[6], step_t, step_f)
+        } else {
+            var vals = Vec.with_capacity(re - start_i + 1)
+            var info = Vec.with_capacity(3); info.push(0); info.push(0); info.push(0)
+            var k = start_i
+            while k <= re {
+                let _ = cg_match_eq_term(terms[k], want_eq, info)
+                vals.push(info[2])
+                k += 1
+            }
+            cg_emit_eq_set(run[3], vals, is_or, step_t, step_f)
+        }
+        if is_last == 0 {
+            let pre_mv = mv_snap()
+            mir.emit_label(midL)
+            g_term = 0
+            cg_emit_logic_terms(terms, re + 1, is_or, tL, fL)
+            if g_term == 0 { mv_join_into_cur(pre_mv) } else { mv_restore(pre_mv) }
+            g_term = 0
+        }
+        return
+    }
+    // Check adjacent range pair at start_i (e.g. unparenthesized `i < n && c >= 97 && c <= 122`)
+    let is_last2 = if start_i + 1 == m - 1 { 1 } else { 0 }
+    if is_last2 == 1 {
+        if cg_try_range_check(terms[start_i], terms[start_i + 1], 1 - is_or, tL, fL) == 1 { return }
+    } else {
+        let mid_r = mir.new_label()
+        let rt = if is_or == 1 { tL } else { mid_r }
+        let rf = if is_or == 1 { mid_r } else { fL }
+        if cg_try_range_check(terms[start_i], terms[start_i + 1], 1 - is_or, rt, rf) == 1 {
+            let pre_mv = mv_snap()
+            mir.emit_label(mid_r)
+            g_term = 0
+            cg_emit_logic_terms(terms, start_i + 2, is_or, tL, fL)
+            if g_term == 0 { mv_join_into_cur(pre_mv) } else { mv_restore(pre_mv) }
+            g_term = 0
+            return
+        }
+    }
+    // Emit single term[start_i] then continue with short-circuit
+    let midL = mir.new_label()
+    if is_or == 1 { cg_cond(terms[start_i], tL, midL) }
+    else { cg_cond(terms[start_i], midL, fL) }
+    let pre_mv = mv_snap()
+    mir.emit_label(midL)
+    g_term = 0
+    cg_emit_logic_terms(terms, start_i + 1, is_or, tL, fL)
+    if g_term == 0 { mv_join_into_cur(pre_mv) } else { mv_restore(pre_mv) }
+    g_term = 0
+}
+
+fn cg_try_logic_chain(e: i64, is_or: i64, tL: i64, fL: i64) -> i64 {
+    var terms = Vec.with_capacity(8)
+    cg_flatten_logic(e, if is_or == 1 { TK_OROR } else { TK_ANDAND }, terms)
+    if terms.len() < 2 { return 0 }
+    var run = Vec.with_capacity(7)
+    var ri: i64 = 0
+    while ri < 7 { run.push(0); ri += 1 }
+    if cg_find_logic_fusion(terms, 0, is_or, run) == 0 { return 0 }
+    cg_emit_logic_terms(terms, 0, is_or, tL, fL)
+    1
+}
+
 fn cg_cond(e: i64, tL: i64, fL: i64) {
     if e >= 0 {
         let k = g_nk[e]
@@ -10115,6 +10819,7 @@ fn cg_cond(e: i64, tL: i64, fL: i64) {
             let op = g_ni0[e]
             if op == TK_ANDAND {
                 if cg_try_range_check(g_ni1[e], g_ni2[e], 1, tL, fL) == 1 { return }
+                if cg_try_logic_chain(e, 0, tL, fL) == 1 { return }
                 let midL = mir.new_label()
                 cg_cond(g_ni1[e], midL, fL)
                 let pre_mv = mv_snap()
@@ -10127,6 +10832,7 @@ fn cg_cond(e: i64, tL: i64, fL: i64) {
             }
             if op == TK_OROR {
                 if cg_try_range_check(g_ni1[e], g_ni2[e], 0, tL, fL) == 1 { return }
+                if cg_try_logic_chain(e, 1, tL, fL) == 1 { return }
                 let midL = mir.new_label()
                 cg_cond(g_ni1[e], tL, midL)
                 let pre_mv = mv_snap()
@@ -10947,7 +11653,8 @@ fn cg_expr(e: i64) {
         g_last_vt = fvt; return
     }
     if k == NK_INDEX {
-        cg_expr(g_ni0[e])
+        let base_nd = g_ni0[e]
+        cg_expr(base_nd)
         let ov = g_last_vr
         let ovt = g_last_vt
         cg_expr(g_ni1[e])
@@ -10955,10 +11662,34 @@ fn cg_expr(e: i64) {
         if g_last_vt != VT_I64 {
             diag_err(e, "type_mismatch", str.concat("index must be i64, got ", vt_name(g_last_vt)))
         }
+        var ro_dslot: i64 = -1
+        var ro_lslot: i64 = -1
+        if base_nd >= 0 && g_nk[base_nd] == NK_IDENT {
+            let ilidx = loc_find(g_ns0.get(base_nd))
+            if ilidx >= 0 && g_loc_ro_data[ilidx] != -1 {
+                ro_dslot = g_loc_ro_data[ilidx]
+                ro_lslot = g_loc_ro_len[ilidx]
+            }
+        }
         if ovt == VT_BYTES {
             if g_oct_proved_bounds[e] == 1 {
                 g_bounds_elided += 1
-                let data = mir.emit_load(MOP_LOAD64, MTY_PTR, ov, 0)
+                let data = if ro_dslot >= 0 { mir.emit_slot_load(ro_dslot, MTY_PTR) } else { mir.emit_load(MOP_LOAD64, MTY_PTR, ov, 0) }
+                let ep = mir.emit_bin(MOP_ADD, MTY_PTR, data, iv)
+                g_last_vr = mir.emit_load(MOP_LOAD8, MTY_I64, ep, 0)
+                g_last_vt = VT_I64; return
+            }
+            if ro_dslot != -1 {
+                let lv = if ro_lslot >= 0 { mir.emit_slot_load(ro_lslot, MTY_I64) } else { mir.emit_load(MOP_LOAD64, MTY_I64, ov, 8) }
+                let oob = mir.emit_icmp(ICMP_UGE, iv, lv)
+                let tL = mir.new_label()
+                let okL = mir.new_label()
+                mir.emit_br(oob, tL, okL)
+                mir.emit_label(tL)
+                let _ = mir_call0("ichor_bounds_trap", MTY_VOID)
+                mir.emit_trap()
+                mir.emit_label(okL)
+                let data = if ro_dslot >= 0 { mir.emit_slot_load(ro_dslot, MTY_PTR) } else { mir.emit_load(MOP_LOAD64, MTY_PTR, ov, 0) }
                 let ep = mir.emit_bin(MOP_ADD, MTY_PTR, data, iv)
                 g_last_vr = mir.emit_load(MOP_LOAD8, MTY_I64, ep, 0)
                 g_last_vt = VT_I64; return
@@ -10973,7 +11704,25 @@ fn cg_expr(e: i64) {
         let evt = vec_elem_vt(ovt)
         if g_oct_proved_bounds[e] == 1 {
             g_bounds_elided += 1
-            let data = mir.emit_load(MOP_LOAD64, MTY_PTR, ov, 0)
+            let data = if ro_dslot >= 0 { mir.emit_slot_load(ro_dslot, MTY_PTR) } else { mir.emit_load(MOP_LOAD64, MTY_PTR, ov, 0) }
+            let c3 = mir.emit_const_i64(3)
+            let boff = mir.emit_bin(MOP_SHL, MTY_I64, iv, c3)
+            let ep = mir.emit_bin(MOP_ADD, MTY_PTR, data, boff)
+            if evt == VT_F64 { g_last_vr = mir.emit_load(MOP_LOAD_F64, MTY_F64, ep, 0) }
+            else { g_last_vr = mir.emit_load(MOP_LOAD64, vt_mty(evt), ep, 0) }
+            g_last_vt = evt; return
+        }
+        if ro_dslot != -1 {
+            let lv = if ro_lslot >= 0 { mir.emit_slot_load(ro_lslot, MTY_I64) } else { mir.emit_load(MOP_LOAD64, MTY_I64, ov, 8) }
+            let oob = mir.emit_icmp(ICMP_UGE, iv, lv)
+            let tL = mir.new_label()
+            let okL = mir.new_label()
+            mir.emit_br(oob, tL, okL)
+            mir.emit_label(tL)
+            let _ = mir_call0("ichor_bounds_trap", MTY_VOID)
+            mir.emit_trap()
+            mir.emit_label(okL)
+            let data = if ro_dslot >= 0 { mir.emit_slot_load(ro_dslot, MTY_PTR) } else { mir.emit_load(MOP_LOAD64, MTY_PTR, ov, 0) }
             let c3 = mir.emit_const_i64(3)
             let boff = mir.emit_bin(MOP_SHL, MTY_I64, iv, c3)
             let ep = mir.emit_bin(MOP_ADD, MTY_PTR, data, boff)
@@ -13646,6 +14395,12 @@ fn cg_mcall(e: i64) {
         }
         if str.eq(m, "len") == 1 {
             let _ = cg_mcall_arity(e, 0, "Vec.len")
+            if recv >= 0 && g_nk[recv] == NK_IDENT {
+                let rlidx = loc_find(g_ns0.get(recv))
+                if rlidx >= 0 && g_loc_ro_len[rlidx] >= 0 {
+                    g_last_vr = mir.emit_slot_load(g_loc_ro_len[rlidx], MTY_I64); g_last_vt = VT_I64; return
+                }
+            }
             g_last_vr = mir.emit_load(MOP_LOAD64, MTY_I64, rv, 8); g_last_vt = VT_I64; return
         }
         if str.eq(m, "clear") == 1 {
@@ -13655,7 +14410,16 @@ fn cg_mcall(e: i64) {
         }
     }
     if rvt == VT_BYTES {
-        if str.eq(m, "len") == 1 { let _ = cg_mcall_arity(e, 0, "Bytes.len"); g_last_vr = mir.emit_load(MOP_LOAD64, MTY_I64, rv, 8); g_last_vt = VT_I64; return }
+        if str.eq(m, "len") == 1 {
+            let _ = cg_mcall_arity(e, 0, "Bytes.len")
+            if recv >= 0 && g_nk[recv] == NK_IDENT {
+                let rlidx = loc_find(g_ns0.get(recv))
+                if rlidx >= 0 && g_loc_ro_len[rlidx] >= 0 {
+                    g_last_vr = mir.emit_slot_load(g_loc_ro_len[rlidx], MTY_I64); g_last_vt = VT_I64; return
+                }
+            }
+            g_last_vr = mir.emit_load(MOP_LOAD64, MTY_I64, rv, 8); g_last_vt = VT_I64; return
+        }
         if str.eq(m, "push") == 1 { let _ = cg_mcall_arity(e, 1, "Bytes.push"); let a0 = cg_mcall_arg(e, 0, VT_I64, "Bytes.push"); let _ = mir_call2("ichor_bytes_push", MTY_VOID, rv, MTY_PTR, a0, MTY_I64); g_last_vr = -1; g_last_vt = VT_VOID; return }
         if str.eq(m, "clear") == 1 { let _ = cg_mcall_arity(e, 0, "Bytes.clear"); let _ = mir_call1("ichor_bytes_clear", MTY_VOID, rv, MTY_PTR); g_last_vr = -1; g_last_vt = VT_VOID; return }
         if str.eq(m, "to_str") == 1 { let _ = cg_mcall_arity(e, 0, "Bytes.to_str"); g_last_vr = mir_call1("ichor_bytes_to_str", MTY_PTR, rv, MTY_PTR); g_last_vt = VT_STR; return }
@@ -14032,7 +14796,7 @@ fn cg_fn(fn_id: i64) {
     g_cur_mod = if g_fn_mod.contains(fname) == 1 { g_fn_mod_v.get(g_fn_mod.get_or(fname, 0)) } else { "" }
     g_cur_fn_node = fn_id
     g_term = 0
-    g_loc_slot.clear(); g_loc_name.clear(); g_loc_vt.clear(); g_loc_mut.clear(); g_loc_moved.clear(); g_loc_dflag.clear(); g_loc_sb_view.clear(); g_loc_prev.clear(); g_loc_map.clear()
+    g_loc_slot.clear(); g_loc_name.clear(); g_loc_vt.clear(); g_loc_mut.clear(); g_loc_moved.clear(); g_loc_dflag.clear(); g_loc_sb_view.clear(); g_loc_ro_data.clear(); g_loc_ro_len.clear(); g_loc_prev.clear(); g_loc_map.clear()
     g_own_slot.clear(); g_own_vt.clear(); g_own_name.clear(); g_own_lidx.clear()
     g_loop_cond.clear(); g_loop_end.clear(); g_loop_own_mark.clear()
     g_loop_mv_off.clear(); g_loop_mv_len.clear(); g_loop_mv_data.clear()
@@ -14086,6 +14850,60 @@ fn cg_fn(fn_id: i64) {
             mir.emit_slot_store(slot, vt_mty(pvt), pvrs[pi])
             pi += 1
         }
+        // Sound read-only Bytes/Vec parameter header caching: preload data=[p+0] and len=[p+8] once at entry!
+        if is_rt == 0 && np > 0 {
+            var ro_bytes_ok: i64 = -1
+            var ro_vec_ok: i64 = -1
+            pi = 0
+            while pi < np {
+                let p = child_at(fn_id, pi)
+                let pnm = g_ns0.get(p)
+                let pvt = g_ni0[p]
+                let pmut = g_ni1[p]
+                let cm = if pvt == VT_BYTES { 1 } else if is_vec_vt(pvt) == 1 { 2 } else { 0 }
+                if cm != 0 && pmut == 0 && ast_uses_ctr_index(body, pnm) == 1 {
+                    var ok_ro: i64 = 0
+                    if cm == 1 {
+                        if ro_bytes_ok < 0 {
+                            let saved_cg = g_esc_use_cg_locs
+                            esc_reset(1)
+                            ro_bytes_ok = 1 - ast_may_mutate_ctr_mask(body, g_cur_mod, 1, 0)
+                            g_esc_use_cg_locs = saved_cg
+                        }
+                        ok_ro = ro_bytes_ok
+                    } else {
+                        if ro_vec_ok < 0 {
+                            let saved_cg = g_esc_use_cg_locs
+                            esc_reset(1)
+                            ro_vec_ok = 1 - ast_may_mutate_ctr_mask(body, g_cur_mod, 2, 0)
+                            g_esc_use_cg_locs = saved_cg
+                        }
+                        ok_ro = ro_vec_ok
+                    }
+                    if ok_ro == 1 {
+                        let plidx = loc_find(pnm)
+                        if plidx >= 0 {
+                            if ast_body_uncond_deref_ctr(body, pnm) == 1 {
+                                let dslot = mir.new_slot(MTY_PTR, 8)
+                                let lslot = mir.new_slot(MTY_I64, 8)
+                                let dv = mir.emit_load(MOP_LOAD64, MTY_PTR, pvrs[pi], 0)
+                                let lv = mir.emit_load(MOP_LOAD64, MTY_I64, pvrs[pi], 8)
+                                mir.emit_slot_store(dslot, MTY_PTR, dv)
+                                mir.emit_slot_store(lslot, MTY_I64, lv)
+                                g_loc_ro_data[plidx] = dslot
+                                g_loc_ro_len[plidx] = lslot
+                            } else {
+                                // Early-exit function: no eager entry preload (zero early-exit overhead / zero cbz diamond),
+                                // inline bounds-checked header load on demand at NK_INDEX.
+                                g_loc_ro_data[plidx] = -2
+                                g_loc_ro_len[plidx] = -2
+                            }
+                        }
+                    }
+                }
+                pi += 1
+            }
+        }
     }
     if try_cg_affine_tailrec(fn_id, fname, body) == 0 {
         cg_block(body)
@@ -14115,7 +14933,7 @@ fn emit_closure_fn(ci: i64) {
     g_cur_fn_caps = -1
     g_cur_fn_node = g_clos_owner_fn[ci]
     g_term = 0
-    g_loc_slot.clear(); g_loc_name.clear(); g_loc_vt.clear(); g_loc_mut.clear(); g_loc_moved.clear(); g_loc_dflag.clear(); g_loc_sb_view.clear(); g_loc_prev.clear(); g_loc_map.clear()
+    g_loc_slot.clear(); g_loc_name.clear(); g_loc_vt.clear(); g_loc_mut.clear(); g_loc_moved.clear(); g_loc_dflag.clear(); g_loc_sb_view.clear(); g_loc_ro_data.clear(); g_loc_ro_len.clear(); g_loc_prev.clear(); g_loc_map.clear()
     g_own_slot.clear(); g_own_vt.clear(); g_own_name.clear(); g_own_lidx.clear()
     g_loop_cond.clear(); g_loop_end.clear(); g_loop_own_mark.clear()
     g_loop_mv_off.clear(); g_loop_mv_len.clear(); g_loop_mv_data.clear()

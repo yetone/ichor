@@ -1084,7 +1084,7 @@ fn rt_strmap_insert_new_slow(m: Ptr, k: Ptr, klen: i64, h: i64, tag: i64, val: i
     }
 }
 
-fn rt_strmap_insert_miss(m: Ptr, k: Ptr, klen: i64, val: i64) {
+fn rt_strmap_insert_miss(m: Ptr, k: Ptr, val: i64, klen: i64) {
     let ctrl = __raw.load_hdr_ptr(m, 0)
     let ent = __raw.load_hdr_ptr(m, 8)
     let mask = __raw.load_hdr64(m, 16)
@@ -1123,7 +1123,7 @@ fn ichor_strmap_insert(m: Ptr, key: Ptr, val: i64) {
             return
         }
     }
-    become rt_strmap_insert_miss(m, k, klen, val)
+    become rt_strmap_insert_miss(m, k, val, klen)
 }
 
 fn ichor_strmap_get_or(m: Ptr, key: Ptr, def: i64) -> i64 {
