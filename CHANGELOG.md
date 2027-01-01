@@ -4,6 +4,33 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.35.0] - 2027-01-02
+
+### Summary — `std.nui` Production Cross-Platform Native UI Milestone + `std.nui_updater` Auto-Updater + Windows `ivim` Loader Fix
+
+Upgraded Ichor's zero-LLVM, zero-Electron system-native UI framework (`std.nui`) to production grade across **macOS AppKit, Windows 11 Win32/GDI+, Linux GTK3, and Web Wasm32 Native DOM**, added a portable **Reactive Signal Layer (`std/nui_ui.ichor`)**, a **5-tab Production NUI Studio Showcase**, a **cross-platform SHA-256 verified Auto-Updater (`std/nui_updater.ichor` + `wasm32`)** wired into IchorCast (`~up` / Check for Updates), and resolved a Windows `ivim` startup import error (`0xC0000139`):
+
+- **Production Core Lifecycle, Layout, Threading, A11y, IME, Drag-Drop & Retained Controls ([`ui/layout.ichor`](ui/layout.ichor), [`std/nui.ichor`](std/nui.ichor), [`std/nui.wasm32.ichor`](std/nui.wasm32.ichor))**:
+  - Added O(1) free-list widget subtree destruction & handle recycling (`destroy_widget`, `remove_child`, `clear_children`, `live_widget_count`), multi-window + modal lifecycle (`modal_window`, `close_window`, `window_count`, `open_window_count`), and thread-safe main-thread UI dispatch (`post_event`, `NUI_EV_POST = 18`).
+  - Upgraded the Flexbox solver with wrapping (`set_wrap`), max-size constraints (`set_max_size`), multiline wrapped-label estimation, accessibility metadata (`set_a11y_label`, `set_a11y_role`, `focus_next`/`focus_prev`), CJK IME composition guard (`is_ime_composing`, `NUI_EV_IME`), file drag-and-drop (`enable_drop`, `drop_paths`, `NUI_EV_DROP`), and native popup context menus (`context_menu_begin/add/show`, `NUI_EV_CTX_MENU`).
+  - Added three retained production controls across all 4 backends + Wasm32 opcodes `35..55`: multi-column sortable **Virtualized TableView / DataGrid (`WK_TABLE`)**, hierarchical expandable **TreeView (`WK_TREE`)**, and retained 2D vector **Canvas (`WK_CANVAS`)** (`clear`, `rect`, `rrect`, `circle`, `line`, `text`).
+- **4-Backend Production Parity ([`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`ui/backend_windows.ichor`](ui/backend_windows.ichor), [`ui/backend_linux.ichor`](ui/backend_linux.ichor), [`ui/web_pack.ichor`](ui/web_pack.ichor))**:
+  - **macOS AppKit**: Real `NSView`/ObjC teardown (1,000 dynamic subtree cycles / 14,000 weak refs → **0 surviving handles**, `leaks` no new roots), modal sheets/windows, `dispatch_async_f` GCD main-queue `post_event` (2,049 ordered concurrent deliveries), VoiceOver A11y, `NSTextInputClient` IME guard, `NSPasteboard` file drops, `NSMenu` context menus, virtualized 10,000-row `NSTableView`/reusable rows (8 views), TreeView, and CoreGraphics 2D Canvas.
+  - **Windows 11 First-Class Win32 + GDI+**: Per-Monitor DPI v2 (`96`/`192` ClearType), real `DestroyWindow` + zero GDI handle growth across 1,000 subtree cycles, modal ownership cascades, `PostMessageW` worker wakeup, IME composition guard, GDI+ PNG/JPEG/BMP/TIFF image rendering & alpha Canvas, Owner-Draw rich lists/tables (10,000-row sorting/scrolling), TreeView, popup ContextMenu, Unicode `WM_DROPFILES`, and 8 gradient-free studio themes.
+  - **Linux GTK3**: Real widget teardown (1,000 cycles returning to baseline), multi-window modals, `g_idle_add` thread-safe dispatch (512 concurrent + reentrant posts), GTK IM preedit guard, ATK A11y, URI drag-drop, popup `GtkMenu`, 10,000-row virtualized TableView & TreeView, and Cairo 2D Canvas.
+  - **Web Wasm32 + Portable Reactive Layer ([`std/nui_ui.ichor`](std/nui_ui.ichor), [`examples/nui_studio.ichor`](examples/nui_studio.ichor))**: Added zero-closure portable reactive signals (`sig_i64`, `sig_str`, `bind_*`, `btn_*`, reconciled lists), full opcodes `35..55` with recycled virtualized DOM rows (10,000 rows rendered with 23 mounted DOM rows), HiDPI `<canvas>`, and the 5-tab **Ichor NUI Studio** (`DataGrid`, `Project Explorer`, `Vector Canvas`, `Lifecycle`, `Controls & Scratchpad`) with zero background gradients.
+- **Cross-Platform Auto-Updater ([`std/nui_updater.ichor`](std/nui_updater.ichor), [`std/nui_updater.wasm32.ichor`](std/nui_updater.wasm32.ichor), [`raycast/app.ichor`](raycast/app.ichor), [`tests/nui_updater_test.ichor`](tests/nui_updater_test.ichor))**:
+  - Added SemVer 2.0 comparison, GitHub Releases & custom JSON feed parsing, per-platform asset selection (`IchorCast-*-arm64.dmg` / `*-windows-x64.exe` / `*-linux-{x64,arm64}` / `.wasm`), mandatory `SHA256SUMS.txt` verification + tamper rejection, atomic binary/DMG replacement with `.old` backup & relaunch, skip-version & auto-check preferences, and Wasm32 reload/release-page parity.
+  - Wired into IchorCast (`~up` command alias, `⌘K` "Check for Updates", App Menu, and `VIEW_UPDATE` detail panel).
+- **Windows `ivim` Dynamic Loader Fix ([`ivim/native_dl.ichor`](ivim/native_dl.ichor), [`tests/ivim_windows_loader_test.ichor`](tests/ivim_windows_loader_test.ichor))**:
+  - Switched Windows `ivim` dynamic symbol resolution from POSIX `dlopen`/`dlsym` to native Win32 `LoadLibraryA`/`GetProcAddress`, eliminating `0xC0000139` startup failures on native Windows 11.
+- **Full Cross-Platform Verification Matrix**:
+  - **macOS ARM64 (`mica.local` & `mote.local`)**: Bootstrap `--verify` (`stage1 == stage2`), `wasm_verify --nui` / `--raycast`, `run_all.ichor` sections 10–11, **10/10 native macOS suites PASS** (`nui_test`, `nui_prod_test`, `nui_macos_prod_test`, `nui_updater_test`, `raycast_test`, `clipboard_pro_test`, `raycast_ext_runtime_test`, `themes_test`, `nui_studio`, `ichorcast`), visible AppKit test PASS, `ivim` 12/12 conformance PASS, signed `IchorCast-0.35.0-arm64.dmg` mount/launch/detach PASS (`mote.local`).
+  - **Linux x64 GTK3 + Web Wasm32 (`xiaomi-gpu` WSL2 Ubuntu 24.04)**: **9/9 GTK3 Xvfb targets PASS** (incl. live Xvfb), **20/20 byte-identical rebuilds**, **7/7 Node Wasm32 suites `0n`**, **Chromium Playwright 2/2 PASS** on `nui.html` (5 tabs, 10,000 virtual rows / 23 mounted DOM rows, canvas, theme switch) and `ichorcast.html` (8 themes, `Esc` rollback, reload persistence, `~up` showing `0.35.0`, 0 console/page errors, 0 background images), `ivim` 12/12 PASS.
+  - **Native Windows 11 x64 (`xiaomi-gpu`)**: Stage0 == Stage1 == Stage2 bootstrap PASS, **9/9 Win32 NUI/IchorCast/Updater targets PASS** + **`ivim-0.35.0-windows-x64.exe` PASS** (`--version`, headless Lua, loader regression, **0 `0xC0000139`**), native EXE SHA-256 bit-identical to WSL2 cross-builds.
+
+---
+
 ## [0.34.0] - 2027-01-02
 
 ### Summary — General Compiler & Runtime Performance Round 2 (**Beats Clang `-O3` by 1.15×–1.22× in Cycles & -3.0%–3.7% Fewer Instructions at `t=1`**, **1.36×–1.68× Faster Than `v0.32`**, **9%–14% Smaller Native Binaries**, 0% LLVM)
