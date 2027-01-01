@@ -36,11 +36,13 @@ A single `use std.nui as ui` import automatically selects:
 | `ui.menu` / `menu_item` | Native macOS `NSMenu` bar | `GtkMenuBar` + `GtkMenu` | `CreateMenu` + `AppendMenuW` | Native dropdown menu bar |
 | `ui.alert` / `open/save_file_dialog` | `NSAlert` / `NSOpenPanel` / `NSSavePanel` | `GtkFileChooserDialog` | `MessageBoxW` / `GetOpenFileNameW` | `window.alert` |
 | `ui.clipboard_set` / `get` & `set_timer` | `NSPasteboard` & `NSTimer` | `GtkClipboard` & `g_timeout_add` | `OpenClipboard` (`CF_UNICODETEXT`) & `SetTimer` | `navigator.clipboard` & `setInterval` |
-| `ui.state_new` / `std.nui_ui` signals | Reactive signals & bindings + auto-routing | Reactive signals & bindings | Reactive signals & bindings | Linear-memory reactive store (0 globals) |
-| `ui.table` / `ui.tree` / `ui.canvas` | Virtualized `NSTableView` / Tree / CoreGraphics | Virtualized GTK Table / Tree / Cairo 2D | Owner-Draw 10k Table / Tree / GDI+ Canvas | Recycled DOM 10k Table / Tree / HiDPI `<canvas>` |
+| `ui.state_new` / `std.nui_ui` v2 closures | Capturing-closure signals, effects & computed | Capturing-closure signals, effects & computed | Capturing-closure signals, effects & computed | First-class Wasm32 closures & linear-memory store |
+| `ui.table` / `ui.tree` / `ui.canvas` | Virtualized 10k multi-select & inline-edit `NSTableView` / Tree / CoreGraphics | Virtualized 10k multi-select & `GtkEntry` inline-edit Table / Tree / Cairo 2D | Owner-Draw 10k multi-select & `EDIT` inline-edit Table / Tree / GDI+ Canvas | Recycled DOM 10k multi-select & inline-edit Table / Tree / HiDPI `<canvas>` |
+| `ui.richtext` / draggable `hsplit`/`vsplit` | `NSAttributedString` TextKit + links / resize-cursor divider drag | `GtkTextView`/`GtkTextTag` + links / `GtkEventBox` divider drag | GDI+ ClearType runs + `IDC_HAND` links / `SetCapture` divider drag | Zero-`innerHTML` DOM runs + links / pointer-drag divider |
+| `ui.anim_tween` / `ui.anim_spring` / `set_opacity` / `set_scrollbar_style` | 60fps `NSTimer` + `NSView.alphaValue` + `NSScrollView` policy | 60fps `g_timeout_add` + `gtk_widget_set_opacity` + `GtkScrolledWindow` policy | 60fps `SetTimer` + layered alpha + Win32 scrollbar policy | `requestAnimationFrame` (0 idle) + CSS `opacity` + thin/hidden scrollbars |
 | `ui.destroy_widget` / `modal_window` / `post_event` | `NSView` teardown / Modal / GCD `dispatch_async_f` | GTK teardown / Modal / `g_idle_add` | `DestroyWindow` / Modal / `PostMessageW` | DOM teardown / `<dialog>` / microtask dispatch |
 | `ui.enable_drop` / `context_menu_*` / `set_a11y_*` / `is_ime_composing` | `NSPasteboard` drop / `NSMenu` / VoiceOver / `NSTextInputClient` | URI drop / `GtkMenu` / ATK / GTK IM | `WM_DROPFILES` / `TrackPopupMenu` / UIA / IMM32 | HTML5 Drop / Popup Menu / ARIA / `compositionstart` |
-| `std.nui_updater` | SemVer 2.0 + SHA-256 + Signed DMG swap & relaunch | SemVer 2.0 + SHA-256 + Atomic ELF swap | SemVer 2.0 + SHA-256 + Atomic `.exe` swap | SemVer 2.0 feed check + reload / release page |
+| `std.nui_updater` + `std.ed25519` | SemVer 2.0 + pinned Ed25519 `SHA256SUMS.txt.sig` + Apple-notarized DMG swap | SemVer 2.0 + pinned Ed25519 + atomic ELF swap | SemVer 2.0 + pinned Ed25519 + atomic `.exe` swap | SemVer 2.0 + pinned Ed25519 manifest check + reload |
 
 ---
 
@@ -68,21 +70,20 @@ ICHOR_NUI_HEADLESS=1 ./build/ichor run tests/nui_test.ichor
 
 ---
 
-## Measured Production Footprint & Verification (`v0.35.0`, 5-Tab `examples/nui_studio.ichor`)
+## Measured Production Footprint & Verification (`v0.37.0`, v1.0 5-Tab `examples/nui_studio.ichor`)
 
-Verified deterministically across all 5 build targets with byte-identical rebuilds:
+Verified deterministically across all 5 build targets with bit-identical cross-host rebuilds:
 
-| Metric | macOS ARM64 (`mica.local` / `mote.local`) | Linux x86-64 (`xiaomi-gpu` WSL2 Ubuntu 24.04) | Linux ARM64 (cross-compiled) | Windows 11 x86-64 (`xiaomi-gpu`, zero MSVC) | Web Wasm32 (Chromium Playwright) |
+| Metric | macOS ARM64 (`mica.local` / `mote.local`) | Linux x86-64 (`xiaomi-gpu` WSL2 Ubuntu 24.04) | Linux ARM64 (cross + QEMU 8.2.2) | Windows 11 x86-64 (`xiaomi-gpu`, zero MSVC) | Web Wasm32 (Chromium Playwright) |
 |---|---:|---:|---:|---:|---:|
-| **Standalone 5-Tab Studio Size** | **533 KiB** (`545,469 B`, Mach-O) | **485 KiB** (`496,296 B`, ELF64) | **517 KiB** (`529,056 B`, ELF64) | **618 KiB** (`632,832 B`, PE32+ `.exe`) | **42 KiB** (`42,965 B` `.wasm`) + 86 KiB HTML |
-| **10,000-Row Virtual DataGrid** | **PASS** (8 reusable native row views) | **PASS** (virtualized viewport rows, live Xvfb) | Deterministic ELF64 | **PASS** (Owner-Draw sort & scroll) | **PASS** (10,000 rows, 23 mounted DOM rows) |
-| **1,000-Cycle Dynamic Destroy** | **PASS** (14,000 weak refs → 0 surviving handles) | **PASS** (returned to baseline) | — | **PASS** (0 GDI handle growth) | **PASS** (200 canvas subtrees reclaimed) |
-| **Thread-Safe `post_event`** | **PASS** (2,049 ordered GCD deliveries) | **PASS** (512 concurrent `g_idle_add` + reentrant) | — | **PASS** (FIFO `PostMessageW` wakeup) | **PASS** (event dispatch verified) |
-| **Automated Production E2E** | **10/10 PASS** (incl. visible AppKit & `leaks`) | **9/9 PASS** (GTK3 live Xvfb) | Reproducible 2× | **9/9 PASS** (zero `0xC0000139`) | **7/7 Node `0n` + Chromium 0 errors / 0 gradients** |
+| **Standalone v1.0 Studio Size** | **662 KiB** (`677,581 B`, Mach-O) | **621 KiB** (`636,072 B`, ELF64) | **645 KiB** (`660,640 B`, ELF64) | **805 KiB** (`824,832 B`, PE32+ `.exe`) | **61 KiB** (`62,711 B` `.wasm`) + 98 KiB HTML |
+| **10,000-Row Multi-Select & Inline Edit** | **PASS** (8 reused views, Return/Esc) | **PASS** (live GTK3 + `GtkEntry`) | **PASS** (QEMU headless) | **PASS** (Owner-Draw + UTF-16 `EDIT`) | **PASS** (22–24 recycled DOM rows) |
+| **RichText + Draggable SplitPane** | **PASS** (`NSAttributedString`, 0 surviving handles) | **PASS** (`GtkTextTag`, 2,500 objects finalized) | **PASS** (QEMU headless) | **PASS** (GDI+ pixels, **0 GDI delta**) | **PASS** (13 runs, 2 links, drag `42% → 54.6%`) |
+| **60fps Spring/Tween + Lifecycle** | **PASS** (`leaks` 0 new roots across 1,500 cycles) | **PASS** (source removed at idle) | **PASS** (QEMU headless) | **PASS** (layered alpha, timer stopped) | **PASS** (60fps, 0 idle rAF, 1,400 closure recycles) |
+| **Automated Production E2E** | **11/11 `run_all` + 11/11 v1.0 PASS** (incl. visible AppKit) | **11/11 PASS** (incl. `35/35 soundness` + fatal-warnings GTK3) | **4/4 QEMU PASS** + 2× byte-identical | **13/13 PASS** (zero `0xC0000139`, bit-exact) | **9/9 Node `0` + Chromium 0 errors / 0 gradients** |
 
 ## Honest Current Scope & Limitations
 
-- **Split-divider drag & Linux ARM64 runtime**: Interactive drag-resizing of split dividers is not yet wired, and Linux ARM64 binaries are deterministically cross-compiled and verified twice but not executed natively on ARM64 hardware in this CI setup.
-- **Linux toolkit requirement**: The Linux native backend dynamically loads `libgtk-3.so.0` and `libcairo.so.2` at runtime; if GTK3 or a display server (`DISPLAY`/`WAYLAND_DISPLAY`) is absent, `std.nui` falls back cleanly to headless layout mode without crashing.
-- **Wasm32 constraints**: Portable apps targeting both native desktop and `--target wasm32` should use `std.nui` / `std.nui_ui` reactive signals and top-level `fn(i64, i64, i64)` event dispatchers (closures and `static mut` remain rejected on `--target wasm32`).
-- **Auto-Updater trust model**: `std.nui_updater` verifies `SHA256SUMS.txt` over HTTPS to reject corrupted or truncated downloads; cryptographic detached signatures (e.g., Ed25519/notarized Developer ID) remain optional future hardening.
+- **Linux ARM64 & toolkit**: Linux ARM64 binaries are verified byte-identical across hosts and executed headlessly under QEMU 8.2.2; native ARM64 GTK3 GUI hardware rendering is not run in CI. On Linux, `std.nui` dynamically loads `libgtk-3.so.0` and `libcairo.so.2` (cleanly falling back to headless mode if absent).
+- **Wasm32 constraints**: Both capturing and non-capturing closures now work natively on `--target wasm32` (powering `std/nui_ui.ichor` v2); module-level `static mut` globals and `Vec`/`Bytes` heap types remain native-only on `--target wasm32`.
+- **Distribution signing**: macOS releases published via `scripts/release-ichorcast.py` are signed with Apple Developer ID Application (`LY7MVTUDZG`), notarized by Apple, stapled, Gatekeeper-verified, and accompanied by a pinned RFC 8032 Ed25519 signature (`SHA256SUMS.txt.sig`) verified fail-closed by `std.nui_updater`. Windows Authenticode `.pfx` signing hooks are wired in `.github/workflows/release.yml` and activate automatically when commercial Windows signing secrets are configured.

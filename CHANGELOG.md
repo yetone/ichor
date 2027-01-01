@@ -4,6 +4,33 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.37.0] - 2027-01-02
+
+### Summary — `std.nui` v1.0 Production-Complete Cross-Platform Native UI + Wasm32 First-Class Closures + RFC 8032 Ed25519 Signed & Apple-Notarized Distribution
+
+Completed every remaining architectural, interactive, ergonomic, and cryptographic trust-chain pillar for `std.nui` across **macOS AppKit, Windows 11 Win32/GDI+, Linux GTK3, Linux ARM64, and Web Wasm32 Native DOM**, with 100% bit-exact reproducibility across hosts and full Apple Developer ID notarization + pinned Ed25519 manifest authentication:
+
+- **First-Class Wasm32 Capturing & Non-Capturing Closures ([`compiler/ichorc.ichor`](compiler/ichorc.ichor), [`tests/wasm_closures_test.ichor`](tests/wasm_closures_test.ichor), `bootstrap/ichor_stage0.*.gz`)**:
+  - Enabled capturing & non-capturing closures, named function callbacks, higher-order factories, loop-captured snapshots, nested captures, struct fields, and `void` callbacks on `--target wasm32` using a uniform linear-memory environment descriptor ABI with heap bounds checks and full `mem.fn_idx`/`mem.call_fn3` compatibility.
+  - Refreshed all 4 deterministic `bootstrap/ichor_stage0.*.gz` compiler seeds and verified **`Stage-0 == Stage-1 == Stage-2`** bit-exact self-hosting on macOS ARM64 (`mote`, `mica`), Linux x64 (`xiaomi-gpu` WSL2), and native Windows 11 x64 (`xiaomi-gpu`), plus **`35/35 soundness_audit`** and 16/16 negative type/move/Octagon/capability rejections.
+- **RichText Engine, Interactive Draggable SplitPane, Multi-Select & Inline-Edit Table, 60fps Spring/Tween Animations & Scrollbar Policies ([`ui/layout.ichor`](ui/layout.ichor), [`std/nui.ichor`](std/nui.ichor), [`std/nui.wasm32.ichor`](std/nui.wasm32.ichor), [`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`ui/backend_windows.ichor`](ui/backend_windows.ichor), [`ui/backend_linux.ichor`](ui/backend_linux.ichor), [`ui/web_pack.ichor`](ui/web_pack.ichor))**:
+  - **Multi-Span Rich Text (`WK_RICHTEXT = 34`, `NUI_EV_LINK = 23`)**: Bold, italic, mono, code pills, underline, strikethrough, custom RGB fg/bg spans, and clickable inline links implemented natively via macOS `NSAttributedString`/TextKit, Windows ClearType/GDI+ hit-tested owner-draw runs, Linux `GtkTextView`/`GtkTextTag`, and zero-`innerHTML` Web DOM runs (500 destroy cycles → **0 surviving AppKit handles**, **0 GDI handle growth (`11 → 11`)**, **2,500 GObjects finalized**).
+  - **Interactive Draggable SplitPane (`NUI_EV_SPLIT_RESIZE = 24`)**: Basis-point (`0..10000`) live divider dragging with min/max clamping, resize cursors, double-click reset, and live relayout across all 4 backends.
+  - **Table Multi-Select & Inline Cell Editing (`NUI_EV_CELL_EDIT = 25`)**: 10,000-row virtualized `Cmd`/`Ctrl` toggle, `Shift` range, and `Cmd`/`Ctrl+A` select-all plus native positioned inline cell editors (`NSTextField` / Win32 `EDIT` / `GtkEntry` / DOM `<input>`) with `Return` commit & `Escape` cancel.
+  - **Unified 60fps Spring & Easing Animation Engine (`NUI_EV_ANIM = 26`) + Opacity + Scrollbar Policy**: Fixed-point deterministic `anim_tween` (5 easing curves) and `anim_spring` physics solver driving native `NSView.alphaValue` / Win32 layered alpha / `gtk_widget_set_opacity` / CSS `opacity` & layout/value properties via shared 16ms display timers / `requestAnimationFrame` with **zero idle frames/CPU**, plus `AUTO`/`ALWAYS`/`HIDDEN`/`THIN` scrollbar policies.
+- **Closure-Powered Reactive Layer (`std/nui_ui.ichor` v2) & Production v1.0 NUI Studio ([`std/nui_ui.ichor`](std/nui_ui.ichor), [`examples/nui_studio.ichor`](examples/nui_studio.ichor))**:
+  - Added capturing-closure controls (`rx.button`, `rx.primary_button`, `rx.danger_button`, `rx.input`), immediate `rx.effect_i64`/`rx.effect_str`, derived `rx.computed_i64`, and scoped subscription reclamation (1,400 cycles verified) running unchanged on native and Wasm32.
+  - Upgraded the 5-tab `examples/nui_studio.ichor` (`62.7 KiB` `.wasm`, `621–805 KiB` standalone native) with live closure counters, 10,000-row multi-select & inline-editable DataGrid, draggable SplitPane + RichText Node Inspector with clickable cross-tab links, and live Spring/Fade motion controls (zero background gradients).
+- **Pure-Ichor RFC 8032 Ed25519 Cryptography & Mandatory Signed Auto-Updater ([`std/ed25519.ichor`](std/ed25519.ichor), [`std/ed25519.wasm32.ichor`](std/ed25519.wasm32.ichor), [`tools/ed25519_sign.ichor`](tools/ed25519_sign.ichor), [`std/nui_updater.ichor`](std/nui_updater.ichor), [`std/nui_updater.wasm32.ichor`](std/nui_updater.wasm32.ichor), [`scripts/release-ichorcast.py`](scripts/release-ichorcast.py), [`.github/workflows/release.yml`](.github/workflows/release.yml))**:
+  - Implemented 100% pure-Ichor FIPS 180-4 SHA-512 + RFC 8032 Ed25519 (native + Wasm32, **5/5 RFC 8032 §7.1 vectors** + **37/37 Node.js `crypto` interop PASS**).
+  - Upgraded `std.nui_updater` with pinned public-key verification (`8651f2bd3adb270c419b077d42348129b3af87eee335deb4f96ce6cfca4367ad`) and fail-closed `SHA256SUMS.txt.sig` authentication (rejecting missing signatures, wrong keys, or 1-byte tampering), integrated directly into `scripts/release-ichorcast.py` alongside Apple Developer ID (`LY7MVTUDZG`) signing, Apple Notarization, stapling, and Gatekeeper verification.
+- **Full Cross-Platform Verification Matrix**:
+  - **macOS ARM64 (`mica.local`, `mote.local`)**: Full `tests/run_all.ichor` (**11/11** incl. `35/35 soundness_audit`, `browser 12/12`, `ivim 12/12`) + **11/11** v1.0 suites (incl. visible AppKit, `leaks` 500→1,500 cycles identical `417` allocs / `0` new roots, `codesign --verify --strict`); bit-identical Mach-O hashes with Linux x64 cross-builds.
+  - **Linux x64 GTK3 + ARM64 QEMU + Web Wasm32 (`xiaomi-gpu` WSL2 Ubuntu 24.04)**: **11/11** Linux x64 suites (incl. `35/35 soundness_audit` + `G_DEBUG=fatal-warnings` live GTK3), **4/4** Linux ARM64 QEMU 8.2.2 (`exit 0`), **9/9** Node Wasm32 suites (`0`), `wasm_verify --nui`/`--raycast`, **20/20** byte-identical 5-target rebuilds, and **Chromium Playwright E2E** on both `nui.html` and `ichorcast.html` (`0` errors, `0` background images).
+  - **Windows 11 x64 (`xiaomi-gpu` native)**: `stage0 == stage1`, **13/13** native Win32 binaries PASS (`exit 0`, incl. live `nui_win_prod_test.exe` with `0` GDI delta & `ivim.exe`, `0` `0xC0000139`), native EXE SHA-256 bit-identical to WSL2 cross-builds.
+
+---
+
 ## [0.36.0] - 2027-01-02
 
 ### Summary — `ivim`: Neovim v0.13.0 Parity Milestone (**399 / 492 Specs Verified PASS — 81.10%**, `+30` Net New Passing Specs, `0` Regressions, 4-Arch Bit-Identical Release)
