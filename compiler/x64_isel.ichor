@@ -876,6 +876,7 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
     var slot_cls = Vec.with_capacity(nslots + 4)
     var slot_weight = Vec.with_capacity(nslots + 4)
     var slot_uses = Vec.with_capacity(nslots + 4)
+    var slot_loads = Vec.with_capacity(nslots + 4)
     var slot_stores = Vec.with_capacity(nslots + 4)
     var slot_loop_store = Vec.with_capacity(nslots + 4)
     var slot_first = Vec.with_capacity(nslots + 4)
@@ -888,6 +889,7 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
         slot_cls.push(0)
         slot_weight.push(0)
         slot_uses.push(0)
+        slot_loads.push(0)
         slot_stores.push(0)
         slot_loop_store.push(0)
         slot_first.push(1000000000)
@@ -910,6 +912,7 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
                 if slot_cls[sid] == 0 { slot_cls[sid] = ccls }
                 else if slot_cls[sid] != ccls { slot_cls[sid] = -1 }
                 slot_uses[sid] = slot_uses[sid] + 1
+                if op == MOP_SLOT_LOAD { slot_loads[sid] = slot_loads[sid] + 1 }
                 if op == MOP_SLOT_STORE {
                     slot_stores[sid] = slot_stores[sid] + 1
                     if in_loop[k] > 0 { slot_loop_store[sid] = 1 }
@@ -966,13 +969,12 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
     var gpr_promo_cc = Vec.with_capacity(5)
     gpr_promo_cc.push(X64_R15); gpr_promo_cc.push(X64_R14); gpr_promo_cc.push(X64_R13); gpr_promo_cc.push(X64_R12); gpr_promo_cc.push(X64_RBX)
 
-    var p_round: i64 = 0
-    while p_round < 16 {
+    loop {
         var best_s: i64 = -1
         var best_w: i64 = 1
         s0 = 0
         while s0 < nslots {
-            if slot_reg[s0] < 0 && slot_addr_taken[s0] == 0 && slot_cls[s0] == 1 &&
+            if slot_reg[s0] < 0 && slot_addr_taken[s0] == 0 && slot_cls[s0] == 1 && slot_loads[s0] > 0 &&
                (slot_stores[s0] >= 2 || slot_loop_store[s0] == 1) &&
                (slot_uses[s0] >= 2 || (slot_loop_store[s0] == 1 && slot_uses[s0] >= 1)) && mir.fn_slot_size(fid, s0) == 8 {
                 if slot_weight[s0] > best_w { best_w = slot_weight[s0]; best_s = s0 }
@@ -1024,7 +1026,6 @@ fn compile_fn_x64_os(fid: i64, target_os: i64, avx2_cache_off: i64, wid: i64) {
             // Mark ineligible so we keep checking remaining non-overlapping slots!
             slot_cls[best_s] = -2
         }
-        p_round += 1
     }
 
     // Promote hot mutable call-free f64 slots to XMM13..XMM6 (interval-aware, up to 8 -> >=6 XMMs always free!)

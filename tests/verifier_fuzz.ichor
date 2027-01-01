@@ -408,10 +408,15 @@ fn run_crafted_exploits() -> i64 {
     must_run_out("issue7_cell_me_uaf",
         "struct Cell { a: i64, b: i64, c: i64 }\nimpl Cell { fn me(self) -> Cell { self } }\nfn leak() -> Cell { let s = Cell { a: 1, b: 2, c: 3 }; let t = s.me(); t }\nfn positive(x: i64) -> i64 requires x > 0 { x }\npub fn main() -> i64 { let ghost = leak(); let buf = Bytes.zeroed(16); ghost.b = -1; let n = buf.len(); if n > 0 { println(positive(n)) } else { println(n) }; 0 }\n",
         "16")
-    // 46. Issue #7 corollary: non-escaping `Cell.copy` MUST still emit `call @free(` with zero UAF/leak!
+    // 46. Issue #7 corollary: non-escaping `Cell.copy` MUST NOT leak (either emits `call @free(` or SROA eliminates all `call @calloc(`)!
     let copy_src = "struct Cell { a: i64, b: i64, c: i64 }\nimpl Cell { fn copy(self) -> Cell { Cell { a: self.a, b: self.b, c: self.c } } }\nfn make_copy() -> Cell { let s = Cell { a: 10, b: 20, c: 30 }; let t = s.copy(); t }\npub fn main() -> i64 { let c = make_copy(); println(c.a + c.b + c.c); 0 }\n"
     must_run_out("issue7_cell_copy_run", copy_src, "60")
-    must_mir_contains("issue7_cell_copy_free", copy_src, "call @free(", 1)
+    assert fs.write_text("/tmp/ichor_vf_issue7_cell_copy_free.ichor", copy_src) == 1
+    assert sys.exec("PATH=/nonexistent ./build/ichor emit-mir /tmp/ichor_vf_issue7_cell_copy_free.ichor /tmp/ichor_vf_issue7_cell_copy_free.mir") == 0
+    let copy_mir = fs.read_text("/tmp/ichor_vf_issue7_cell_copy_free.mir")
+    if str.contains(copy_mir, "call @calloc(") == 1 {
+        assert str.contains(copy_mir, "call @free(") == 1
+    }
     // 47. Issue #8.1a: `rt_*` / `ichor_*` user name prefix MUST NOT bypass `with pure`
     must_reject("issue8_1a_rt_prefix",
         "fn rt_escape() -> str { fs.read_text(\"/etc/hosts\") }\npub fn main() -> i64 with pure { let s = rt_escape(); println(str.len(s)); 0 }\n",

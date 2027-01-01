@@ -1,0 +1,1013 @@
+// bench/realworld_web_corpus.ichor — Real-World Multi-Threaded Cached HTML Web Corpus Benchmark
+//
+// Reproducible end-to-end workload modeled on large-scale cached HTML page analysis
+// (default: 2,000 pages across 711 domains, ~350 MB on disk; supports t=1, t=8, t=16 threads)
+// plus a component-level breakdown suite (--micro) for Amdahl's-Law attribution.
+//
+// Usage:
+//   ./bench_corpus --gen /tmp/ichor_corpus [--pages 2000 --domains 711]
+//   ./bench_corpus --run /tmp/ichor_corpus [--threads 1|8|16]
+//   ./bench_corpus --micro /tmp/ichor_corpus
+
+use std.thread as th
+use std.sync as sync
+
+struct PageResult {
+    bytes: i64,
+    tags: i64,
+    links: i64,
+    ext_links: i64,
+    utm_links: i64,
+    words: i64,
+    text_bytes: i64,
+    entities: i64,
+    text_hash: i64
+}
+
+struct Span {
+    start: i64,
+    end: i64,
+    kind: i64,
+    flags: i64
+}
+
+// Shared immutable job table & per-worker outputs
+static mut g_paths: StrVec = 0
+static mut g_page_domains: StrVec = 0
+static mut g_num_pages: i64 = 0
+static mut g_next_idx: i64 = 0
+
+static mut g_w_bytes: Vec[i64] = 0
+static mut g_w_tags: Vec[i64] = 0
+static mut g_w_links: Vec[i64] = 0
+static mut g_w_ext_links: Vec[i64] = 0
+static mut g_w_utm_links: Vec[i64] = 0
+static mut g_w_words: Vec[i64] = 0
+static mut g_w_text_bytes: Vec[i64] = 0
+static mut g_w_entities: Vec[i64] = 0
+static mut g_w_hash: Vec[i64] = 0
+static mut g_w_uniq_targets: Vec[i64] = 0
+static mut g_w_uniq_words: Vec[i64] = 0
+
+// Shared mutex for merging per-worker target-domain sets into global set
+static mut g_merge_mu: i64 = 0
+static mut g_global_targets: StrMap = 0
+static mut g_global_target_cnt: i64 = 0
+static mut g_global_words: StrMap = 0
+static mut g_global_word_cnt: i64 = 0
+
+fn xorshift64(s_in: i64) -> i64 {
+    var x = s_in
+    x = x ^ (x << 13)
+    x = x ^ ((x >> 7) & 144115188075855871)
+    x = x ^ (x << 17)
+    x
+}
+
+fn positive_mod(x: i64, m: i64) -> i64 {
+    var r = x % m
+    if r < 0 { r = 0 - r }
+    r
+}
+
+fn domain_name_for(idx: i64) -> str {
+    var sb = StringBuilder.with_capacity(48)
+    let p = idx % 7
+    if p == 0 { sb.push_str("shop-") }
+    else if p == 1 { sb.push_str("store-") }
+    else if p == 2 { sb.push_str("brand-") }
+    else if p == 3 { sb.push_str("market-") }
+    else if p == 4 { sb.push_str("direct-") }
+    else if p == 5 { sb.push_str("catalog-") }
+    else { sb.push_str("goods-") }
+    sb.push_i64(idx)
+    let tld = idx % 5
+    if tld == 0 { sb.push_str(".com") }
+    else if tld == 1 { sb.push_str(".shop") }
+    else if tld == 2 { sb.push_str(".io") }
+    else if tld == 3 { sb.push_str(".co") }
+    else { sb.push_str(".store") }
+    sb.finish()
+}
+
+fn vocab_word(idx: i64) -> str {
+    let k = idx % 32
+    if k == 0 { return "wireless" }
+    if k == 1 { return "ergonomic" }
+    if k == 2 { return "shipping" }
+    if k == 3 { return "warranty" }
+    if k == 4 { return "ceramic" }
+    if k == 5 { return "titanium" }
+    if k == 6 { return "insulated" }
+    if k == 7 { return "portable" }
+    if k == 8 { return "battery" }
+    if k == 9 { return "checkout" }
+    if k == 10 { return "discount" }
+    if k == 11 { return "customer" }
+    if k == 12 { return "reviews" }
+    if k == 13 { return "premium" }
+    if k == 14 { return "durable" }
+    if k == 15 { return "lightweight" }
+    if k == 16 { return "waterproof" }
+    if k == 17 { return "minimalist" }
+    if k == 18 { return "handcrafted" }
+    if k == 19 { return "sustainable" }
+    if k == 20 { return "organic" }
+    if k == 21 { return "edition" }
+    if k == 22 { return "collection" }
+    if k == 23 { return "delivery" }
+    if k == 24 { return "verified" }
+    if k == 25 { return "exchange" }
+    if k == 26 { return "materials" }
+    if k == 27 { return "compact" }
+    if k == 28 { return "magnetic" }
+    if k == 29 { return "modular" }
+    if k == 30 { return "stainless" }
+    "precision"
+}
+
+fn generate_corpus(dir: str, num_pages: i64, num_domains: i64) -> i64 {
+    let _ = os.mkdir(dir, 493)
+    var manifest = StringBuilder.with_capacity(num_pages * 64)
+    var domains = StrVec.with_capacity(num_domains + 2)
+    var d: i64 = 0
+    while d < num_domains {
+        domains.push(domain_name_for(d))
+        d += 1
+    }
+
+    var total_bytes: i64 = 0
+    var pi: i64 = 0
+    while pi < num_pages {
+        var rng = (pi + 1) * 6364136223846793005 + 1442695040888963407
+        let dom_idx = positive_mod(rng, num_domains)
+        let dom = domains.get(dom_idx)
+        rng = xorshift64(rng)
+
+        var fname_sb = StringBuilder.with_capacity(128)
+        fname_sb.push_str(dir)
+        fname_sb.push_str("/p_")
+        fname_sb.push_i64(pi)
+        fname_sb.push_str(".html")
+        let fpath = fname_sb.finish()
+
+        manifest.push_str(dom)
+        manifest.push_byte(9)
+        manifest.push_str(fpath)
+        manifest.push_byte(10)
+
+        // Target ~140 KB - 220 KB per HTML page (~178 KB average => ~356 MB for 2,000 pages)
+        let n_cards = 135 + positive_mod(rng, 75)
+        var sb = StringBuilder.with_capacity(n_cards * 1200 + 8192)
+        sb.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">")
+        sb.push_str("<title>")
+        sb.push_str(dom)
+        sb.push_str(" &amp; Catalog Page ")
+        sb.push_i64(pi)
+        sb.push_str("</title>")
+        sb.push_str("<link rel=\"canonical\" href=\"https://")
+        sb.push_str(dom)
+        sb.push_str("/catalog/page-")
+        sb.push_i64(pi)
+        sb.push_str("\">")
+        sb.push_str("<style>.grid{display:grid;gap:16px}.card{border:1px solid #eee;padding:12px;border-radius:8px}")
+        var css_i: i64 = 0
+        while css_i < 24 {
+            sb.push_str(".theme-")
+            sb.push_i64(css_i)
+            sb.push_str("{color:#222;background:#fafafa;margin:4px 8px;font-size:14px}")
+            css_i += 1
+        }
+        sb.push_str("</style>")
+        sb.push_str("<script>window.__BOOT__={page:")
+        sb.push_i64(pi)
+        sb.push_str(",items:[")
+        var js_i: i64 = 0
+        while js_i < 60 {
+            if js_i > 0 { sb.push_byte(44) }
+            sb.push_str("{\"sku\":\"SKU-")
+            sb.push_i64(pi * 100 + js_i)
+            sb.push_str("\",\"price\":")
+            sb.push_i64(1999 + (js_i * 73) % 9000)
+            sb.push_str(",\"tag\":\"<not-a-tag>\"}")
+            js_i += 1
+        }
+        sb.push_str("]};</script></head><body><!-- generated cache header -->")
+        sb.push_str("<header><nav class=\"top-nav\">")
+        var nav_i: i64 = 0
+        while nav_i < 8 {
+            sb.push_str("<a class=\"nav-link\" href=\"/category/")
+            sb.push_i64(nav_i)
+            sb.push_str("\">Section ")
+            sb.push_i64(nav_i)
+            sb.push_str("</a>")
+            nav_i += 1
+        }
+        sb.push_str("</nav></header><main class=\"grid\">")
+
+        var ci: i64 = 0
+        while ci < n_cards {
+            rng = xorshift64(rng)
+            let w0 = vocab_word(positive_mod(rng, 32))
+            rng = xorshift64(rng)
+            let w1 = vocab_word(positive_mod(rng, 32))
+            rng = xorshift64(rng)
+            let w2 = vocab_word(positive_mod(rng, 32))
+            rng = xorshift64(rng)
+            let ext_flag = positive_mod(rng, 3)
+            rng = xorshift64(rng)
+            let target_dom_idx = positive_mod(rng, num_domains)
+            let target_dom = domains.get(target_dom_idx)
+
+            sb.push_str("<article class=\"card\" data-id=\"")
+            sb.push_i64(ci)
+            sb.push_str("\"><h2>")
+            sb.push_str(w0)
+            sb.push_str(" ")
+            sb.push_str(w1)
+            sb.push_str(" &amp; ")
+            sb.push_str(w2)
+            sb.push_str(" Model ")
+            sb.push_i64(pi * 1000 + ci)
+            sb.push_str("</h2><p class=\"desc\">Engineered for ")
+            sb.push_str(w0)
+            sb.push_str(" performance &quot;everyday&quot; reliability with ")
+            sb.push_str(w1)
+            sb.push_str(" finish, ")
+            sb.push_str(w2)
+            sb.push_str(" architecture, and fast global fulfillment &lt;48h&gt;.</p>")
+            sb.push_str("<p class=\"specs\">Specification batch &#39;")
+            sb.push_i64((pi + ci) % 997)
+            sb.push_str("&#39;: certified ")
+            sb.push_str(w2)
+            sb.push_str(" grade, tested across 12 quality checkpoints with zero compromise on ")
+            sb.push_str(w0)
+            sb.push_str(" comfort and ")
+            sb.push_str(w1)
+            sb.push_str(" endurance for modern teams.</p>")
+            if ext_flag == 0 {
+                sb.push_str("<a class=\"cta\" href=\"https://")
+                sb.push_str(target_dom)
+                sb.push_str("/products/")
+                sb.push_str(w0)
+                sb.push_str("-")
+                sb.push_i64(ci)
+                if (ci % 5) == 0 {
+                    sb.push_str("?utm_source=catalog&amp;utm_medium=referral")
+                }
+                sb.push_str("\" rel=\"nofollow\">View partner offer</a>")
+            } else {
+                sb.push_str("<a class=\"cta\" href=\"/products/")
+                sb.push_str(w1)
+                sb.push_str("-")
+                sb.push_i64(ci)
+                sb.push_str("\">View product details</a>")
+            }
+            if (ci % 16) == 0 {
+                sb.push_str("<!-- promo block skipped by parser --><script>console.log('trk',")
+                sb.push_i64(ci)
+                sb.push_str(");</script>")
+            }
+            sb.push_str("<div class=\"meta\"><span>Rating: 4.")
+            sb.push_i64(5 + (ci % 5))
+            sb.push_str("</span><span>Stock: ")
+            sb.push_i64(10 + (ci * 7) % 190)
+            sb.push_str(" units ready</span></div></article>\n")
+            ci += 1
+        }
+        sb.push_str("</main><footer><p>&quot;Copyright 2027&quot; ")
+        sb.push_str(dom)
+        sb.push_str(" All rights reserved.</p></footer></body></html>\n")
+
+        let content = sb.finish()
+        total_bytes += str.len(content)
+        let ok = fs.write_text(fpath, content)
+        assert ok == 1
+        pi += 1
+    }
+
+    var mpath_sb = StringBuilder.with_capacity(128)
+    mpath_sb.push_str(dir)
+    mpath_sb.push_str("/manifest.txt")
+    let okm = fs.write_text(mpath_sb.finish(), manifest.finish())
+    assert okm == 1
+
+    println(str.concat("GENERATED pages=", str.concat(str.from_i64(num_pages), str.concat(" domains=", str.concat(str.from_i64(num_domains), str.concat(" bytes=", str.from_i64(total_bytes)))))))
+    0
+}
+
+fn to_lower_ascii(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    c
+}
+
+fn is_ascii_ws(c: i64) -> i64 {
+    if c == 32 || c == 9 || c == 10 || c == 13 { return 1 }
+    0
+}
+
+fn is_ascii_alnum(c: i64) -> i64 {
+    if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) { return 1 }
+    0
+}
+
+fn match_ci_bytes(buf: Bytes, n: i64, pos: i64, lit: str) -> i64 {
+    let m = str.len(lit)
+    if pos + m > n { return 0 }
+    var k: i64 = 0
+    while k < m {
+        if to_lower_ascii(buf[pos + k]) != str.byte_at(lit, k) { return 0 }
+        k += 1
+    }
+    1
+}
+
+fn find_closing_tag(buf: Bytes, n: i64, start: i64, tag_close: str) -> i64 {
+    let m = str.len(tag_close)
+    var i = start
+    while i + m <= n {
+        if buf[i] == 60 && buf[i + 1] == 47 {
+            if match_ci_bytes(buf, n, i, tag_close) == 1 {
+                var j = i + m
+                while j < n && buf[j] != 62 { j += 1 }
+                if j < n { return j + 1 }
+                return n
+            }
+        }
+        i += 1
+    }
+    n
+}
+
+fn extract_host_from_href(href: str) -> str {
+    let n = str.len(href)
+    var start: i64 = 0
+    if str.starts_with(href, "https://") == 1 { start = 8 }
+    else if str.starts_with(href, "http://") == 1 { start = 7 }
+    else { return "" }
+    var end = start
+    while end < n {
+        let c = str.byte_at(href, end)
+        if c == 47 || c == 63 || c == 35 || c == 58 { break }
+        end += 1
+    }
+    if end <= start { return "" }
+    str.slice(href, start, end)
+}
+
+fn decode_entity_at(buf: Bytes, n: i64, pos: i64) -> Span {
+    // Returns Span { start = decoded_byte (or 0 if none), end = advance_len, kind = is_entity, flags = 0 }
+    if pos + 4 <= n && buf[pos + 1] == 108 && buf[pos + 2] == 116 && buf[pos + 3] == 59 {
+        return Span { start: 60, end: 4, kind: 1, flags: 0 } // &lt;
+    }
+    if pos + 4 <= n && buf[pos + 1] == 103 && buf[pos + 2] == 116 && buf[pos + 3] == 59 {
+        return Span { start: 62, end: 4, kind: 1, flags: 0 } // &gt;
+    }
+    if pos + 5 <= n && buf[pos + 1] == 97 && buf[pos + 2] == 109 && buf[pos + 3] == 112 && buf[pos + 4] == 59 {
+        return Span { start: 38, end: 5, kind: 1, flags: 0 } // &amp;
+    }
+    if pos + 5 <= n && buf[pos + 1] == 35 && buf[pos + 2] == 51 && buf[pos + 3] == 57 && buf[pos + 4] == 59 {
+        return Span { start: 39, end: 5, kind: 1, flags: 0 } // &#39;
+    }
+    if pos + 6 <= n && buf[pos + 1] == 113 && buf[pos + 2] == 117 && buf[pos + 3] == 111 && buf[pos + 4] == 116 && buf[pos + 5] == 59 {
+        return Span { start: 34, end: 6, kind: 1, flags: 0 } // &quot;
+    }
+    Span { start: 38, end: 1, kind: 0, flags: 0 }
+}
+
+fn process_html_buffer(
+    buf: Bytes,
+    page_domain: str,
+    target_map: StrMap,
+    target_keys: StrVec,
+    word_map: StrMap,
+    word_keys: StrVec,
+    href_sb: StringBuilder,
+    word_sb: StringBuilder,
+    text_sb: StringBuilder
+) -> PageResult {
+    let n = buf.len()
+    var i: i64 = 0
+    var tags: i64 = 0
+    var links: i64 = 0
+    var ext_links: i64 = 0
+    var utm_links: i64 = 0
+    var words: i64 = 0
+    var entities: i64 = 0
+    var last_ws: i64 = 1
+    var in_word: i64 = 0
+
+    text_sb.clear()
+    word_sb.clear()
+
+    while i < n {
+        let c = buf[i]
+        if c == 60 {
+            // Flush in-progress word on tag boundary
+            if in_word == 1 {
+                words += 1
+                let w = word_sb.finish()
+                if str.len(w) >= 6 {
+                    let prev_w = word_map.get_or(w, -1)
+                    if prev_w < 0 {
+                        word_map.insert(w, 1)
+                        word_keys.push(w)
+                    } else {
+                        word_map.insert(w, prev_w + 1)
+                    }
+                }
+                word_sb.clear()
+                in_word = 0
+            }
+
+            // HTML comment <!-- ... -->
+            if i + 4 <= n && buf[i + 1] == 33 && buf[i + 2] == 45 && buf[i + 3] == 45 {
+                i += 4
+                while i + 3 <= n {
+                    if buf[i] == 45 && buf[i + 1] == 45 && buf[i + 2] == 62 {
+                        i += 3
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+
+            // <script ...> ... </script>
+            if match_ci_bytes(buf, n, i, "<script") == 1 {
+                tags += 1
+                while i < n && buf[i] != 62 { i += 1 }
+                if i < n { i += 1 }
+                i = find_closing_tag(buf, n, i, "</script")
+                continue
+            }
+
+            // <style ...> ... </style>
+            if match_ci_bytes(buf, n, i, "<style") == 1 {
+                tags += 1
+                while i < n && buf[i] != 62 { i += 1 }
+                if i < n { i += 1 }
+                i = find_closing_tag(buf, n, i, "</style")
+                continue
+            }
+
+            // Regular tag <...>
+            tags += 1
+            let is_anchor = if (i + 2 < n && to_lower_ascii(buf[i + 1]) == 97 && is_ascii_ws(buf[i + 2]) == 1) { 1 } else { 0 }
+            let is_link_tag = if match_ci_bytes(buf, n, i, "<link ") == 1 { 1 } else { 0 }
+            let scan_href = if is_anchor == 1 || is_link_tag == 1 { 1 } else { 0 }
+
+            i += 1
+            var in_q: i64 = 0
+            while i < n {
+                let tc = buf[i]
+                if in_q == 0 {
+                    if tc == 62 { i += 1; break }
+                    if tc == 34 || tc == 39 { in_q = tc; i += 1; continue }
+                    if scan_href == 1 && (tc == 104 || tc == 72) && match_ci_bytes(buf, n, i, "href=") == 1 {
+                        i += 5
+                        if i < n && (buf[i] == 34 || buf[i] == 39) {
+                            let q = buf[i]
+                            i += 1
+                            href_sb.clear()
+                            while i < n && buf[i] != q {
+                                href_sb.push_byte(buf[i])
+                                i += 1
+                            }
+                            if i < n { i += 1 }
+                            let href = href_sb.finish()
+                            links += 1
+                            if str.contains(href, "utm_") == 1 { utm_links += 1 }
+                            let host = extract_host_from_href(href)
+                            if str.len(host) > 0 && str.eq(host, page_domain) == 0 {
+                                ext_links += 1
+                                let prev_t = target_map.get_or(host, -1)
+                                if prev_t < 0 {
+                                    target_map.insert(host, 1)
+                                    target_keys.push(host)
+                                } else {
+                                    target_map.insert(host, prev_t + 1)
+                                }
+                            }
+                            continue
+                        }
+                    }
+                    i += 1
+                } else {
+                    if tc == in_q { in_q = 0 }
+                    i += 1
+                }
+            }
+            if last_ws == 0 {
+                text_sb.push_byte(32)
+                last_ws = 1
+            }
+            continue
+        }
+
+        // Text node character
+        var ch = c
+        if c == 38 {
+            let sp = decode_entity_at(buf, n, i)
+            ch = sp.start
+            i += sp.end
+            if sp.kind == 1 { entities += 1 }
+        } else {
+            i += 1
+        }
+
+        if is_ascii_ws(ch) == 1 {
+            if in_word == 1 {
+                words += 1
+                let w = word_sb.finish()
+                if str.len(w) >= 6 {
+                    let prev_w = word_map.get_or(w, -1)
+                    if prev_w < 0 {
+                        word_map.insert(w, 1)
+                        word_keys.push(w)
+                    } else {
+                        word_map.insert(w, prev_w + 1)
+                    }
+                }
+                word_sb.clear()
+                in_word = 0
+            }
+            if last_ws == 0 {
+                text_sb.push_byte(32)
+                last_ws = 1
+            }
+        } else {
+            text_sb.push_byte(ch)
+            last_ws = 0
+            if is_ascii_alnum(ch) == 1 {
+                word_sb.push_byte(to_lower_ascii(ch))
+                in_word = 1
+            } else if in_word == 1 {
+                words += 1
+                let w = word_sb.finish()
+                if str.len(w) >= 6 {
+                    let prev_w = word_map.get_or(w, -1)
+                    if prev_w < 0 {
+                        word_map.insert(w, 1)
+                        word_keys.push(w)
+                    } else {
+                        word_map.insert(w, prev_w + 1)
+                    }
+                }
+                word_sb.clear()
+                in_word = 0
+            }
+        }
+    }
+
+    if in_word == 1 {
+        words += 1
+        let w = word_sb.finish()
+        if str.len(w) >= 6 {
+            let prev_w = word_map.get_or(w, -1)
+            if prev_w < 0 {
+                word_map.insert(w, 1)
+                word_keys.push(w)
+            } else {
+                word_map.insert(w, prev_w + 1)
+            }
+        }
+    }
+
+    let txt = text_sb.finish()
+    let tlen = str.len(txt)
+    var h: i64 = 1469598103934665603
+    var k: i64 = 0
+    while k < tlen {
+        h = (h ^ str.byte_at(txt, k)) * 1099511628211
+        k += 1
+    }
+
+    PageResult {
+        bytes: n,
+        tags: tags,
+        links: links,
+        ext_links: ext_links,
+        utm_links: utm_links,
+        words: words,
+        text_bytes: tlen,
+        entities: entities,
+        text_hash: h
+    }
+}
+
+fn corpus_worker(wid: i64) -> i64 {
+    var target_map = StrMap.with_capacity(1024)
+    var target_keys = StrVec.with_capacity(1024)
+    var word_map = StrMap.with_capacity(1024)
+    var word_keys = StrVec.with_capacity(1024)
+    var href_sb = StringBuilder.with_capacity(256)
+    var word_sb = StringBuilder.with_capacity(64)
+    var text_sb = StringBuilder.with_capacity(65536)
+
+    var tot_bytes: i64 = 0
+    var tot_tags: i64 = 0
+    var tot_links: i64 = 0
+    var tot_ext: i64 = 0
+    var tot_utm: i64 = 0
+    var tot_words: i64 = 0
+    var tot_tbytes: i64 = 0
+    var tot_ent: i64 = 0
+    var tot_hash: i64 = 0
+
+    loop {
+        let base = sync.atomic_xadd(g_next_idx, 8)
+        if base >= g_num_pages { break }
+        var end = base + 8
+        if end > g_num_pages { end = g_num_pages }
+        var pi = base
+        while pi < end {
+            let buf = fs.read_bytes(g_paths.get(pi))
+            let dom = g_page_domains.get(pi)
+            let pr = process_html_buffer(buf, dom, target_map, target_keys, word_map, word_keys, href_sb, word_sb, text_sb)
+            tot_bytes += pr.bytes
+            tot_tags += pr.tags
+            tot_links += pr.links
+            tot_ext += pr.ext_links
+            tot_utm += pr.utm_links
+            tot_words += pr.words
+            tot_tbytes += pr.text_bytes
+            tot_ent += pr.entities
+            tot_hash = tot_hash ^ pr.text_hash
+            pi += 1
+        }
+    }
+
+    g_w_bytes[wid] = tot_bytes
+    g_w_tags[wid] = tot_tags
+    g_w_links[wid] = tot_links
+    g_w_ext_links[wid] = tot_ext
+    g_w_utm_links[wid] = tot_utm
+    g_w_words[wid] = tot_words
+    g_w_text_bytes[wid] = tot_tbytes
+    g_w_entities[wid] = tot_ent
+    g_w_hash[wid] = tot_hash
+    g_w_uniq_targets[wid] = target_keys.len()
+    g_w_uniq_words[wid] = word_keys.len()
+
+    // Merge worker unique sets into global sets under mutex
+    sync.mutex_lock(g_merge_mu)
+    var ti: i64 = 0
+    while ti < target_keys.len() {
+        let tk = target_keys.get(ti)
+        if g_global_targets.contains(tk) == 0 {
+            g_global_targets.insert(tk, 1)
+            g_global_target_cnt += 1
+        }
+        ti += 1
+    }
+    var wi: i64 = 0
+    while wi < word_keys.len() {
+        let wk = word_keys.get(wi)
+        if g_global_words.contains(wk) == 0 {
+            g_global_words.insert(wk, 1)
+            g_global_word_cnt += 1
+        }
+        wi += 1
+    }
+    sync.mutex_unlock(g_merge_mu)
+    0
+}
+
+fn load_manifest(dir: str) -> i64 {
+    var mpath_sb = StringBuilder.with_capacity(128)
+    mpath_sb.push_str(dir)
+    mpath_sb.push_str("/manifest.txt")
+    let data = fs.read_bytes(mpath_sb.finish())
+    let n = data.len()
+    assert n > 0
+
+    g_paths = StrVec.with_capacity(4096)
+    g_page_domains = StrVec.with_capacity(4096)
+    var line_sb = StringBuilder.with_capacity(256)
+    var dom_sb = StringBuilder.with_capacity(64)
+    var i: i64 = 0
+    var in_path: i64 = 0
+    while i < n {
+        let c = data[i]
+        if c == 9 {
+            in_path = 1
+        } else if c == 10 {
+            let dom = dom_sb.finish()
+            let path = line_sb.finish()
+            if str.len(path) > 0 {
+                g_page_domains.push(dom)
+                g_paths.push(path)
+            }
+            dom_sb.clear()
+            line_sb.clear()
+            in_path = 0
+        } else if in_path == 0 {
+            dom_sb.push_byte(c)
+        } else {
+            line_sb.push_byte(c)
+        }
+        i += 1
+    }
+    g_num_pages = g_paths.len()
+    g_num_pages
+}
+
+fn run_corpus(dir: str, nthreads: i64) -> i64 {
+    let np = load_manifest(dir)
+    assert np > 0
+    g_next_idx = sync.atomic_new(0)
+    g_merge_mu = sync.mutex_new()
+    g_global_targets = StrMap.with_capacity(2048)
+    g_global_target_cnt = 0
+    g_global_words = StrMap.with_capacity(2048)
+    g_global_word_cnt = 0
+
+    g_w_bytes = Vec.with_capacity(nthreads + 2)
+    g_w_tags = Vec.with_capacity(nthreads + 2)
+    g_w_links = Vec.with_capacity(nthreads + 2)
+    g_w_ext_links = Vec.with_capacity(nthreads + 2)
+    g_w_utm_links = Vec.with_capacity(nthreads + 2)
+    g_w_words = Vec.with_capacity(nthreads + 2)
+    g_w_text_bytes = Vec.with_capacity(nthreads + 2)
+    g_w_entities = Vec.with_capacity(nthreads + 2)
+    g_w_hash = Vec.with_capacity(nthreads + 2)
+    g_w_uniq_targets = Vec.with_capacity(nthreads + 2)
+    g_w_uniq_words = Vec.with_capacity(nthreads + 2)
+    var w: i64 = 0
+    while w < nthreads {
+        g_w_bytes.push(0); g_w_tags.push(0); g_w_links.push(0)
+        g_w_ext_links.push(0); g_w_utm_links.push(0); g_w_words.push(0)
+        g_w_text_bytes.push(0); g_w_entities.push(0); g_w_hash.push(0)
+        g_w_uniq_targets.push(0); g_w_uniq_words.push(0)
+        w += 1
+    }
+
+    let t0 = time.now_ns()
+    if nthreads <= 1 {
+        let _ = corpus_worker(0)
+    } else {
+        var handles = Vec.with_capacity(nthreads + 2)
+        w = 0
+        while w < nthreads {
+            let h = thread.spawn(corpus_worker, w)
+            handles.push(h)
+            w += 1
+        }
+        w = 0
+        while w < nthreads {
+            let _ = thread.join(handles[w])
+            w += 1
+        }
+    }
+    let t1 = time.now_ns()
+
+    var tot_bytes: i64 = 0
+    var tot_tags: i64 = 0
+    var tot_links: i64 = 0
+    var tot_ext: i64 = 0
+    var tot_utm: i64 = 0
+    var tot_words: i64 = 0
+    var tot_tbytes: i64 = 0
+    var tot_ent: i64 = 0
+    var tot_hash: i64 = 0
+    w = 0
+    while w < nthreads {
+        tot_bytes += g_w_bytes[w]
+        tot_tags += g_w_tags[w]
+        tot_links += g_w_links[w]
+        tot_ext += g_w_ext_links[w]
+        tot_utm += g_w_utm_links[w]
+        tot_words += g_w_words[w]
+        tot_tbytes += g_w_text_bytes[w]
+        tot_ent += g_w_entities[w]
+        tot_hash = tot_hash ^ g_w_hash[w]
+        w += 1
+    }
+
+    let ms = ((t1 - t0) as f64) / 1000000.0
+    let mb_s = ((tot_bytes as f64) / 1000000.0) / (ms / 1000.0)
+
+    var out = StringBuilder.with_capacity(512)
+    out.push_str("RESULT t="); out.push_i64(nthreads)
+    out.push_str(" pages="); out.push_i64(np)
+    out.push_str(" bytes="); out.push_i64(tot_bytes)
+    out.push_str(" tags="); out.push_i64(tot_tags)
+    out.push_str(" links="); out.push_i64(tot_links)
+    out.push_str(" ext="); out.push_i64(tot_ext)
+    out.push_str(" utm="); out.push_i64(tot_utm)
+    out.push_str(" words="); out.push_i64(tot_words)
+    out.push_str(" text_bytes="); out.push_i64(tot_tbytes)
+    out.push_str(" ent="); out.push_i64(tot_ent)
+    out.push_str(" uniq_t="); out.push_i64(g_global_target_cnt)
+    out.push_str(" uniq_w="); out.push_i64(g_global_word_cnt)
+    out.push_str(" hash="); out.push_i64(tot_hash)
+    out.push_str(" ms="); out.push_str(os.str_from_f64(ms))
+    out.push_str(" MB_s="); out.push_str(os.str_from_f64(mb_s))
+    println(out.finish())
+
+    sync.atomic_free(g_next_idx)
+    sync.mutex_free(g_merge_mu)
+    0
+}
+
+fn io_worker(wid: i64) -> i64 {
+    var acc: i64 = 0
+    loop {
+        let base = sync.atomic_xadd(g_next_idx, 16)
+        if base >= g_num_pages { break }
+        var end = base + 16
+        if end > g_num_pages { end = g_num_pages }
+        var i = base
+        while i < end {
+            let b = fs.read_bytes(g_paths.get(i))
+            let bl = b.len()
+            if bl > 0 { acc += bl + b[0] + b[bl - 1] }
+            i += 1
+        }
+    }
+    g_w_bytes[wid] = acc
+    0
+}
+
+fn make_span_helper(a: i64, b: i64, k: i64) -> Span {
+    Span { start: a, end: b, kind: k, flags: (a ^ b) & 7 }
+}
+
+fn run_micro(dir: str) -> i64 {
+    let np = load_manifest(dir)
+    assert np > 0
+
+    // 1. io_read_bytes (t=1)
+    let t0 = time.now_ns()
+    var io_acc1: i64 = 0
+    var i: i64 = 0
+    while i < np {
+        let b = fs.read_bytes(g_paths.get(i))
+        let bl = b.len()
+        if bl > 0 { io_acc1 += bl + b[0] + b[bl - 1] }
+        i += 1
+    }
+    let t1 = time.now_ns()
+    println(str.concat("MICRO io_read_bytes_t1 ms=", str.concat(os.str_from_f64(((t1 - t0) as f64) / 1000000.0), str.concat(" chk=", str.from_i64(io_acc1)))))
+
+    // 2. io_read_bytes (t=8)
+    g_next_idx = sync.atomic_new(0)
+    g_w_bytes = Vec.with_capacity(10)
+    var w: i64 = 0
+    while w < 8 { g_w_bytes.push(0); w += 1 }
+    let t2 = time.now_ns()
+    var hs = Vec.with_capacity(10)
+    w = 0
+    while w < 8 { hs.push(thread.spawn(io_worker, w)); w += 1 }
+    w = 0
+    while w < 8 { let _ = thread.join(hs[w]); w += 1 }
+    let t3 = time.now_ns()
+    var io_acc8: i64 = 0
+    w = 0
+    while w < 8 { io_acc8 += g_w_bytes[w]; w += 1 }
+    assert io_acc8 == io_acc1
+    sync.atomic_free(g_next_idx)
+    println(str.concat("MICRO io_read_bytes_t8 ms=", str.concat(os.str_from_f64(((t3 - t2) as f64) / 1000000.0), str.concat(" chk=", str.from_i64(io_acc8)))))
+
+    // 3. str.contains across 200 HTML pages (~35 MB) x 8 needles
+    var sample_pages = StrVec.with_capacity(204)
+    var n_samp = if np < 200 { np } else { 200 }
+    i = 0
+    while i < n_samp {
+        sample_pages.push(fs.read_text(g_paths.get(i)))
+        i += 1
+    }
+    let t4 = time.now_ns()
+    var sc_hits: i64 = 0
+    i = 0
+    while i < n_samp {
+        let p = sample_pages.get(i)
+        sc_hits += str.contains(p, "utm_source=catalog")
+        sc_hits += str.contains(p, "rel=\"nofollow\"")
+        sc_hits += str.contains(p, "All rights reserved.")
+        sc_hits += str.contains(p, "nonexistent_tracking_marker_xyz_999")
+        sc_hits += str.contains(p, "<!DOCTYPE html>")
+        sc_hits += str.contains(p, "</footer></body></html>")
+        sc_hits += str.contains(p, "impossible_needle_abc123456789")
+        sc_hits += str.contains(p, "Specification batch")
+        i += 1
+    }
+    let t5 = time.now_ns()
+    println(str.concat("MICRO str_contains ms=", str.concat(os.str_from_f64(((t5 - t4) as f64) / 1000000.0), str.concat(" chk=", str.from_i64(sc_hits)))))
+
+    // 4. StrMap insert (50k) + lookup (400k)
+    var keys = StrVec.with_capacity(50004)
+    i = 0
+    while i < 50000 {
+        var ksb = StringBuilder.with_capacity(40)
+        ksb.push_str("host-")
+        ksb.push_i64(i)
+        ksb.push_str(".cdn.example.shop")
+        keys.push(ksb.finish())
+        i += 1
+    }
+    let t6 = time.now_ns()
+    var sm = StrMap.with_capacity(1024)
+    i = 0
+    while i < 50000 {
+        sm.insert(keys.get(i), i * 3 + 1)
+        i += 1
+    }
+    var sm_acc: i64 = 0
+    var r: i64 = 0
+    while r < 8 {
+        i = 0
+        while i < 50000 {
+            sm_acc += sm.get_or(keys.get(i), 0)
+            i += 1
+        }
+        r += 1
+    }
+    let t7 = time.now_ns()
+    println(str.concat("MICRO strmap_ops ms=", str.concat(os.str_from_f64(((t7 - t6) as f64) / 1000000.0), str.concat(" chk=", str.from_i64(sm_acc)))))
+
+    // 5. StringBuilder.push_byte (32M bytes)
+    let t8 = time.now_ns()
+    var sbb = StringBuilder.with_capacity(65536)
+    var sb_chk: i64 = 0
+    r = 0
+    while r < 512 {
+        sbb.clear()
+        i = 0
+        while i < 65536 {
+            sbb.push_byte(65 + (i & 31))
+            i += 1
+        }
+        let s = sbb.finish()
+        sb_chk += str.len(s) + str.byte_at(s, 17)
+        r += 1
+    }
+    let t9 = time.now_ns()
+    println(str.concat("MICRO sb_push_byte ms=", str.concat(os.str_from_f64(((t9 - t8) as f64) / 1000000.0), str.concat(" chk=", str.from_i64(sb_chk)))))
+
+    // 6. Bytes.push (32M bytes)
+    let t10 = time.now_ns()
+    var bb = Bytes.with_capacity(65536)
+    var bb_chk: i64 = 0
+    r = 0
+    while r < 512 {
+        bb.clear()
+        i = 0
+        while i < 65536 {
+            bb.push(65 + (i & 31))
+            i += 1
+        }
+        bb_chk += bb.len() + bb[17]
+        r += 1
+    }
+    let t11 = time.now_ns()
+    println(str.concat("MICRO bytes_push ms=", str.concat(os.str_from_f64(((t11 - t10) as f64) / 1000000.0), str.concat(" chk=", str.from_i64(bb_chk)))))
+
+    // 7. Struct churn (5M small struct constructions)
+    let t12 = time.now_ns()
+    var st_acc: i64 = 0
+    i = 0
+    while i < 5000000 {
+        let sp = Span { start: i, end: i + 13, kind: i & 3, flags: (i >> 2) & 7 }
+        st_acc += sp.end - sp.start + sp.kind + sp.flags
+        i += 1
+    }
+    let t13 = time.now_ns()
+    println(str.concat("MICRO struct_churn ms=", str.concat(os.str_from_f64(((t13 - t12) as f64) / 1000000.0), str.concat(" chk=", str.from_i64(st_acc)))))
+    0
+}
+
+pub fn main() -> i64 {
+    let argc = sys.argc()
+    if argc < 3 {
+        eprintln("usage: realworld_web_corpus --gen <dir> [--pages N --domains D] | --run <dir> [--threads T] | --micro <dir>")
+        return 1
+    }
+    let mode = sys.arg(1)
+    let dir = sys.arg(2)
+    var pages: i64 = 2000
+    var domains: i64 = 711
+    var threads: i64 = 1
+    var i: i64 = 3
+    while i + 1 < argc {
+        let k = sys.arg(i)
+        let v = str.to_i64(sys.arg(i + 1))
+        if str.eq(k, "--pages") == 1 { pages = v }
+        else if str.eq(k, "--domains") == 1 { domains = v }
+        else if str.eq(k, "--threads") == 1 { threads = v }
+        i += 2
+    }
+
+    if str.eq(mode, "--gen") == 1 {
+        return generate_corpus(dir, pages, domains)
+    }
+    if str.eq(mode, "--run") == 1 {
+        return run_corpus(dir, threads)
+    }
+    if str.eq(mode, "--micro") == 1 {
+        return run_micro(dir)
+    }
+    eprintln(str.concat("unknown mode: ", mode))
+    1
+}
