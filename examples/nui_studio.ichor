@@ -45,6 +45,8 @@ fn matches(haystack: str, needle: str) -> i64 {
 
 // DataGrid · deterministic sample data, with fixed-width metrics so the
 // shared text comparator also orders the numeric columns correctly.
+const SAMPLE_COUNT: i64 = 10000
+
 fn target_name(i: i64) -> str {
     if i == 0 { return "macOS ARM64" }
     if i == 1 { return "Linux x64" }
@@ -65,7 +67,7 @@ fn stage_name(i: i64) -> str {
 fn telemetry_row(i: i64) -> str {
     let p50 = 100 + (i * 137) % 640
     ui.fmt_begin()
-    ui.fmt_str("RUN-"); ui.fmt_i64(1000 + i); ui.fmt_byte(9)
+    ui.fmt_str("RUN-"); ui.fmt_i64(10000 + i); ui.fmt_byte(9)
     ui.fmt_str(stage_name(i % 6)); ui.fmt_byte(9)
     ui.fmt_str(target_name(i % 5)); ui.fmt_byte(9)
     ui.fmt_i64(p50); ui.fmt_byte(9)
@@ -98,7 +100,7 @@ fn filter_rows(query: str) {
     ui.begin_update()
     ui.table_clear(grid)
     var i: i64 = 0
-    while i < 1000 {
+    while i < SAMPLE_COUNT {
         let row = ui.sarr_get(samples, i)
         if matches(row, needle) == 1 { let _ = ui.table_add_row(grid, row) }
         i += 1
@@ -137,10 +139,10 @@ fn data_grid(tabs: i64) {
     status(footer, "row")
     // Generate once. Filtering reuses the same strings even after the Wasm
     // formatting arena resets. The owned-string API uses a private array.
-    let samples = ui.sarr_new(1000)
+    let samples = ui.sarr_new(SAMPLE_COUNT)
     remember("samples", samples)
     var i: i64 = 0
-    while i < 1000 {
+    while i < SAMPLE_COUNT {
         let sample = telemetry_row(i)
         ui.clipboard_store(samples, i, sample)
         ui.clipboard_dispose(sample)

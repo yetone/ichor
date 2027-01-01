@@ -221,6 +221,20 @@ fn check_table(root: i64) {
     assert ui.str_eq(ui.table_cell(grid, 17, 2), "Ready") == 1
     ui.table_clear(grid)
     assert ui.table_row_count(grid) == 0
+
+    // The virtualized DOM and the backing model must agree beyond row 1023.
+    ui.begin_update()
+    i = 0
+    while i < 10000 {
+        let _ = ui.table_add_row(grid, "Task\t2\tReady")
+        i += 1
+    }
+    ui.table_set_cell(grid, 9999, 1, "1")
+    assert ui.str_eq(ui.table_cell(grid, 9999, 1), "1") == 1
+    ui.table_sort(grid, 1, 1)
+    assert ui.str_eq(ui.table_cell(grid, 0, 1), "1") == 1
+    ui.table_clear(grid)
+    ui.end_update()
 }
 
 fn check_tree(root: i64) {

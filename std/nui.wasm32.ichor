@@ -1702,20 +1702,24 @@ pub fn context_menu_show(win: i64, x: i64, y: i64) {
     emit_u32(WOP_CTX_SHOW); emit_u32(win); emit_u32(x); emit_u32(y)
 }
 
-// TableView (WK_TABLE) on Wasm32
-fn ensure_tbl_data() {
-    if mem.load(REG_TBL_DATA) == 0 {
-        mem.store(REG_TBL_DATA, sarr_new(1024))
-        mem.store(REG_TBL_SORT_C, -1)
-        mem.store(REG_TBL_SORT_A, 1)
+// The virtual table owns its packed strings. Grow the slot buffer independently
+// of the small UI array arena and reuse it when a filter repopulates the table.
+fn table_slot(row: i64) -> i64 { mem.load(REG_TBL_DATA) + row * 8 }
+
+fn clear_table_rows() {
+    var i = mem.load(REG_TBL_ROWS)
+    while i > 0 {
+        i -= 1
+        release_string((mem.load(table_slot(i)) >> 32) & 4294967295)
     }
+    mem.store(REG_TBL_ROWS, 0)
 }
 
 pub fn table(parent: i64, ev_sel: i64, ev_sort: i64) -> i64 {
-    ensure_init(); ensure_aux_tables(); ensure_tbl_data()
+    ensure_init(); ensure_aux_tables()
     let id = create_node(parent, W_TABLE, "", "", ev_sel)
     arr_set(mem.load(REG_AUX_EV2), id & 511, ev_sort)
-    mem.store(REG_TBL_ROWS, 0)
+    clear_table_rows()
     mem.store(REG_TBL_COLS, 0)
     mem.store(REG_TBL_SORT_C, -1)
     mem.store(REG_TBL_SORT_A, 1)
@@ -1730,15 +1734,28 @@ pub fn table_add_col(wid: i64, title: str, weight: i64) -> i64 {
 }
 
 pub fn table_clear(wid: i64) {
-    mem.store(REG_TBL_ROWS, 0)
+    clear_table_rows()
     emit_u32(WOP_TABLE_CLEAR); emit_u32(wid)
 }
 
 pub fn table_add_row(wid: i64, cells_tab: str) -> i64 {
-    ensure_tbl_data()
     let r = mem.load(REG_TBL_ROWS)
+    let data = mem.load(REG_TBL_DATA)
+    // reserve_string stores the block size including its 16-byte header.
+    if data == 0 || (r + 1) * 8 + 16 > mem.load(data - 16) {
+        let next = reserve_string(if r == 0 { 8192 } else { r * 16 })
+        if next == 0 { return -1 }
+        var i: i64 = 0
+        while i < r {
+            mem.store(next + i * 8, mem.load(table_slot(i)))
+            i += 1
+        }
+        mem.store(REG_TBL_DATA, next)
+        release_string(data)
+    }
+    mem.store(table_slot(r), 0)
+    if store_owned(table_slot(r), cells_tab) == 0 { return -1 }
     mem.store(REG_TBL_ROWS, r + 1)
-    if r < 1024 { sarr_set(mem.load(REG_TBL_DATA), r, cells_tab) }
     emit_u32(WOP_TABLE_ROW); emit_u32(wid); emit_str(cells_tab)
     r
 }
@@ -1761,26 +1778,23 @@ fn wasm_tab_slice(raw: str, col: i64) -> str {
 
 pub fn table_cell(wid: i64, row: i64, col: i64) -> str {
     let _ = wid
-    ensure_tbl_data()
-    if row < 0 || row >= mem.load(REG_TBL_ROWS) || row >= 1024 { return "" }
-    wasm_tab_slice(sarr_get(mem.load(REG_TBL_DATA), row), col)
+    if row < 0 || row >= mem.load(REG_TBL_ROWS) { return "" }
+    wasm_tab_slice(kv_unpack(mem.load(table_slot(row))), col)
 }
 
 pub fn table_set_cell(wid: i64, row: i64, col: i64, val: str) {
-    ensure_tbl_data()
-    if row >= 0 && row < 1024 {
-        let raw = sarr_get(mem.load(REG_TBL_DATA), row)
-        let cols = mem.load(REG_TBL_COLS)
-        let lim = if col + 1 > cols { col + 1 } else { cols }
-        fmt_begin()
-        var c: i64 = 0
-        while c < lim {
-            if c > 0 { fmt_byte(9) }
-            if c == col { fmt_str(val) } else { fmt_str(wasm_tab_slice(raw, c)) }
-            c += 1
-        }
-        sarr_set(mem.load(REG_TBL_DATA), row, fmt_end())
+    if row < 0 || row >= mem.load(REG_TBL_ROWS) || col < 0 { return }
+    let raw = kv_unpack(mem.load(table_slot(row)))
+    let cols = mem.load(REG_TBL_COLS)
+    let lim = if col + 1 > cols { col + 1 } else { cols }
+    fmt_begin()
+    var c: i64 = 0
+    while c < lim {
+        if c > 0 { fmt_byte(9) }
+        if c == col { fmt_str(val) } else { fmt_str(wasm_tab_slice(raw, c)) }
+        c += 1
     }
+    if store_owned(table_slot(row), fmt_end()) == 0 { return }
     emit_u32(WOP_TABLE_CELL); emit_u32(wid); emit_u32(row); emit_u32(col); emit_str(val)
 }
 
@@ -1806,29 +1820,26 @@ fn wasm_cmp_ci(a: str, b: str) -> i64 {
 }
 
 pub fn table_sort(wid: i64, col: i64, asc: i64) {
-    ensure_tbl_data()
     mem.store(REG_TBL_SORT_C, col)
     mem.store(REG_TBL_SORT_A, if asc != 0 { 1 } else { 0 })
-    let n = mem.load(REG_TBL_ROWS)
-    let lim = if n < 1024 { n } else { 1024 }
-    let arr = mem.load(REG_TBL_DATA)
+    let lim = mem.load(REG_TBL_ROWS)
     var gap = lim / 2
     while gap > 0 {
         var j = gap
         while j < lim {
-            let tmp = sarr_get(arr, j)
-            let tk = wasm_tab_slice(tmp, col)
+            let tmp = mem.load(table_slot(j))
+            let tk = wasm_tab_slice(kv_unpack(tmp), col)
             var k = j
             while k >= gap {
-                let prev = sarr_get(arr, k - gap)
-                let pk = wasm_tab_slice(prev, col)
+                let prev = mem.load(table_slot(k - gap))
+                let pk = wasm_tab_slice(kv_unpack(prev), col)
                 let c = wasm_cmp_ci(pk, tk)
                 let sw = if asc != 0 { if c > 0 { 1 } else { 0 } } else { if c < 0 { 1 } else { 0 } }
                 if sw == 0 { break }
-                sarr_set(arr, k, prev)
+                mem.store(table_slot(k), prev)
                 k -= gap
             }
-            sarr_set(arr, k, tmp)
+            mem.store(table_slot(k), tmp)
             j += 1
         }
         gap = gap / 2
