@@ -774,6 +774,7 @@ static mut g_jmp_col: Vec[i64] = 0
 static mut g_jmp_file: StrVec = 0
 static mut g_jmp_ts: Vec[i64] = 0
 static mut g_jmp_extra: Vec[i64] = 0
+static mut g_jmp_top_off: Vec[i64] = 0
 static mut g_jmp_idx: i64 = 0
 
 // Change list (persisted via ShaDa Type 11)
@@ -1506,6 +1507,7 @@ pub fn init() {
     g_jmp_file = StrVec.with_capacity(64)
     g_jmp_ts = Vec.with_capacity(64)
     g_jmp_extra = Vec.with_capacity(64)
+    g_jmp_top_off = Vec.with_capacity(64)
 
     g_chg_file = StrVec.with_capacity(64)
     g_chg_row = Vec.with_capacity(64)
@@ -5497,6 +5499,7 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
     }
     let bt = V.as_str(V.tbl_get_s(g_buf_opts[bi], "buftype"))
     let no_write_bt = if str.eq(bt, "nofile") == 1 || str.eq(bt, "nowrite") == 1 || str.eq(bt, "acwrite") == 1 || str.eq(bt, "terminal") == 1 || str.eq(bt, "prompt") == 1 || str.eq(bt, "quickfix") == 1 { 1 } else { 0 }
+    let del_was_cur = if b == cur_buf() { 1 } else { 0 }
     if force == 0 && g_buf_mod[bi] == 1 && no_write_bt == 0 {
         set_err("E89: No write since last change for buffer")
         return 0
@@ -5506,6 +5509,10 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
         g_mode = "n"
     }
     if unload_only == 1 {
+        let jop_u = V.as_str(get_option_val("jumpoptions", 0, 0))
+        if del_was_cur == 1 && str.contains(jop_u, "clean") == 0 {
+            jump_push(b, g_win_crow[g_cur_win - 1000], g_win_ccol[g_cur_win - 1000])
+        }
         ba_queue_detach(b)
         ba_flush_now()
         buf_swap_delete(b)
@@ -5600,6 +5607,9 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
             record_oldfile(del_nm)
         }
     }
+    if del_was_cur == 1 && is_wipe == 0 && str.contains(V.as_str(get_option_val("jumpoptions", 0, 0)), "clean") == 0 {
+        jump_push(b, g_win_crow[g_cur_win - 1000], g_win_ccol[g_cur_win - 1000])
+    }
     buf_inc_tick_ex(b, 1)
     // Preserve global/numbered marks referencing this buffer before :bdelete (#35770);
     // on :bwipeout, leave g_gmark_buf pointing at the wiped buffer with empty fname so 'A raises E92!
@@ -5639,8 +5649,10 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
     g_buf_read_err[bi] = 0
     term_kill_by_buf(b)
     g_ui_rev += 1
-    // On bwipeout, clear wiped buffer's local a..z marks, jump entries, and change entries
-    if str.len(del_bnm) > 0 {
+    // On bwipeout (or bdelete with jumpoptions+=clean), clean buffer's marks, jump entries, and change entries
+    let jop_del = V.as_str(get_option_val("jumpoptions", 0, 0))
+    let clean_jmp_del = if str.contains(jop_del, "clean") == 1 { 1 } else { 0 }
+    if is_wipe == 1 && str.len(del_bnm) > 0 {
         var fi: i64 = 0
         while fi < g_fmark_ch.len() {
             if g_fmark_ch[fi] >= 97 && g_fmark_ch[fi] <= 122 && str.eq(g_fmark_file.get(fi), del_bnm) == 1 {
@@ -5649,22 +5661,6 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
             }
             fi += 1
         }
-        var nj_b = Vec.with_capacity(g_jmp_row.len() + 1)
-        var nj_r = Vec.with_capacity(g_jmp_row.len() + 1)
-        var nj_c = Vec.with_capacity(g_jmp_row.len() + 1)
-        var nj_f = StrVec.with_capacity(g_jmp_row.len() + 1)
-        var nj_t = Vec.with_capacity(g_jmp_row.len() + 1)
-        var nj_e = Vec.with_capacity(g_jmp_row.len() + 1)
-        var ji: i64 = 0
-        while ji < g_jmp_row.len() {
-            if g_jmp_buf[ji] != b && str.eq(g_jmp_file.get(ji), del_bnm) == 0 {
-                nj_b.push(g_jmp_buf[ji]); nj_r.push(g_jmp_row[ji]); nj_c.push(g_jmp_col[ji])
-                nj_f.push(g_jmp_file.get(ji)); nj_t.push(g_jmp_ts[ji]); nj_e.push(g_jmp_extra[ji])
-            }
-            ji += 1
-        }
-        g_jmp_buf = nj_b; g_jmp_row = nj_r; g_jmp_col = nj_c; g_jmp_file = nj_f; g_jmp_ts = nj_t; g_jmp_extra = nj_e
-        if g_jmp_idx > g_jmp_row.len() { g_jmp_idx = g_jmp_row.len() }
         var nc_f = StrVec.with_capacity(g_chg_row.len() + 1)
         var nc_r = Vec.with_capacity(g_chg_row.len() + 1)
         var nc_c = Vec.with_capacity(g_chg_row.len() + 1)
@@ -5680,6 +5676,33 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
         }
         g_chg_file = nc_f; g_chg_row = nc_r; g_chg_col = nc_c; g_chg_ts = nc_t; g_chg_extra = nc_e
         if g_chg_idx > g_chg_row.len() { g_chg_idx = g_chg_row.len() }
+    }
+    if clean_jmp_del == 1 && (is_wipe == 1 || unload_only == 0) {
+        var nj_b = Vec.with_capacity(g_jmp_row.len() + 1)
+        var nj_r = Vec.with_capacity(g_jmp_row.len() + 1)
+        var nj_c = Vec.with_capacity(g_jmp_row.len() + 1)
+        var nj_f = StrVec.with_capacity(g_jmp_row.len() + 1)
+        var nj_t = Vec.with_capacity(g_jmp_row.len() + 1)
+        var nj_e = Vec.with_capacity(g_jmp_row.len() + 1)
+        var nj_o = Vec.with_capacity(g_jmp_row.len() + 1)
+        let old_jidx = g_jmp_idx
+        var removed_before: i64 = 0
+        var ji: i64 = 0
+        while ji < g_jmp_row.len() {
+            let match_del = if g_jmp_buf[ji] == b || (str.len(del_bnm) > 0 && str.eq(g_jmp_file.get(ji), del_bnm) == 1) { 1 } else { 0 }
+            if match_del == 0 {
+                nj_b.push(g_jmp_buf[ji]); nj_r.push(g_jmp_row[ji]); nj_c.push(g_jmp_col[ji])
+                nj_f.push(g_jmp_file.get(ji)); nj_t.push(g_jmp_ts[ji]); nj_e.push(g_jmp_extra[ji])
+                nj_o.push(if ji < g_jmp_top_off.len() { g_jmp_top_off[ji] } else { -1 })
+            } else {
+                if ji < old_jidx { removed_before += 1 }
+            }
+            ji += 1
+        }
+        g_jmp_buf = nj_b; g_jmp_row = nj_r; g_jmp_col = nj_c; g_jmp_file = nj_f; g_jmp_ts = nj_t; g_jmp_extra = nj_e; g_jmp_top_off = nj_o
+        g_jmp_idx = old_jidx - removed_before
+        if g_jmp_idx < 0 { g_jmp_idx = 0 }
+        if g_jmp_idx > g_jmp_row.len() { g_jmp_idx = g_jmp_row.len() }
     }
     let del_afile = g_buf_name.get(bi)
     if queue_au == 1 {
@@ -5799,6 +5822,9 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
             }
             wi += 1
         }
+    }
+    if clean_jmp_del == 1 && del_was_cur == 1 && g_jmp_idx == g_jmp_row.len() && g_jmp_row.len() > 0 && g_jmp_buf[g_jmp_row.len() - 1] == cur_buf() {
+        g_jmp_idx = g_jmp_row.len() - 1
     }
     1
 }
@@ -6765,6 +6791,7 @@ pub fn buf_set_lines(b_raw: i64, start_in: i64, end_in: i64, rep_in: i64, record
     if g_em_suppress_row_adj == 0 && (old_n > 0 || line_delta != 0) {
         if g_folds_buf.len() > 0 { fold_adjust_lines(b, s + 1, e, line_delta) }
         if g_el_id.len() > 0 { el_adjust_lines(b, s + 1, e, line_delta) }
+        if g_jmp_row.len() > 0 { jump_adjust_lines(b, s + 1, e, line_delta) }
     }
     let was_mod = g_buf_mod[bi]
     if was_mod == 0 {
@@ -15502,37 +15529,216 @@ pub fn jump_list_vid() -> i64 {
     out
 }
 
+fn win_line_srows(w: i64, b: i64, lnum1: i64) -> i64 {
+    if fold_closed(b, lnum1) > 0 { return 1 }
+    if V.as_bool_i64(get_option_val("wrap", 2, w)) == 0 { return 1 }
+    let tw = win_text_width(w)
+    if tw <= 0 { return 1 }
+    let ln = buf_get_line(b, lnum1 - 1)
+    let vc = win_virtcol_at(b, lnum1, str.len(ln), 0)
+    if vc <= tw { 1 } else { (vc + tw - 1) / tw }
+}
+
+pub fn win_calc_top_off(w_raw: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return -1 }
+    let wi = w - 1000
+    let top = g_win_top[wi]
+    let crow = g_win_crow[wi]
+    if crow < top { return -1 }
+    let ldiff = crow - top
+    let sc = if g_win_skipcol[wi] > 0 { g_win_skipcol[wi] } else { 0 }
+    (ldiff << 32) | (sc & 0xffffffff)
+}
+
+pub fn win_restore_top_off(w_raw: i64, packed: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 || packed < 0 { return 0 }
+    let wi = w - 1000
+    let b = g_win_buf[wi]
+    let h = if g_win_h[wi] > 0 { g_win_h[wi] } else { 1 }
+    let crow = g_win_crow[wi]
+    let ldiff = packed >> 32
+    var nsc = packed & 0xffffffff
+    let t = crow - ldiff
+    if t < 1 { return 0 }
+    let tw = win_text_width(w)
+    let sms = V.as_bool_i64(get_option_val("smoothscroll", 2, w))
+    let wrap = V.as_bool_i64(get_option_val("wrap", 2, w))
+    if nsc > 0 {
+        let sr_t = win_line_srows(w, b, t)
+        let sk_r = if tw > 0 { (nsc + tw - 1) / tw } else { 0 }
+        if sms == 0 || wrap == 0 || tw <= 0 || sk_r >= sr_t {
+            nsc = 0
+        }
+    }
+    var used: i64 = 0
+    var r = t
+    while r <= crow {
+        let fce = fold_closed_end(b, r)
+        if fce > r {
+            used += 1
+            r = fce + 1
+        } else {
+            var sr = win_line_srows(w, b, r)
+            if r == t && nsc > 0 && tw > 0 {
+                let sk = (nsc + tw - 1) / tw
+                sr = if sr > sk { sr - sk } else { 1 }
+            }
+            used += sr
+            r += 1
+        }
+    }
+    if used > h { return 0 }
+    g_win_top[wi] = t
+    g_win_skipcol[wi] = nsc
+    if g_win_center_id == w { g_win_center_id = 0 }
+    g_ui_rev += 1
+    1
+}
+
+fn win_scroll_back_srows(w: i64, target_sr: i64) -> i64 {
+    let wi = w - 1000
+    let b = g_win_buf[wi]
+    let crow = g_win_crow[wi]
+    let tw = win_text_width(w)
+    let sms = V.as_bool_i64(get_option_val("smoothscroll", 2, w))
+    let wrap = V.as_bool_i64(get_option_val("wrap", 2, w))
+    var rem = target_sr
+    var t = crow
+    var nsc: i64 = 0
+    while rem > 0 {
+        if t <= 1 { return 0 }
+        let pr = t - 1
+        let fcs = fold_closed(b, pr)
+        let prev_l = if fcs > 0 && fcs < pr { fcs } else { pr }
+        let sr = win_line_srows(w, b, prev_l)
+        if sr <= rem {
+            rem -= sr
+            t = prev_l
+        } else if sms == 1 && wrap == 1 && tw > 0 {
+            t = prev_l
+            nsc = (sr - rem) * tw
+            rem = 0
+        } else {
+            break
+        }
+    }
+    g_win_top[wi] = t
+    g_win_skipcol[wi] = nsc
+    if g_win_center_id == w { g_win_center_id = 0 }
+    g_ui_rev += 1
+    1
+}
+
+pub fn win_center_cursor(w_raw: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let wi = w - 1000
+    let b = g_win_buf[wi]
+    let h = if g_win_h[wi] > 0 { g_win_h[wi] } else { 1 }
+    let crow = g_win_crow[wi]
+    let cur_sr = win_line_srows(w, b, crow)
+    let target = if h > cur_sr { (h - cur_sr) / 2 } else { 0 }
+    if win_scroll_back_srows(w, target) == 0 {
+        g_win_top[wi] = 1
+        g_win_skipcol[wi] = 0
+        if g_win_center_id == w { g_win_center_id = 0 }
+        g_ui_rev += 1
+    }
+}
+
+pub fn win_bottom_cursor(w_raw: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let wi = w - 1000
+    let b = g_win_buf[wi]
+    let h = if g_win_h[wi] > 0 { g_win_h[wi] } else { 1 }
+    let crow = g_win_crow[wi]
+    let cur_sr = win_line_srows(w, b, crow)
+    let target = if h > cur_sr { h - cur_sr } else { 0 }
+    if win_scroll_back_srows(w, target) == 0 {
+        g_win_top[wi] = 1
+        g_win_skipcol[wi] = 0
+        if g_win_center_id == w { g_win_center_id = 0 }
+        g_ui_rev += 1
+    }
+}
+
+fn jump_adjust_lines(b: i64, s1: i64, e1: i64, delta: i64) {
+    var i: i64 = 0
+    while i < g_jmp_row.len() {
+        if g_jmp_buf[i] == b {
+            let r = g_jmp_row[i]
+            if r > e1 {
+                var nr = r + delta
+                if nr < 1 { nr = 1 }
+                g_jmp_row[i] = nr
+            } else if r >= s1 {
+                var nr = s1
+                if nr < 1 { nr = 1 }
+                g_jmp_row[i] = nr
+            }
+        }
+        i += 1
+    }
+}
+
 pub fn jump_push(b: i64, row: i64, col: i64) {
     if g_mod_keepjumps > 0 { return }
     let fnm = if b > 0 { buf_get_name(b) } else { "" }
-    // Neovim cleanup_jumplist(): remove any earlier jump at the exact same (file, row)
-    var i: i64 = 0
-    while i < g_jmp_row.len() {
-        if g_jmp_row[i] == row && ((b > 0 && g_jmp_buf[i] == b) || (str.len(fnm) > 0 && str.eq(g_jmp_file.get(i), fnm) == 1)) {
-            var k = i
-            while k + 1 < g_jmp_row.len() {
-                g_jmp_buf[k] = g_jmp_buf[k + 1]
-                g_jmp_row[k] = g_jmp_row[k + 1]
-                g_jmp_col[k] = g_jmp_col[k + 1]
-                g_jmp_file.set(k, g_jmp_file.get(k + 1))
-                g_jmp_ts[k] = g_jmp_ts[k + 1]
-                g_jmp_extra[k] = g_jmp_extra[k + 1]
-                k += 1
-            }
+    let jop = V.as_str(get_option_val("jumpoptions", 0, 0))
+    let is_stack = if str.contains(jop, "stack") == 1 { 1 } else { 0 }
+    let top_off = if win_get_buf(cur_win()) == b { win_calc_top_off(cur_win()) } else { -1 }
+    if is_stack == 1 {
+        while g_jmp_row.len() > g_jmp_idx {
             let _ = g_jmp_buf.pop(); let _ = g_jmp_row.pop(); let _ = g_jmp_col.pop()
             let _ = g_jmp_file.pop(); let _ = g_jmp_ts.pop(); let _ = g_jmp_extra.pop()
-            break
+            if g_jmp_top_off.len() > g_jmp_row.len() { let _ = g_jmp_top_off.pop() }
         }
-        i += 1
+        let n_st = g_jmp_row.len()
+        if n_st > 0 {
+            let li = n_st - 1
+            if g_jmp_row[li] == row && ((b > 0 && g_jmp_buf[li] == b) || (str.len(fnm) > 0 && str.eq(g_jmp_file.get(li), fnm) == 1)) {
+                g_jmp_col[li] = col
+                if li < g_jmp_top_off.len() { g_jmp_top_off[li] = top_off }
+                g_jmp_idx = n_st
+                return
+            }
+        }
+    } else {
+        // Neovim cleanup_jumplist(): remove any earlier jump at the exact same (file, row)
+        var i: i64 = 0
+        while i < g_jmp_row.len() {
+            if g_jmp_row[i] == row && ((b > 0 && g_jmp_buf[i] == b) || (str.len(fnm) > 0 && str.eq(g_jmp_file.get(i), fnm) == 1)) {
+                var k = i
+                while k + 1 < g_jmp_row.len() {
+                    g_jmp_buf[k] = g_jmp_buf[k + 1]
+                    g_jmp_row[k] = g_jmp_row[k + 1]
+                    g_jmp_col[k] = g_jmp_col[k + 1]
+                    g_jmp_file.set(k, g_jmp_file.get(k + 1))
+                    g_jmp_ts[k] = g_jmp_ts[k + 1]
+                    g_jmp_extra[k] = g_jmp_extra[k + 1]
+                    if k + 1 < g_jmp_top_off.len() { g_jmp_top_off[k] = g_jmp_top_off[k + 1] }
+                    k += 1
+                }
+                let _ = g_jmp_buf.pop(); let _ = g_jmp_row.pop(); let _ = g_jmp_col.pop()
+                let _ = g_jmp_file.pop(); let _ = g_jmp_ts.pop(); let _ = g_jmp_extra.pop()
+                if g_jmp_top_off.len() > g_jmp_row.len() { let _ = g_jmp_top_off.pop() }
+                break
+            }
+            i += 1
+        }
     }
     g_jmp_buf.push(b); g_jmp_row.push(row); g_jmp_col.push(col)
     g_jmp_file.push(fnm)
     g_jmp_ts.push(pos.epoch_ms() / 1000)
     g_jmp_extra.push(0)
+    g_jmp_top_off.push(top_off)
     g_jmp_idx = g_jmp_buf.len()
 }
 pub fn jump_clear() {
-    g_jmp_buf.clear(); g_jmp_row.clear(); g_jmp_col.clear(); g_jmp_file.clear(); g_jmp_ts.clear(); g_jmp_extra.clear()
+    g_jmp_buf.clear(); g_jmp_row.clear(); g_jmp_col.clear(); g_jmp_file.clear(); g_jmp_ts.clear(); g_jmp_extra.clear(); g_jmp_top_off.clear()
     g_jmp_idx = 0
 }
 pub fn jump_count() -> i64 { g_jmp_row.len() }
@@ -15595,11 +15801,36 @@ pub fn chg_fwd() -> i64 {
 }
 fn jump_resolve_buf(idx: i64) -> i64 {
     let b = g_jmp_buf[idx]
-    if b > 0 && buf_is_valid(b) == 1 { return b }
     let fnm = g_jmp_file.get(idx)
+    if b > 0 {
+        if buf_is_valid(b) == 1 {
+            if buf_is_loaded(b) == 0 && str.len(fnm) > 0 && pos.stat_kind(fnm) == 1 {
+                let _ = buf_load_file(b, fnm)
+                buf_set_loaded_val(b, 1)
+            }
+            return b
+        }
+        if buf_was_bdeleted(b) == 1 {
+            buf_revive_bdeleted(b)
+            if str.len(fnm) > 0 && pos.stat_kind(fnm) == 1 { let _ = buf_load_file(b, fnm) }
+            buf_set_loaded_val(b, 1)
+            return b
+        }
+    }
     if str.len(fnm) > 0 {
-        let fb = buf_find_by_name(fnm)
-        if fb > 0 { g_jmp_buf[idx] = fb; return fb }
+        let fb = buf_find_exact_path(fnm)
+        if fb > 0 {
+            if buf_is_valid(fb) == 0 && buf_was_bdeleted(fb) == 1 {
+                buf_revive_bdeleted(fb)
+                if pos.stat_kind(fnm) == 1 { let _ = buf_load_file(fb, fnm) }
+                buf_set_loaded_val(fb, 1)
+            } else if buf_is_loaded(fb) == 0 && pos.stat_kind(fnm) == 1 {
+                let _ = buf_load_file(fb, fnm)
+                buf_set_loaded_val(fb, 1)
+            }
+            g_jmp_buf[idx] = fb
+            return fb
+        }
         let nb = buf_create(1, 0)
         buf_set_name(nb, fnm)
         if pos.stat_kind(fnm) == 1 { let _ = buf_load_file(nb, fnm) }
@@ -15608,37 +15839,63 @@ fn jump_resolve_buf(idx: i64) -> i64 {
     }
     0
 }
+fn jump_apply_idx(idx: i64, old_b: i64) -> i64 {
+    let tb = jump_resolve_buf(idx)
+    if tb <= 0 || buf_is_valid(tb) == 0 { return 0 }
+    let cw = cur_win()
+    let switched = if tb != old_b { 1 } else { 0 }
+    if switched == 1 { let _ = win_set_buf(cw, tb) }
+    let _ = win_set_cursor(cw, g_jmp_row[idx], g_jmp_col[idx])
+    let jop = V.as_str(get_option_val("jumpoptions", 0, 0))
+    let use_view = if str.contains(jop, "view") == 1 { 1 } else { 0 }
+    let saved_off = if idx < g_jmp_top_off.len() { g_jmp_top_off[idx] } else { -1 }
+    if use_view == 1 && saved_off >= 0 {
+        if win_restore_top_off(cw, saved_off) == 0 {
+            win_center_cursor(cw)
+        }
+    } else if switched == 1 {
+        win_center_cursor(cw)
+    }
+    1
+}
 pub fn jump_back() -> i64 {
     if g_jmp_idx <= 0 || g_jmp_row.len() == 0 { return 0 }
-    let cb = cur_buf(); let cr = win_get_crow(cur_win()); let cc = win_get_ccol(cur_win())
+    let cw = cur_win()
+    let cb = cur_buf(); let cr = win_get_crow(cw); let cc = win_get_ccol(cw)
     let cfn = buf_get_name(cb)
-    var next_idx = g_jmp_idx - 1
-    while next_idx > 0 {
-        if g_jmp_row[next_idx] == cr && str.eq(g_jmp_file.get(next_idx), cfn) == 1 {
-            next_idx -= 1
+    let cur_off = win_calc_top_off(cw)
+    let n = g_jmp_row.len()
+    if g_jmp_idx >= n {
+        let li = n - 1
+        let same_last = if g_jmp_row[li] == cr && ((cb > 0 && g_jmp_buf[li] == cb) || (str.len(cfn) > 0 && str.eq(g_jmp_file.get(li), cfn) == 1)) { 1 } else { 0 }
+        if same_last == 1 {
+            g_jmp_col[li] = cc
+            if li < g_jmp_top_off.len() { g_jmp_top_off[li] = cur_off }
+            if li <= 0 { return 0 }
+            g_jmp_idx = li - 1
         } else {
-            break
+            g_jmp_buf.push(cb); g_jmp_row.push(cr); g_jmp_col.push(cc)
+            g_jmp_file.push(cfn); g_jmp_ts.push(pos.epoch_ms() / 1000); g_jmp_extra.push(0)
+            g_jmp_top_off.push(cur_off)
+            g_jmp_idx = n - 1
         }
+    } else {
+        if g_jmp_idx < g_jmp_top_off.len() && g_jmp_buf[g_jmp_idx] == cb && g_jmp_row[g_jmp_idx] == cr {
+            g_jmp_top_off[g_jmp_idx] = cur_off
+        }
+        g_jmp_idx -= 1
     }
-    g_jmp_idx = next_idx
-    let tb = jump_resolve_buf(g_jmp_idx)
-    if tb > 0 && buf_is_valid(tb) == 1 {
-        let _ = win_set_buf(cur_win(), tb)
-        let _ = win_set_cursor(cur_win(), g_jmp_row[g_jmp_idx], g_jmp_col[g_jmp_idx])
-        return 1
-    }
-    0
+    jump_apply_idx(g_jmp_idx, cb)
 }
 pub fn jump_fwd() -> i64 {
     if g_jmp_idx + 1 >= g_jmp_row.len() { return 0 }
-    g_jmp_idx += 1
-    let tb = jump_resolve_buf(g_jmp_idx)
-    if tb > 0 && buf_is_valid(tb) == 1 {
-        let _ = win_set_buf(cur_win(), tb)
-        let _ = win_set_cursor(cur_win(), g_jmp_row[g_jmp_idx], g_jmp_col[g_jmp_idx])
-        return 1
+    let cw = cur_win()
+    let cb = cur_buf(); let cr = win_get_crow(cw)
+    if g_jmp_idx >= 0 && g_jmp_idx < g_jmp_top_off.len() && g_jmp_buf[g_jmp_idx] == cb && g_jmp_row[g_jmp_idx] == cr {
+        g_jmp_top_off[g_jmp_idx] = win_calc_top_off(cw)
     }
-    0
+    g_jmp_idx += 1
+    jump_apply_idx(g_jmp_idx, cb)
 }
 
 // ===========================================================================
@@ -20435,11 +20692,157 @@ pub fn win_get_tagstack(w_raw: i64) -> i64 {
         V.tbl_set_s(out, "length", V.mk_int(0))
         return out
     }
-    let items = V.deepcopy(V.tbl_get_s(cur, "items"))
+    let raw_items = V.tbl_get_s(cur, "items")
+    let items = V.mk_list()
+    var ii: i64 = 1
+    while ii <= V.tbl_len(raw_items) {
+        let it = V.deepcopy(V.tbl_get_i(raw_items, ii))
+        if V.kind(it) == VK_TABLE && V.tbl_has_s(it, "_top_off") == 1 {
+            V.tbl_rawset(it, V.mk_str("_top_off"), VID_NIL)
+        }
+        V.tbl_push(items, it)
+        ii += 1
+    }
     V.tbl_set_s(out, "curidx", V.mk_int(V.as_int(V.tbl_get_s(cur, "curidx"))))
     V.tbl_set_s(out, "items", items)
     V.tbl_set_s(out, "length", V.mk_int(V.tbl_len(items)))
     out
+}
+pub fn tagstack_push(w_raw: i64, tagname: str, matchnr: i64, from_b: i64, from_r: i64, from_c1: i64, top_off: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let wi = w - 1000
+    var cur = g_win_tagstack[wi]
+    if cur == 0 || V.kind(cur) != VK_TABLE {
+        cur = V.mk_empty_dict()
+        V.tbl_set_s(cur, "curidx", V.mk_int(1))
+        V.tbl_set_s(cur, "items", V.mk_list())
+        g_win_tagstack[wi] = cur
+    }
+    var curidx = V.as_int(V.tbl_get_s(cur, "curidx"))
+    if curidx < 1 { curidx = 1 }
+    let old_items = V.tbl_get_s(cur, "items")
+    let nl = V.mk_list()
+    var i: i64 = 1
+    while i < curidx && i <= V.tbl_len(old_items) {
+        V.tbl_push(nl, V.tbl_get_i(old_items, i))
+        i += 1
+    }
+    let it = V.mk_empty_dict()
+    let fr = V.mk_list()
+    V.tbl_set_i(fr, 1, V.mk_int(from_b))
+    V.tbl_set_i(fr, 2, V.mk_int(from_r))
+    V.tbl_set_i(fr, 3, V.mk_int(from_c1))
+    V.tbl_set_i(fr, 4, V.mk_int(0))
+    V.tbl_set_s(it, "from", fr)
+    V.tbl_set_s(it, "matchnr", V.mk_int(if matchnr > 0 { matchnr } else { 1 }))
+    V.tbl_set_s(it, "tagname", V.mk_str(tagname))
+    if top_off >= 0 { V.tbl_set_s(it, "_top_off", V.mk_int(top_off)) }
+    V.tbl_push(nl, it)
+    V.tbl_set_s(cur, "items", nl)
+    V.tbl_set_s(cur, "curidx", V.mk_int(V.tbl_len(nl) + 1))
+}
+pub fn tagstack_pop(w_raw: i64, cnt: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let wi = w - 1000
+    let cur = g_win_tagstack[wi]
+    if cur == 0 || V.kind(cur) != VK_TABLE { set_err("E73: Tag stack empty"); return 0 }
+    let items = V.tbl_get_s(cur, "items")
+    let n = V.tbl_len(items)
+    if n == 0 { set_err("E73: Tag stack empty"); return 0 }
+    let curidx = V.as_int(V.tbl_get_s(cur, "curidx"))
+    if curidx <= 1 { set_err("E555: at bottom of tag stack"); return 0 }
+    var ni = curidx - (if cnt > 0 { cnt } else { 1 })
+    if ni < 1 { ni = 1 }
+    V.tbl_set_s(cur, "curidx", V.mk_int(ni))
+    let it = V.tbl_get_i(items, ni)
+    if V.kind(it) != VK_TABLE { return 0 }
+    let fr = V.tbl_get_s(it, "from")
+    if V.kind(fr) != VK_TABLE { return 0 }
+    let fb = V.as_int(V.tbl_get_i(fr, 1))
+    let fl = V.as_int(V.tbl_get_i(fr, 2))
+    let fc1 = V.as_int(V.tbl_get_i(fr, 3))
+    let old_b = g_win_buf[wi]
+    let switched = if fb > 0 && buf_is_valid(fb) == 1 && fb != old_b { 1 } else { 0 }
+    if switched == 1 { let _ = win_set_buf(w, fb) }
+    let _ = win_set_cursor(w, if fl > 0 { fl } else { 1 }, if fc1 > 0 { fc1 - 1 } else { 0 })
+    let jop = V.as_str(get_option_val("jumpoptions", 0, 0))
+    let use_view = if str.contains(jop, "view") == 1 { 1 } else { 0 }
+    let has_off = V.tbl_has_s(it, "_top_off")
+    if use_view == 1 && has_off == 1 {
+        let off = V.as_int(V.tbl_get_s(it, "_top_off"))
+        if win_restore_top_off(w, off) == 0 { win_center_cursor(w) }
+    } else {
+        win_center_cursor(w)
+    }
+    1
+}
+pub fn tagstack_retag_name(w_raw: i64, from_b: i64, from_r: i64, from_c1: i64, top_off: i64) -> str {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return "" }
+    let wi = w - 1000
+    let cur = g_win_tagstack[wi]
+    if cur == 0 || V.kind(cur) != VK_TABLE { return "" }
+    let items = V.tbl_get_s(cur, "items")
+    let n = V.tbl_len(items)
+    let curidx = V.as_int(V.tbl_get_s(cur, "curidx"))
+    if n == 0 || curidx < 1 || curidx > n { return "" }
+    let it = V.tbl_get_i(items, curidx)
+    if V.kind(it) != VK_TABLE { return "" }
+    let tnm = V.as_str(V.tbl_get_s(it, "tagname"))
+    let fr = V.mk_list()
+    V.tbl_set_i(fr, 1, V.mk_int(from_b))
+    V.tbl_set_i(fr, 2, V.mk_int(from_r))
+    V.tbl_set_i(fr, 3, V.mk_int(from_c1))
+    V.tbl_set_i(fr, 4, V.mk_int(0))
+    V.tbl_set_s(it, "from", fr)
+    if top_off >= 0 { V.tbl_set_s(it, "_top_off", V.mk_int(top_off)) }
+    V.tbl_set_s(cur, "curidx", V.mk_int(curidx + 1))
+    tnm
+}
+pub fn tagstack_format(w_raw: i64) -> str {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return "  # TO tag         FROM line  in file/text\n>" }
+    let wi = w - 1000
+    let cur = g_win_tagstack[wi]
+    var sb = StringBuilder.with_capacity(128)
+    sb.push_str("  # TO tag         FROM line  in file/text")
+    if cur == 0 || V.kind(cur) != VK_TABLE {
+        sb.push_str("\n>")
+        return sb.finish()
+    }
+    let items = V.tbl_get_s(cur, "items")
+    let n = V.tbl_len(items)
+    let curidx = V.as_int(V.tbl_get_s(cur, "curidx"))
+    let cb = g_win_buf[wi]
+    var i: i64 = 1
+    while i <= n {
+        let it = V.tbl_get_i(items, i)
+        sb.push_byte(10)
+        if i == curidx { sb.push_byte(62) } else { sb.push_byte(32) }
+        let is_s = str.from_i64(i)
+        var p1 = 2 - str.len(is_s); while p1 > 0 { sb.push_byte(32); p1 -= 1 }; sb.push_str(is_s)
+        let mnr = V.as_int(V.tbl_get_s(it, "matchnr"))
+        let ms = str.from_i64(if mnr > 0 { mnr } else { 1 })
+        var p2 = 3 - str.len(ms); while p2 > 0 { sb.push_byte(32); p2 -= 1 }; sb.push_str(ms)
+        sb.push_byte(32)
+        let tnm = V.as_str(V.tbl_get_s(it, "tagname"))
+        sb.push_str(tnm)
+        var p3 = 16 - str.len(tnm); if p3 < 1 { p3 = 1 }; while p3 > 0 { sb.push_byte(32); p3 -= 1 }
+        let fr = V.tbl_get_s(it, "from")
+        let fb = if V.kind(fr) == VK_TABLE { V.as_int(V.tbl_get_i(fr, 1)) } else { 0 }
+        let fl = if V.kind(fr) == VK_TABLE { V.as_int(V.tbl_get_i(fr, 2)) } else { 0 }
+        let fls = str.from_i64(fl)
+        var p4 = 5 - str.len(fls); while p4 > 0 { sb.push_byte(32); p4 -= 1 }; sb.push_str(fls)
+        sb.push_str("  ")
+        if fb > 0 && fb != cb && buf_is_valid(fb) == 1 {
+            sb.push_str(buf_get_name(fb))
+        }
+        i += 1
+    }
+    if curidx > n { sb.push_str("\n>") }
+    sb.finish()
 }
 pub fn win_set_tagstack(w_raw: i64, d: i64, action: str) -> i64 {
     let w = resolve_win(w_raw)
@@ -24363,13 +24766,14 @@ pub fn shada_read(path_in: str, force: i64) -> i64 {
         var mj_f = StrVec.with_capacity(64); var mj_r = Vec.with_capacity(64); var mj_c = Vec.with_capacity(64)
         var mj_ts = Vec.with_capacity(64); var mj_ex = Vec.with_capacity(64)
         shada_merge_pos_lists(g_jmp_file, g_jmp_row, g_jmp_col, g_jmp_ts, g_jmp_extra, d_jmp_f, d_jmp_r, d_jmp_c, d_jmp_ts, d_jmp_ex, 100, mj_f, mj_r, mj_c, mj_ts, mj_ex)
-        g_jmp_buf.clear(); g_jmp_row.clear(); g_jmp_col.clear(); g_jmp_file.clear(); g_jmp_ts.clear(); g_jmp_extra.clear()
+        g_jmp_buf.clear(); g_jmp_row.clear(); g_jmp_col.clear(); g_jmp_file.clear(); g_jmp_ts.clear(); g_jmp_extra.clear(); g_jmp_top_off.clear()
         var ji: i64 = 0
         while ji < mj_r.len() {
             let fnm = mj_f.get(ji)
             let fb = buf_find_by_name(fnm)
             g_jmp_buf.push(if fb > 0 { fb } else { 0 })
             g_jmp_file.push(fnm); g_jmp_row.push(mj_r[ji]); g_jmp_col.push(mj_c[ji]); g_jmp_ts.push(mj_ts[ji]); g_jmp_extra.push(mj_ex[ji])
+            g_jmp_top_off.push(-1)
             ji += 1
         }
         g_jmp_idx = g_jmp_row.len()

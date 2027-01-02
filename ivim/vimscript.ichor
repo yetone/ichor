@@ -7044,12 +7044,30 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         return 0
     }
+    if str.eq(cname, "pop") == 1 || str.eq(cname, "po") == 1 {
+        let pcnt = if has_range == 1 && raw_r2 > 0 { raw_r2 } else { 1 }
+        if ST.tagstack_pop(w, pcnt) == 0 { return 1 }
+        return 0
+    }
+    if str.eq(cname, "tags") == 1 {
+        ST.emit_msg(ST.tagstack_format(w), 0)
+        return 0
+    }
     if str.eq(cname, "tselect") == 1 || str.eq(cname, "ts") == 1 || str.eq(cname, "tjump") == 1 || str.eq(cname, "tj") == 1 ||
        str.eq(cname, "tag") == 1 || str.eq(cname, "ta") == 1 ||
        str.eq(cname, "stselect") == 1 || str.eq(cname, "sts") == 1 || str.eq(cname, "stjump") == 1 || str.eq(cname, "stj") == 1 ||
        str.eq(cname, "stag") == 1 || str.eq(cname, "sta") == 1 {
-        let tnm = AC.trim_ws(arg)
-        if str.len(tnm) == 0 { ST.set_err("E73: Tag stack empty"); return 1 }
+        var tnm = AC.trim_ws(arg)
+        var is_retag: i64 = 0
+        let from_b_t = b
+        let from_r_t = cur_l
+        let from_c1_t = ST.win_get_ccol(w) + 1
+        let from_off_t = ST.win_calc_top_off(w)
+        if str.len(tnm) == 0 {
+            tnm = ST.tagstack_retag_name(w, from_b_t, from_r_t, from_c1_t, from_off_t)
+            if str.len(tnm) == 0 { ST.set_err("E73: Tag stack empty"); return 1 }
+            is_retag = 1
+        }
         let is_re_tag = if str.starts_with(tnm, "/") == 1 { 1 } else { 0 }
         let search_pat = if is_re_tag == 1 { str.slice(tnm, 1, str.len(tnm)) } else { tnm }
         let tlist = AC.taglist_search(search_pat, 1 - is_re_tag)
@@ -7099,6 +7117,10 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         if str.eq(cname, "stag") == 1 || str.eq(cname, "sta") == 1 || str.eq(cname, "stjump") == 1 || str.eq(cname, "stj") == 1 {
             let _ = ST.win_split(0, 0, 1)
         }
+        if is_retag == 0 {
+            ST.tagstack_push(ST.cur_win(), tnm, tidx, from_b_t, from_r_t, from_c1_t, from_off_t)
+        }
+        ST.jump_push(from_b_t, from_r_t, from_c1_t - 1)
         // Check if target file resolves via realpath to the current buffer (avoids symlink E325/reopen!)
         let cur_nm = ST.buf_get_name(ST.cur_buf())
         let rp_cur = if str.len(cur_nm) > 0 { pos.realpath(cur_nm) } else { "" }
@@ -7114,7 +7136,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             let c0_t = str.byte_at(tcmd, 0)
             if c0_t >= 48 && c0_t <= 57 {
                 let lno = str.to_i64(tcmd)
-                if lno >= 1 { let _ = ST.win_set_cursor(tw_t, lno, 0) }
+                if lno >= 1 { let _ = ST.win_set_cursor(tw_t, lno, 0); ST.win_center_cursor(tw_t) }
             } else if c0_t == 47 || c0_t == 63 {
                 // Search command /^pattern$/ or ?pattern?
                 var pe = str.len(tcmd)
@@ -9804,6 +9826,19 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 let f0 = g_arglist.get(0)
                 let _ = ST.buf_load_file(b, f0)
                 let _ = ST.win_set_cursor(w, 1, 0)
+                var ali_r: i64 = 1
+                while ali_r < g_arglist.len() {
+                    let ef = g_arglist.get(ali_r)
+                    let efull = if ST.is_uri_scheme(ef) == 1 { ef }
+                                else if str.byte_at(ef, 0) != 47 { ST.normalize_path(str.concat(ST.effective_cwd(), str.concat("/", ef))) }
+                                else { ST.normalize_path(ef) }
+                    if ST.buf_find_exact(efull) <= 0 {
+                        let nb_a = ST.buf_create(1, 0)
+                        ST.buf_set_name(nb_a, efull)
+                        ST.buf_set_loaded_val(nb_a, 0)
+                    }
+                    ali_r += 1
+                }
             }
             ST.cli_args_clear()
             var ai_sy: i64 = 0
@@ -9864,8 +9899,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         let is_split_n = if str.eq(cname, "snext") == 1 || str.eq(cname, "sn") == 1 { 1 } else { 0 }
         let dir = if is_split_n == 1 || str.eq(cname, "next") == 1 || str.eq(cname, "n") == 1 { 1 } else { -1 }
         if is_split_n == 1 {
-            let nb_sn = ST.buf_create(1, 0)
-            let nw_sn = ST.win_split_tree(0, 0, 0, w, nb_sn, 0)
+            let nw_sn = ST.win_split_tree(0, 0, 0, w, b, 0)
             let _ = ST.set_cur_win(nw_sn)
         }
         if dir == -1 {
@@ -12593,7 +12627,20 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             let cs = str.from_i64(ST.jump_col_at(ji))
             let jb = ST.jump_buf_at(ji)
             let jfn = ST.jump_file_at(ji)
-            let label = if str.len(jfn) > 0 { jfn } else if jb > 0 && ST.buf_is_valid(jb) == 1 { ST.buf_get_line(jb, ST.jump_row_at(ji) - 1) } else { "" }
+            var label = ""
+            if jb == b && jb > 0 && ST.buf_is_valid(jb) == 1 {
+                let raw_jl = ST.buf_get_line(jb, ST.jump_row_at(ji) - 1)
+                var jls: i64 = 0
+                while jls < str.len(raw_jl) && (str.byte_at(raw_jl, jls) == 32 || str.byte_at(raw_jl, jls) == 9) { jls += 1 }
+                label = str.slice(raw_jl, jls, str.len(raw_jl))
+            } else if str.len(jfn) > 0 {
+                label = AC.fnamemodify(jfn, ":.")
+            } else if jb > 0 && ST.buf_is_valid(jb) == 1 {
+                let raw_jl = ST.buf_get_line(jb, ST.jump_row_at(ji) - 1)
+                var jls: i64 = 0
+                while jls < str.len(raw_jl) && (str.byte_at(raw_jl, jls) == 32 || str.byte_at(raw_jl, jls) == 9) { jls += 1 }
+                label = str.slice(raw_jl, jls, str.len(raw_jl))
+            }
             if ji == cur_i { sb.push_byte(62) } else { sb.push_byte(32) }
             var p1 = 3 - str.len(ds); while p1 > 0 { sb.push_byte(32); p1 -= 1 }; sb.push_str(ds)
             sb.push_byte(32)

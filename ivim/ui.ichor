@@ -2033,15 +2033,25 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let tab_w = if ts_raw_ui > 0 { ts_raw_ui } else { 8 }
     // Adjust topline when soft-wrapped lines push cursor past bottom of window (exact Neovim update_topline!)
     let do_center_top = if is_cur == 1 { ST.win_take_center_top(w) } else { 0 }
+    let is_sms_top = V.as_bool_i64(ST.get_option_val("smoothscroll", 2, w))
     if do_center_top == 1 && do_wrap == 1 && text_w > 0 && crow >= 1 && crow <= lcnt {
         let cur_lrows = if ST.fold_closed(b, crow) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, crow - 1), text_w, tab_w) }
         let target_above = if eff_wh > cur_lrows { (eff_wh - cur_lrows) / 2 } else { 0 }
         var rows_ab: i64 = 0
         var ctop = crow
+        var cskip: i64 = 0
         while ctop > 1 {
             let pr = ctop - 1
             let pr_rows = if ST.fold_closed(b, pr) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, pr - 1), text_w, tab_w) }
-            if rows_ab + pr_rows > target_above { break }
+            if rows_ab + pr_rows > target_above {
+                if is_sms_top == 1 && target_above > rows_ab {
+                    let keep_r = target_above - rows_ab
+                    cskip = (pr_rows - keep_r) * text_w
+                    rows_ab = target_above
+                    ctop = pr
+                }
+                break
+            }
             rows_ab += pr_rows
             ctop = pr
         }
@@ -2052,17 +2062,29 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
             rows_bl += if ST.fold_closed(b, br) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, br - 1), text_w, tab_w) }
             br += 1
         }
-        while ctop > 1 && rows_ab + rows_bl < eff_wh {
+        while ctop > 1 && rows_ab + rows_bl < eff_wh && cskip == 0 {
             let pr = ctop - 1
             let pr_rows = if ST.fold_closed(b, pr) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, pr - 1), text_w, tab_w) }
-            if rows_ab + rows_bl + pr_rows > eff_wh { break }
+            if rows_ab + rows_bl + pr_rows > eff_wh {
+                if is_sms_top == 1 {
+                    let keep_r = eff_wh - (rows_ab + rows_bl)
+                    if keep_r > 0 && keep_r < pr_rows {
+                        cskip = (pr_rows - keep_r) * text_w
+                        ctop = pr
+                    }
+                }
+                break
+            }
             rows_ab += pr_rows
             ctop = pr
         }
         top = ctop
         ST.win_set_top(w, top)
+        if cskip > 0 { ST.win_set_skipcol(w, cskip) }
     }
     if is_cur == 1 && do_wrap == 1 && text_w > 0 && crow >= top && crow <= lcnt {
+        let cur_sc0 = ST.win_get_skipcol(w)
+        let top_sk_rows = if cur_sc0 > 0 { (cur_sc0 + text_w - 1) / text_w } else { 0 }
         var used_rows: i64 = 0
         var rl = top
         while rl <= crow {
@@ -2072,61 +2094,40 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 let fce_w = ST.fold_closed_end(b, fcs_w)
                 rl = if fce_w >= rl { fce_w + 1 } else { rl + 1 }
             } else {
-                let wln = ST.buf_get_line(b, rl - 1)
-                let wll = str.len(wln)
-                var wvc: i64 = 0
-                var wbi: i64 = 0
-                while wbi < wll {
-                    let wb0 = str.byte_at(wln, wbi)
-                    if wb0 == 9 {
-                        wvc += tab_w - (wvc % tab_w); wbi += 1
-                    } else if wb0 < 0x80 {
-                        wvc += 1; wbi += 1
-                    } else {
-                        let wsl = U.utf8_seq_len(wb0)
-                        let wcp = U.utf8_decode_at(wln, wbi)
-                        let ww0 = U.cp_width(wcp)
-                        if ww0 > 0 { wvc += ww0 }
-                        wbi += if wsl > 0 && wbi + wsl <= wll { wsl } else { 1 }
-                    }
+                var lrows = line_wrap_rows(ST.buf_get_line(b, rl - 1), text_w, tab_w)
+                if rl == top && top_sk_rows > 0 {
+                    lrows = if lrows > top_sk_rows { lrows - top_sk_rows } else { 1 }
                 }
-                let lrows = if wvc == 0 { 1 } else { (wvc + text_w - 1) / text_w }
                 used_rows += lrows
                 rl += 1
             }
         }
+        var new_sc_wrap = cur_sc0
         while used_rows > eff_wh && top < crow {
             let fcs_w = ST.fold_closed(b, top)
             if fcs_w > 0 {
                 used_rows -= 1
                 let fce_w = ST.fold_closed_end(b, fcs_w)
                 top = if fce_w >= top { fce_w + 1 } else { top + 1 }
+                new_sc_wrap = 0
             } else {
-                let wln = ST.buf_get_line(b, top - 1)
-                let wll = str.len(wln)
-                var wvc: i64 = 0
-                var wbi: i64 = 0
-                while wbi < wll {
-                    let wb0 = str.byte_at(wln, wbi)
-                    if wb0 == 9 {
-                        wvc += tab_w - (wvc % tab_w); wbi += 1
-                    } else if wb0 < 0x80 {
-                        wvc += 1; wbi += 1
-                    } else {
-                        let wsl = U.utf8_seq_len(wb0)
-                        let wcp = U.utf8_decode_at(wln, wbi)
-                        let ww0 = U.cp_width(wcp)
-                        if ww0 > 0 { wvc += ww0 }
-                        wbi += if wsl > 0 && wbi + wsl <= wll { wsl } else { 1 }
-                    }
+                let full_lr = line_wrap_rows(ST.buf_get_line(b, top - 1), text_w, tab_w)
+                let cur_sk_r = if new_sc_wrap > 0 { (new_sc_wrap + text_w - 1) / text_w } else { 0 }
+                let vis_lr = if full_lr > cur_sk_r { full_lr - cur_sk_r } else { 1 }
+                let excess = used_rows - eff_wh
+                if is_sms_top == 1 && excess < vis_lr {
+                    new_sc_wrap = (cur_sk_r + excess) * text_w
+                    used_rows = eff_wh
+                    break
                 }
-                let lrows = if wvc == 0 { 1 } else { (wvc + text_w - 1) / text_w }
-                used_rows -= lrows
+                used_rows -= vis_lr
                 top += 1
+                new_sc_wrap = 0
             }
         }
-        if top > crow { top = crow }
+        if top > crow { top = crow; new_sc_wrap = 0 }
         ST.win_set_top(w, top)
+        if new_sc_wrap != cur_sc0 { ST.win_set_skipcol(w, new_sc_wrap) }
     }
     var cur_vcol: i64 = 0
     if crow >= 1 && crow <= lcnt {
