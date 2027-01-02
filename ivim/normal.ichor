@@ -4682,13 +4682,15 @@ fn handle_cmdline_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i
             let prev_ceb = ST.cmd_err_banner()
             if str.len(prev_ceb) > 0 { ST.set_cmd_err_banner("") }
             let pre_ex_b = ST.cur_buf()
+            let pre_ex_w = ST.cur_win()
+            let pre_ex_wc = ST.tab_normal_win_count(ST.cur_tab())
             let pre_ex_tick = ST.buf_changedtick(pre_ex_b)
             let _ = ex_fn(buf)
             ST.set_last_ex_cmdline("")
             let cmdh_after = V.as_int(ST.get_option_val("cmdheight", 3, ST.cur_tab()))
             let was_from_more = g_ex_from_more
             g_ex_from_more = 0
-            if str.len(ST.last_err()) == 0 && str.eq(ST.status_msg(), cmd_disp) == 1 && (cmdh_after == 0 || was_from_more == 1 || str.len(cmd_disp) >= ST.screen_cols()) {
+            if str.len(ST.last_err()) == 0 && str.eq(ST.status_msg(), cmd_disp) == 1 && (cmdh_after == 0 || was_from_more == 1 || str.len(cmd_disp) >= ST.screen_cols() || ST.cur_win() != pre_ex_w || ST.tab_normal_win_count(ST.cur_tab()) != pre_ex_wc) {
                 ST.set_status_msg("")
             }
             if str.len(prev_ceb) > 0 && str.len(ST.last_err()) == 0 {

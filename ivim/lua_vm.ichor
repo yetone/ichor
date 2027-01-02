@@ -201,6 +201,7 @@ const BI_IO_LINES: i64    = 219
 const BI_IO_POPEN: i64    = 220
 const BI_IO_TMPFILE: i64  = 221
 const BI_IO_FLUSH: i64    = 222
+const BI_IO_READ: i64     = 223
 
 // coroutine.* 230..239
 const BI_CO_CREATE: i64   = 230
@@ -1070,6 +1071,7 @@ pub fn init() {
     let itbl = V.mk_table()
     reg_bi(itbl, "open", BI_IO_OPEN); reg_bi(itbl, "type", BI_IO_TYPE)
     reg_bi(itbl, "write", BI_IO_WRITE); reg_bi(itbl, "close", BI_IO_FCLOSE)
+    reg_bi(itbl, "read", BI_IO_READ)
     reg_bi(itbl, "lines", BI_IO_LINES)
     reg_bi(itbl, "popen", BI_IO_POPEN)
     reg_bi(itbl, "tmpfile", BI_IO_TMPFILE)
@@ -2271,7 +2273,7 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             }
             g_mret.clear(); return VID_NIL
         }
-        ST.emit_msg(msg_p, 0)
+        ST.emit_lua_print(msg_p)
         if str.contains(msg_p, "\n") == 1 && ST.lua_dbg_active() == 0 && ST.has_any_ui() == 1 {
             ST.set_more_prompt(1)
         }
@@ -2416,6 +2418,9 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         let _ = call_val(fn_v, ca, host)
         let _ = g_stack_src.pop(); let _ = g_stack_line.pop(); let _ = g_stack_fn.pop(); let _ = g_stack_tail.pop()
         if g_err_flag == 1 {
+            if V.kind(g_err_val) == VK_STR && str.eq(V.raw_str(g_err_val), "__IVIM_OS_EXIT__") == 1 {
+                return VID_NIL
+            }
             var ev = g_err_val
             g_err_flag = prev_ef; g_err_val = prev_ev
             if fid == BI_XPCALL && V.kind(msgh) == VK_FUNC {
@@ -2588,7 +2593,18 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             let fin = V.tbl_get_s(g_pkg_loaded, mod)
             set_mret1(fin); return fin
         }
-        raise_err(err_sb.finish())
+        var em_req = err_sb.finish()
+        var ridx = g_stack_src.len() - 1
+        while ridx >= 0 && ridx < g_stack_tail.len() && g_stack_tail[ridx] != 0 { ridx -= 1 }
+        if ridx >= 0 && ridx < g_stack_src.len() {
+            let rln = if ridx < g_stack_line.len() { g_stack_line[ridx] } else { 1 }
+            if rln > 0 {
+                let raw_rs = g_stack_src.get(ridx)
+                let disp_rs = if str.len(raw_rs) > 1 && (str.byte_at(raw_rs, 0) == 64 || str.byte_at(raw_rs, 0) == 61) { str.slice(raw_rs, 1, str.len(raw_rs)) } else { raw_rs }
+                em_req = str.concat(disp_rs, str.concat(":", str.concat(str.from_i64(rln), str.concat(": ", em_req))))
+            }
+        }
+        raise_err(em_req)
         return VID_NIL
     }
     if fid == BI_JIT_STATUS { set_mret1(VID_TRUE); return VID_TRUE }
@@ -3819,9 +3835,18 @@ fn call_os_lib(fid: i64, args: i64) -> i64 {
         r = if pos.has_env(nm) == 1 { V.mk_str(pos.getenv(nm)) } else { VID_NIL }
     } else if fid == BI_OS_EXEC { r = V.mk_int(sys.exec(V.as_str(a1))) }
     else if fid == BI_OS_EXIT {
-        ST.set_exit_code(if V.kind(a1) == VK_INT { V.as_int(a1) } else if V.is_truthy_lua(a1) == 0 { 1 } else { 0 })
+        let vim_t_e = V.tbl_get_s(g_G, "vim")
+        let in_fe_e = if V.kind(vim_t_e) == VK_TABLE { V.is_truthy_lua(V.tbl_get_s(vim_t_e, "_in_fast_event")) } else { 0 }
+        if in_fe_e == 1 {
+            raise_err("E5560: os.exit must not be called in a fast event context")
+            return VID_NIL
+        }
+        let ecode = if V.kind(a1) == VK_INT { V.as_int(a1) } else if V.kind(a1) == VK_NIL || V.is_truthy_lua(a1) == 1 { 0 } else { 1 }
+        ST.set_exit_code(ecode)
+        V.tbl_set_s(ST.vars_v(), "exiting", V.mk_int(ecode))
         ST.set_running(0)
-        sys.exit_now(ST.exit_code())
+        raise_err("__IVIM_OS_EXIT__")
+        return VID_NIL
     } else if fid == BI_OS_REM {
         let p_rem = V.as_str(a1)
         let rc = if pos.stat_kind(p_rem) == 2 { pos.rmdir(p_rem) } else { pos.unlink(p_rem) }
@@ -4048,6 +4073,14 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
         set_mret1(r); return r
     }
     if fid == BI_IO_LINES {
+        if n == 0 || V.kind(a1) == VK_NIL {
+            let fh = V.mk_table()
+            V.tbl_set_s(fh, "__fh", V.mk_int(-1))
+            V.tbl_set_mt(fh, g_fh_mt)
+            let itf = V.mk_func(BI_IO_FLINES_ITER, "io.lines")
+            g_mret.clear(); g_mret.push(itf); g_mret.push(fh); g_mret.push(VID_NIL)
+            return itf
+        }
         let p = V.as_str(a1)
         let id = g_fh_path.len()
         g_fh_path.push(p); g_fh_mode.push("r")
@@ -4059,6 +4092,35 @@ fn call_io_lib(fid: i64, args: i64) -> i64 {
         let itf = V.mk_func(BI_IO_FLINES_ITER, "io.lines")
         g_mret.clear(); g_mret.push(itf); g_mret.push(fh); g_mret.push(VID_NIL)
         return itf
+    }
+    if fid == BI_IO_READ {
+        if n == 0 {
+            let r = lua_stdin_read_line(0, 0); set_mret1(r); return r
+        }
+        g_mret.clear()
+        var ri_io: i64 = 1
+        while ri_io <= n {
+            let fa = V.tbl_get_i(args, ri_io)
+            var rv: i64 = VID_NIL
+            if V.kind(fa) == VK_INT || V.kind(fa) == VK_FLOAT {
+                rv = lua_stdin_read_n(V.as_int(fa))
+            } else {
+                let fmt = if V.kind(fa) == VK_NIL { "*l" } else { V.as_str(fa) }
+                if str.starts_with(fmt, "*a") == 1 || str.starts_with(fmt, "a") == 1 {
+                    rv = lua_stdin_read_all()
+                } else {
+                    let keep_nl = if str.starts_with(fmt, "*L") == 1 || str.starts_with(fmt, "L") == 1 { 1 } else { 0 }
+                    rv = lua_stdin_read_line(keep_nl, 0)
+                }
+            }
+            g_mret.push(rv)
+            if V.kind(rv) == VK_NIL { break }
+            ri_io += 1
+        }
+        return if g_mret.len() > 0 { g_mret[0] } else { VID_NIL }
+    }
+    if fid == BI_IO_FLINES_ITER && (n == 0 || V.kind(a1) == VK_NIL) {
+        let r = lua_stdin_read_line(0, 1); set_mret1(r); return r
     }
     if V.kind(a1) == VK_TABLE && V.tbl_has_s(a1, "__fh") == 1 {
         let id = V.as_int(V.tbl_get_s(a1, "__fh"))

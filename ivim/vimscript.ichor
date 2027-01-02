@@ -1629,10 +1629,43 @@ fn ve_atom(s: str, pv: Vec[i64], host: fn(i64, i64) -> i64) -> i64 {
             }
             pv[0] = p; return V.mk_int(hv)
         }
+        if c == 48 && p + 1 < n && (str.byte_at(s, p + 1) == 111 || str.byte_at(s, p + 1) == 79) {
+            p += 2
+            var ov: i64 = 0
+            while p < n {
+                let oc = str.byte_at(s, p)
+                if oc >= 48 && oc <= 55 { ov = (ov << 3) | (oc - 48); p += 1 } else { break }
+            }
+            pv[0] = p; return V.mk_int(ov)
+        }
+        if c == 48 && p + 1 < n && (str.byte_at(s, p + 1) == 98 || str.byte_at(s, p + 1) == 66) {
+            p += 2
+            var bv: i64 = 0
+            while p < n {
+                let bc = str.byte_at(s, p)
+                if bc == 48 || bc == 49 { bv = (bv << 1) | (bc - 48); p += 1 } else { break }
+            }
+            pv[0] = p; return V.mk_int(bv)
+        }
         while p < n && str.byte_at(s, p) >= 48 && str.byte_at(s, p) <= 57 { p += 1 }
         if p < n && str.byte_at(s, p) == 46 && p + 1 < n && str.byte_at(s, p + 1) >= 48 && str.byte_at(s, p + 1) <= 57 {
             is_f = 1; p += 1
             while p < n && str.byte_at(s, p) >= 48 && str.byte_at(s, p) <= 57 { p += 1 }
+        }
+        if is_f == 0 && c == 48 && p > st + 1 {
+            var all_oct: i64 = 1
+            var oi_l = st + 1
+            while oi_l < p {
+                let oc_l = str.byte_at(s, oi_l)
+                if oc_l < 48 || oc_l > 55 { all_oct = 0; break }
+                oi_l += 1
+            }
+            if all_oct == 1 {
+                var ov2: i64 = 0
+                var oi2 = st + 1
+                while oi2 < p { ov2 = (ov2 << 3) | (str.byte_at(s, oi2) - 48); oi2 += 1 }
+                pv[0] = p; return V.mk_int(ov2)
+            }
         }
         if is_f == 1 && p < n && (str.byte_at(s, p) == 101 || str.byte_at(s, p) == 69) {
             var ep = p + 1
@@ -8940,6 +8973,8 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
     if str.eq(cname, "ls") == 1 || str.eq(cname, "buffers") == 1 || str.eq(cname, "files") == 1 {
         let filt = AC.trim_ws(arg)
         let alt_b = ST.alt_buf()
+        var out_ls = StringBuilder.with_capacity(128)
+        var out_cnt: i64 = 0
         var i: i64 = 1
         while i <= ST.buf_count_slots() {
             if ST.buf_is_valid(i) == 1 {
@@ -8970,12 +9005,25 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 var bns = str.from_i64(i)
                 while str.len(bns) < 3 { bns = str.concat(" ", bns) }
                 let nm = ST.buf_get_name(i)
-                let disp_nm = if str.len(nm) > 0 { nm } else { "[No Name]" }
-                let line_s = str.concat(bns, str.concat(u_ch, str.concat(cur_ch, str.concat(disp_ch, str.concat(mod_ch, str.concat(" \"", str.concat(disp_nm, "\"")))))))
-                ST.emit_msg(line_s, 0)
+                let disp_nm = if str.len(nm) > 0 { AC.fnamemodify(nm, ":.") } else { "[No Name]" }
+                if out_cnt > 0 || (ST.is_headless() == 1 && ST.is_embed() == 0) { out_ls.push_byte(10) }
+                out_ls.push_str(bns); out_ls.push_str(u_ch); out_ls.push_str(cur_ch); out_ls.push_str(disp_ch); out_ls.push_str(mod_ch)
+                out_ls.push_str("  \""); out_ls.push_str(disp_nm); out_ls.push_byte(34)
+                let cur_len = 3 + 4 + 3 + str.len(disp_nm) + 1
+                var pad_n = 40 - cur_len
+                if pad_n < 1 { pad_n = 1 }
+                while pad_n > 0 { out_ls.push_byte(32); pad_n -= 1 }
+                let is_empty_b = if ST.buf_line_count(i) == 1 && str.len(ST.buf_get_line(i, 0)) == 0 { 1 } else { 0 }
+                let lnr_ls = if is_empty_b == 0 && ST.buf_is_loaded(i) == 1 && ST.buf_is_displayed(i) == 1 {
+                    let bw = ST.cur_win()
+                    if ST.win_get_buf(bw) == i { ST.win_get_crow(bw) } else { 0 }
+                } else { 0 }
+                out_ls.push_str("line "); out_ls.push_i64(lnr_ls)
+                out_cnt += 1
             }
             i += 1
         }
+        if out_cnt > 0 { ST.emit_msg(out_ls.finish(), 0) }
         return 0
     }
     if str.eq(cname, "uptime") == 1 {
@@ -12211,30 +12259,216 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         return 0
     }
+    if str.eq(cname, "packloadall") == 1 {
+        let cur_rtp = V.as_str(ST.get_option_val("runtimepath", 0, 0))
+        let pp_s = V.as_str(ST.get_option_val("packpath", 0, 0))
+        let pdirs = AC.split_str_by_byte(pp_s, 44)
+        var start_pkgs = StrVec.with_capacity(16)
+        var start_globs = StrVec.with_capacity(16)
+        var start_after_globs = StrVec.with_capacity(16)
+        var pi_pl: i64 = 1
+        while pi_pl <= V.tbl_len(pdirs) {
+            let pd = AC.trim_ws(V.as_str(V.tbl_get_i(pdirs, pi_pl)))
+            if str.len(pd) > 0 {
+                let pack_root = str.concat(pd, "/pack")
+                var had_pack_start: i64 = 0
+                var had_pack_after: i64 = 0
+                if pos.stat_kind(pack_root) == 2 {
+                    let cats = pos.listdir(pack_root)
+                    var ci_pl: i64 = 0
+                    while ci_pl < cats.len() {
+                        let sdir = str.concat(pack_root, str.concat("/", str.concat(cats.get(ci_pl), "/start")))
+                        if pos.stat_kind(sdir) == 2 {
+                            let plugs = pos.listdir(sdir)
+                            var gi_pl: i64 = 0
+                            while gi_pl < plugs.len() {
+                                let fp_pl = str.concat(sdir, str.concat("/", plugs.get(gi_pl)))
+                                if pos.stat_kind(fp_pl) == 2 {
+                                    had_pack_start = 1
+                                    start_pkgs.push(fp_pl)
+                                    let aft_pl = str.concat(fp_pl, "/after")
+                                    if pos.stat_kind(aft_pl) == 2 { had_pack_after = 1 }
+                                }
+                                gi_pl += 1
+                            }
+                        }
+                        ci_pl += 1
+                    }
+                }
+                if had_pack_start == 1 { start_globs.push(str.concat(pd, "/pack/*/start/*")) }
+                if had_pack_after == 1 { start_after_globs.push(str.concat(pd, "/pack/*/start/*/after")) }
+                let dstart = str.concat(pd, "/start")
+                var had_direct_start: i64 = 0
+                var had_direct_after: i64 = 0
+                if pos.stat_kind(dstart) == 2 {
+                    let dplugs = pos.listdir(dstart)
+                    var di_pl: i64 = 0
+                    while di_pl < dplugs.len() {
+                        let fp_pl = str.concat(dstart, str.concat("/", dplugs.get(di_pl)))
+                        if pos.stat_kind(fp_pl) == 2 {
+                            had_direct_start = 1
+                            start_pkgs.push(fp_pl)
+                            let aft_pl = str.concat(fp_pl, "/after")
+                            if pos.stat_kind(aft_pl) == 2 { had_direct_after = 1 }
+                        }
+                        di_pl += 1
+                    }
+                }
+                if had_direct_start == 1 { start_globs.push(str.concat(pd, "/start/*")) }
+                if had_direct_after == 1 { start_after_globs.push(str.concat(pd, "/start/*/after")) }
+            }
+            pi_pl += 1
+        }
+        if start_globs.len() > 0 {
+            let rtp_parts = AC.split_str_by_byte(cur_rtp, 44)
+            var nr = StrVec.with_capacity(V.tbl_len(rtp_parts) + start_globs.len() + start_after_globs.len() + 2)
+            let r_seen = StrMap.with_capacity(32)
+            var inserted_start: i64 = 0
+            var inserted_after: i64 = 0
+            var ri_pl: i64 = 1
+            while ri_pl <= V.tbl_len(rtp_parts) {
+                let rd = AC.trim_ws(V.as_str(V.tbl_get_i(rtp_parts, ri_pl)))
+                if str.len(rd) > 0 {
+                    let is_aft = if (str.len(rd) >= 6 && str.eq(str.slice(rd, str.len(rd) - 6, str.len(rd)), "/after") == 1) || str.eq(rd, "after") == 1 { 1 } else { 0 }
+                    if is_aft == 1 && inserted_after == 0 && ST.pack_is_inserted(rd) == 0 && str.contains(rd, "/opt/") == 0 {
+                        var ai_pl: i64 = 0
+                        while ai_pl < start_after_globs.len() {
+                            let sa = start_after_globs.get(ai_pl)
+                            if r_seen.contains(sa) == 0 { r_seen.insert(sa, 1); nr.push(sa) }
+                            ai_pl += 1
+                        }
+                        inserted_after = 1
+                    }
+                    if r_seen.contains(rd) == 0 { r_seen.insert(rd, 1); nr.push(rd) }
+                    if inserted_start == 0 && (ri_pl == 1 || ST.pack_is_inserted(rd) == 1 || str.contains(rd, "/opt/") == 1) {
+                        let nxt_is_opt = if ri_pl < V.tbl_len(rtp_parts) {
+                            let nd = AC.trim_ws(V.as_str(V.tbl_get_i(rtp_parts, ri_pl + 1)))
+                            if ST.pack_is_inserted(nd) == 1 || str.contains(nd, "/opt/") == 1 { 1 } else { 0 }
+                        } else { 0 }
+                        if nxt_is_opt == 0 {
+                            var si_pl: i64 = 0
+                            while si_pl < start_globs.len() {
+                                let sp = start_globs.get(si_pl)
+                                if r_seen.contains(sp) == 0 { r_seen.insert(sp, 1); nr.push(sp) }
+                                si_pl += 1
+                            }
+                            inserted_start = 1
+                        }
+                    }
+                }
+                ri_pl += 1
+            }
+            if inserted_start == 0 {
+                var si_pl: i64 = 0
+                while si_pl < start_globs.len() {
+                    let sp = start_globs.get(si_pl)
+                    if r_seen.contains(sp) == 0 { r_seen.insert(sp, 1); nr.push(sp) }
+                    si_pl += 1
+                }
+            }
+            if inserted_after == 0 {
+                var ai_pl: i64 = 0
+                while ai_pl < start_after_globs.len() {
+                    let sa = start_after_globs.get(ai_pl)
+                    if r_seen.contains(sa) == 0 { r_seen.insert(sa, 1); nr.push(sa) }
+                    ai_pl += 1
+                }
+            }
+            var sb_r = StringBuilder.with_capacity(256)
+            var ni_pl: i64 = 0
+            while ni_pl < nr.len() {
+                if ni_pl > 0 { sb_r.push_byte(44) }
+                sb_r.push_str(nr.get(ni_pl))
+                ni_pl += 1
+            }
+            let _ = ST.set_option_val("runtimepath", V.mk_str(sb_r.finish()), 0, 0, "set")
+        }
+        if bang == 0 {
+            var si_pl: i64 = 0
+            while si_pl < start_pkgs.len() {
+                let pdir = str.concat(start_pkgs.get(si_pl), "/plugin")
+                if pos.stat_kind(pdir) == 2 {
+                    let pfiles = pos.listdir(pdir)
+                    var fi_pl: i64 = 0
+                    while fi_pl < pfiles.len() {
+                        let fnm = pfiles.get(fi_pl)
+                        let ext = AC.path_ext(fnm)
+                        if str.eq(ext, "vim") == 1 || str.eq(ext, "lua") == 1 {
+                            let fp = str.concat(pdir, str.concat("/", fnm))
+                            if pos.stat_kind(fp) == 1 { let _ = exec_ex_line(str.concat("source ", fp), host) }
+                        }
+                        fi_pl += 1
+                    }
+                }
+                si_pl += 1
+            }
+        }
+        return 0
+    }
     if str.eq(cname, "packadd") == 1 || str.eq(cname, "pa") == 1 {
         if str.len(arg) > 0 {
             let cur_rtp = V.as_str(ST.get_option_val("runtimepath", 0, 0))
-            let rtp_dirs = AC.split_str_by_byte(cur_rtp, 44)
+            let cur_pp = V.as_str(ST.get_option_val("packpath", 0, 0))
+            let pp_dirs = AC.split_str_by_byte(cur_pp, 44)
             var found_pkg = ""
             var ri: i64 = 1
-            while ri <= V.tbl_len(rtp_dirs) && str.len(found_pkg) == 0 {
-                let rd = AC.trim_ws(V.as_str(V.tbl_get_i(rtp_dirs, ri)))
-                let pack_root = str.concat(rd, "/pack")
-                if str.len(rd) > 0 && pos.stat_kind(pack_root) == 2 {
-                    let sub = pos.listdir(pack_root)
-                    var si: i64 = 0
-                    while si < sub.len() {
-                        let cand = str.concat(pack_root, str.concat("/", str.concat(sub.get(si), str.concat("/opt/", arg))))
-                        if pos.stat_kind(cand) == 2 { found_pkg = cand; break }
-                        si += 1
+            while ri <= V.tbl_len(pp_dirs) && str.len(found_pkg) == 0 {
+                let rd = AC.trim_ws(V.as_str(V.tbl_get_i(pp_dirs, ri)))
+                if str.len(rd) > 0 {
+                    let pack_root = str.concat(rd, "/pack")
+                    if pos.stat_kind(pack_root) == 2 {
+                        let sub = pos.listdir(pack_root)
+                        var si: i64 = 0
+                        while si < sub.len() {
+                            let cand = str.concat(pack_root, str.concat("/", str.concat(sub.get(si), str.concat("/opt/", arg))))
+                            if pos.stat_kind(cand) == 2 { found_pkg = cand; break }
+                            si += 1
+                        }
+                    }
+                    if str.len(found_pkg) == 0 {
+                        let cand2 = str.concat(rd, str.concat("/opt/", arg))
+                        if pos.stat_kind(cand2) == 2 { found_pkg = cand2 }
                     }
                 }
                 ri += 1
             }
             if str.len(found_pkg) > 0 {
-                if str.contains(cur_rtp, found_pkg) == 0 {
-                    let _ = ST.set_option_val("runtimepath", V.mk_str(str.concat(cur_rtp, str.concat(",", found_pkg))), 0, 0, "set")
+                let pkg_aft = str.concat(found_pkg, "/after")
+                let has_aft = if pos.stat_kind(pkg_aft) == 2 { 1 } else { 0 }
+                let rtp_parts = AC.split_str_by_byte(cur_rtp, 44)
+                var nr = StrVec.with_capacity(V.tbl_len(rtp_parts) + 4)
+                let seen_pa = StrMap.with_capacity(32)
+                var ins_p: i64 = 0
+                var ins_a: i64 = 0
+                var rpi: i64 = 1
+                while rpi <= V.tbl_len(rtp_parts) {
+                    let rd = AC.trim_ws(V.as_str(V.tbl_get_i(rtp_parts, rpi)))
+                    if str.len(rd) > 0 {
+                        let is_aft = if (str.len(rd) >= 6 && str.eq(str.slice(rd, str.len(rd) - 6, str.len(rd)), "/after") == 1) || str.eq(rd, "after") == 1 { 1 } else { 0 }
+                        if has_aft == 1 && is_aft == 1 && ins_a == 0 {
+                            if seen_pa.contains(pkg_aft) == 0 { seen_pa.insert(pkg_aft, 1); nr.push(pkg_aft) }
+                            ins_a = 1
+                        }
+                        if seen_pa.contains(rd) == 0 { seen_pa.insert(rd, 1); nr.push(rd) }
+                        if rpi == 1 && ins_p == 0 {
+                            if seen_pa.contains(found_pkg) == 0 { seen_pa.insert(found_pkg, 1); nr.push(found_pkg) }
+                            ins_p = 1
+                        }
+                    }
+                    rpi += 1
                 }
+                if ins_p == 0 && seen_pa.contains(found_pkg) == 0 { nr.push(found_pkg) }
+                if has_aft == 1 && ins_a == 0 && seen_pa.contains(pkg_aft) == 0 { nr.push(pkg_aft) }
+                var sb_pa = StringBuilder.with_capacity(256)
+                var npi: i64 = 0
+                while npi < nr.len() {
+                    if npi > 0 { sb_pa.push_byte(44) }
+                    sb_pa.push_str(nr.get(npi))
+                    npi += 1
+                }
+                let _ = ST.set_option_val("runtimepath", V.mk_str(sb_pa.finish()), 0, 0, "set")
+                ST.pack_mark_inserted(found_pkg)
+                if has_aft == 1 { ST.pack_mark_inserted(pkg_aft) }
                 if bang == 0 {
                     let pdir = str.concat(found_pkg, "/plugin")
                     if pos.stat_kind(pdir) == 2 {
@@ -12273,11 +12507,18 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 if V.tbl_has_s(ST.vars_g(), "did_load_filetypes") == 0 {
                     let _ = exec_ex_line("runtime! filetype.lua", host)
                 }
+                if has_pl == 1 && V.tbl_has_s(ST.vars_g(), "did_load_ftplugin") == 0 {
+                    let _ = exec_ex_line("runtime! ftplugin.vim", host)
+                }
+                if has_in == 1 && V.tbl_has_s(ST.vars_g(), "did_indent_on") == 0 {
+                    let _ = exec_ex_line("runtime! indent.vim", host)
+                }
             } else if is_off == 1 {
                 if has_pl == 1 { g_ft_plugin = 0 }
                 if has_in == 1 { g_ft_indent = 0 }
                 if has_pl == 0 && has_in == 0 { g_ft_detect = 0; g_ft_plugin = 0; g_ft_indent = 0 }
             } else if str.contains(arg, "detect") == 1 {
+                g_ft_detect = 1
                 if V.tbl_has_s(ST.vars_g(), "did_load_filetypes") == 0 {
                     let _ = exec_ex_line("runtime! filetype.lua", host)
                 }
@@ -13749,6 +13990,8 @@ fn exec_set_cmd(arg: str, sc_in: i64, mod_verb: i64, host: fn(i64, i64) -> i64) 
     var i: i64 = 0
     let n = str.len(arg)
     let eff_verb = if mod_verb >= 0 { mod_verb } else { V.as_int(ST.get_option_val("verbose", 0, 0)) }
+    var q_sb = StringBuilder.with_capacity(64)
+    var q_cnt: i64 = 0
     while i < n {
         while i < n && (str.byte_at(arg, i) == 32 || str.byte_at(arg, i) == 9) { i += 1 }
         let st = i
@@ -13831,8 +14074,10 @@ fn exec_set_cmd(arg: str, sc_in: i64, mod_verb: i64, host: fn(i64, i64) -> i64) 
             }
             if eff_verb > 0 {
                 line_out = str.concat(line_out, fmt_last_set(ST.opt_last_file(full), ST.opt_last_line(full)))
+                ST.emit_msg(line_out, 0)
+            } else {
+                q_sb.push_str(line_out); q_cnt += 1
             }
-            ST.emit_msg(line_out, 0)
         } else if str.len(tok) > 1 && str.byte_at(tok, str.len(tok) - 1) == 60 { // opt< copy global value to local
             let nm = str.slice(tok, 0, str.len(tok) - 1)
             if OPT.exists(nm) == 0 {
@@ -13880,16 +14125,32 @@ fn exec_set_cmd(arg: str, sc_in: i64, mod_verb: i64, host: fn(i64, i64) -> i64) 
             let cur = V.as_bool_i64(ST.get_option_val(nm, -1, 0))
             let _ = ST.set_option_val_ex(nm, V.mk_bool(1 - cur), if sc_in == -2 { OPT.opt_scope(nm) } else { sc_in }, 0, "set", if sc_in == -2 { 1 } else { 0 })
         } else {
-            ST.clear_err()
-            let _ = ST.set_option_val_ex(tok, VID_TRUE, if sc_in == -2 { OPT.opt_scope(tok) } else { sc_in }, 0, "set", if sc_in == -2 { 1 } else { 0 })
-            if str.len(ST.last_err()) > 0 {
-                let sc_nm = if sc_in == -2 { "setlocal" } else if sc_in == 0 { "setglobal" } else { "set" }
-                if str.starts_with(ST.last_err(), "Vim(") == 0 {
-                    ST.set_err(str.concat("Vim(", str.concat(sc_nm, str.concat("):", ST.last_err()))))
+            let idx_b = OPT.find_idx(tok)
+            if idx_b >= 0 && OPT.opt_type(OPT.name_at(idx_b)) != 0 {
+                let full_b = OPT.name_at(idx_b)
+                let v_b = ST.get_option_val(full_b, -1, 0)
+                var line_out_b = str.concat("  ", str.concat(full_b, str.concat("=", ST.fmt_opt_val_str(v_b))))
+                if eff_verb > 0 {
+                    line_out_b = str.concat(line_out_b, fmt_last_set(ST.opt_last_file(full_b), ST.opt_last_line(full_b)))
+                    ST.emit_msg(line_out_b, 0)
+                } else {
+                    q_sb.push_str(line_out_b); q_cnt += 1
                 }
-                return 1
+            } else {
+                ST.clear_err()
+                let _ = ST.set_option_val_ex(tok, VID_TRUE, if sc_in == -2 { OPT.opt_scope(tok) } else { sc_in }, 0, "set", if sc_in == -2 { 1 } else { 0 })
+                if str.len(ST.last_err()) > 0 {
+                    let sc_nm = if sc_in == -2 { "setlocal" } else if sc_in == 0 { "setglobal" } else { "set" }
+                    if str.starts_with(ST.last_err(), "Vim(") == 0 {
+                        ST.set_err(str.concat("Vim(", str.concat(sc_nm, str.concat("):", ST.last_err()))))
+                    }
+                    return 1
+                }
             }
         }
+    }
+    if q_cnt > 0 {
+        ST.emit_msg(q_sb.finish(), 0)
     }
     0
 }

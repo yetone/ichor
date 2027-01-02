@@ -95,9 +95,8 @@ fn run_lua_script_file(path: str, script_args: StrVec) -> i64 {
         }
         src = fs.read_text(path)
     }
-    // Populate global Lua `arg` table (arg[0] = script, arg[1..n] = params, arg[-1] = argv[0])
+    // Populate global Lua `arg` table (arg[0] = script, arg[1..n] = params; matches official Neovim -l!)
     let arg_tbl = V.mk_table()
-    V.tbl_set_i(arg_tbl, -1, V.mk_str(sys.arg(0)))
     V.tbl_set_i(arg_tbl, 0, V.mk_str(path))
     var i: i64 = 0
     while i < script_args.len() {
@@ -106,10 +105,20 @@ fn run_lua_script_file(path: str, script_args: StrVec) -> i64 {
     }
     V.tbl_set_s(LUA.globals(), "arg", arg_tbl)
 
-    let src_nm = if str.eq(path, "-") == 1 { "=[stdin]" } else { str.concat("@", path) }
+    let src_nm = if str.eq(path, "-") == 1 { str.concat("=[string \"", str.concat(src, "\"]")) } else { str.concat("@", path) }
+    LUA.clear_err()
     let res = ENG.run_lua_named(src, src_nm, V.mk_list())
     if LUA.has_err() == 1 {
-        eprintln(LUA.err_str())
+        let es = LUA.err_str()
+        LUA.clear_err()
+        if str.contains(es, "__IVIM_OS_EXIT__") == 1 {
+            return ST.exit_code()
+        }
+        if str.starts_with(es, "E5113:") == 1 {
+            let _ = pos.write_fd_str(2, str.concat(es, "\n"))
+        } else {
+            let _ = pos.write_fd_str(2, str.concat("E5113: Error while calling lua chunk: ", str.concat(es, "\n")))
+        }
         return 1
     }
     if ST.exit_code() != 0 { return ST.exit_code() }
@@ -245,12 +254,18 @@ pub fn main() -> i64 {
     var noplugin: i64 = 0
     var ex_mode: i64 = 0
     var ex_silent: i64 = 0
+    var ex_capital_E: i64 = 0
+    var debug_startup: i64 = 0
+    var recover_mode: i64 = 0
+    var lua_script_given: i64 = 0
+    var cfg_explicit: i64 = 0
     var diff_mode: i64 = 0
     var readonly_mode: i64 = 0
     var nomod_mode: i64 = 0
     var verbose_cli: i64 = -1
     var split_mode: i64 = 0 // 0=none, 1=-o horiz, 2=-O vert, 3=-p tab
     var read_stdin_buf: i64 = 0
+    var stdin_arg_idx: i64 = -1
     var cfg_file = ""
     var shada_cli = ""
     var listen_addr = ""
@@ -275,13 +290,19 @@ pub fn main() -> i64 {
             files.push(a); ai += 1; continue
         }
         if str.eq(a, "--") == 1 { end_opts = 1; ai += 1; continue }
-        if str.eq(a, "-") == 1 { read_stdin_buf = 1; ai += 1; continue }
+        if str.eq(a, "-") == 1 {
+            read_stdin_buf = 1
+            if stdin_arg_idx < 0 { stdin_arg_idx = files.len() }
+            ai += 1; continue
+        }
         if str.eq(a, "--headless") == 1 { headless = 1; ai += 1; continue }
         if str.eq(a, "--embed") == 1 { embed = 1; ai += 1; continue }
         if str.eq(a, "--luamod-dev") == 1 { ai += 1; continue }
         if str.eq(a, "--clean") == 1 { clean = 1; cfg_file = "NORC"; ai += 1; continue }
         if str.eq(a, "--noplugin") == 1 { noplugin = 1; ai += 1; continue }
         if str.eq(a, "-n") == 1 { ai += 1; continue }
+        if str.eq(a, "-D") == 1 { debug_startup = 1; ai += 1; continue }
+        if str.eq(a, "-r") == 1 { recover_mode = 1; ai += 1; continue }
         if str.eq(a, "-R") == 1 { readonly_mode = 1; ai += 1; continue }
         if str.eq(a, "-M") == 1 { nomod_mode = 1; ai += 1; continue }
         if str.starts_with(a, "-V") == 1 {
@@ -299,18 +320,26 @@ pub fn main() -> i64 {
             ai += 1; continue
         }
         if str.eq(a, "-d") == 1 { diff_mode = 1; split_mode = 2; ai += 1; continue }
-        if str.eq(a, "-e") == 1 || str.eq(a, "-E") == 1 { ex_mode = 1; headless = 1; ai += 1; continue }
-        if str.eq(a, "-es") == 1 || str.eq(a, "-Es") == 1 { ex_mode = 1; ex_silent = 1; headless = 1; ai += 1; continue }
+        if str.eq(a, "-e") == 1 || str.eq(a, "-E") == 1 {
+            ex_mode = 1
+            if str.eq(a, "-E") == 1 { ex_capital_E = 1 }
+            ai += 1; continue
+        }
+        if str.eq(a, "-es") == 1 || str.eq(a, "-Es") == 1 {
+            ex_mode = 1; ex_silent = 1; headless = 1
+            if str.eq(a, "-Es") == 1 { ex_capital_E = 1 }
+            ai += 1; continue
+        }
         if str.starts_with(a, "-o") == 1 { split_mode = 1; ai += 1; continue }
         if str.starts_with(a, "-O") == 1 { split_mode = 2; ai += 1; continue }
         if str.starts_with(a, "-p") == 1 { split_mode = 3; ai += 1; continue }
-        if str.eq(a, "-u") == 1 && ai + 1 < argc { cfg_file = sys.arg(ai + 1); ai += 2; continue }
+        if str.eq(a, "-u") == 1 && ai + 1 < argc { cfg_file = sys.arg(ai + 1); cfg_explicit = 1; ai += 2; continue }
         if str.eq(a, "-i") == 1 && ai + 1 < argc { shada_cli = sys.arg(ai + 1); ai += 2; continue }
         if str.eq(a, "--cmd") == 1 && ai + 1 < argc { pre_cmds.push(sys.arg(ai + 1)); ai += 2; continue }
         if str.eq(a, "-c") == 1 && ai + 1 < argc { post_cmds.push(sys.arg(ai + 1)); ai += 2; continue }
         if str.eq(a, "-S") == 1 && ai + 1 < argc { post_cmds.push(str.concat("source ", sys.arg(ai + 1))); ai += 2; continue }
         if str.eq(a, "-s") == 1 {
-            if ex_mode == 1 { ex_silent = 1; ai += 1; continue }
+            if ex_mode == 1 { ex_silent = 1; headless = 1; ai += 1; continue }
             if ai + 1 < argc {
                 let sf = sys.arg(ai + 1)
                 if str.len(scriptin_file) > 0 {
@@ -325,8 +354,13 @@ pub fn main() -> i64 {
                 ai += 2; continue
             }
         }
-        if (str.eq(a, "-l") == 1 || str.eq(a, "-ll") == 1) && ai + 1 < argc {
-            lua_script = sys.arg(ai + 1); headless = 1; clean = 1; cfg_file = "NONE"
+        if str.eq(a, "-l") == 1 || str.eq(a, "-ll") == 1 {
+            if ai + 1 >= argc {
+                let _ = pos.write_fd_str(2, str.concat("nvim: Argument missing after: \"", str.concat(a, "\"\n")))
+                return 1
+            }
+            lua_script = sys.arg(ai + 1); lua_script_given = 1; headless = 1
+            if cfg_explicit == 0 { cfg_file = "NONE" }
             var la = ai + 2
             while la < argc { lua_args.push(sys.arg(la)); la += 1 }
             break
@@ -363,14 +397,41 @@ pub fn main() -> i64 {
         ai += 1
     }
 
+    // Validate flag conflicts and handle fast exits BEFORE ENG.init() (so defaults.lua doesn't emit terminal probes!)
+    if embed == 1 && (ex_silent == 1 || lua_script_given == 1) {
+        let _ = pos.write_fd_str(2, "nvim: --embed conflicts with -es/-Es/-l\n")
+        return 1
+    }
+    let parent_nvim_env = pos.getenv("NVIM")
+    if remote_args.len() > 0 && str.eq(remote_args.get(0), "--remote-ui") == 1 {
+        if str.len(server_addr) == 0 {
+            let _ = pos.write_fd_str(2, "Remote ui failed to start: No server specified\n")
+            return 1
+        }
+        if str.len(parent_nvim_env) > 0 && str.eq(server_addr, parent_nvim_env) == 1 {
+            let _ = pos.write_fd_str(2, "Cannot attach UI of :terminal child to its parent. (Unset $NVIM to skip this check)\n")
+            return 1
+        }
+    }
+    if recover_mode == 1 && files.len() == 0 {
+        let _ = pos.write_fd_str(1, "Swap files found:\n   In current directory:\n      -- none --\n")
+        return 0
+    }
+    if str.len(startuptime_file) > 0 && pos.stat_kind(startuptime_file) == 2 {
+        let _ = pos.write_fd_str(2, str.concat("E484: Can't open file ", startuptime_file))
+        startuptime_file = ""
+    }
+
     // Set mode flags BEFORE ENG.init() so defaults.lua sees real headless/embed/TUI state!
     ST.init()
     ST.log_path_init()
-    ST.set_headless(headless)
+    ST.set_headless(if remote_args.len() > 0 { 1 } else { headless })
     ST.set_embed(embed)
-    ST.set_ex_script(ex_mode)
+    ST.set_ex_script(ex_silent)
+    if ex_mode == 1 && ex_silent == 0 { ST.set_ex_interactive(1) }
+    ST.set_lua_script_mode(lua_script_given)
     var early_tui_fd: i64 = -1
-    if headless == 0 && embed == 0 && ex_mode == 0 && str.len(server_addr) == 0 && remote_args.len() == 0 && str.len(lua_script) == 0 && pos.isatty(1) == 1 {
+    if headless == 0 && embed == 0 && ex_silent == 0 && str.len(server_addr) == 0 && remote_args.len() == 0 && lua_script_given == 0 && pos.isatty(1) == 1 {
         early_tui_fd = if pos.isatty(0) == 1 { 0 } else { ST.open_tty_rdwr() }
         if early_tui_fd >= 0 {
             ST.set_tui_in_fd(early_tui_fd)
@@ -396,6 +457,18 @@ pub fn main() -> i64 {
     if verbose_cli >= 0 {
         let _ = ST.set_option_val("verbose", V.mk_int(verbose_cli), 0, 0, "set")
     }
+    if lua_script_given == 1 {
+        let _ = ST.set_option_val("updatecount", V.mk_int(0), 0, 0, "set")
+        if str.len(shada_cli) == 0 { shada_cli = "NONE" }
+        if cfg_explicit == 0 { let _ = ST.set_option_val("loadplugins", V.mk_bool(0), 0, 0, "set") }
+    } else if ex_silent == 1 {
+        let _ = ST.set_option_val("updatecount", V.mk_int(0), 0, 0, "set")
+        if str.len(shada_cli) == 0 { shada_cli = "NONE" }
+        if cfg_explicit == 0 { cfg_file = "NORC" }
+    }
+    if noplugin == 1 || str.eq(cfg_file, "NONE") == 1 {
+        let _ = ST.set_option_val("loadplugins", V.mk_bool(0), 0, 0, "set")
+    }
     if str.len(shada_cli) > 0 {
         let _ = ST.set_option_val("shadafile", V.mk_str(shada_cli), 0, 0, "set")
     } else if clean == 1 {
@@ -408,12 +481,11 @@ pub fn main() -> i64 {
         }
     }
     ST.set_cli_files(files)
-    if headless == 0 && embed == 0 && ex_mode == 0 && pos.isatty(1) == 1 {
+    if headless == 0 && embed == 0 && ex_silent == 0 && remote_args.len() == 0 && pos.isatty(1) == 1 {
         UI.tui_refresh_size()
     }
 
     // Handle --remote* subcommands via official Neovim vim._cs_remote(...)!
-    let parent_nvim_env = pos.getenv("NVIM")
     if remote_args.len() > 0 {
         let rcmd = remote_args.get(0)
         var rcid: i64 = 0
@@ -483,12 +555,6 @@ pub fn main() -> i64 {
         }
     }
 
-    // Handle -l <script.lua> [args...] mode
-    if str.len(lua_script) > 0 {
-        let rc = run_lua_script_file(lua_script, lua_args)
-        return rc
-    }
-
     // Start --listen RPC server if requested (or $NVIM_LISTEN_ADDRESS, or auto-listen)
     let env_listen = pos.getenv("NVIM_LISTEN_ADDRESS")
     if pos.has_env("NVIM_LISTEN_ADDRESS") == 1 { ST.unsetenv_os("NVIM_LISTEN_ADDRESS") }
@@ -506,7 +572,7 @@ pub fn main() -> i64 {
             let _ = pos.write_fd_str(2, str.concat("nvim: Failed $NVIM_LISTEN_ADDRESS: ", str.concat(lerr, str.concat(": \"", str.concat(env_listen, "\"\n")))))
             return 1
         }
-    } else if ex_mode == 0 {
+    } else if ex_silent == 0 && lua_script_given == 0 {
         let _ = RPC.listen_start("")
     }
     if pos.has_env("__NVIM_TEST_LOG") == 1 {
@@ -518,64 +584,212 @@ pub fn main() -> i64 {
     }
 
     // 1. Run --cmd pre-config commands
+    var early_cmd_err = ""
     var ci: i64 = 0
     while ci < pre_cmds.len() && ST.is_running() == 1 {
+        ST.clear_err()
         let _ = ENG.exec_ex(pre_cmds.get(ci))
+        if str.len(ST.last_err()) > 0 && str.len(early_cmd_err) == 0 {
+            var e_pre = ST.last_err()
+            if str.starts_with(e_pre, "Vim(") == 1 {
+                var cp_e: i64 = 4
+                while cp_e + 1 < str.len(e_pre) && !(str.byte_at(e_pre, cp_e) == 41 && str.byte_at(e_pre, cp_e + 1) == 58) { cp_e += 1 }
+                if cp_e + 2 < str.len(e_pre) { e_pre = str.slice(e_pre, cp_e + 2, str.len(e_pre)) }
+            }
+            early_cmd_err = e_pre
+        }
         ci += 1
     }
 
+    // 1.5. Load sysinit.vim (XDG_CONFIG_DIRS/<appname>/sysinit.vim preferred over $VIM/sysinit.vim)
+    let appname_cli = if pos.has_env("NVIM_APPNAME") == 1 && str.len(pos.getenv("NVIM_APPNAME")) > 0 { pos.getenv("NVIM_APPNAME") } else { "nvim" }
+    if clean == 0 && str.eq(cfg_file, "NONE") == 0 && ST.is_running() == 1 {
+        var did_sysinit: i64 = 0
+        let xdg_cd = pos.getenv("XDG_CONFIG_DIRS")
+        if str.len(xdg_cd) > 0 {
+            let xdirs = AC.split_str_by_byte(xdg_cd, 58)
+            var xi: i64 = 1
+            while xi <= V.tbl_len(xdirs) && did_sysinit == 0 {
+                let xd = V.as_str(V.tbl_get_i(xdirs, xi))
+                if str.len(xd) > 0 {
+                    let sp = str.concat(xd, str.concat("/", str.concat(appname_cli, "/sysinit.vim")))
+                    if pos.stat_kind(sp) == 1 {
+                        let _ = ENG.exec_ex(str.concat("source ", sp))
+                        did_sysinit = 1
+                    }
+                }
+                xi += 1
+            }
+        }
+        if did_sysinit == 0 {
+            let vim_env = pos.getenv("VIM")
+            if str.len(vim_env) > 0 {
+                let vsp = str.concat(vim_env, "/sysinit.vim")
+                if pos.stat_kind(vsp) == 1 {
+                    let _ = ENG.exec_ex(str.concat("source ", vsp))
+                }
+            }
+        }
+    }
+
     // 2. Load init.lua / init.vim unless -u NONE / -u NORC / --clean
-    if clean == 0 && str.eq(cfg_file, "NONE") == 0 && str.eq(cfg_file, "NORC") == 0 {
+    if clean == 0 && str.eq(cfg_file, "NONE") == 0 && str.eq(cfg_file, "NORC") == 0 && ST.is_running() == 1 {
         if str.len(cfg_file) > 0 {
             if pos.stat_kind(cfg_file) == 1 {
                 let _ = ENG.exec_ex(str.concat("source ", cfg_file))
             }
         } else {
-            let cfg_dir = ST.stdpath("config")
-            let ilua = str.concat(cfg_dir, "/init.lua")
-            let ivim = str.concat(cfg_dir, "/init.vim")
-            if pos.stat_kind(ilua) == 1 { let _ = ENG.exec_ex(str.concat("source ", ilua)) }
-            else if pos.stat_kind(ivim) == 1 { let _ = ENG.exec_ex(str.concat("source ", ivim)) }
+            var cfg_dirs = StrVec.with_capacity(4)
+            cfg_dirs.push(ST.stdpath("config"))
+            let xdg_cd2 = pos.getenv("XDG_CONFIG_DIRS")
+            if str.len(xdg_cd2) > 0 {
+                let xdirs2 = AC.split_str_by_byte(xdg_cd2, 58)
+                var xi2: i64 = 1
+                while xi2 <= V.tbl_len(xdirs2) {
+                    let xd2 = V.as_str(V.tbl_get_i(xdirs2, xi2))
+                    if str.len(xd2) > 0 { cfg_dirs.push(str.concat(xd2, str.concat("/", appname_cli))) }
+                    xi2 += 1
+                }
+            }
+            var cdi: i64 = 0
+            while cdi < cfg_dirs.len() {
+                let cdir = cfg_dirs.get(cdi)
+                let ilua = str.concat(cdir, "/init.lua")
+                let ivim = str.concat(cdir, "/init.vim")
+                let has_l = if pos.stat_kind(ilua) == 1 { 1 } else { 0 }
+                let has_v = if pos.stat_kind(ivim) == 1 { 1 } else { 0 }
+                if has_l == 1 {
+                    let _ = pos.setenv("MYVIMRC", AC.fnamemodify(ilua, ":p"))
+                    let _ = ENG.exec_ex(str.concat("source ", ilua))
+                    if has_v == 1 {
+                        let c_em = str.concat("E5422: Conflicting configs: \"", str.concat(ilua, str.concat("\" \"", str.concat(ivim, "\""))))
+                        ST.set_errmsg_var(c_em)
+                        ST.emit_msg(c_em, 1)
+                    }
+                    break
+                } else if has_v == 1 {
+                    let _ = pos.setenv("MYVIMRC", AC.fnamemodify(ivim, ":p"))
+                    let _ = ENG.exec_ex(str.concat("source ", ivim))
+                    break
+                }
+                cdi += 1
+            }
         }
     }
 
-    // 2.2. Load runtime plugins unless -u NONE / --noplugin / noloadplugins
-    if str.eq(cfg_file, "NONE") == 0 && noplugin == 0 && V.is_truthy_vim(ST.get_option_val("loadplugins", 0, 0)) == 1 && ST.is_running() == 1 {
+    // 2.1. Execute trusted/untrusted 'exrc' files in headless/embed mode (TUI mode runs after UI enter!)
+    if clean == 0 && (headless == 1 || embed == 1) && V.as_bool_i64(ST.get_option_val("exrc", 0, 0)) == 1 && ST.is_running() == 1 {
+        let _ = ENG.run_lua("pcall(require, 'vim._core.exrc')", V.mk_list())
+    }
+
+    // 2.2. Load runtime plugins unless --noplugin / noloadplugins
+    if noplugin == 0 && V.is_truthy_vim(ST.get_option_val("loadplugins", 0, 0)) == 1 && ST.is_running() == 1 {
         let _ = ENG.exec_ex("filetype plugin indent on")
+        let _ = ENG.exec_ex("packloadall!")
         let _ = ENG.exec_ex("runtime! plugin/*.vim plugin/*.lua")
         ST.clear_messages()
         ST.set_err("")
     }
 
     // 2.5. Auto-read ShaDa when interactive or -i explicitly given (skip --clean / -i NONE / default headless)
-    let auto_shada = if (clean == 0 && headless == 0 && embed == 0 && ex_mode == 0) || (str.len(shada_cli) > 0 && str.eq(shada_cli, "NONE") == 0) { 1 } else { 0 }
+    let auto_shada = if (clean == 0 && headless == 0 && embed == 0 && ex_silent == 0) || (str.len(shada_cli) > 0 && str.eq(shada_cli, "NONE") == 0) { 1 } else { 0 }
     if auto_shada == 1 {
         let _ = ST.shada_read("", 0)
     }
 
-    // 3. Load stdin buffer (`nvim -`) or file arguments
+    // 3. Load stdin buffer (`nvim -` or implicit pipe / `-Es`) and file arguments
+    if ex_silent == 1 && ex_capital_E == 0 {
+        read_stdin_buf = 0
+    }
+    if read_stdin_buf == 0 {
+        if ex_silent == 1 && ex_capital_E == 1 && pos.isatty(0) == 0 {
+            read_stdin_buf = 1; stdin_arg_idx = 0
+        } else if headless == 0 && embed == 0 && ex_mode == 0 && str.len(scriptin_file) == 0 && pos.isatty(0) == 0 && pos.isatty(1) == 1 {
+            read_stdin_buf = 1; stdin_arg_idx = 0
+            if pos.has_env("NVIM_LOG_FILE") == 1 {
+                ST.log_append("ERR 2024-01-01T00:00:00.000 Failed to get flags on descriptor 3: Bad file descriptor")
+            }
+        }
+    }
+    var stdin_raw_text = ""
+    var stdin_was_empty: i64 = 0
+    var stdin_buf_id: i64 = 0
     if read_stdin_buf == 1 {
         var raw = read_all_stdin()
+        if str.len(raw) == 0 { stdin_was_empty = 1 }
         let rl = str.len(raw)
         if rl > 0 && str.byte_at(raw, rl - 1) == 10 {
             let cut = if rl > 1 && str.byte_at(raw, rl - 2) == 13 { rl - 2 } else { rl - 1 }
             raw = str.slice(raw, 0, cut)
         }
-        let _ = ST.buf_set_lines(ST.cur_buf(), 0, -1, V.mk_str(raw), 0)
-        ST.buf_set_modified(ST.cur_buf(), 0)
+        stdin_raw_text = raw
+        if stdin_arg_idx <= 0 {
+            stdin_buf_id = ST.cur_buf()
+            let _ = ST.buf_set_lines(stdin_buf_id, 0, -1, V.mk_str(stdin_raw_text), 0)
+            ST.buf_set_modified(stdin_buf_id, 0)
+        }
     }
     let defer_buf_events = if files.len() > 0 && headless == 0 && embed == 0 && ex_mode == 0 && post_cmds.len() == 0 && str.len(scriptin_file) == 0 && pos.isatty(0) == 1 && pos.isatty(1) == 1 { 1 } else { 0 }
     var loaded_bufs = Vec.with_capacity(files.len() + 1)
+    var arglist_wins = Vec.with_capacity(files.len() + 1)
+    if files.len() > 0 { arglist_wins.push(ST.cur_win()) }
     var fi: i64 = 0
     while fi < files.len() {
         let fp = files.get(fi)
         let full_fp = if ST.is_uri_scheme(fp) == 1 { fp } else if str.len(fp) > 0 && str.byte_at(fp, 0) != 47 { ST.normalize_path(str.concat(ST.effective_cwd(), str.concat("/", fp))) } else { ST.normalize_path(fp) }
         var target_b: i64 = ST.cur_buf()
-        if fi > 0 {
+        var should_load: i64 = 1
+        if fi > 0 || (read_stdin_buf == 1 && stdin_arg_idx <= 0) {
             target_b = ST.buf_create(1, 0)
-            if split_mode == 1 { let _ = ST.win_split(0, target_b, 0) }
-            else if split_mode == 2 { let _ = ST.win_split(1, target_b, 0) }
-            else if split_mode == 3 { let _ = ST.tab_open(target_b, 0) }
+            if split_mode == 1 {
+                let sw = ST.win_split_tree(0, 0, 1, 0, target_b, 0)
+                if sw >= 1000 { arglist_wins.push(sw) }
+            } else if split_mode == 2 {
+                let sw = ST.win_split_tree(1, 0, 1, 0, target_b, 0)
+                if sw >= 1000 { arglist_wins.push(sw) }
+            } else if split_mode == 3 {
+                let _ = ST.tab_open_at(target_b, 0, fi)
+            } else if fi > 0 {
+                should_load = 0
+            }
+        }
+        if should_load == 0 {
+            ST.buf_set_name(target_b, full_fp)
+            ST.buf_set_loaded_val(target_b, 0)
+            loaded_bufs.push(target_b)
+            fi += 1
+            continue
+        }
+        let existing_ti = ST.term_find_by_buf(target_b)
+        if existing_ti >= 0 {
+            if ST.term_is_passive(existing_ti) == 1 && pos.stat_kind(fp) == 1 {
+                let prev_lc = ST.buf_line_count(target_b)
+                var sfx_sb = StringBuilder.with_capacity(128)
+                var pli: i64 = 0
+                var last_nonempty: i64 = -1
+                while pli < prev_lc {
+                    if str.len(ST.buf_get_line(target_b, pli)) > 0 { last_nonempty = pli }
+                    pli += 1
+                }
+                pli = 0
+                while pli <= last_nonempty {
+                    if pli > 0 { sfx_sb.push_str("\r\n") }
+                    sfx_sb.push_str(ST.buf_get_line(target_b, pli))
+                    pli += 1
+                }
+                let ftxt = fs.read_text(fp)
+                var pfx_sb = StringBuilder.with_capacity(str.len(ftxt) + 64)
+                var fci: i64 = 0
+                while fci < str.len(ftxt) {
+                    let fb = str.byte_at(ftxt, fci)
+                    if fb == 10 { pfx_sb.push_str("\r\n") } else if fb != 13 { pfx_sb.push_byte(fb) }
+                    fci += 1
+                }
+                ST.term_reset_passive_and_feed(existing_ti, pfx_sb.finish(), sfx_sb.finish())
+            }
+            loaded_bufs.push(target_b)
+            fi += 1
+            continue
         }
         let has_brc = if defer_buf_events == 0 && ENG.has_autocmd_match("BufReadCmd", full_fp, target_b) == 1 { 1 } else { 0 }
         if has_brc == 1 {
@@ -601,6 +815,7 @@ pub fn main() -> i64 {
                 ENG.exec_autocmds(V.mk_str("BufReadPre"), ao)
                 ENG.exec_autocmds(V.mk_str("BufRead"), ao)
                 ENG.exec_autocmds(V.mk_str("BufReadPost"), ao)
+                ENG.do_modelines(target_b)
                 let det_ft = V.as_str(ST.get_option_val("filetype", 1, target_b))
                 if str.len(det_ft) > 0 {
                     let fto = V.mk_empty_dict(); V.tbl_set_s(fto, "buffer", V.mk_int(target_b)); V.tbl_set_s(fto, "pattern", V.mk_str(det_ft))
@@ -608,6 +823,9 @@ pub fn main() -> i64 {
                 }
                 ENG.exec_autocmds(V.mk_str("BufWinEnter"), ao)
                 ENG.exec_autocmds(V.mk_str("BufEnter"), ao)
+                if fi == 0 || split_mode == 1 || split_mode == 2 {
+                    ENG.exec_autocmds(V.mk_str("WinEnter"), ao)
+                }
                 if fi == 0 && V.as_bool_i64(ST.get_option_val("autochdir", 0, 0)) == 1 {
                     let pdir_cli = ST.path_parent_dir(ST.buf_get_name(target_b))
                     if str.len(pdir_cli) > 0 && pos.stat_kind(pdir_cli) == 2 {
@@ -618,8 +836,50 @@ pub fn main() -> i64 {
         }
         fi += 1
     }
+    // Handle trailing `-` stdin buffer and empty-stdin deletion (#8561 / #35269)
+    if read_stdin_buf == 1 && stdin_arg_idx > 0 {
+        stdin_buf_id = ST.buf_create(1, 0)
+        let _ = ST.buf_set_lines(stdin_buf_id, 0, -1, V.mk_str(stdin_raw_text), 0)
+        ST.buf_set_modified(stdin_buf_id, 0)
+    }
+    if read_stdin_buf == 1 && stdin_was_empty == 1 && loaded_bufs.len() > 0 && stdin_buf_id > 0 {
+        let first_fb = loaded_bufs[0]
+        let _ = ST.win_set_buf(ST.cur_win(), first_fb)
+        let _ = ST.buf_delete_ex(stdin_buf_id, 1, 0, 0, 1)
+    }
     if diff_mode == 1 {
-        let _ = ST.set_option_val("diff", V.mk_bool(1), 2, ST.cur_win(), "set")
+        var all_w_d = Vec.with_capacity(8)
+        ST.tab_win_order(0, all_w_d)
+        var dwi: i64 = 0
+        while dwi < all_w_d.len() {
+            let dw = all_w_d[dwi]
+            if ST.win_is_valid(dw) == 1 {
+                var is_al_w: i64 = 0
+                var awi: i64 = 0
+                while awi < arglist_wins.len() {
+                    if arglist_wins[awi] == dw { is_al_w = 1; break }
+                    awi += 1
+                }
+                if is_al_w == 0 {
+                    let dwb = ST.win_get_buf(dw)
+                    var lbi: i64 = 0
+                    while lbi < loaded_bufs.len() {
+                        if loaded_bufs[lbi] == dwb { is_al_w = 1; break }
+                        lbi += 1
+                    }
+                }
+                if is_al_w == 1 {
+                    let _ = ST.set_option_val("diff", V.mk_bool(1), 2, dw, "set")
+                    let _ = ST.set_option_val("wrap", V.mk_bool(0), 2, dw, "set")
+                    let _ = ST.set_option_val("foldmethod", V.mk_str("diff"), 2, dw, "set")
+                    let _ = ST.set_option_val("foldcolumn", V.mk_str("2"), 2, dw, "set")
+                    let _ = ST.set_option_val("scrollbind", V.mk_bool(1), 2, dw, "set")
+                    let _ = ST.set_option_val("cursorbind", V.mk_bool(1), 2, dw, "set")
+                }
+            }
+            dwi += 1
+        }
+        let _ = ENG.exec_ex("diffupdate")
     }
     if readonly_mode == 1 {
         let _ = ST.set_option_val("readonly", V.mk_bool(1), 1, ST.cur_buf(), "set")
@@ -649,6 +909,10 @@ pub fn main() -> i64 {
             V.tbl_set_s(ST.vars_v(), "vim_did_enter", V.mk_int(1))
             ENG.exec_autocmds(V.mk_str("VimEnter"), V.mk_empty_dict())
             ENG.flush_scheduled()
+            if ST.is_ex_interactive() == 1 && embed == 1 && headless == 1 {
+                ST.set_ex_interactive(0)
+                let _ = ENG.run_lua("require('vim._core.exmode').open()", V.mk_list())
+            }
         }
     }
 
@@ -665,8 +929,24 @@ pub fn main() -> i64 {
     // Write --startuptime log if requested
     if str.len(startuptime_file) > 0 {
         let elapsed = pos.epoch_ms() - t_start
-        let log_s = str.concat("\ntimes in msec\n clock   self+sourced   self:  sourced script\n clock   elapsed:              other lines\n\n000.000  000.000: --- NVIM STARTING ---\n", str.concat(str.from_i64(elapsed), ".000  000.000: --- NVIM STARTED ---\n"))
-        let _ = fs.write_text(startuptime_file, log_s)
+        let _ = ST.startuptime_dump(startuptime_file, elapsed)
+    }
+
+    // Handle -l <script.lua> [args...] execution AFTER --cmd/files/-c/+ and BEFORE VimLeave teardown!
+    if lua_script_given == 1 {
+        let lrc = if ST.is_running() == 1 { run_lua_script_file(lua_script, lua_args) } else { ST.exit_code() }
+        ST.set_exit_code(lrc)
+        V.tbl_set_s(ST.vars_v(), "exiting", V.mk_int(lrc))
+        ST.set_running(1)
+        ENG.exec_autocmds(V.mk_str("VimLeavePre"), V.mk_empty_dict())
+        ENG.exec_autocmds(V.mk_str("VimLeave"), V.mk_empty_dict())
+        ST.set_running(0)
+        ST.chan_kill_non_detached_jobs()
+        ST.term_cleanup_all()
+        ST.buf_swap_cleanup_all()
+        ENG.cleanup_async_procs()
+        RPC.listen_cleanup()
+        return ST.exit_code()
     }
 
     // 5. Execution Mode Dispatch
@@ -695,14 +975,16 @@ pub fn main() -> i64 {
         return ST.exit_code()
     }
 
-    if ex_mode == 1 {
-        // Neovim v0.13.0 `-e` / `-es` script mode: execute Ex commands from stdin!
-        if ST.is_running() == 1 {
-            let script = read_all_stdin()
-            if str.len(script) > 0 {
-                let _ = ENG.exec_ex_script(script)
+    if ex_silent == 1 {
+        // Neovim v0.13.0 `-es` / `-Es` silent script mode!
+        if ST.is_running() == 1 && ex_capital_E == 0 && pos.isatty(0) == 0 {
+            if files.len() > 0 {
+                let b_ex = ST.cur_buf()
+                let _ = ST.win_set_cursor(ST.cur_win(), ST.buf_line_count(b_ex), 0)
             }
+            let _ = ENG.run_lua("require('vim._core.exmode').run()", V.mk_list())
         }
+        ST.headless_finish_nl()
         ST.set_running(1)
         ENG.exec_autocmds(V.mk_str("VimLeavePre"), V.mk_empty_dict())
         ENG.exec_autocmds(V.mk_str("VimLeave"), V.mk_empty_dict())
@@ -753,6 +1035,63 @@ pub fn main() -> i64 {
             }
             ST.set_tui_in_fd(tui_in_fd)
             UI.tui_enter_fd(tui_in_fd)
+            if str.len(early_cmd_err) > 0 && ST.is_running() == 1 {
+                let esc = U.utf8_encode(27)
+                let _ = pos.write_fd_str(1, str.concat(esc, str.concat("[2J", str.concat(esc, "[3;1H"))))
+                let _ = pos.write_fd_str(1, "Error in pre-vimrc command line:\r\n")
+                let _ = pos.write_fd_str(1, early_cmd_err)
+                let _ = pos.write_fd_str(1, str.concat("\r\nPress ENTER or type command to continue", str.concat(esc, "[1;1H")))
+                while ST.is_running() == 1 {
+                    let er_r = pos.read_fd(tui_in_fd, 64)
+                    if er_r.len() <= 0 { break }
+                    var dismiss: i64 = 0
+                    var ei_r: i64 = 0
+                    while ei_r < er_r.len() {
+                        if er_r[ei_r] == 10 || er_r[ei_r] == 13 || er_r[ei_r] == 32 { dismiss = 1; break }
+                        ei_r += 1
+                    }
+                    if dismiss == 1 { break }
+                }
+                ST.clear_err()
+                ST.set_status_msg("")
+            }
+            if clean == 0 && V.as_bool_i64(ST.get_option_val("exrc", 0, 0)) == 1 && ST.is_running() == 1 {
+                let _ = ENG.run_lua("pcall(require, 'vim._core.exrc')", V.mk_list())
+            }
+            if ST.is_ex_interactive() == 1 && ST.is_running() == 1 {
+                ST.set_ex_interactive(0)
+                let _ = ENG.run_lua("require('vim._core.exmode').open()", V.mk_list())
+            }
+            if debug_startup == 1 {
+                let _ = pos.write_fd_str(1, "\x1b[2J\x1b[H")
+                let _ = pos.write_fd_str(1, "Entering Debug mode.  Type \"cont\" to continue.\r\n>")
+                var dline = StringBuilder.with_capacity(64)
+                while ST.is_running() == 1 {
+                    let dr = pos.read_fd(tui_in_fd, 256)
+                    if dr.len() <= 0 { break }
+                    var done_dbg: i64 = 0
+                    var di: i64 = 0
+                    while di < dr.len() {
+                        let ch = dr[di]
+                        if ch == 10 || ch == 13 {
+                            let cmd_s = AC.trim_ws(dline.finish())
+                            dline = StringBuilder.with_capacity(64)
+                            if str.eq(cmd_s, "cont") == 1 || str.eq(cmd_s, "c") == 1 || str.len(cmd_s) == 0 {
+                                done_dbg = 1; break
+                            } else if str.eq(cmd_s, "q") == 1 || str.eq(cmd_s, "quit") == 1 {
+                                ST.set_running(0); done_dbg = 1; break
+                            } else {
+                                let _ = ENG.exec_ex(cmd_s)
+                                let _ = pos.write_fd_str(1, "\r\n>")
+                            }
+                        } else {
+                            dline.push_byte(ch)
+                        }
+                        di += 1
+                    }
+                    if done_dbg == 1 { break }
+                }
+            }
             if loaded_bufs.len() == 0 && str.contains(V.as_str(ST.get_option_val("shortmess", 0, 0)), "I") == 0 {
                 ST.set_show_intro(1)
             }

@@ -1073,12 +1073,20 @@ fn syn_try_nextgroup(b: i64, ns: i64, winhl: str, ln: str, span_e: i64, start_po
             cur_sw = ST.syn_m_skipwhite_at(bi)
         } else {
             let grp = ST.syn_r_grp_at(bi)
+            var sp_ms = p; var sp_me = bme; var sp_hs = p; var sp_he = bme
+            let soff_ng = ST.syn_r_soff_at(bi)
+            if str.len(soff_ng) > 0 {
+                ST.syn_apply_offset(soff_ng, p, bme, span_e, off4)
+                sp_ms = off4[0]; sp_me = off4[1]; sp_hs = off4[2]; sp_he = off4[3]
+                if sp_me < sp_ms { sp_me = sp_ms }
+                if sp_he < sp_hs { sp_he = sp_hs }
+            }
             let ep = ST.syn_r_end_at(bi)
             let eoff_all = ST.syn_r_eoff_at(bi)
             let skip_p = ST.syn_r_skip_at(bi)
             let rc = ST.syn_r_contains_at(bi)
             let self_n = ST.syn_list_allows(b, rc, grp)
-            let found_end = syn_find_region_end(ST.syn_r_start_at(bi), ep, eoff_all, skip_p, self_n, ln, bme, span_e, end_se, end_eoff)
+            let found_end = syn_find_region_end(ST.syn_r_start_at(bi), ep, eoff_all, skip_p, self_n, ln, sp_me, span_e, end_se, end_eoff)
             var res = if found_end == 1 { end_se[0] } else { span_e }
             var re = if found_end == 1 { end_se[1] } else { span_e }
             if found_end == 1 && str.len(end_eoff.get(0)) > 0 {
@@ -1089,30 +1097,30 @@ fn syn_try_nextgroup(b: i64, ns: i64, winhl: str, ln: str, span_e: i64, start_po
             let mg = ST.syn_r_matchgroup_at(bi)
             let is_tr = ST.syn_r_trans_at(bi)
             if str.len(mg) > 0 {
-                syn_rec_push(p, res, grp)
-                syn_rec_push(p, bme, mg)
+                syn_rec_push(sp_ms, res, grp)
+                syn_rec_push(sp_ms, sp_me, mg)
                 if found_end == 1 && re > res { syn_rec_push(res, re, mg) }
-                syn_push_hl_span(ns, winhl, mg, p, bme, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
-                if is_tr == 0 { syn_push_hl_span(ns, winhl, grp, bme, res, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+                syn_push_hl_span(ns, winhl, mg, sp_hs, sp_he, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                if is_tr == 0 { syn_push_hl_span(ns, winhl, grp, sp_me, res, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
                 if found_end == 1 && re > res { syn_push_hl_span(ns, winhl, mg, res, re, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
             } else {
-                syn_rec_push(p, re, grp)
-                if is_tr == 0 { syn_push_hl_span(ns, winhl, grp, p, re, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+                syn_rec_push(sp_ms, re, grp)
+                if is_tr == 0 { syn_push_hl_span(ns, winhl, grp, sp_hs, re, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
             }
             if ST.syn_r_concealends_at(bi) == 1 && row_conceal == 1 {
-                syn_push_conceal_span(ns, winhl, p, bme, ST.syn_r_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+                syn_push_conceal_span(ns, winhl, sp_hs, sp_he, ST.syn_r_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
                 if found_end == 1 && re > res { syn_push_conceal_span(ns, winhl, res, re, ST.syn_r_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl) }
             } else if ST.syn_r_conceal_at(bi) == 1 && row_conceal == 1 {
-                syn_push_conceal_span(ns, winhl, p, re, ST.syn_r_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+                syn_push_conceal_span(ns, winhl, sp_hs, re, ST.syn_r_cchar_at(bi), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
             }
             if found_end == 0 && ST.syn_r_oneline_at(bi) == 0 && span_e == ll && act_r.len() < 8 {
                 act_r.push(bi)
             }
-            let scan_s = if str.len(mg) > 0 { bme } else { p }
+            let scan_s = if str.len(mg) > 0 { sp_me } else { sp_ms }
             if dep < 5 && q_s.len() < 64 && res > scan_s && (str.len(rc) > 0 || str.len(grp) > 0) {
                 q_s.push(scan_s); q_e.push(res); q_cont.push(rc); q_pgrp.push(grp); q_dep.push(dep + 1)
             }
-            cur_p = if re > p { re } else { p + 1 }
+            cur_p = if re > sp_ms { re } else if re > p { re } else { p + 1 }
             cur_ng = if found_end == 1 { ST.syn_r_nextgroup_at(bi) } else { "" }
             cur_sw = ST.syn_r_skipwhite_at(bi)
         }
@@ -1315,12 +1323,20 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
         } else {
             let sri = cand_r[bci]
             let rgrp = ST.syn_r_grp_at(sri)
+            var sbms = bms; var sbme = bme; var shs = bms; var she = bme
+            let soff_s = ST.syn_r_soff_at(sri)
+            if str.len(soff_s) > 0 {
+                ST.syn_apply_offset(soff_s, bms, bme, span_e, off4)
+                sbms = off4[0]; sbme = off4[1]; shs = off4[2]; she = off4[3]
+                if sbme < sbms { sbme = sbms }
+                if she < shs { she = shs }
+            }
             let ep = ST.syn_r_end_at(sri)
             let eoff_all = ST.syn_r_eoff_at(sri)
             let skip_p = ST.syn_r_skip_at(sri)
             let rc = ST.syn_r_contains_at(sri)
             let self_n = ST.syn_list_allows(b, rc, rgrp)
-            let found_end = syn_find_region_end(ST.syn_r_start_at(sri), ep, eoff_all, skip_p, self_n, ln, bme, span_e, end_se, end_eoff)
+            let found_end = syn_find_region_end(ST.syn_r_start_at(sri), ep, eoff_all, skip_p, self_n, ln, sbme, span_e, end_se, end_eoff)
             var res = if found_end == 1 { end_se[0] } else { span_e }
             var re = if found_end == 1 { end_se[1] } else { span_e }
             if found_end == 1 && str.len(end_eoff.get(0)) > 0 {
@@ -1331,30 +1347,30 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
             let mg = ST.syn_r_matchgroup_at(sri)
             let is_tr = ST.syn_r_trans_at(sri)
             if str.len(mg) > 0 {
-                syn_rec_push(bms, res, rgrp)
-                syn_rec_push(bms, bme, mg)
+                syn_rec_push(sbms, res, rgrp)
+                syn_rec_push(sbms, sbme, mg)
                 if found_end == 1 && re > res { syn_rec_push(res, re, mg) }
-                syn_push_hl_span(ns, winhl, mg, bms, bme, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
-                if is_tr == 0 { syn_push_hl_span(ns, winhl, rgrp, bme, res, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+                syn_push_hl_span(ns, winhl, mg, shs, she, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp)
+                if is_tr == 0 { syn_push_hl_span(ns, winhl, rgrp, sbme, res, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
                 if found_end == 1 && re > res { syn_push_hl_span(ns, winhl, mg, res, re, 0, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
             } else {
-                syn_rec_push(bms, re, rgrp)
-                if is_tr == 0 { syn_push_hl_span(ns, winhl, rgrp, bms, re, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
+                syn_rec_push(sbms, re, rgrp)
+                if is_tr == 0 { syn_push_hl_span(ns, winhl, rgrp, shs, re, if dep > 0 { 1 } else { 0 }, skw_s, skw_e, skw_fg, skw_bg, skw_at, h_tmp) }
             }
             if ST.syn_r_concealends_at(sri) == 1 && row_conceal == 1 {
-                syn_push_conceal_span(ns, winhl, bms, bme, ST.syn_r_cchar_at(sri), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+                syn_push_conceal_span(ns, winhl, shs, she, ST.syn_r_cchar_at(sri), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
                 if found_end == 1 && re > res { syn_push_conceal_span(ns, winhl, res, re, ST.syn_r_cchar_at(sri), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl) }
             } else if ST.syn_r_conceal_at(sri) == 1 && row_conceal == 1 {
-                syn_push_conceal_span(ns, winhl, bms, re, ST.syn_r_cchar_at(sri), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
+                syn_push_conceal_span(ns, winhl, shs, re, ST.syn_r_cchar_at(sri), cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, c_hl)
             }
-            let scan_s = if str.len(mg) > 0 { bme } else { bms }
+            let scan_s = if str.len(mg) > 0 { sbme } else { sbms }
             if dep < 5 && q_s.len() < 64 && res > scan_s {
                 q_s.push(scan_s); q_e.push(res); q_cont.push(rc); q_pgrp.push(rgrp); q_dep.push(dep + 1)
             }
             if found_end == 0 && ST.syn_r_oneline_at(sri) == 0 && span_e == ll && act_r.len() < 8 {
                 act_r.push(sri)
             }
-            pos = if re > bms { re } else { bms + 1 }
+            pos = if re > sbms { re } else if re > bms { re } else { bms + 1 }
             let rng = if found_end == 1 { ST.syn_r_nextgroup_at(sri) } else { "" }
             if str.len(rng) > 0 && pos < span_e {
                 pos = syn_try_nextgroup(b, ns, winhl, ln, span_e, pos, rng, ST.syn_r_skipwhite_at(sri), row_conceal, dep, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, q_s, q_e, q_cont, q_pgrp, q_dep, h_tmp, c_hl, end_se, end_eoff, act_r)
@@ -1931,7 +1947,8 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let fc_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
     let fc_at = h_tmp[2]
     let fdc_opt = V.as_str(ST.get_option_val("foldcolumn", 2, w))
-    let fold_w = parse_foldcolumn_width(fdc_opt)
+    var fold_w = parse_foldcolumn_width(fdc_opt)
+    if fold_w >= tw { fold_w = 0 }
     let sc_opt = V.as_str(ST.get_option_val("signcolumn", 2, w))
     let buf_has_placed_sign = ST.sign_buf_has_any(b)
     var sc_max: i64 = 1
@@ -2135,6 +2152,8 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let diff_del_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
     let diff_del_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
     let diff_del_at = h_tmp[2]
+    hl_resolve_win(ns, winhl, "DiffText", h_tmp)
+    let diff_txt_fg = h_tmp[0]; let diff_txt_bg = h_tmp[1]; let diff_txt_at = h_tmp[2]
     var eob_ch = parse_eob_char(fcs)
     if str.eq(ft, "dashboard") == 1 || str.eq(ft, "dashboardpreview") == 1 {
         eob_ch = " "
@@ -2439,7 +2458,9 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         if tot_fill_row > 0 {
             var f_skip: i64 = 0
             if lnum1 == top {
-                let tf_show = ST.win_get_topfill(w)
+                var tf_show = ST.win_get_topfill(w)
+                let max_tf_r = if th > 1 { th - 1 } else { 0 }
+                if tf_show > max_tf_r { tf_show = max_tf_r }
                 f_skip = if tot_fill_row > tf_show { tot_fill_row - tf_show } else { 0 }
             }
             var f_seen: i64 = 0
@@ -2554,6 +2575,8 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         let is_win_crow = if lnum1 == crow { 1 } else { 0 }
         let is_qf_cur = if is_qf_win == 1 && qf_cur_idx > 0 && lnum1 == qf_cur_idx { 1 } else { 0 }
         let dk_row = if is_diff_win == 1 && lnum1 <= lcnt { ST.diff_line_kind(w, lnum1) } else { 0 }
+        let diff_ts = if dk_row == 2 { ST.diff_text_start(w, lnum1) } else { -1 }
+        let diff_te = if dk_row == 2 { ST.diff_text_end(w, lnum1) } else { -1 }
         var row_fg = if is_qf_cur == 1 && qfl_fg >= 0 { qfl_fg } else if dk_row == 1 && diff_add_fg >= 0 { diff_add_fg } else if dk_row == 2 && diff_chg_fg >= 0 { diff_chg_fg } else { d_fg }
         var row_bg = if is_qf_cur == 1 && qfl_bg >= 0 { qfl_bg } else if dk_row == 1 && diff_add_bg >= 0 { diff_add_bg } else if dk_row == 2 && diff_chg_bg >= 0 { diff_chg_bg } else if show_cl == 1 && is_win_crow == 1 { cl_bg } else { d_bg }
         var row_at: i64 = if is_qf_cur == 1 { qfl_at } else if dk_row == 1 { diff_add_at } else if dk_row == 2 { diff_chg_at } else { 0 }
@@ -3573,6 +3596,11 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 var cbg = row_bg
                 var cat: i64 = row_at
                 var csp: i64 = -1
+                if dk_row == 2 && diff_ts >= 0 && bi >= diff_ts && bi < diff_te {
+                    if diff_txt_fg >= 0 { cfg = diff_txt_fg }
+                    if diff_txt_bg >= 0 { cbg = diff_txt_bg }
+                    cat = cat | diff_txt_at
+                }
                 let stg = syn_tags[bi]
                 if stg == 1 { cfg = syn_cmt_fg; cat = syn_cmt_at }
                 else if stg == 2 { cfg = syn_str_fg; cat = syn_str_at }

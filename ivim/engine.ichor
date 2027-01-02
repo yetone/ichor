@@ -1826,8 +1826,17 @@ pub fn poll_timers_and_procs() -> i64 {
                     // Notify exit callback BEFORE pipe EOF so sysobj:is_closing() is true before EOF handlers run
                     let ecb = g_sp_exit_cb[si]
                     if V.kind(ecb) == VK_FUNC {
+                        let vim_t_sp = V.tbl_get_s(LUA.globals(), "vim")
+                        let prev_fe_sp = if V.kind(vim_t_sp) == VK_TABLE { V.tbl_get_s(vim_t_sp, "_in_fast_event") } else { VID_NIL }
+                        if V.kind(vim_t_sp) == VK_TABLE { V.tbl_set_s(vim_t_sp, "_in_fast_event", VID_TRUE) }
                         let ca = V.mk_list(); V.tbl_set_i(ca, 1, V.mk_int(st)); V.tbl_set_i(ca, 2, V.mk_int(0)); V.tbl_set_argn(ca, 2)
-                        LUA.clear_err(); let _ = LUA.call_val(ecb, ca, host_cb()); if LUA.has_err() == 1 { LUA.clear_err() }
+                        LUA.clear_err(); let _ = LUA.call_val(ecb, ca, host_cb())
+                        if V.kind(vim_t_sp) == VK_TABLE { V.tbl_set_s(vim_t_sp, "_in_fast_event", prev_fe_sp) }
+                        if LUA.has_err() == 1 {
+                            let luv_e = LUA.err_str()
+                            LUA.clear_err()
+                            ST.emit_msg(luv_e, 1)
+                        }
                     }
                     work += 1
                 }
@@ -3729,6 +3738,10 @@ pub fn has_autocmd_match(ev: str, pat: str, bufnr: i64) -> i64 {
     has_matching_autocmd(ev, pat, bufnr)
 }
 
+pub fn do_modelines(b: i64) {
+    VS.do_modelines_for_buf(b, host_cb())
+}
+
 pub fn fire_ui_enter(cid: i64) {
     if ST.vim_enter_pending() == 1 {
         ST.set_vim_enter_pending(0)
@@ -3743,6 +3756,10 @@ pub fn fire_ui_enter(cid: i64) {
     V.tbl_set_s(ST.vars_v(), "event", evd)
     exec_autocmds(V.mk_str("UIEnter"), V.mk_empty_dict())
     V.tbl_set_s(ST.vars_v(), "event", if prev_ev > 0 { prev_ev } else { V.mk_empty_dict() })
+    if ST.is_ex_interactive() == 1 {
+        ST.set_ex_interactive(0)
+        let _ = run_lua("require('vim._core.exmode').open()", V.mk_list())
+    }
 }
 
 pub fn fire_ui_leave(cid: i64) {
@@ -5935,7 +5952,8 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         psb.push_str(": ")
         let prompt_c = psb.finish()
         let n_choices = hkeys.len()
-        if ST.is_embed() == 0 && ST.input_has() == 0 && (ST.is_headless() == 1 || pos.isatty(0) == 0) {
+        let tui_fd_c = ST.tui_in_fd()
+        if ST.input_has() == 0 && ST.has_any_ui() == 0 && (ST.is_headless() == 1 || (ST.is_embed() == 0 && (tui_fd_c < 0 || pos.isatty(tui_fd_c) == 0))) {
             return V.mk_int(def_c)
         }
         let prev_defer_c = ST.defer_input()
@@ -5964,11 +5982,11 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                     let _ = ST.call_embed_poll_cb()
                     let _ = poll_timers_and_procs()
                     let _ = flush_scheduled_budget(8)
-                } else if pos.isatty(0) == 1 {
+                } else if tui_fd_c >= 0 && pos.isatty(tui_fd_c) == 1 {
                     UI.tui_render(0)
-                    let rdy = pos.poll_fd(0, 25)
+                    let rdy = pos.poll_fd(tui_fd_c, 25)
                     if rdy > 0 {
-                        let raw = pos.read_fd(0, 4096)
+                        let raw = pos.read_fd(tui_fd_c, 4096)
                         if raw.len() <= 0 { res_c = 0; break }
                         let dec = U.decode_term_input(raw)
                         if str.len(dec) > 0 { ST.input_push(dec) }
@@ -6128,6 +6146,11 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         let gcwd_r = ST.get_cwd()
         let listen_r = ST.get_servername()
         let _ = ST.call_rpc_shutdown()
+        if ST.is_embed() == 0 && ST.is_headless() == 0 && pos.isatty(1) == 1 {
+            let _ = ST.shada_write("", 0)
+            UI.tui_leave()
+            ST.exec_self_restart_tui(prog_r, argv_r, gcwd_r, reason_r)
+        }
         let _ = ST.spawn_self_restart(prog_r, argv_r, gcwd_r, reason_r, listen_r)
         ST.set_running(0)
         return VID_NIL
@@ -7459,8 +7482,44 @@ package.preload['jit.profile'] = package.preload['jit.profile'] or function() re
 package.preload['jit.util'] = package.preload['jit.util'] or function() return { funcinfo = function() return {} end, funck = function() return nil end, funcbc = function() return nil end } end
 package.preload['string.buffer'] = package.preload['string.buffer'] or function()
   local ok, sb = pcall(require, 'vim._core.stringbuffer')
-  if ok then return sb end
-  return { new = function() return { put = function(self) return self end, get = function() return '' end } end }
+  if ok and sb and sb.new then return sb end
+  local buf_mt = {}
+  buf_mt.__index = buf_mt
+  function buf_mt:put(...)
+    for i = 1, select('#', ...) do
+      local v = select(i, ...)
+      if v ~= nil then self._p[#self._p + 1] = tostring(v) end
+    end
+    return self
+  end
+  function buf_mt:putf(fmt, ...)
+    self._p[#self._p + 1] = string.format(fmt, ...)
+    return self
+  end
+  function buf_mt:set(s)
+    self._p = s ~= nil and { tostring(s) } or {}
+    return self
+  end
+  function buf_mt:get(n)
+    local full = table.concat(self._p)
+    if n == nil then self._p = {}; return full end
+    local res = full:sub(1, n)
+    local rem = full:sub(n + 1)
+    self._p = #rem > 0 and { rem } or {}
+    return res
+  end
+  function buf_mt:skip(n)
+    local full = table.concat(self._p)
+    local rem = full:sub((n or 0) + 1)
+    self._p = #rem > 0 and { rem } or {}
+    return self
+  end
+  function buf_mt:reset() self._p = {}; return self end
+  function buf_mt:free() self._p = {}; return self end
+  function buf_mt:tostring() return table.concat(self._p) end
+  function buf_mt:__tostring() return table.concat(self._p) end
+  function buf_mt:__len() return #table.concat(self._p) end
+  return { new = function() return setmetatable({ _p = {} }, buf_mt) end }
 end
 package.preload['table.clear'] = package.preload['table.clear'] or function()
   return function(t) for k in pairs(t) do t[k] = nil end end
@@ -12639,6 +12698,15 @@ vim._core.ex_docmd = function(cmd)
       if cmp == mk then return true end
     end
   end
+  local w0_ex = trim(l1):match('^[%d%%$,%.+-]*(%a+)!?$') or ''
+  if w0_ex == 'a' or w0_ex == 'ap' or w0_ex == 'app' or w0_ex == 'append' or w0_ex == 'i' or w0_ex == 'in' or w0_ex == 'ins' or w0_ex == 'insert' or w0_ex == 'c' or w0_ex == 'ch' or w0_ex == 'change' then
+    while true do
+      local nxt = cmd()
+      if nxt == nil then break end
+      lines[#lines + 1] = nxt
+      if nxt == '.' then break end
+    end
+  end
   local depth = delta(trim(l1):match('^[%a!]+') or '')
   local mk1, tr1 = heredoc_end(l1)
   if mk1 then consume_heredoc(mk1, tr1) end
@@ -12654,7 +12722,8 @@ vim._core.ex_docmd = function(cmd)
     end
   end
   if trim(l1) == 'if v:false' then return true end
-  vim.api.nvim_exec2(table.concat(lines, string.char(10)), {})
+  local ok_ex, err_ex = pcall(vim.api.nvim_exec2, table.concat(lines, string.char(10)), {})
+  if not ok_ex and err_ex then vim.api.nvim_err_writeln(tostring(err_ex)) end
   return true
 end
 "

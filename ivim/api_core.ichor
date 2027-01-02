@@ -1437,19 +1437,76 @@ fn find_runtime_files_in_dir(d: str, pat: str, fic: i64, want_all: i64, out_l: i
     found
 }
 
+fn expand_dir_wildcards(dir: str, out_l: StrVec) {
+    if str.contains(dir, "*") == 0 && str.contains(dir, "?") == 0 {
+        out_l.push(dir)
+        return
+    }
+    var cur = StrVec.with_capacity(8)
+    var i: i64 = 0
+    let n = str.len(dir)
+    if n > 0 && str.byte_at(dir, 0) == 47 { cur.push("/"); i = 1 } else { cur.push("") }
+    while i < n && cur.len() > 0 {
+        while i < n && str.byte_at(dir, i) == 47 { i += 1 }
+        if i >= n { break }
+        var j = i
+        while j < n && str.byte_at(dir, j) != 47 { j += 1 }
+        let seg = str.slice(dir, i, j)
+        let has_wc = if str.contains(seg, "*") == 1 || str.contains(seg, "?") == 1 { 1 } else { 0 }
+        var nxt = StrVec.with_capacity(8)
+        var ci: i64 = 0
+        while ci < cur.len() {
+            let base = cur.get(ci)
+            if has_wc == 0 {
+                let cand = if str.len(base) == 0 { seg } else if str.eq(base, "/") == 1 { str.concat("/", seg) } else { str.concat(base, str.concat("/", seg)) }
+                if pos.stat_kind(cand) == 2 { nxt.push(cand) }
+            } else {
+                let ldir = if str.len(base) == 0 { "." } else { base }
+                if pos.stat_kind(ldir) == 2 {
+                    let ents = pos.listdir(ldir)
+                    var ei: i64 = 0
+                    while ei < ents.len() {
+                        let en = ents.get(ei)
+                        if RX.glob_match(seg, en) == 1 {
+                            let cand = if str.len(base) == 0 { en } else if str.eq(base, "/") == 1 { str.concat("/", en) } else { str.concat(base, str.concat("/", en)) }
+                            if pos.stat_kind(cand) == 2 { nxt.push(cand) }
+                        }
+                        ei += 1
+                    }
+                }
+            }
+            ci += 1
+        }
+        cur = nxt
+        i = j
+    }
+    var oi: i64 = 0
+    while oi < cur.len() {
+        let p = cur.get(oi)
+        if str.len(p) > 0 { out_l.push(p) }
+        oi += 1
+    }
+}
+
 fn collect_runtime_dirs(out_dirs: StrVec) {
     let seen = StrMap.with_capacity(32)
     let rtp = V.as_str(ST.get_option_val("runtimepath", 0, 0))
-    let dirs = split_str_by_byte(rtp, 44)
-    var di: i64 = 1
-    while di <= V.tbl_len(dirs) {
-        let d = trim_ws(V.as_str(V.tbl_get_i(dirs, di)))
-        if str.len(d) > 0 && seen.contains(d) == 0 {
-            seen.insert(d, 1)
-            out_dirs.push(d)
+    let raw_dirs = split_str_by_byte(rtp, 44)
+    let dirs = V.mk_list()
+    var rdi: i64 = 1
+    while rdi <= V.tbl_len(raw_dirs) {
+        let rd = trim_ws(V.as_str(V.tbl_get_i(raw_dirs, rdi)))
+        if str.len(rd) > 0 {
+            var exp_d = StrVec.with_capacity(4)
+            expand_dir_wildcards(rd, exp_d)
+            var exi: i64 = 0
+            while exi < exp_d.len() { V.tbl_push(dirs, V.mk_str(exp_d.get(exi))); exi += 1 }
         }
-        di += 1
+        rdi += 1
     }
+    // Collect pack/*/start/* and start/* packages from &packpath (with their /after subdirs)
+    var pack_pkgs = StrVec.with_capacity(16)
+    var pack_afters = StrVec.with_capacity(16)
     let pp = V.as_str(ST.get_option_val("packpath", 0, 0))
     let pdirs = split_str_by_byte(pp, 44)
     var pi: i64 = 1
@@ -1467,9 +1524,10 @@ fn collect_runtime_dirs(out_dirs: StrVec) {
                         var gi: i64 = 0
                         while gi < plugs.len() {
                             let full_p = str.concat(start_dir, str.concat("/", plugs.get(gi)))
-                            if pos.stat_kind(full_p) == 2 && seen.contains(full_p) == 0 {
-                                seen.insert(full_p, 1)
-                                out_dirs.push(full_p)
+                            if pos.stat_kind(full_p) == 2 {
+                                pack_pkgs.push(full_p)
+                                let aft_p = str.concat(full_p, "/after")
+                                if pos.stat_kind(aft_p) == 2 { pack_afters.push(aft_p) }
                             }
                             gi += 1
                         }
@@ -1483,15 +1541,76 @@ fn collect_runtime_dirs(out_dirs: StrVec) {
                 var dgi: i64 = 0
                 while dgi < dplugs.len() {
                     let full_dp = str.concat(direct_start, str.concat("/", dplugs.get(dgi)))
-                    if pos.stat_kind(full_dp) == 2 && seen.contains(full_dp) == 0 {
-                        seen.insert(full_dp, 1)
-                        out_dirs.push(full_dp)
+                    if pos.stat_kind(full_dp) == 2 {
+                        pack_pkgs.push(full_dp)
+                        let aft_dp = str.concat(full_dp, "/after")
+                        if pos.stat_kind(aft_dp) == 2 { pack_afters.push(aft_dp) }
                     }
                     dgi += 1
                 }
             }
         }
         pi += 1
+    }
+    // Emit in exact Neovim search_path order:
+    //   1. Up through stdpath("config") (or first &rtp entry if config is not present)
+    //   2. Any opt package dirs already in &rtp right after config
+    //   3. Start packages from &packpath
+    //   4. Remaining non-after &rtp entries
+    //   5. Start packages' /after dirs (before opt /after and config /after)
+    //   6. Remaining /after &rtp entries
+    let cfg_anchor = ST.stdpath("config")
+    var anchor_di: i64 = 1
+    var ad_i: i64 = 1
+    while ad_i <= V.tbl_len(dirs) {
+        let ad_s = trim_ws(V.as_str(V.tbl_get_i(dirs, ad_i)))
+        if str.eq(ad_s, cfg_anchor) == 1 { anchor_di = ad_i; break }
+        ad_i += 1
+    }
+    var ins_start: i64 = 0
+    var ins_after: i64 = 0
+    var di: i64 = 1
+    while di <= V.tbl_len(dirs) {
+        let d = trim_ws(V.as_str(V.tbl_get_i(dirs, di)))
+        if str.len(d) > 0 {
+            let is_aft = if (str.len(d) >= 6 && str.eq(str.slice(d, str.len(d) - 6, str.len(d)), "/after") == 1) || str.eq(d, "after") == 1 { 1 } else { 0 }
+            if is_aft == 1 && ins_after == 0 {
+                var ai: i64 = 0
+                while ai < pack_afters.len() {
+                    let pa = pack_afters.get(ai)
+                    if seen.contains(pa) == 0 { seen.insert(pa, 1); out_dirs.push(pa) }
+                    ai += 1
+                }
+                ins_after = 1
+            }
+            if ins_start == 0 && di > anchor_di && ST.pack_is_inserted(d) == 0 && str.contains(d, "/opt/") == 0 {
+                var si: i64 = 0
+                while si < pack_pkgs.len() {
+                    let sp = pack_pkgs.get(si)
+                    if seen.contains(sp) == 0 { seen.insert(sp, 1); out_dirs.push(sp) }
+                    si += 1
+                }
+                ins_start = 1
+            }
+            if seen.contains(d) == 0 { seen.insert(d, 1); out_dirs.push(d) }
+        }
+        di += 1
+    }
+    if ins_start == 0 {
+        var si: i64 = 0
+        while si < pack_pkgs.len() {
+            let sp = pack_pkgs.get(si)
+            if seen.contains(sp) == 0 { seen.insert(sp, 1); out_dirs.push(sp) }
+            si += 1
+        }
+    }
+    if ins_after == 0 {
+        var ai: i64 = 0
+        while ai < pack_afters.len() {
+            let pa = pack_afters.get(ai)
+            if seen.contains(pa) == 0 { seen.insert(pa, 1); out_dirs.push(pa) }
+            ai += 1
+        }
     }
 }
 
@@ -3720,6 +3839,23 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let out_l = V.mk_list()
         let _ = find_runtime_files_for_pat(pat, want_all, out_l)
         out[0] = out_l; return 1
+    }
+    if str.eq(method, "nvim__runtime_inspect") == 1 {
+        var rdirs = StrVec.with_capacity(32)
+        collect_runtime_dirs(rdirs)
+        let res = V.mk_list()
+        var ri: i64 = 0
+        while ri < rdirs.len() {
+            let rd = rdirs.get(ri)
+            let d = V.mk_empty_dict()
+            V.tbl_set_s(d, "path", V.mk_str(rd))
+            if ST.pack_is_inserted(rd) == 1 {
+                V.tbl_set_s(d, "pack_inserted", VID_TRUE)
+            }
+            V.tbl_push(res, d)
+            ri += 1
+        }
+        out[0] = res; return 1
     }
     if str.eq(method, "nvim__get_lib_dir") == 1 {
         let vrt = pos.getenv("VIMRUNTIME")
@@ -6181,7 +6317,13 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
            str.eq(f, "channel") == 1 || str.eq(f, "conceal") == 1 || str.eq(f, "virtualedit") == 1 ||
            str.eq(f, "textobjects") == 1 || str.eq(f, "autocmd") == 1 || str.eq(f, "cmdline_hist") == 1 ||
            str.eq(f, "eval") == 1 || str.eq(f, "ex_extra") == 1 || str.eq(f, "modify_fname") == 1 ||
-           str.eq(f, "persistent_undo") == 1 || str.eq(f, "ttyin") == 1 { return V.mk_int(1) }
+           str.eq(f, "persistent_undo") == 1 { return V.mk_int(1) }
+        if str.eq(f, "ttyin") == 1 {
+            return V.mk_int(if ST.is_embed() == 0 && ST.is_headless() == 0 && pos.isatty(0) == 1 { 1 } else { 0 })
+        }
+        if str.eq(f, "ttyout") == 1 {
+            return V.mk_int(if ST.is_embed() == 0 && ST.is_headless() == 0 && pos.isatty(1) == 1 { 1 } else { 0 })
+        }
         if str.eq(f, "mac") == 1 || str.eq(f, "macunix") == 1 {
             return V.mk_int(if pos.stat_kind("/System/Library") == 2 { 1 } else { 0 })
         }
@@ -6341,6 +6483,10 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return V.format_epoch_date(fmt, ts)
     }
     if str.eq(name, "mode") == 1 {
+        if ST.is_ex_script() == 1 {
+            if n >= 1 && V.is_truthy_vim(a1) == 1 { return V.mk_str("cv") }
+            return V.mk_str("c")
+        }
         let cur_m = ST.get_mode()
         if n >= 1 && V.is_truthy_vim(a1) == 1 {
             if ST.ins_one_normal() == 1 { return V.mk_str("niI") }
@@ -7165,9 +7311,16 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                     while str.len(dir) > 1 && str.byte_at(dir, str.len(dir) - 1) == 47 {
                         dir = str.slice(dir, 0, str.len(dir) - 1)
                     }
-                    if pos.stat_kind(dir) == 2 && psegs.len() > 0 {
-                        var cur_paths = StrVec.with_capacity(16)
-                        cur_paths.push(dir)
+                    var exp_gp = StrVec.with_capacity(4)
+                    expand_dir_wildcards(dir, exp_gp)
+                    var cur_paths = StrVec.with_capacity(16)
+                    var eg_i: i64 = 0
+                    while eg_i < exp_gp.len() {
+                        let ed = exp_gp.get(eg_i)
+                        if pos.stat_kind(ed) == 2 { cur_paths.push(ed) }
+                        eg_i += 1
+                    }
+                    if cur_paths.len() > 0 && psegs.len() > 0 {
                         var seg_k: i64 = 0
                         while seg_k < psegs.len() && cur_paths.len() > 0 {
                             let seg = psegs.get(seg_k)
@@ -11612,7 +11765,23 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             ST.set_err("Can't send raw data to rpc channel")
             return V.mk_int(0)
         }
+        let ti_cs = ST.term_find_by_chan(cid)
         let fd = ST.chan_fd_out(cid)
+        if ti_cs >= 0 && fd < 0 {
+            if V.kind(a2) == VK_TABLE {
+                var psb = StringBuilder.with_capacity(64)
+                var pi_t: i64 = 1
+                while pi_t <= V.tbl_len(a2) {
+                    if pi_t > 1 { psb.push_byte(10) }
+                    psb.push_str(V.as_str(V.tbl_get_i(a2, pi_t)))
+                    pi_t += 1
+                }
+                let _ = ST.term_feed_passive(ti_cs, psb.finish())
+            } else {
+                let _ = ST.term_feed_passive(ti_cs, V.as_str(a2))
+            }
+            return V.mk_int(1)
+        }
         if fd < 0 {
             ST.set_err("E906: not an open channel")
             return V.mk_int(0)

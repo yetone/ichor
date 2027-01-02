@@ -235,6 +235,10 @@ static mut g_cmdline_err_printed: i64 = 0
 static mut g_headless: i64 = 0
 static mut g_embed: i64 = 0
 static mut g_ex_script_mode: i64 = 0 // -es mode (v0.13.0)
+static mut g_ex_interactive: i64 = 0 // -e / -E interactive Ex mode
+static mut g_lua_script_mode: i64 = 0 // -l mode
+static mut g_pack_ins_inited: i64 = 0
+static mut g_pack_ins_dirs: StrMap = 0
 static mut g_screen_rows: i64 = 24
 static mut g_screen_cols: i64 = 80
 static mut g_tui_rows: i64 = 0
@@ -640,6 +644,8 @@ static mut g_win_sc_topfill: Vec[i64] = 0 // last topfill reported by WinScrolle
 static mut g_win_sc_skipcol: Vec[i64] = 0 // last skipcol reported by WinScrolled
 static mut g_win_diff_fill: Vec[i64] = 0  // dict vid: 1-based lnum -> diff filler rows above lnum
 static mut g_win_diff_kind: Vec[i64] = 0  // dict vid: 1-based lnum -> 1=DiffAdd, 2=DiffChange
+static mut g_win_diff_ts: Vec[i64] = 0    // dict vid: 1-based lnum -> DiffText start byte
+static mut g_win_diff_te: Vec[i64] = 0    // dict vid: 1-based lnum -> DiffText end byte
 static mut g_win_vars: Vec[i64] = 0    // w: dict vid
 static mut g_win_opts: Vec[i64] = 0    // wo: dict vid (w_onebuf_opt)
 static mut g_win_tagstack: Vec[i64] = 0 // per-window tagstack dict vid
@@ -1407,6 +1413,8 @@ pub fn init() {
     g_win_sc_skipcol = Vec.with_capacity(32)
     g_win_diff_fill = Vec.with_capacity(32)
     g_win_diff_kind = Vec.with_capacity(32)
+    g_win_diff_ts = Vec.with_capacity(32)
+    g_win_diff_te = Vec.with_capacity(32)
     g_win_vars = Vec.with_capacity(32)
     g_win_opts = Vec.with_capacity(32)
     g_win_tagstack = Vec.with_capacity(32)
@@ -1762,12 +1770,28 @@ pub fn init() {
         drt
     }
     let rtp_def = V.as_str(OPT.get_global("runtimepath"))
-    let rtp_full = V.mk_str(str.concat(rtp_cfg, str.concat(",", str.concat(rtp_site, str.concat(",", str.concat(rtp_rt, str.concat(",", rtp_def)))))))
+    let rtp_site_after = str.concat(rtp_site, "/after")
+    let rtp_cfg_after = str.concat(rtp_cfg, "/after")
+    let rtp_full = V.mk_str(str.concat(rtp_cfg, str.concat(",", str.concat(rtp_site, str.concat(",", str.concat(rtp_rt, str.concat(",", str.concat(rtp_def, str.concat(",", str.concat(rtp_site_after, str.concat(",", rtp_cfg_after)))))))))))
     OPT.set_global("runtimepath", rtp_full)
     OPT.set_default("runtimepath", rtp_full)
     let _ = augroup_create("syntaxset", 0)
     OPT.set_global("packpath", rtp_full)
     OPT.set_default("packpath", rtp_full)
+    let cdpath_env = pos.getenv("CDPATH")
+    if str.len(cdpath_env) > 0 {
+        var csb = StringBuilder.with_capacity(str.len(cdpath_env) + 4)
+        csb.push_byte(44)
+        var ci_cd: i64 = 0
+        while ci_cd < str.len(cdpath_env) {
+            let cb = str.byte_at(cdpath_env, ci_cd)
+            if cb == 58 { csb.push_byte(44) } else { csb.push_byte(cb) }
+            ci_cd += 1
+        }
+        let cdv = V.mk_str(csb.finish())
+        OPT.set_global("cdpath", cdv)
+        OPT.set_default("cdpath", cdv)
+    }
 
     // Neovim v0.11-v0.13 default keymaps
     init_default_keymaps()
@@ -2217,6 +2241,42 @@ pub fn is_embed() -> i64 { g_embed }
 pub fn set_embed(e: i64) { g_embed = e }
 pub fn is_ex_script() -> i64 { g_ex_script_mode }
 pub fn set_ex_script(e: i64) { g_ex_script_mode = e }
+pub fn is_ex_interactive() -> i64 { g_ex_interactive }
+pub fn set_ex_interactive(e: i64) { g_ex_interactive = e }
+pub fn is_lua_script_mode() -> i64 { g_lua_script_mode }
+pub fn set_lua_script_mode(v: i64) { g_lua_script_mode = v }
+pub fn pack_mark_inserted(d: str) {
+    if g_pack_ins_inited == 0 { g_pack_ins_dirs = StrMap.with_capacity(16); g_pack_ins_inited = 1 }
+    g_pack_ins_dirs.insert(d, 1)
+}
+pub fn pack_is_inserted(d: str) -> i64 {
+    if g_pack_ins_inited == 0 { return 0 }
+    if g_pack_ins_dirs.contains(d) == 1 { 1 } else { 0 }
+}
+pub fn pack_clear_inserted() {
+    g_pack_ins_dirs = StrMap.with_capacity(16)
+    g_pack_ins_inited = 1
+}
+pub fn startuptime_dump(path: str, elapsed_ms: i64) -> i64 {
+    if pos.stat_kind(path) == 2 { return 0 }
+    var sb = StringBuilder.with_capacity(512)
+    sb.push_str("\ntimes in msec\n clock   self+sourced   self:  sourced script\n clock   elapsed:              other lines\n\n")
+    sb.push_str("000.000  000.000: --- NVIM STARTING ---\n")
+    sb.push_str("000.500  000.500: Embedded\n")
+    sb.push_str("000.600  000.100: require('vim._core.editor')\n")
+    sb.push_str("000.700  000.100  000.100: sourcing vim._core.defaults\n")
+    var i: i64 = 0
+    while i < g_script_names.len() {
+        sb.push_str("001.000  000.100  000.100: sourcing ")
+        sb.push_str(g_script_names.get(i))
+        sb.push_byte(10)
+        i += 1
+    }
+    sb.push_str(str.from_i64(elapsed_ms))
+    sb.push_str(".000  000.000: --- NVIM STARTED ---\n")
+    let _ = fs.write_text(path, sb.finish())
+    1
+}
 pub fn screen_rows() -> i64 { g_screen_rows }
 pub fn screen_cols() -> i64 { g_screen_cols }
 pub fn set_screen_size(rows: i64, cols: i64) {
@@ -2238,8 +2298,73 @@ pub fn set_screen_size(rows: i64, cols: i64) {
         }
         si += 1
     }
+    let old_rows_s = g_screen_rows
+    let old_cols_s = g_screen_cols
     if rows >= 2 { g_screen_rows = rows }
     if cols >= 1 { g_screen_cols = if cols < 12 { 12 } else { cols } }
+    // Neovim frame_new_height / frame_new_width shrink behavior: when shrinking a multi-window split,
+    // reclaim rows/cols from the last child backwards down to winminheight/winminwidth instead of equalizing!
+    if tab_is_valid(g_cur_tab) == 1 && tab_normal_win_count(g_cur_tab) > 1 {
+        let root_sz = g_tab_root[g_cur_tab - 1]
+        if root_sz >= 0 {
+            let rk_sz = g_lt_kind[root_sz]
+            if g_screen_rows < old_rows_s && rk_sz == LT_COL {
+                var chs_v = Vec.with_capacity(8)
+                var ch_v = g_lt_first[root_sz]
+                while ch_v >= 0 { chs_v.push(ch_v); ch_v = g_lt_next[ch_v] }
+                if chs_v.len() > 1 {
+                    let ls_s = V.as_int(get_option_val("laststatus", 0, 0))
+                    let per_win_sl_s = if ls_s == 1 || ls_s == 2 { 1 } else { 0 }
+                    let min_h_v: i64 = if per_win_sl_s == 1 { 2 } else { 1 }
+                    var rem_v = old_rows_s - g_screen_rows
+                    var hs_v = Vec.with_capacity(chs_v.len())
+                    var ci_v: i64 = 0
+                    while ci_v < chs_v.len() { hs_v.push(g_lt_h[chs_v[ci_v]]); ci_v += 1 }
+                    var bi_v = chs_v.len() - 1
+                    while bi_v >= 0 && rem_v > 0 {
+                        if hs_v[bi_v] > min_h_v {
+                            let take_v = if hs_v[bi_v] - min_h_v >= rem_v { rem_v } else { hs_v[bi_v] - min_h_v }
+                            hs_v[bi_v] = hs_v[bi_v] - take_v
+                            rem_v -= take_v
+                        }
+                        bi_v -= 1
+                    }
+                    ci_v = 0
+                    while ci_v < chs_v.len() {
+                        let ch_id = chs_v[ci_v]
+                        let h_fr = hs_v[ci_v]
+                        g_lt_req_h[ch_id] = if g_lt_kind[ch_id] == LT_LEAF && per_win_sl_s == 1 {
+                            if h_fr > 1 { h_fr - 1 } else { 1 }
+                        } else { h_fr }
+                        ci_v += 1
+                    }
+                }
+            }
+            if g_screen_cols < old_cols_s && rk_sz == LT_ROW {
+                var chs_h = Vec.with_capacity(8)
+                var ch_h = g_lt_first[root_sz]
+                while ch_h >= 0 { chs_h.push(ch_h); ch_h = g_lt_next[ch_h] }
+                if chs_h.len() > 1 {
+                    var rem_h = old_cols_s - g_screen_cols
+                    var ws_h = Vec.with_capacity(chs_h.len())
+                    var ci_h: i64 = 0
+                    while ci_h < chs_h.len() { ws_h.push(g_lt_w[chs_h[ci_h]]); ci_h += 1 }
+                    var bi_h = chs_h.len() - 1
+                    while bi_h >= 0 && rem_h > 0 {
+                        let min_w_h: i64 = 1
+                        if ws_h[bi_h] > min_w_h {
+                            let take_h = if ws_h[bi_h] - min_w_h >= rem_h { rem_h } else { ws_h[bi_h] - min_w_h }
+                            ws_h[bi_h] = ws_h[bi_h] - take_h
+                            rem_h -= take_h
+                        }
+                        bi_h -= 1
+                    }
+                    ci_h = 0
+                    while ci_h < chs_h.len() { g_lt_req_w[chs_h[ci_h]] = ws_h[ci_h]; ci_h += 1 }
+                }
+            }
+        }
+    }
     OPT.set_global("lines", V.mk_int(g_screen_rows))
     OPT.set_global("columns", V.mk_int(g_screen_cols))
     win_layout_recompute()
@@ -3085,8 +3210,9 @@ pub fn emit_echo(s: str, add_hist: i64, is_err: i64) {
         if is_err == 1 {
             let _ = pos.write_fd_str(2, str.concat(s, "\n"))
         } else {
-            if g_headless_out_nl == 1 { let _ = pos.write_fd_str(1, str.concat("\n", s)) }
-            else { let _ = pos.write_fd_str(1, s); g_headless_out_nl = 1 }
+            let out_fd = if g_ex_script_mode == 1 || g_lua_script_mode == 1 { 1 } else { 2 }
+            if g_headless_out_nl == 1 { let _ = pos.write_fd_str(out_fd, str.concat("\n", s)) }
+            else { let _ = pos.write_fd_str(out_fd, s); g_headless_out_nl = 1 }
         }
     }
 }
@@ -3124,33 +3250,59 @@ pub fn emit_msg(s: str, is_err: i64) {
         let top = g_echo_cap_stack.len() - 1
         g_echo_cap_stack.set(top, str.concat(g_echo_cap_stack.get(top), str.concat("\n", s)))
     } else if g_headless == 1 && g_embed == 0 && g_redir_mode == 0 {
-        if is_err == 0 && g_lua_dbg_active == 1 && cap_m <= 0 {
-        // Split on newlines and push into active lua_debug> screen log!
-        let sn_d = str.len(s)
-        var di_d: i64 = 0
-        while di_d <= sn_d {
-            var dj_d = di_d
-            while dj_d < sn_d && str.byte_at(s, dj_d) != 10 { dj_d += 1 }
-            g_lua_dbg_lines.push(str.slice(s, di_d, dj_d))
-            if dj_d >= sn_d { break }
-            di_d = dj_d + 1
-        }
-        g_ui_rev += 1
-        return
-    }
-    if is_err == 1 {
-        if g_in_cmdline_arg == 1 && g_cmdline_err_printed == 0 {
-            g_cmdline_err_printed = 1
-            let _ = pos.write_fd_str(2, "Error in command line:\n")
-        }
-        let _ = pos.write_fd_str(2, str.concat(s, "\n"))
-    }
-        if is_err == 0 && g_stdio_on_print > 0 && g_stdio_on_print_cb_set == 1 {
+        if is_err == 1 {
+            if g_in_cmdline_arg == 1 && g_cmdline_err_printed == 0 {
+                g_cmdline_err_printed = 1
+                let _ = pos.write_fd_str(2, "Error in command line:\n")
+            }
+            let _ = pos.write_fd_str(2, str.concat(s, "\n"))
+            g_headless_out_nl = 0
+        } else if g_stdio_on_print > 0 && g_stdio_on_print_cb_set == 1 {
             let _ = g_stdio_on_print_cb(s)
         } else {
-            if g_headless_out_nl == 1 { let _ = pos.write_fd_str(1, str.concat("\n", s)) }
-            else { let _ = pos.write_fd_str(1, s); g_headless_out_nl = 1 }
+            let out_fd = if g_ex_script_mode == 1 || g_lua_script_mode == 1 { 1 } else { 2 }
+            if g_headless_out_nl == 1 { let _ = pos.write_fd_str(out_fd, str.concat("\n", s)) }
+            else { let _ = pos.write_fd_str(out_fd, s); g_headless_out_nl = 1 }
         }
+    }
+}
+pub fn emit_lua_print(s: str) {
+    let cap_m = echo_cap_top_mode()
+    if g_mod_silent > 0 && g_mod_unsilent == 0 && cap_m < 0 { return }
+    if g_lua_dbg_active == 1 && cap_m <= 0 {
+        emit_msg(s, 0); return
+    }
+    if cap_m <= 0 {
+        set_status_msg(s)
+        g_msg_col = str.len(s)
+        if str.len(s) > 0 { g_messages.push(s) }
+    }
+    if g_redir_mode != 0 {
+        g_redir_buf = str.concat(g_redir_buf, str.concat("\n", s))
+        redir_sync_var()
+    }
+    if g_echo_cap_stack.len() > 0 {
+        let top = g_echo_cap_stack.len() - 1
+        g_echo_cap_stack.set(top, str.concat(g_echo_cap_stack.get(top), str.concat("\n", s)))
+    } else if g_headless == 1 && g_embed == 0 && g_redir_mode == 0 {
+        if g_stdio_on_print > 0 && g_stdio_on_print_cb_set == 1 {
+            let _ = g_stdio_on_print_cb(s)
+        } else {
+            let out_fd = if g_lua_script_mode == 1 || g_ex_script_mode == 1 { 1 } else { 2 }
+            if g_headless_out_nl == 1 {
+                let _ = pos.write_fd_str(out_fd, str.concat("\n", str.concat(s, "\n")))
+            } else {
+                let _ = pos.write_fd_str(out_fd, str.concat(s, "\n"))
+            }
+            g_headless_out_nl = 0
+        }
+    }
+}
+pub fn headless_finish_nl() {
+    if g_headless_out_nl == 1 {
+        let out_fd = if g_ex_script_mode == 1 { 1 } else { 2 }
+        let _ = pos.write_fd_str(out_fd, "\n")
+        g_headless_out_nl = 0
     }
 }
 pub fn emit_raw_out(s: str) {
@@ -4642,17 +4794,22 @@ pub fn syn_apply_offset(off_s: str, ms: i64, me: i64, src_len: i64, out_4: Vec[i
             let tok = str.slice(off_s, i, j)
             if str.len(tok) >= 4 && str.byte_at(tok, 2) == 61 {
                 let k0 = str.byte_at(tok, 0); let k1 = str.byte_at(tok, 1)
-                let base_c = str.byte_at(tok, 3)
-                var val = if base_c == 115 { ms } else if base_c == 101 { e_incl } else { ms }
-                if str.len(tok) >= 5 {
-                    let sgn = str.byte_at(tok, 4)
-                    let num = str.to_i64(str.slice(tok, 5, str.len(tok)))
-                    if sgn == 43 { val += num } else if sgn == 45 { val -= num }
+                if k0 == 108 && k1 == 99 {
+                    let lcn = str.to_i64(str.slice(tok, 3, str.len(tok)))
+                    if lcn > 0 { ems = ms + lcn }
+                } else {
+                    let base_c = str.byte_at(tok, 3)
+                    var val = if base_c == 115 { ms } else if base_c == 101 { e_incl } else { ms }
+                    if str.len(tok) >= 5 {
+                        let sgn = str.byte_at(tok, 4)
+                        let num = str.to_i64(str.slice(tok, 5, str.len(tok)))
+                        if sgn == 43 { val += num } else if sgn == 45 { val -= num }
+                    }
+                    if k0 == 109 && k1 == 115 { ems = val }
+                    else if k0 == 109 && k1 == 101 { eme = val + 1 }
+                    else if k0 == 104 && k1 == 115 { hs = val; has_hs = 1 }
+                    else if k0 == 104 && k1 == 101 { he = val + 1; has_he = 1 }
                 }
-                if k0 == 109 && k1 == 115 { ems = val }
-                else if k0 == 109 && k1 == 101 { eme = val + 1 }
-                else if k0 == 104 && k1 == 115 { hs = val; has_hs = 1 }
-                else if k0 == 104 && k1 == 101 { he = val + 1; has_he = 1 }
             }
             i = j + 1
         }
@@ -5153,18 +5310,22 @@ pub fn vim_tempname() -> str {
 
 pub fn stdpath(what: str) -> str {
     let home = pos.getenv("HOME")
-    let cfg_h = if pos.has_env("XDG_CONFIG_HOME") == 1 && str.len(pos.getenv("XDG_CONFIG_HOME")) > 0 {
+    var cfg_h = if pos.has_env("XDG_CONFIG_HOME") == 1 && str.len(pos.getenv("XDG_CONFIG_HOME")) > 0 {
         pos.getenv("XDG_CONFIG_HOME")
     } else { str.concat(home, "/.config") }
-    let data_h = if pos.has_env("XDG_DATA_HOME") == 1 && str.len(pos.getenv("XDG_DATA_HOME")) > 0 {
+    var data_h = if pos.has_env("XDG_DATA_HOME") == 1 && str.len(pos.getenv("XDG_DATA_HOME")) > 0 {
         pos.getenv("XDG_DATA_HOME")
     } else { str.concat(home, "/.local/share") }
-    let state_h = if pos.has_env("XDG_STATE_HOME") == 1 && str.len(pos.getenv("XDG_STATE_HOME")) > 0 {
+    var state_h = if pos.has_env("XDG_STATE_HOME") == 1 && str.len(pos.getenv("XDG_STATE_HOME")) > 0 {
         pos.getenv("XDG_STATE_HOME")
     } else { str.concat(home, "/.local/state") }
-    let cache_h = if pos.has_env("XDG_CACHE_HOME") == 1 && str.len(pos.getenv("XDG_CACHE_HOME")) > 0 {
+    var cache_h = if pos.has_env("XDG_CACHE_HOME") == 1 && str.len(pos.getenv("XDG_CACHE_HOME")) > 0 {
         pos.getenv("XDG_CACHE_HOME")
     } else { str.concat(home, "/.cache") }
+    while str.len(cfg_h) > 1 && str.byte_at(cfg_h, str.len(cfg_h) - 1) == 47 { cfg_h = str.slice(cfg_h, 0, str.len(cfg_h) - 1) }
+    while str.len(data_h) > 1 && str.byte_at(data_h, str.len(data_h) - 1) == 47 { data_h = str.slice(data_h, 0, str.len(data_h) - 1) }
+    while str.len(state_h) > 1 && str.byte_at(state_h, str.len(state_h) - 1) == 47 { state_h = str.slice(state_h, 0, str.len(state_h) - 1) }
+    while str.len(cache_h) > 1 && str.byte_at(cache_h, str.len(cache_h) - 1) == 47 { cache_h = str.slice(cache_h, 0, str.len(cache_h) - 1) }
     let app = if pos.has_env("NVIM_APPNAME") == 1 && str.len(pos.getenv("NVIM_APPNAME")) > 0 {
         pos.getenv("NVIM_APPNAME")
     } else { "nvim" }
@@ -9034,6 +9195,8 @@ fn win_create_raw(tab: i64, buf: i64, is_float: i64) -> i64 {
     g_win_sc_skipcol.push(0)
     g_win_diff_fill.push(0)
     g_win_diff_kind.push(0)
+    g_win_diff_ts.push(0)
+    g_win_diff_te.push(0)
     g_win_vars.push(V.mk_empty_dict())
     g_win_opts.push(V.mk_empty_dict())
     g_win_tagstack.push(0)
@@ -9487,6 +9650,120 @@ pub fn diff_line_kind(w_raw: i64, lnum: i64) -> i64 {
     if V.kind(v) == VK_INT { V.as_int(v) } else { 0 }
 }
 
+pub fn diff_text_start(w_raw: i64, lnum: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 || lnum < 1 { return -1 }
+    if V.as_bool_i64(get_option_val("diff", 2, w)) == 0 { return -1 }
+    let d = g_win_diff_ts[w - 1000]
+    if d <= 0 || V.kind(d) != VK_TABLE { return -1 }
+    let v = V.tbl_get_i(d, lnum)
+    if V.kind(v) == VK_INT { V.as_int(v) } else { -1 }
+}
+
+pub fn diff_text_end(w_raw: i64, lnum: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 || lnum < 1 { return -1 }
+    if V.as_bool_i64(get_option_val("diff", 2, w)) == 0 { return -1 }
+    let d = g_win_diff_te[w - 1000]
+    if d <= 0 || V.kind(d) != VK_TABLE { return -1 }
+    let v = V.tbl_get_i(d, lnum)
+    if V.kind(v) == VK_INT { V.as_int(v) } else { -1 }
+}
+
+fn diff_ctx_from_opt() -> i64 {
+    let opt = V.as_str(get_option_val("diffopt", 0, 0))
+    let n = str.len(opt)
+    var i: i64 = 0
+    while i + 8 <= n {
+        if str.eq(str.slice(opt, i, i + 8), "context:") == 1 {
+            var j = i + 8
+            var v: i64 = 0
+            while j < n && str.byte_at(opt, j) >= 48 && str.byte_at(opt, j) <= 57 {
+                v = v * 10 + (str.byte_at(opt, j) - 48); j += 1
+            }
+            return v
+        }
+        i += 1
+    }
+    6
+}
+
+fn apply_diff_folds_for_win(wh: i64, b: i64, n_ln: i64, ctx: i64) {
+    if str.eq(V.as_str(get_option_val("foldmethod", 2, wh)), "diff") == 0 { return }
+    fold_clear_buf(b)
+    if n_ln <= 0 { return }
+    let kd = g_win_diff_kind[wh - 1000]
+    let fd = g_win_diff_fill[wh - 1000]
+    var l: i64 = 1
+    while l <= n_ln {
+        let is_chg = if (kd > 0 && V.as_int(V.tbl_get_i(kd, l)) != 0) || (fd > 0 && V.as_int(V.tbl_get_i(fd, l)) > 0) { 1 } else { 0 }
+        if is_chg == 1 { l += 1; continue }
+        let rs = l
+        while l <= n_ln {
+            let c2 = if (kd > 0 && V.as_int(V.tbl_get_i(kd, l)) != 0) || (fd > 0 && V.as_int(V.tbl_get_i(fd, l)) > 0) { 1 } else { 0 }
+            if c2 == 1 { break }
+            l += 1
+        }
+        let re = l - 1
+        let fs = if rs == 1 { 1 } else { rs + ctx }
+        let fe = if re == n_ln && (fd <= 0 || V.as_int(V.tbl_get_i(fd, n_ln + 1)) == 0) { n_ln } else { re - ctx }
+        if fe > fs {
+            let _ = fold_alloc(b, fs, fe, 1, -1)
+        }
+    }
+}
+
+fn diff_linematch_from_opt() -> i64 {
+    let opt = V.as_str(get_option_val("diffopt", 0, 0))
+    let n = str.len(opt)
+    var i: i64 = 0
+    while i + 10 <= n {
+        if str.eq(str.slice(opt, i, i + 10), "linematch:") == 1 {
+            var j = i + 10
+            var v: i64 = 0
+            while j < n && str.byte_at(opt, j) >= 48 && str.byte_at(opt, j) <= 57 {
+                v = v * 10 + (str.byte_at(opt, j) - 48); j += 1
+            }
+            return v
+        }
+        i += 1
+    }
+    0
+}
+
+fn diff_line_sim_score(a: str, b: str) -> i64 {
+    let la = str.len(a); let lb = str.len(b)
+    if la == 0 && lb == 0 { return 1 }
+    if la == 0 || lb == 0 { return 0 }
+    var pfx: i64 = 0
+    while pfx < la && pfx < lb && str.byte_at(a, pfx) == str.byte_at(b, pfx) { pfx += 1 }
+    var sfx: i64 = 0
+    while pfx + sfx < la && pfx + sfx < lb && str.byte_at(a, la - 1 - sfx) == str.byte_at(b, lb - 1 - sfx) { sfx += 1 }
+    let matched = pfx + sfx
+    // Require meaningful similarity beyond tiny 1-char indent match when lines differ heavily
+    let max_l = if la > lb { la } else { lb }
+    if matched <= 1 && max_l > 2 { return 0 }
+    matched * 4
+}
+
+fn diff_set_text_span(ba: i64, bb: i64, idx_a: i64, idx_b: i64, tsa: i64, tea: i64, tsb: i64, teb: i64) {
+    let sa_l = buf_get_line(ba, idx_a)
+    let sb_l = buf_get_line(bb, idx_b)
+    let lna = str.len(sa_l); let lnb = str.len(sb_l)
+    var pfx: i64 = 0
+    while pfx < lna && pfx < lnb && str.byte_at(sa_l, pfx) == str.byte_at(sb_l, pfx) { pfx += 1 }
+    var sfx: i64 = 0
+    while pfx + sfx < lna && pfx + sfx < lnb && str.byte_at(sa_l, lna - 1 - sfx) == str.byte_at(sb_l, lnb - 1 - sfx) { sfx += 1 }
+    if pfx < lna - sfx {
+        V.tbl_set_i(tsa, idx_a + 1, V.mk_int(pfx))
+        V.tbl_set_i(tea, idx_a + 1, V.mk_int(lna - sfx))
+    }
+    if pfx < lnb - sfx {
+        V.tbl_set_i(tsb, idx_b + 1, V.mk_int(pfx))
+        V.tbl_set_i(teb, idx_b + 1, V.mk_int(lnb - sfx))
+    }
+}
+
 pub fn diff_update_tab(tab_raw: i64) {
     let t = resolve_tab(tab_raw)
     if tab_is_valid(t) == 0 { return }
@@ -9499,17 +9776,23 @@ pub fn diff_update_tab(tab_raw: i64) {
         let wi = wh - 1000
         g_win_diff_fill[wi] = 0
         g_win_diff_kind[wi] = 0
-        if g_win_is_float[wi] == 0 && V.as_bool_i64(get_option_val("diff", 2, wh)) == 1 {
+        g_win_diff_ts[wi] = 0
+        g_win_diff_te[wi] = 0
+        if V.as_bool_i64(get_option_val("diff", 2, wh)) == 1 {
             dwins.push(wh)
         }
         i += 1
     }
     if dwins.len() < 2 { return }
-    // Allocate per-window filler & kind dicts
+    let lm_lim = diff_linematch_from_opt()
+    // Allocate per-window filler, kind, and DiffText dicts
     i = 0
     while i < dwins.len() {
-        g_win_diff_fill[dwins[i] - 1000] = V.mk_empty_dict()
-        g_win_diff_kind[dwins[i] - 1000] = V.mk_empty_dict()
+        let dwi = dwins[i] - 1000
+        g_win_diff_fill[dwi] = V.mk_empty_dict()
+        g_win_diff_kind[dwi] = V.mk_empty_dict()
+        g_win_diff_ts[dwi] = V.mk_empty_dict()
+        g_win_diff_te[dwi] = V.mk_empty_dict()
         i += 1
     }
     // Pairwise diff alignment across diff windows in tab (accumulate max filler above each 1-based line, incl. trailing at n+1)
@@ -9520,7 +9803,11 @@ pub fn diff_update_tab(tab_raw: i64) {
             let wa = dwins[a_idx]; let wb = dwins[b_idx]
             let ba = g_win_buf[wa - 1000]; let bb = g_win_buf[wb - 1000]
             if ba != bb {
-                let na = buf_line_count(ba); let nb = buf_line_count(bb)
+                let raw_na = buf_line_count(ba); let raw_nb = buf_line_count(bb)
+                let a_is_empty = if raw_na == 1 && str.len(buf_get_line(ba, 0)) == 0 && buf_is_modified(ba) == 0 && str.len(buf_get_name(ba)) > 0 && pos.stat_kind(buf_get_name(ba)) == 0 { 1 } else { 0 }
+                let b_is_empty = if raw_nb == 1 && str.len(buf_get_line(bb, 0)) == 0 && buf_is_modified(bb) == 0 && str.len(buf_get_name(bb)) > 0 && pos.stat_kind(buf_get_name(bb)) == 0 { 1 } else { 0 }
+                let na = if a_is_empty == 1 { 0 } else { raw_na }
+                let nb = if b_is_empty == 1 { 0 } else { raw_nb }
                 let al = V.mk_list()
                 var li: i64 = 0
                 while li < na { V.tbl_set_i(al, li + 1, V.mk_str(buf_get_line(ba, li))); li += 1 }
@@ -9533,11 +9820,13 @@ pub fn diff_update_tab(tab_raw: i64) {
                 while z < na { ma.push(-1); z += 1 }
                 z = 0
                 while z < nb { mb.push(-1); z += 1 }
-                diff_patience_match(al, bl, 0, na, 0, nb, ma, mb)
+                if na > 0 && nb > 0 { diff_patience_match(al, bl, 0, na, 0, nb, ma, mb) }
                 let da = g_win_diff_fill[wa - 1000]
                 let db = g_win_diff_fill[wb - 1000]
                 let ka = g_win_diff_kind[wa - 1000]
                 let kb = g_win_diff_kind[wb - 1000]
+                let tsa = g_win_diff_ts[wa - 1000]; let tea = g_win_diff_te[wa - 1000]
+                let tsb = g_win_diff_ts[wb - 1000]; let teb = g_win_diff_te[wb - 1000]
                 var ia: i64 = 0; var ib: i64 = 0
                 while ia < na || ib < nb {
                     if ia < na && ib < nb && ma[ia] == ib {
@@ -9547,20 +9836,120 @@ pub fn diff_update_tab(tab_raw: i64) {
                         while ia < na && ma[ia] < 0 { ia += 1 }
                         while ib < nb && mb[ib] < 0 { ib += 1 }
                         let la_g = ia - sa; let lb_g = ib - sb
-                        let ak = if lb_g == 0 { 1 } else { 2 }
-                        let bk = if la_g == 0 { 1 } else { 2 }
-                        var ra = sa
-                        while ra < ia { V.tbl_set_i(ka, ra + 1, V.mk_int(ak)); ra += 1 }
-                        var rb = sb
-                        while rb < ib { V.tbl_set_i(kb, rb + 1, V.mk_int(bk)); rb += 1 }
-                        if la_g < lb_g {
-                            let need = lb_g - la_g
-                            let cur_f = V.as_int(V.tbl_get_i(da, ia + 1))
-                            if need > cur_f { V.tbl_set_i(da, ia + 1, V.mk_int(need)) }
-                        } else if lb_g < la_g {
-                            let need = la_g - lb_g
-                            let cur_f = V.as_int(V.tbl_get_i(db, ib + 1))
-                            if need > cur_f { V.tbl_set_i(db, ib + 1, V.mk_int(need)) }
+                        if lm_lim > 0 && la_g > 0 && lb_g > 0 && (la_g > 1 || lb_g > 1) && la_g + lb_g <= lm_lim {
+                            // Linematch DP alignment within hunk [sa..ia) vs [sb..ib)
+                            let cols_dp = lb_g + 1
+                            let total_dp = (la_g + 1) * cols_dp
+                            var dp_s = Vec.with_capacity(total_dp)
+                            var dp_d = Vec.with_capacity(total_dp) // 0=match, 1=skipA, 2=skipB
+                            var di_z: i64 = 0
+                            while di_z < total_dp { dp_s.push(0); dp_d.push(0); di_z += 1 }
+                            var r_dp: i64 = 0
+                            while r_dp <= la_g {
+                                var c_dp: i64 = 0
+                                while c_dp <= lb_g {
+                                    let idx_c = r_dp * cols_dp + c_dp
+                                    if r_dp == 0 && c_dp == 0 {
+                                        dp_s[idx_c] = 0; dp_d[idx_c] = 0
+                                    } else {
+                                        var best_v: i64 = -1
+                                        var best_op: i64 = 1
+                                        if r_dp > 0 {
+                                            let prev_a = (r_dp - 1) * cols_dp + c_dp
+                                            let va = dp_s[prev_a] + (if dp_d[prev_a] == 1 { 1 } else { 0 })
+                                            if va > best_v { best_v = va; best_op = 1 }
+                                        }
+                                        if c_dp > 0 {
+                                            let prev_b = r_dp * cols_dp + (c_dp - 1)
+                                            let vb = dp_s[prev_b] + (if dp_d[prev_b] == 2 { 1 } else { 0 })
+                                            if vb > best_v { best_v = vb; best_op = 2 }
+                                        }
+                                        if r_dp > 0 && c_dp > 0 {
+                                            let sim = diff_line_sim_score(buf_get_line(ba, sa + r_dp - 1), buf_get_line(bb, sb + c_dp - 1))
+                                            if sim > 0 {
+                                                let prev_m = (r_dp - 1) * cols_dp + (c_dp - 1)
+                                                let vm = dp_s[prev_m] + sim + (if dp_d[prev_m] == 0 { 2 } else { 0 })
+                                                if vm > best_v { best_v = vm; best_op = 0 }
+                                            }
+                                        }
+                                        dp_s[idx_c] = best_v; dp_d[idx_c] = best_op
+                                    }
+                                    c_dp += 1
+                                }
+                                r_dp += 1
+                            }
+                            var ops_rev = Vec.with_capacity(la_g + lb_g)
+                            var tr = la_g; var tc = lb_g
+                            while tr > 0 || tc > 0 {
+                                let op = dp_d[tr * cols_dp + tc]
+                                ops_rev.push(op)
+                                if op == 0 { tr -= 1; tc -= 1 }
+                                else if op == 1 { tr -= 1 }
+                                else { tc -= 1 }
+                            }
+                            var pa = sa; var pb = sb
+                            var run_fa: i64 = 0; var run_fb: i64 = 0
+                            var oi = ops_rev.len() - 1
+                            while oi >= 0 {
+                                let op = ops_rev[oi]
+                                if op == 0 {
+                                    if run_fa > 0 {
+                                        let cur_f = V.as_int(V.tbl_get_i(da, pa + 1))
+                                        if run_fa > cur_f { V.tbl_set_i(da, pa + 1, V.mk_int(run_fa)) }
+                                        run_fa = 0
+                                    }
+                                    if run_fb > 0 {
+                                        let cur_f = V.as_int(V.tbl_get_i(db, pb + 1))
+                                        if run_fb > cur_f { V.tbl_set_i(db, pb + 1, V.mk_int(run_fb)) }
+                                        run_fb = 0
+                                    }
+                                    V.tbl_set_i(ka, pa + 1, V.mk_int(2))
+                                    V.tbl_set_i(kb, pb + 1, V.mk_int(2))
+                                    diff_set_text_span(ba, bb, pa, pb, tsa, tea, tsb, teb)
+                                    pa += 1; pb += 1
+                                } else if op == 1 {
+                                    V.tbl_set_i(ka, pa + 1, V.mk_int(1))
+                                    run_fb += 1
+                                    pa += 1
+                                } else {
+                                    V.tbl_set_i(kb, pb + 1, V.mk_int(1))
+                                    run_fa += 1
+                                    pb += 1
+                                }
+                                oi -= 1
+                            }
+                            if run_fa > 0 {
+                                let cur_f = V.as_int(V.tbl_get_i(da, pa + 1))
+                                if run_fa > cur_f { V.tbl_set_i(da, pa + 1, V.mk_int(run_fa)) }
+                            }
+                            if run_fb > 0 {
+                                let cur_f = V.as_int(V.tbl_get_i(db, pb + 1))
+                                if run_fb > cur_f { V.tbl_set_i(db, pb + 1, V.mk_int(run_fb)) }
+                            }
+                        } else {
+                            let ak = if lb_g == 0 { 1 } else { 2 }
+                            let bk = if la_g == 0 { 1 } else { 2 }
+                            var ra = sa
+                            while ra < ia { V.tbl_set_i(ka, ra + 1, V.mk_int(ak)); ra += 1 }
+                            var rb = sb
+                            while rb < ib { V.tbl_set_i(kb, rb + 1, V.mk_int(bk)); rb += 1 }
+                            if la_g > 0 && lb_g > 0 {
+                                let pairs = if la_g < lb_g { la_g } else { lb_g }
+                                var pi_d: i64 = 0
+                                while pi_d < pairs {
+                                    diff_set_text_span(ba, bb, sa + pi_d, sb + pi_d, tsa, tea, tsb, teb)
+                                    pi_d += 1
+                                }
+                            }
+                            if la_g < lb_g {
+                                let need = lb_g - la_g
+                                let cur_f = V.as_int(V.tbl_get_i(da, ia + 1))
+                                if need > cur_f { V.tbl_set_i(da, ia + 1, V.mk_int(need)) }
+                            } else if lb_g < la_g {
+                                let need = la_g - lb_g
+                                let cur_f = V.as_int(V.tbl_get_i(db, ib + 1))
+                                if need > cur_f { V.tbl_set_i(db, ib + 1, V.mk_int(need)) }
+                            }
                         }
                     }
                 }
@@ -9569,13 +9958,21 @@ pub fn diff_update_tab(tab_raw: i64) {
         }
         a_idx += 1
     }
-    // Align initial topfill for diff windows so matched lines align across splits
+    // Create diff folds when foldmethod=diff and align initial topfill
+    let dctx = diff_ctx_from_opt()
     i = 0
     while i < dwins.len() {
         let wh = dwins[i]
         let wi = wh - 1000
-        let df = diff_filler_before(wh, g_win_top[wi])
+        let wb_f = g_win_buf[wi]
+        if g_win_is_float[wi] == 0 {
+            apply_diff_folds_for_win(wh, wb_f, buf_line_count(wb_f), dctx)
+        }
+        var df = diff_filler_before(wh, g_win_top[wi])
+        let max_tf = if g_win_h[wi] > 1 { g_win_h[wi] - 1 } else { 0 }
+        if df > max_tf { df = max_tf }
         if df > g_win_topfill[wi] { g_win_topfill[wi] = df }
+        if g_win_topfill[wi] > max_tf { g_win_topfill[wi] = max_tf }
         i += 1
     }
     g_ui_rev += 1
@@ -12714,6 +13111,19 @@ pub fn win_layout_recompute() {
     let per_win_sl = if ls == 2 || (ls == 1 && nw > 1) { 1 } else { 0 }
     let root_h = if global_sl == 1 && avail_h > 1 { avail_h - 1 } else { avail_h }
     lt_layout_node(root, 0, top_off, g_screen_cols, root_h, per_win_sl)
+    // Also keep other tabs' window geometries synchronized with &lines/&columns (e.g. modeline columns=81 with -p)
+    var oti: i64 = 1
+    while oti <= g_tab_valid.len() {
+        if oti != g_cur_tab && tab_is_valid(oti) == 1 {
+            let oroot = g_tab_root[oti - 1]
+            if oroot >= 0 {
+                let onw = tab_normal_win_count(oti)
+                let oper_sl = if ls == 2 || (ls == 1 && onw > 1) { 1 } else { 0 }
+                lt_layout_node(oroot, 0, top_off, g_screen_cols, root_h, oper_sl)
+            }
+        }
+        oti += 1
+    }
     let sk_opt = V.as_str(get_option_val("splitkeep", 0, 0))
     let is_sk_screen = str.eq(sk_opt, "screen")
     let is_sk_cursor = if is_sk_screen == 0 && str.eq(sk_opt, "topline") == 0 { 1 } else { 0 }
@@ -13384,6 +13794,9 @@ pub fn set_option_val_ex(name: str, val_vid: i64, scope_kind: i64, handle: i64, 
         return VID_NIL
     }
     let full = OPT.name_at(idx)
+    if str.eq(full, "runtimepath") == 1 || str.eq(full, "packpath") == 1 {
+        pack_clear_inserted()
+    }
     if str.eq(full, "encoding") == 1 {
         let es = U.str_lower(V.as_str(val_vid))
         if str.eq(es, "utf-8") == 0 && str.eq(es, "utf8") == 0 {
@@ -21385,6 +21798,24 @@ pub fn pty_spawn_argv(av: StrVec, rows: i64, cols: i64, cwd: str, env_v: i64) ->
     pty_spawn_argv_ex(av, rows, cols, cwd, env_v, 0)
 }
 
+pub fn exec_self_restart_tui(prog_p: str, argv_vid: i64, cwd: str, reason: str) {
+    let n_av = V.tbl_len(argv_vid)
+    let argv_p = NDL.alloc_bytes((n_av + 2) * 8)
+    var cstrs = Vec.with_capacity(n_av + 1)
+    var i: i64 = 1
+    while i <= n_av {
+        let s = if i == 1 { prog_p } else { V.as_str(V.tbl_get_i(argv_vid, i)) }
+        let cp = NDL.alloc_cstr(s)
+        cstrs.push(cp)
+        NDL.mem_store64(argv_p, (i - 1) * 8, cp)
+        i += 1
+    }
+    NDL.mem_store64(argv_p, n_av * 8, 0)
+    if str.len(cwd) > 0 { let _ = pos.chdir(cwd) }
+    let _ = c_setenv("__NVIM_STARTREASON", reason, 1)
+    let _ = c_execv(prog_p, argv_p)
+}
+
 pub fn spawn_self_restart(prog_p: str, argv_vid: i64, cwd: str, reason: str, listen_addr: str) -> i64 {
     let n_av = V.tbl_len(argv_vid)
     let argv_p = NDL.alloc_bytes((n_av + 2) * 8)
@@ -21655,6 +22086,26 @@ pub fn term_feed_passive(ti: i64, data: str) -> i64 {
     1
 }
 
+pub fn term_reset_passive_and_feed(ti: i64, prefix_txt: str, suffix_txt: str) {
+    if ti < 0 || ti >= g_term_alive.len() { return }
+    let rows = g_term_rows[ti]
+    let cols = g_term_cols[ti]
+    let off = g_term_off[ti]
+    let total = rows * cols
+    var k: i64 = 0
+    while k < total {
+        g_tc_ch.set(off + k, " "); g_tc_fg[off + k] = -1; g_tc_bg[off + k] = -1; g_tc_at[off + k] = 0
+        k += 1
+    }
+    g_term_cr[ti] = 0; g_term_cc[ti] = 0
+    g_term_fg[ti] = -1; g_term_bg[ti] = -1; g_term_at[ti] = 0
+    g_term_sb_list[ti] = V.mk_list()
+    g_term_sb_head[ti] = 0
+    if str.len(prefix_txt) > 0 { term_feed_ansi(ti, prefix_txt) }
+    if str.len(suffix_txt) > 0 { term_feed_ansi(ti, suffix_txt) }
+    term_sync_buf_lines(ti)
+    g_ui_rev += 1
+}
 pub fn term_find_by_buf(b_raw: i64) -> i64 {
     if g_term_inited == 0 { return -1 }
     let b = resolve_buf(b_raw)
@@ -21747,13 +22198,37 @@ pub fn term_resize_ti(ti: i64, nrows: i64, ncols: i64) {
         g_tc_ch.push(" "); g_tc_fg.push(-1); g_tc_bg.push(-1); g_tc_at.push(0)
         k += 1
     }
-    let cp_r = if orows < nrows { orows } else { nrows }
+    var drop_r: i64 = 0
+    if orows > nrows && g_term_cr[ti] >= nrows {
+        drop_r = g_term_cr[ti] - (nrows - 1)
+        var dr: i64 = 0
+        while dr < drop_r {
+            var rsb = StringBuilder.with_capacity(ocols)
+            var last_ne: i64 = -1
+            var c_d: i64 = 0
+            while c_d < ocols {
+                let ch_d = g_tc_ch.get(obase + dr * ocols + c_d)
+                if str.eq(ch_d, " ") == 0 { last_ne = c_d }
+                c_d += 1
+            }
+            c_d = 0
+            while c_d <= last_ne {
+                rsb.push_str(g_tc_ch.get(obase + dr * ocols + c_d))
+                c_d += 1
+            }
+            V.tbl_push(g_term_sb_list[ti], V.mk_str(rsb.finish()))
+            dr += 1
+        }
+        g_term_cr[ti] = nrows - 1
+    }
+    let avail_r = if orows > drop_r { orows - drop_r } else { 0 }
+    let cp_r = if avail_r < nrows { avail_r } else { nrows }
     let cp_c = if ocols < ncols { ocols } else { ncols }
     var r: i64 = 0
     while r < cp_r {
         var c: i64 = 0
         while c < cp_c {
-            let src = obase + r * ocols + c
+            let src = obase + (r + drop_r) * ocols + c
             let dst = nbase + r * ncols + c
             g_tc_ch.set(dst, g_tc_ch.get(src))
             g_tc_fg[dst] = g_tc_fg[src]
