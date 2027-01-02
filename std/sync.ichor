@@ -109,19 +109,36 @@ impl Channel {
         1
     }
 
+    // Called with mu held and h pointing at a queued value.
+    fn pop_front(self, h: i64) -> i64 {
+        let v = self.buf[h]
+        let next = h + 1
+        let pending = self.buf.len() - next
+        if pending == 0 {
+            self.buf.clear()
+            self.head.store(0)
+        } else if next >= 32 && next >= pending {
+            // Batch at least half the initial capacity and move no more
+            // items than we have consumed since the last compaction.
+            var i = 0
+            while i < pending {
+                self.buf[i] = self.buf[next + i]
+                i += 1
+            }
+            while self.buf.len() > pending { let _ = self.buf.pop() }
+            self.head.store(0)
+        } else {
+            self.head.store(next)
+        }
+        v
+    }
+
     pub fn recv(self) -> ChanRecv {
         self.mu.lock()
         loop {
             let h = self.head.load()
             if h < self.buf.len() {
-                let v = self.buf[h]
-                let nh = h + 1
-                if nh >= self.buf.len() {
-                    self.buf.clear()
-                    self.head.store(0)
-                } else {
-                    self.head.store(nh)
-                }
+                let v = self.pop_front(h)
                 self.mu.unlock()
                 return ChanRecv { ok: 1, val: v }
             }
@@ -138,14 +155,7 @@ impl Channel {
         self.mu.lock()
         let h = self.head.load()
         if h < self.buf.len() {
-            let v = self.buf[h]
-            let nh = h + 1
-            if nh >= self.buf.len() {
-                self.buf.clear()
-                self.head.store(0)
-            } else {
-                self.head.store(nh)
-            }
+            let v = self.pop_front(h)
             self.mu.unlock()
             return ChanRecv { ok: 1, val: v }
         }

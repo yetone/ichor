@@ -10,6 +10,37 @@
 use std.thread as thr
 use std.sync as sy
 
+// Keep a backlog while cycling through more messages than the initial buffer holds.
+fn test_channel_reuse() with sys.Thread {
+    let q = Channel.new()
+    let backlog = 17
+    let rounds = 1000
+    var i = 0
+    while i < backlog {
+        assert q.send(i) == 1
+        i += 1
+    }
+    i = 0
+    while i < rounds {
+        let r = if i < rounds / 2 { q.recv() } else { q.try_recv() }
+        assert r.ok == 1
+        assert r.val == i
+        assert q.send(i + backlog) == 1
+        assert q.buf.len() <= 64
+        i += 1
+    }
+    q.close()
+    assert q.send(0) == 0
+    while i < rounds + backlog {
+        let r = q.try_recv()
+        assert r.ok == 1
+        assert r.val == i
+        i += 1
+    }
+    assert q.recv().ok == 0
+    q.free()
+}
+
 pub fn main() -> i64 with sys.Thread {
     println("=== Ichor Native Multi-Threading, Hardware Atomics & std.sync Stress Suite ===")
     let ncpus = thr.hardware_concurrency()
@@ -134,6 +165,7 @@ pub fn main() -> i64 with sys.Thread {
     println("  PASS  OS RwLock (2 writers + 4 readers invariant cell[1] == 2*cell[0] unbroken)")
 
     // 4. MPMC Channel (4 producers x 1,000 items -> 4 consumers exact sum + clean close)
+    test_channel_reuse()
     let ch = Channel.new()
     let total_recv = AtomicI64.new(0)
     let total_cnt = AtomicI64.new(0)
