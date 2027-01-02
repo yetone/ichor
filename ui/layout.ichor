@@ -66,6 +66,13 @@ pub const IUI_ANIM_VALUE: i64   = 2
 pub const IUI_ANIM_WIDTH: i64   = 3
 pub const IUI_ANIM_HEIGHT: i64  = 4
 pub const IUI_ANIM_SPLIT: i64   = 5
+pub const IUI_ANIM_TX: i64      = 6
+pub const IUI_ANIM_TY: i64      = 7
+pub const IUI_ANIM_SCALE: i64   = 8
+
+pub const IUI_ANCHOR_CENTER: i64       = 0
+pub const IUI_ANCHOR_BOTTOM_RIGHT: i64 = 1
+pub const IUI_ANCHOR_TOP: i64          = 2
 
 pub const IUI_SCROLL_AUTO: i64   = 0
 pub const IUI_SCROLL_ALWAYS: i64 = 1
@@ -240,6 +247,11 @@ static mut g_surface: Vec = 0
 static mut g_grid_cols: Vec = 0
 static mut g_loading: Vec = 0
 static mut g_opacity: Vec = 0
+static mut g_tx: Vec = 0
+static mut g_ty: Vec = 0
+static mut g_scale: Vec = 0
+static mut g_transform_anchor: Vec = 0
+static mut g_sel_anim: Vec = 0
 static mut g_scrollbar: Vec = 0
 static mut g_rt_count: Vec = 0
 static mut g_rt_plain: StrVec = 0
@@ -403,6 +415,11 @@ pub fn ensure_init() {
     g_grid_cols = Vec.with_capacity(256)
     g_loading = Vec.with_capacity(256)
     g_opacity = Vec.with_capacity(256)
+    g_tx = Vec.with_capacity(256)
+    g_ty = Vec.with_capacity(256)
+    g_scale = Vec.with_capacity(256)
+    g_transform_anchor = Vec.with_capacity(256)
+    g_sel_anim = Vec.with_capacity(256)
     g_scrollbar = Vec.with_capacity(256)
     g_rt_count = Vec.with_capacity(256)
     g_rt_plain = StrVec.with_capacity(256)
@@ -441,6 +458,14 @@ pub fn ensure_init() {
     // Sentinel widget 0
     let _ = push_slot(0, 0, "", "", 0)
     g_alive[0] = 0
+}
+
+fn reset_motion(id: i64) {
+    g_tx[id] = 0
+    g_ty[id] = 0
+    g_scale[id] = 1000
+    g_transform_anchor[id] = IUI_ANCHOR_CENTER
+    g_sel_anim[id] = 0
 }
 
 fn reset_slot(id: i64, kind: i64, parent: i64, text: str, ph: str, ev_id: i64) {
@@ -516,6 +541,7 @@ fn reset_slot(id: i64, kind: i64, parent: i64, text: str, ph: str, ev_id: i64) {
     g_grid_cols[id] = 8
     g_loading[id] = 0
     g_opacity[id] = 1000
+    reset_motion(id)
     g_scrollbar[id] = IUI_SCROLL_AUTO
     g_rt_count[id] = 0
     g_rt_plain.set(id, "")
@@ -615,6 +641,11 @@ fn push_slot(kind: i64, parent: i64, text: str, ph: str, ev_id: i64) -> i64 {
     g_grid_cols.push(8)
     g_loading.push(0)
     g_opacity.push(1000)
+    g_tx.push(0)
+    g_ty.push(0)
+    g_scale.push(1000)
+    g_transform_anchor.push(IUI_ANCHOR_CENTER)
+    g_sel_anim.push(0)
     g_scrollbar.push(IUI_SCROLL_AUTO)
     g_rt_count.push(0)
     g_rt_plain.push("")
@@ -782,6 +813,7 @@ fn destroy_subtree_rec(id: i64) {
         di += 1
     }
     while g_dirty_items.len() > kept { let _ = g_dirty_items.pop() }
+    reset_motion(id)
     g_alive[id] = 0
     g_kind[id] = 0
     g_parent[id] = 0
@@ -1631,6 +1663,29 @@ fn clamp(v: i64, lo: i64, hi: i64) -> i64 {
 
 pub fn get_opacity(id: i64) -> i64 { if valid(id) == 0 { return 1000 }; g_opacity[id] }
 pub fn set_opacity(id: i64, permille: i64) { if valid(id) == 1 { g_opacity[id] = clamp(permille, 0, 1000) } }
+
+// Visual transforms leave measured sizes and layout coordinates unchanged.
+pub fn set_transform(id: i64, tx_fp: i64, ty_fp: i64, scale_permille: i64) {
+    if valid(id) == 0 { return }
+    g_tx[id] = tx_fp
+    g_ty[id] = ty_fp
+    g_scale[id] = clamp(scale_permille, 50, 4000)
+}
+pub fn set_transform_anchor(id: i64, anchor: i64) {
+    if valid(id) == 1 { g_transform_anchor[id] = clamp(anchor, IUI_ANCHOR_CENTER, IUI_ANCHOR_TOP) }
+}
+pub fn get_tx(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_tx[id] }
+pub fn get_ty(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_ty[id] }
+pub fn get_scale(id: i64) -> i64 { if valid(id) == 0 { return 1000 }; g_scale[id] }
+pub fn get_transform_anchor(id: i64) -> i64 { if valid(id) == 0 { return IUI_ANCHOR_CENTER }; g_transform_anchor[id] }
+pub fn set_selection_animated(id: i64, on: i64) {
+    let k = kind(id)
+    if k == WK_LIST || k == WK_GRID || k == WK_TABLE {
+        g_sel_anim[id] = if on != 0 { 1 } else { 0 }
+    }
+}
+pub fn is_selection_animated(id: i64) -> i64 { if valid(id) == 0 { return 0 }; g_sel_anim[id] }
+
 pub fn scrollbar_style(id: i64) -> i64 { if valid(id) == 0 { return IUI_SCROLL_AUTO }; g_scrollbar[id] }
 pub fn set_scrollbar_style(id: i64, style: i64) {
     if valid(id) == 1 { g_scrollbar[id] = clamp(style, IUI_SCROLL_AUTO, IUI_SCROLL_THIN) }

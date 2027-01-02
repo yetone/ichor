@@ -1,0 +1,200 @@
+// Run with ICHORUI_HEADLESS=1 on native targets, or call main() in Wasm32.
+use std.ichorui as ui
+
+const CALLS: i64 = 0
+const TARGET: i64 = 1
+
+pub fn motion_done(ev: i64, wid: i64, val: i64) {
+    if ui.last_event_kind() != IUI_EV_ANIM { return }
+    assert wid == ui.state_get(TARGET)
+    assert ui.anim_active_count() == 0
+    let calls = ui.state_get(CALLS)
+    ui.state_set(CALLS, calls + 1)
+    if ev == 101 {
+        assert calls == 0 && val == -4321 && ui.get_tx(wid) == val
+        // A completion can immediately reuse the slot and complete in turn.
+        let nested = ui.anim_spring(wid, IUI_ANIM_TY, 0, 6789, 196, 28, 102)
+        assert nested > 0 && ui.anim_is_running(nested) == 0 && ui.anim_value(nested) == 6789
+    } else {
+        assert ev == 102 && calls == 1 && val == 6789 && ui.get_ty(wid) == val
+    }
+}
+
+fn expect_defaults(id: i64) {
+    assert ui.get_tx(id) == 0 && ui.get_ty(id) == 0
+    assert ui.get_scale(id) == 1000 && ui.get_transform_anchor(id) == IUI_ANCHOR_CENTER
+    assert ui.is_selection_animated(id) == 0
+}
+
+fn check_transform(id: i64) {
+    expect_defaults(id)
+    ui.set_transform(id, -1250, 375, -1)
+    ui.set_transform_anchor(id, 99)
+    assert ui.get_tx(id) == -1250 && ui.get_ty(id) == 375
+    assert ui.get_scale(id) == 50 && ui.get_transform_anchor(id) == IUI_ANCHOR_TOP
+    ui.set_transform(id, 501, -7001, 4001)
+    assert ui.get_scale(id) == 4000 && ui.get_transform_anchor(id) == IUI_ANCHOR_TOP
+    ui.set_transform_anchor(id, -1)
+    assert ui.get_transform_anchor(id) == IUI_ANCHOR_CENTER
+    assert ui.get_tx(id) == 501 && ui.get_ty(id) == -7001
+    expect_defaults(0)
+    expect_defaults(-1)
+    ui.set_selection_animated(id, 1)
+    assert ui.is_selection_animated(id) == 0
+    // A masked Web metadata index would alias the valid widget here.
+    ui.set_transform(id + 512, 12, 34, 56)
+    expect_defaults(id + 512)
+    assert ui.get_tx(id) == 501 && ui.get_ty(id) == -7001 && ui.get_scale(id) == 4000
+}
+
+fn check_parallel(id: i64, dt: i64) {
+    ui.set_transform_anchor(id, IUI_ANCHOR_BOTTOM_RIGHT)
+    // Critically damped springs in opposite directions, plus three tweens.
+    let tx = ui.anim_spring(id, IUI_ANIM_TX, -12000, 2500, 196, 28, 0)
+    let scale = ui.anim_spring(id, IUI_ANIM_SCALE, 1120, 960, 196, 28, 0)
+    let ty = ui.anim_tween(id, IUI_ANIM_TY, 3000, -6000, 64, IUI_EASE_LINEAR, 0)
+    let fade = ui.anim_tween(id, IUI_ANIM_OPACITY, 1000, 400, 64, IUI_EASE_LINEAR, 0)
+    let height = ui.anim_tween(id, IUI_ANIM_HEIGHT, 20000, 44000, 64, IUI_EASE_LINEAR, 0)
+    assert ui.anim_active_count() == 5
+    assert ui.get_tx(id) == -12000 && ui.get_ty(id) == 3000 && ui.get_scale(id) == 1120
+    var elapsed: i64 = 0
+    // Require natural convergence well before the 5000 ms safety timeout.
+    while elapsed < 2000 && ui.anim_active_count() > 0 {
+        let prev_x = ui.get_tx(id)
+        let prev_scale = ui.get_scale(id)
+        let active = ui.anim_step(dt)
+        elapsed += dt
+        assert active == ui.anim_active_count()
+        assert ui.get_tx(id) >= prev_x && ui.get_tx(id) <= 2500
+        assert ui.get_scale(id) <= prev_scale && ui.get_scale(id) >= 960
+        assert ui.get_tx(id) == ui.anim_value(tx) && ui.get_ty(id) == ui.anim_value(ty)
+        assert ui.get_scale(id) == ui.anim_value(scale)
+        assert ui.get_transform_anchor(id) == IUI_ANCHOR_BOTTOM_RIGHT
+        assert ui.get_opacity(id) == ui.anim_value(fade)
+        assert ui.rect_h(id) == ui.anim_value(height) / 1000
+        if elapsed == 32 {
+            assert active == 5 && ui.get_tx(id) > -12000 && ui.get_tx(id) < 2500
+            assert ui.get_scale(id) < 1120 && ui.get_scale(id) > 960
+            assert ui.get_ty(id) == -1500 && ui.get_opacity(id) == 700 && ui.rect_h(id) == 32
+        }
+        if elapsed == 64 { assert active == 2 }
+    }
+    assert ui.anim_active_count() == 0 && ui.anim_is_running(tx) == 0 && ui.anim_is_running(scale) == 0
+    assert ui.get_tx(id) == 2500 && ui.get_ty(id) == -6000 && ui.get_scale(id) == 960
+    assert ui.get_opacity(id) == 400 && ui.rect_h(id) == 44
+}
+
+fn check_retarget(id: i64) {
+    let old = ui.anim_spring(id, IUI_ANIM_TX, 0, 9000, 196, 28, 999)
+    let ty = ui.anim_tween(id, IUI_ANIM_TY, 0, 8000, 32, IUI_EASE_LINEAR, 0)
+    assert ui.anim_step(8) == 2
+    let x = ui.get_tx(id)
+    let replacement = ui.anim_tween(id, IUI_ANIM_TX, x, -5000, 8, IUI_EASE_LINEAR, 0)
+    assert ui.anim_is_running(old) == 0 && ui.anim_is_running(replacement) == 1
+    assert ui.get_tx(id) == x && ui.get_ty(id) == 2000 && ui.anim_is_running(ty) == 1
+    assert ui.anim_step(8) == 1 && ui.get_tx(id) == -5000 && ui.get_ty(id) == 4000
+    assert ui.anim_step(16) == 0 && ui.get_tx(id) == -5000 && ui.get_ty(id) == 8000
+}
+
+fn check_spring_crossing(id: i64) {
+    // The default spring easing is underdamped. A transform should settle on
+    // first contact with its endpoint, even when moving toward a negative TY.
+    let a = ui.anim_tween(id, IUI_ANIM_TY, 2000, -12000, 300, IUI_EASE_SPRING, 0)
+    var frames: i64 = 0
+    while frames < 125 && ui.anim_is_running(a) == 1 {
+        let last = ui.get_ty(id)
+        let _ = ui.anim_step(8)
+        assert ui.get_ty(id) <= last && ui.get_ty(id) >= -12000
+        frames += 1
+    }
+    assert frames > 1 && ui.anim_active_count() == 0 && ui.get_ty(id) == -12000
+}
+
+fn check_reduced(id: i64) {
+    let pending = ui.anim_tween(id, IUI_ANIM_VALUE, 0, 55000, 200, IUI_EASE_IN, 0)
+    assert ui.anim_step(8) == 1 && ui.get_value(id) < 55
+    ui.set_reduced_motion(1)
+    assert ui.anim_active_count() == 0 && ui.anim_value(pending) == 55000 && ui.get_value(id) == 55
+    assert ui.is_reduced_motion() == 1 && ui.state_get(CALLS) == 0
+    let _ = ui.anim_tween(id, IUI_ANIM_TX, 0, -4321, 500, IUI_EASE_OUT, 101)
+    assert ui.state_get(CALLS) == 2 && ui.anim_active_count() == 0
+    assert ui.get_tx(id) == -4321 && ui.get_ty(id) == 6789
+    let scale = ui.anim_spring(id, IUI_ANIM_SCALE, 1000, 1055, 180, 22, 0)
+    assert scale > 0 && ui.anim_is_running(scale) == 0 && ui.anim_value(scale) == 1055
+    assert ui.get_scale(id) == 1055 && ui.anim_active_count() == 0
+    assert ui.anim_step(8) == 0 && ui.state_get(CALLS) == 2
+    ui.set_reduced_motion(0)
+    assert ui.is_reduced_motion() == 0
+    let _ = ui.anim_tween(id, IUI_ANIM_SCALE, 1055, 1000, 16, IUI_EASE_LINEAR, 0)
+    assert ui.anim_step(8) == 1 && ui.anim_step(8) == 0 && ui.get_scale(id) == 1000
+}
+
+fn check_selection(root: i64) {
+    let grid = ui.grid(root, 3, 0)
+    let table = ui.table(root, 0, 0)
+    expect_defaults(grid)
+    expect_defaults(table)
+    assert ui.table_add_col(table, "Name", 1) == 0 && ui.table_add_row(table, "One") == 0
+    ui.set_selection_animated(table, 1)
+    ui.set_transform(table, 123, -456, 1100)
+    assert ui.is_selection_animated(table) == 1 && ui.is_selection_animated(grid) == 0
+    assert ui.table_row_count(table) == 1 && ui.str_eq(ui.table_cell(table, 0, 0), "One") == 1
+    ui.set_selection_animated(grid, 1)
+    ui.set_selection_animated(table, 0)
+    assert ui.is_selection_animated(table) == 0 && ui.is_selection_animated(grid) == 1
+    let baseline = ui.live_widget_count()
+    var id = ui.list(root, 0)
+    var i: i64 = 0
+    while i < 200 {
+        expect_defaults(id)
+        ui.set_selection_animated(id, 1)
+        ui.set_transform_anchor(id, IUI_ANCHOR_TOP)
+        ui.set_transform(id, 17, -23, 875)
+        assert ui.is_selection_animated(id) == 1
+        let a = ui.anim_tween(id, IUI_ANIM_TX, 17, 800, 64, IUI_EASE_LINEAR, 999)
+        assert ui.anim_is_running(a) == 1
+        ui.destroy_widget(id)
+        assert ui.live_widget_count() == baseline && ui.anim_active_count() == 0
+        expect_defaults(id)
+        let next = ui.list(root, 0)
+        assert next == id
+        id = next
+        i += 1
+    }
+    expect_defaults(id)
+    assert ui.is_selection_animated(grid) == 1 && ui.get_tx(table) == 123
+    ui.clear_children(root)
+}
+
+pub fn main() -> i64 {
+    assert IUI_ANIM_TX == 6 && IUI_ANIM_TY == 7 && IUI_ANIM_SCALE == 8
+    assert IUI_ANCHOR_CENTER == 0 && IUI_ANCHOR_BOTTOM_RIGHT == 1 && IUI_ANCHOR_TOP == 2
+    let win = ui.window("IchorUI motion", 640, 480)
+    let root = ui.vstack(win)
+    let id = ui.progress(root, 0, 100)
+    let hz = ui.display_refresh_hz()
+    assert hz >= 60 && hz <= 240
+    if ui.platform() == IUI_PLAT_WEB { assert hz == 60 }
+    // Run once more with ICHORUI_REDUCED_MOTION=1 or a Web host override.
+    if ui.is_reduced_motion() == 1 {
+        let instant = ui.anim_tween(0, IUI_ANIM_CUSTOM, 50, 411, 64, IUI_EASE_LINEAR, 0)
+        assert ui.anim_active_count() == 0 && ui.anim_value(instant) == 411
+    }
+    ui.set_reduced_motion(0)
+    assert ui.is_reduced_motion() == 0
+    assert ui.state_new(0) == CALLS && ui.state_new(id) == TARGET
+    ui.set_handler(motion_done)
+    check_transform(id)
+    check_parallel(id, 8)
+    check_parallel(id, 16)
+    check_parallel(id, 4)
+    check_parallel(id, 1)
+    check_spring_crossing(id)
+    check_retarget(id)
+    check_reduced(id)
+    ui.destroy_widget(id)
+    check_selection(root)
+    assert ui.live_widget_count() == 2 && ui.anim_active_count() == 0 && ui.state_get(CALLS) == 2
+    ui.close_window(win)
+    0
+}

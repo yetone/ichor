@@ -12,7 +12,7 @@
 //   [10240 .. 18431]         Reactive str State Slots (1024 x 8B packed ptr|len)
 //   [18432 .. 34815]         Reactive Bindings Table (256 x 64B)
 //   [34816 .. 59391]         Widget Metadata Table (512 x 48B: kind, val, checked, sel, text_str, ev_id)
-//   [59392 .. 63487]         Widget extension pointers (512 x 8B)
+//   [59392 .. 63487]         Widget extension pointers (512 x 8B, motion fields live in owned heap)
 //   [65536 .. 131071]        Compiler Struct Bump Heap
 //   [131072 .. 524287]       Compiler Static UTF-8 String Data Segment
 //   [524288 .. 2097151]      Binary IchorUI-DOM Command Stream
@@ -74,6 +74,12 @@ pub const IUI_ANIM_VALUE: i64 = 2
 pub const IUI_ANIM_WIDTH: i64 = 3
 pub const IUI_ANIM_HEIGHT: i64 = 4
 pub const IUI_ANIM_SPLIT: i64 = 5
+pub const IUI_ANIM_TX: i64 = 6
+pub const IUI_ANIM_TY: i64 = 7
+pub const IUI_ANIM_SCALE: i64 = 8
+pub const IUI_ANCHOR_CENTER: i64 = 0
+pub const IUI_ANCHOR_BOTTOM_RIGHT: i64 = 1
+pub const IUI_ANCHOR_TOP: i64 = 2
 
 pub const IUI_SCROLL_AUTO: i64 = 0
 pub const IUI_SCROLL_ALWAYS: i64 = 1
@@ -191,6 +197,7 @@ const REG_OPEN_WINS: i64 = 832
 const REG_DROP_STR: i64  = 840
 const REG_ANIM_POOL: i64 = 848
 const REG_PATCH_TEXT: i64 = 856
+const REG_REDUCED_MOTION: i64 = 864
 const REG_TR_CNT: i64    = 888
 const REG_TR_SEL: i64    = 896
 const REG_TR_VIS: i64    = 904
@@ -288,6 +295,8 @@ const OP_TABLE_EDIT_END: i64 = 65
 const OP_SET_OPACITY: i64 = 66
 const OP_ANIM_ACTIVE: i64 = 67
 const OP_SCROLL_STYLE: i64 = 69
+const OP_SET_TRANSFORM: i64 = 70  // (wid, tx_fp, ty_fp, scale_permille, anchor)
+const OP_SET_SEL_ANIM: i64 = 71   // (wid, enabled)
 
 // Widget Kind Tags (matching ui/layout.ichor!)
 const W_WINDOW: i64      = 1
@@ -399,8 +408,14 @@ fn emit_retained(s: str) {
 
 fn wmeta(wid: i64) -> i64 { BASE_WIDGETS + (wid & 511) * 48 }
 
-// Common fields: opacity deficit, width, height, scrollbar style. The tail is
-// specific to the widget kind. A recycled id always receives a zeroed record.
+// Owned heap record: opacity deficit, width, height, scrollbar style, motion
+// fields, then the widget-specific model (offset 72). Reinitialize on reuse.
+const AUX_TX: i64 = 32
+const AUX_TY: i64 = 40
+const AUX_SCALE: i64 = 48
+const AUX_ANCHOR: i64 = 56
+const AUX_SEL_ANIM: i64 = 64
+
 fn widget_aux(id: i64) -> i64 {
     if id <= 0 || id >= 512 { return 0 }
     mem.load(BASE_WIDGET_AUX + id * 8)
@@ -412,14 +427,15 @@ fn widget_model(id: i64, kind: i64) -> i64 {
 }
 
 fn new_widget_aux(kind: i64) -> i64 {
-    var size: i64 = 32
-    if kind == WK_RICHTEXT { size = 56 }
-    if kind == W_HSPLIT || kind == W_VSPLIT { size = 72 }
-    if kind == W_TABLE { size = 168 }
+    var size = AUX_SEL_ANIM + 8
+    if kind == WK_RICHTEXT { size = RT_SENT + 8 }
+    if kind == W_HSPLIT || kind == W_VSPLIT { size = S_EVENT + 8 }
+    if kind == W_TABLE { size = T_SCAN_IDX + 8 }
     let p = reserve_string(size)
     if p == 0 { return 0 }
     var i: i64 = 0
     while i < size { mem.store(p + i, 0); i += 8 }
+    mem.store(p + AUX_SCALE, 1000)
     p
 }
 
@@ -1293,9 +1309,9 @@ pub fn tab_page(tabs_id: i64, title: str) -> i64 { create_node(tabs_id, W_TAB_PA
 
 // RichText owns a growable array of [packed text, fg, bg, flags, link id].
 // The published prefix survives across patches until an explicit clear.
-const RT_DATA: i64 = 32
-const RT_COUNT: i64 = 40
-const RT_SENT: i64 = 48
+const RT_DATA: i64 = 72
+const RT_COUNT: i64 = 80
+const RT_SENT: i64 = 88
 const RT_STRIDE: i64 = 40
 
 pub fn richtext(parent: i64, on_link_ev: i64) -> i64 {
@@ -1405,11 +1421,11 @@ pub fn iui_handle_link_click(id: i64, link_id: i64) {
 }
 
 // SplitPane: retain basis points even for the legacy percent interface.
-const S_RATIO: i64 = 32
-const S_MIN: i64 = 40
-const S_MAX: i64 = 48
-const S_RESIZABLE: i64 = 56
-const S_EVENT: i64 = 64
+const S_RATIO: i64 = 72
+const S_MIN: i64 = 80
+const S_MAX: i64 = 88
+const S_RESIZABLE: i64 = 96
+const S_EVENT: i64 = 104
 
 fn split_model(id: i64) -> i64 {
     let kind = mem.load(wmeta(id))
@@ -2074,23 +2090,23 @@ pub fn context_menu_show(win: i64, x: i64, y: i64) {
 
 // Each virtual table owns a growable block of packed row strings followed
 // by one selection byte per slot. Keep it across clears for filter updates.
-const T_ROWS: i64 = 32
-const T_COLS: i64 = 40
-const T_SORT_COL: i64 = 48
-const T_SORT_ASC: i64 = 56
-const T_DATA: i64 = 64
-const T_CAP: i64 = 72
-const T_MULTI: i64 = 80
-const T_SELECTED: i64 = 88
-const T_EDIT_MASK: i64 = 96
-const T_EDIT_EV: i64 = 104
-const T_EDIT_ROW: i64 = 112
-const T_EDIT_COL: i64 = 120
-const T_LAST_ROW: i64 = 128
-const T_LAST_COL: i64 = 136
-const T_LAST_TEXT: i64 = 144
-const T_SCAN_ROW: i64 = 152
-const T_SCAN_IDX: i64 = 160
+const T_ROWS: i64 = 72
+const T_COLS: i64 = 80
+const T_SORT_COL: i64 = 88
+const T_SORT_ASC: i64 = 96
+const T_DATA: i64 = 104
+const T_CAP: i64 = 112
+const T_MULTI: i64 = 120
+const T_SELECTED: i64 = 128
+const T_EDIT_MASK: i64 = 136
+const T_EDIT_EV: i64 = 144
+const T_EDIT_ROW: i64 = 152
+const T_EDIT_COL: i64 = 160
+const T_LAST_ROW: i64 = 168
+const T_LAST_COL: i64 = 176
+const T_LAST_TEXT: i64 = 184
+const T_SCAN_ROW: i64 = 192
+const T_SCAN_IDX: i64 = 200
 
 fn table_slot(p: i64, row: i64) -> i64 { mem.load(p + T_DATA) + row * 8 }
 fn selection_mask(p: i64) -> i64 { table_slot(p, mem.load(p + T_CAP)) }
@@ -2675,6 +2691,71 @@ pub fn get_opacity(id: i64) -> i64 {
     if p == 0 { return 1000 }
     1000 - mem.load(p)
 }
+
+// Translation uses thousandths of a pixel. Send a complete snapshot so one
+// animated axis never resets the others or changes the transform origin.
+fn emit_transform(id: i64, p: i64) {
+    if mem.load(REG_CMD_POS) + 24 > BASE_ARR_HDR { return }
+    emit_u32(OP_SET_TRANSFORM); emit_u32(id)
+    emit_u32(mem.load(p + AUX_TX)); emit_u32(mem.load(p + AUX_TY))
+    emit_u32(mem.load(p + AUX_SCALE)); emit_u32(mem.load(p + AUX_ANCHOR))
+}
+
+pub fn set_transform(id: i64, tx_fp: i64, ty_fp: i64, scale_permille: i64) {
+    let p = widget_aux(id)
+    if p == 0 { return }
+    mem.store(p + AUX_TX, tx_fp)
+    mem.store(p + AUX_TY, ty_fp)
+    mem.store(p + AUX_SCALE, clamp_int(scale_permille, 50, 4000))
+    emit_transform(id, p)
+}
+
+pub fn set_transform_anchor(id: i64, anchor: i64) {
+    let p = widget_aux(id)
+    if p == 0 { return }
+    mem.store(p + AUX_ANCHOR, clamp_int(anchor, IUI_ANCHOR_CENTER, IUI_ANCHOR_TOP))
+    emit_transform(id, p)
+}
+
+fn motion_field(id: i64, offset: i64, fallback: i64) -> i64 {
+    let p = widget_aux(id)
+    if p == 0 { return fallback }
+    mem.load(p + offset)
+}
+
+pub fn get_tx(id: i64) -> i64 { motion_field(id, AUX_TX, 0) }
+pub fn get_ty(id: i64) -> i64 { motion_field(id, AUX_TY, 0) }
+pub fn get_scale(id: i64) -> i64 { motion_field(id, AUX_SCALE, 1000) }
+pub fn get_transform_anchor(id: i64) -> i64 { motion_field(id, AUX_ANCHOR, IUI_ANCHOR_CENTER) }
+
+pub fn set_selection_animated(id: i64, on: i64) {
+    let p = widget_aux(id)
+    if p == 0 { return }
+    let kind = mem.load(wmeta(id))
+    if kind != W_LIST && kind != W_GRID && kind != W_TABLE { return }
+    let enabled = if on != 0 { 1 } else { 0 }
+    mem.store(p + AUX_SEL_ANIM, enabled)
+    if mem.load(REG_CMD_POS) + 12 > BASE_ARR_HDR { return }
+    emit_u32(OP_SET_SEL_ANIM); emit_u32(id); emit_u32(enabled)
+}
+
+pub fn is_selection_animated(id: i64) -> i64 { motion_field(id, AUX_SEL_ANIM, 0) }
+
+pub fn display_refresh_hz() -> i64 { 60 }
+pub fn is_reduced_motion() -> i64 { mem.load(REG_REDUCED_MOTION) }
+
+pub fn set_reduced_motion(on: i64) {
+    ensure_init()
+    mem.store(REG_REDUCED_MOTION, if on != 0 { 1 } else { 0 })
+    // Finish in-flight animations in the existing callback-safe traversal.
+    if on != 0 && anim_active_count() > 0 { let _ = anim_step(1) }
+}
+
+pub fn iui_set_reduced_motion(on: i64) {
+    begin_patch()
+    set_reduced_motion(on)
+}
+
 fn anim_resize(id: i64, prop: i64, pixels: i64) {
     if prop == IUI_ANIM_WIDTH { set_size(id, pixels, -1) }
     else { set_size(id, -1, pixels) }
@@ -2786,6 +2867,9 @@ fn anim_apply(target: i64, prop: i64, v: i64) {
     else if prop == IUI_ANIM_VALUE { set_value(target, v / 1000) }
     else if prop == IUI_ANIM_WIDTH || prop == IUI_ANIM_HEIGHT { anim_resize(target, prop, v / 1000) }
     else if prop == IUI_ANIM_SPLIT { set_split_ratio_bp(target, v) }
+    else if prop == IUI_ANIM_TX { set_transform(target, v, get_ty(target), get_scale(target)) }
+    else if prop == IUI_ANIM_TY { set_transform(target, get_tx(target), v, get_scale(target)) }
+    else if prop == IUI_ANIM_SCALE { set_transform(target, get_tx(target), get_ty(target), v) }
 }
 
 fn anim_start(target: i64, prop: i64, start: i64, goal: i64, duration: i64, curve: i64, damping: i64, ev: i64) -> i64 {
@@ -2807,10 +2891,18 @@ fn anim_start(target: i64, prop: i64, start: i64, goal: i64, duration: i64, curv
     let gen = anim_read(AN_GENERATION)
     let id = gen * 64 + s
     anim_write(AN_GENERATION, gen + 1)
+    anim_write(b + AN_ID, id)
+    // Retain the completed value until reuse, without starting a timer or
+    // applying the start frame. The callback may immediately reuse this slot.
+    if is_reduced_motion() == 1 {
+        anim_write(b + AN_VALUE, goal)
+        anim_apply(target, prop, goal)
+        if ev > 0 { emit_event(IUI_EV_ANIM, ev, target, goal) }
+        return id
+    }
     anim_write(AN_HEAD, anim_read(b + AN_NEXT))
     anim_write(AN_COUNT, anim_active_count() + 1)
     anim_write(b + AN_NEXT, -1)
-    anim_write(b + AN_ID, id)
     anim_write(b + AN_TARGET, target)
     anim_write(b + AN_PROP, prop)
     anim_write(b + AN_FROM, start)
@@ -2859,14 +2951,21 @@ fn anim_integrate(b: i64, dt: i64) -> i64 {
     let goal = anim_read(b + AN_TO) * 1000
     let k = anim_read(b + AN_CURVE)
     let d = anim_read(b + AN_DAMPING)
+    // Subdivide transform frames into the same 4 ms steps at 60/120/240 Hz.
+    // Stop at the first crossing. Legacy properties retain their spring bounce.
+    let prop = anim_read(b + AN_PROP)
+    let transform = prop >= IUI_ANIM_TX && prop <= IUI_ANIM_SCALE
+    let max_ms = if transform { 4 } else { 16 }
     var x = anim_read(b + AN_POSITION)
     var v = anim_read(b + AN_VELOCITY)
     var left = dt
     while left > 0 {
-        let ms = if left > 16 { 16 } else { left }
+        let ms = if left > max_ms { max_ms } else { left }
+        let prev = x
         v += (k * (goal - x) - d * v) * ms / 1000
         x += v * ms / 1000
         left -= ms
+        if transform && ((prev < goal && x >= goal) || (prev > goal && x <= goal)) { return 1 }
         if x >= goal - 2000 && x <= goal + 2000 && v >= -5000 && v <= 5000 { return 1 }
     }
     anim_write(b + AN_POSITION, x)
@@ -2881,7 +2980,8 @@ fn anim_advance(b: i64, dt: i64) {
     let duration = anim_read(b + AN_DURATION)
     let goal = anim_read(b + AN_TO)
     var done: i64 = 0
-    if duration == 0 {
+    if is_reduced_motion() == 1 { done = 1 }
+    else if duration == 0 {
         if elapsed >= 5000 { done = 1 }
         else { done = anim_integrate(b, dt) }
     } else if elapsed >= duration { done = 1 }
