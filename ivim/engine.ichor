@@ -417,6 +417,7 @@ fn host_cb() -> fn(i64, i64) -> i64 {
 }
 
 static mut g_ft_loading: i64 = 0
+static mut g_cm_suppress: i64 = 0
 static mut g_au_no_nest: i64 = 0
 
 pub fn has_matching_autocmd(ev_nm: str, pat_s: str, target_b: i64) -> i64 {
@@ -581,6 +582,7 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
     var saved_si = Vec.with_capacity(10)
     ST.save_search_state(saved_ss, saved_si)
     if need_ctx_sw == 1 {
+        g_cm_suppress += 1
         ST.noautocmd_inc()
         let vis_w = ST.win_find_by_buf_in_tab(target_b, ST.cur_tab())
         if vis_w > 0 && ST.win_is_valid(vis_w) == 1 {
@@ -654,16 +656,36 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
             if str.eq(ev_nm, "Syntax") == 1 && str.len(pat_s) > 0 && g_ft_loading == 0 {
                 g_ft_loading = 1
                 let prev_b_syn = ST.cur_buf()
-                if target_b != prev_b_syn && ST.buf_is_valid(target_b) == 1 { let _ = ST.win_set_buf(ST.cur_win(), target_b) }
+                let did_sw_s0 = if target_b != prev_b_syn && ST.buf_is_valid(target_b) == 1 { 1 } else { 0 }
+                if did_sw_s0 == 1 {
+                    g_cm_suppress += 1
+                    ST.noautocmd_inc()
+                    let _ = ST.win_set_buf(ST.cur_win(), target_b)
+                    ST.noautocmd_dec()
+                }
                 let _ = VS.exec_ex_line(str.concat("runtime! syntax/", str.concat(pat_s, str.concat(".vim syntax/", str.concat(pat_s, str.concat(".lua syntax/", str.concat(pat_s, str.concat("/*.vim syntax/", str.concat(pat_s, "/*.lua")))))))), host_cb())
-                if target_b != prev_b_syn && ST.buf_is_valid(prev_b_syn) == 1 { let _ = ST.win_set_buf(ST.cur_win(), prev_b_syn) }
+                if did_sw_s0 == 1 {
+                    if ST.buf_is_valid(prev_b_syn) == 1 {
+                        ST.noautocmd_inc()
+                        let _ = ST.win_set_buf(ST.cur_win(), prev_b_syn)
+                        ST.noautocmd_dec()
+                    }
+                    ST.cm_sync()
+                    if g_cm_suppress > 0 { g_cm_suppress -= 1 }
+                }
                 g_ft_loading = 0
             }
             let syn_on_ft = if V.tbl_has_s(ST.vars_g(), "syntax_on") == 1 { 1 } else { 0 }
             if str.eq(ev_nm, "FileType") == 1 && str.len(pat_s) > 0 && g_ft_loading == 0 && (VS.ft_plugin_on() == 1 || VS.ft_indent_on() == 1 || syn_on_ft == 1) {
                 g_ft_loading = 1
                 let prev_b = ST.cur_buf()
-                if target_b != prev_b && ST.buf_is_valid(target_b) == 1 { let _ = ST.win_set_buf(ST.cur_win(), target_b) }
+                let did_sw_ft = if target_b != prev_b && ST.buf_is_valid(target_b) == 1 { 1 } else { 0 }
+                if did_sw_ft == 1 {
+                    g_cm_suppress += 1
+                    ST.noautocmd_inc()
+                    let _ = ST.win_set_buf(ST.cur_win(), target_b)
+                    ST.noautocmd_dec()
+                }
                 let prev_ft_sb = ST.mod_sandbox()
                 if prev_ft_sb > 0 { ST.set_mod_sandbox(0) }
                 if VS.ft_plugin_on() == 1 {
@@ -674,11 +696,24 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                 }
                 if prev_ft_sb > 0 { ST.set_mod_sandbox(prev_ft_sb) }
                 let _ = VS.exec_ex_line(str.concat("runtime! syntax/", str.concat(pat_s, str.concat(".vim syntax/", str.concat(pat_s, str.concat(".lua syntax/", str.concat(pat_s, str.concat("/*.vim syntax/", str.concat(pat_s, "/*.lua")))))))), host_cb())
-                if target_b != prev_b && ST.buf_is_valid(prev_b) == 1 { let _ = ST.win_set_buf(ST.cur_win(), prev_b) }
+                if did_sw_ft == 1 {
+                    if ST.buf_is_valid(prev_b) == 1 {
+                        ST.noautocmd_inc()
+                        let _ = ST.win_set_buf(ST.cur_win(), prev_b)
+                        ST.noautocmd_dec()
+                    }
+                    ST.cm_sync()
+                    if g_cm_suppress > 0 { g_cm_suppress -= 1 }
+                }
                 g_ft_loading = 0
             }
-            if str.eq(ev_nm, "TextYankPost") == 1 { ST.textlock_inc() }
+            if str.eq(ev_nm, "TextYankPost") == 1 || str.eq(ev_nm, "TextPutPost") == 1 { ST.textlock_inc() }
             if str.eq(ev_nm, "OptionSet") == 1 { ST.buf_lock_inc() }
+            var did_wc_valid: i64 = 0
+            if str.eq(ev_nm, "WinClosed") == 1 && str.len(pat_s) > 0 {
+                let wc_id = str.to_i64(pat_s)
+                if wc_id >= 1000 { ST.set_win_closing_valid(wc_id); did_wc_valid = 1 }
+            }
             let prev_au_usrc = ST.undo_get_source(); let prev_au_uch = ST.undo_get_chan()
             ST.undo_set_source(0, 0)
             let n_au = ST.au_len()
@@ -752,21 +787,28 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                 if V.kind(cs_v) == VK_NIL || str.len(V.as_str(cs_v)) == 0 {
                     g_ft_loading = 1
                     let prev_b = ST.cur_buf()
-                    if target_b != prev_b && ST.buf_is_valid(target_b) == 1 {
+                    let did_sw_sy = if target_b != prev_b && ST.buf_is_valid(target_b) == 1 { 1 } else { 0 }
+                    if did_sw_sy == 1 {
+                        g_cm_suppress += 1
                         ST.noautocmd_inc()
                         let _ = ST.win_set_buf(ST.cur_win(), target_b)
                         ST.noautocmd_dec()
                     }
                     let _ = VS.exec_ex_line(str.concat("runtime! syntax/", str.concat(pat_s, str.concat(".vim syntax/", str.concat(pat_s, str.concat(".lua syntax/", str.concat(pat_s, str.concat("/*.vim syntax/", str.concat(pat_s, "/*.lua")))))))), host_cb())
-                    if target_b != prev_b && ST.buf_is_valid(prev_b) == 1 {
-                        ST.noautocmd_inc()
-                        let _ = ST.win_set_buf(ST.cur_win(), prev_b)
-                        ST.noautocmd_dec()
+                    if did_sw_sy == 1 {
+                        if ST.buf_is_valid(prev_b) == 1 {
+                            ST.noautocmd_inc()
+                            let _ = ST.win_set_buf(ST.cur_win(), prev_b)
+                            ST.noautocmd_dec()
+                        }
+                        ST.cm_sync()
+                        if g_cm_suppress > 0 { g_cm_suppress -= 1 }
                     }
                     g_ft_loading = 0
                 }
             }
-            if str.eq(ev_nm, "TextYankPost") == 1 { ST.textlock_dec() }
+            if did_wc_valid == 1 { ST.set_win_closing_valid(0) }
+            if str.eq(ev_nm, "TextYankPost") == 1 || str.eq(ev_nm, "TextPutPost") == 1 { ST.textlock_dec() }
             if str.eq(ev_nm, "OptionSet") == 1 { ST.buf_lock_dec() }
             ST.undo_set_source(prev_au_usrc, prev_au_uch)
             p_idx += 1
@@ -792,6 +834,8 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
         if sw_clear_keep == 1 { ST.set_keep_cwd_override(sw_saved_keep) }
         ST.sync_os_cwd_to_effective()
         ST.noautocmd_dec()
+        ST.cm_sync()
+        if g_cm_suppress > 0 { g_cm_suppress -= 1 }
     } else if sw_clear_keep == 1 {
         ST.set_keep_cwd_override(sw_saved_keep)
     }
@@ -918,7 +962,7 @@ end", oa, host_cb())
 }
 
 fn check_cursor_moved() {
-    if ST.is_noautocmd() != 0 { return }
+    if ST.is_noautocmd() != 0 || g_cm_suppress > 0 { return }
     let m = ST.get_mode()
     if str.eq(m, "n") == 1 || str.eq(m, "v") == 1 || str.eq(m, "V") == 1 || (str.len(m) == 1 && str.byte_at(m, 0) == 22) {
         if ST.has_autocmd_for("CursorMoved") == 1 && ST.cm_check_and_update() == 1 {
@@ -2810,8 +2854,22 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
         if exec_now == 1 {
             let _ = drain_feedkeys()
             if has_pending_map() == 1 { flush_pending_map() }
+            flush_scheduled()
         }
         return VID_NIL
+    }
+    if str.eq(method, "nvim_win_text_height") == 1 {
+        let w = ST.resolve_win(V.as_int(a1))
+        if ST.win_is_valid(w) == 0 {
+            AC.set_api_err_quiet(str.concat("Invalid window id: ", str.from_i64(V.as_int(a1))))
+            return VID_NIL
+        }
+        let b = ST.win_get_buf(w)
+        let o = if V.tbl_len(args) >= 2 && V.kind(a2) == VK_TABLE { a2 } else { V.mk_empty_dict() }
+        let s = if V.tbl_has_s(o, "start_row") == 1 { V.as_int(V.tbl_get_s(o, "start_row")) } else { 0 }
+        let e = if V.tbl_has_s(o, "end_row") == 1 { V.as_int(V.tbl_get_s(o, "end_row")) } else { ST.buf_line_count(b) - 1 }
+        let mh = if V.tbl_has_s(o, "max_height") == 1 { V.as_int(V.tbl_get_s(o, "max_height")) } else { -1 }
+        return UI.win_text_height(w, b, s, e, mh)
     }
     if str.eq(method, "nvim_input") == 1 {
         ST.set_useractive(1)
@@ -3249,6 +3307,7 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
         }
         let vis_w = ST.win_find_by_buf_in_tab(target_b, ST.cur_tab())
         if vis_w > 0 && ST.win_is_valid(vis_w) == 1 {
+            g_cm_suppress += 1
             ST.noautocmd_inc()
             let _ = ST.set_cur_win(vis_w)
             ST.sync_os_cwd_to_effective()
@@ -3260,6 +3319,8 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
             ST.set_keep_cwd_override(saved_keep)
             ST.sync_os_cwd_to_effective()
             ST.noautocmd_dec()
+            ST.cm_sync()
+            if g_cm_suppress > 0 { g_cm_suppress -= 1 }
             return r // preserves multiple return values in LUA.g_mret (v0.13.0!)
         }
         let saved_r = ST.win_get_crow(prev_w)
@@ -3267,6 +3328,7 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
         let saved_top = ST.win_get_top(prev_w)
         let saved_wdir = ST.win_get_dir(prev_w)
         let saved_wprev = ST.win_get_prev_dir(prev_w)
+        g_cm_suppress += 1
         ST.noautocmd_inc()
         ST.win_set_buf_raw_temp(prev_w, target_b)
         ST.win_set_dir_raw(prev_w, "", "")
@@ -3284,13 +3346,18 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
         ST.set_keep_cwd_override(saved_keep)
         ST.sync_os_cwd_to_effective()
         ST.noautocmd_dec()
+        ST.cm_sync()
+        if g_cm_suppress > 0 { g_cm_suppress -= 1 }
         return r // preserves multiple return values in LUA.g_mret (v0.13.0!)
     }
     if str.eq(method, "nvim_win_call") == 1 {
         let prev_w = ST.cur_win()
+        let tgt_w = ST.resolve_win(V.as_int(a1))
+        let sw_cm = if tgt_w != prev_w { 1 } else { 0 }
+        if sw_cm == 1 { g_cm_suppress += 1 }
         ST.sync_cur_cwd_from_os()
         ST.noautocmd_inc()
-        let _ = ST.set_cur_win(ST.resolve_win(V.as_int(a1)))
+        let _ = ST.set_cur_win(tgt_w)
         ST.noautocmd_dec()
         ST.win_call_inc()
         let r = LUA.call_val(a2, V.mk_list(), host_cb())
@@ -3299,6 +3366,10 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
         let _ = ST.set_cur_win(prev_w)
         ST.noautocmd_dec()
         ST.sync_cur_cwd_from_os()
+        if sw_cm == 1 {
+            ST.cm_sync()
+            if g_cm_suppress > 0 { g_cm_suppress -= 1 }
+        }
         if ST.in_win_call() == 0 { ST.flush_diff_scrollbind() }
         return r // preserves multiple return values in LUA.g_mret (v0.13.0!)
     }
@@ -5482,6 +5553,15 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
     }
     if fid == HB_WITH_MODS {
         let op = V.as_str(a1)
+        if str.eq(op, "cm_push") == 1 {
+            g_cm_suppress += 1
+            return VID_NIL
+        }
+        if str.eq(op, "cm_pop") == 1 {
+            ST.cm_sync()
+            if g_cm_suppress > 0 { g_cm_suppress -= 1 }
+            return VID_NIL
+        }
         if str.eq(op, "get") == 1 {
             let d = V.mk_empty_dict()
             V.tbl_set_s(d, "sandbox", V.mk_int(ST.mod_sandbox()))
@@ -7633,12 +7713,27 @@ local function _ensure_full_boot()
     setmetatable(vim, nil)
     setmetatable(vim.uv, nil)
     B.lazy_boot(4)
+    if _G._ivim_broken_vrt then
+      vim.lsp = nil
+      for k in pairs(package.loaded) do
+        if k == 'vim.lsp' or k:sub(1, 8) == 'vim.lsp.' then package.loaded[k] = nil end
+      end
+      setmetatable(vim, {
+        __index = function(t, k)
+          if k == 'lsp' then return require('vim.lsp') end
+          return nil
+        end
+      })
+    end
     _in_boot = false
   end
 end
 setmetatable(vim, {
   __index = function(t, k)
     if _in_boot then return nil end
+    if k == 'lsp' and _G._ivim_broken_vrt then
+      return require('vim.lsp')
+    end
     if _boot_lvl < 2 and _p2_keys[k] then
       _boot_lvl = 2; _in_boot = true
       B.lazy_boot(2)
@@ -7694,6 +7789,9 @@ for _, m in ipairs(_builtin_mods) do
   end
 end
 table.insert(package.loaders, 3, function(name)
+  if _G._ivim_broken_vrt and (name == 'vim.lsp' or name:sub(1, 8) == 'vim.lsp.') then
+    return nil
+  end
   if name == 'vim.iter' or name == 'vim.version' or name == 'vim.diagnostic' or name == 'vim.health' or
      name == 'vim.snippet' or name == 'vim.ui' or name == 'vim.ui.clipboard.osc52' or name == 'vim.shared' or
      name:sub(1, 8) == 'vim.lsp.' or name == 'vim.lsp' or name:sub(1, 15) == 'vim.treesitter.' or name == 'vim.treesitter' then
@@ -7707,6 +7805,9 @@ table.insert(package.loaders, 3, function(name)
 end)
 "
         let _ = LUA.run_code(fb_code, V.mk_list(), host_cb())
+        if ST.vrt_explicit() == 1 {
+            let _ = LUA.run_code("_G._ivim_broken_vrt = true", V.mk_list(), host_cb())
+        }
     }
 }
 
@@ -12587,6 +12688,7 @@ vim._with_c = function(ctx, fn)
   end
   local saved_go_winbl = nil
   if (ctx.tab and ctx.tab ~= 0) or (target_win and target_win ~= 0) or (target_buf and target_buf ~= 0) then
+    __nvim_bridge.with_mods('cm_push')
     pcall(vim.cmd, 'noautocmd set eventignore=all')
     if ctx.tab and ctx.tab ~= 0 then pcall(vim.api.nvim_set_current_tabpage, ctx.tab) end
     if target_win and target_win ~= 0 then pcall(vim.api.nvim_set_current_win, target_win) end
@@ -12598,6 +12700,7 @@ vim._with_c = function(ctx, fn)
       end
     end
     pcall(vim.cmd, 'noautocmd set eventignore=' .. vim.fn.fnameescape(saved_ei))
+    __nvim_bridge.with_mods('cm_pop')
   end
   if kc then
     if target_buf and target_buf ~= 0 then
@@ -12647,12 +12750,14 @@ vim._with_c = function(ctx, fn)
     if old == vim.NIL then vim.uv.os_unsetenv(k) else vim.uv.os_setenv(k, old) end
   end
   if (ctx.tab and ctx.tab ~= 0) or (target_win and target_win ~= 0) or (target_buf and target_buf ~= 0) then
+    __nvim_bridge.with_mods('cm_push')
     pcall(vim.cmd, 'noautocmd set eventignore=all')
     if saved_go_winbl ~= nil then vim.go.winblend = saved_go_winbl end
     if target_buf and target_buf ~= 0 and vim.api.nvim_buf_is_valid(saved_buf) then pcall(vim.api.nvim_set_current_buf, saved_buf) end
     if target_win and target_win ~= 0 and vim.api.nvim_win_is_valid(saved_win) then pcall(vim.api.nvim_set_current_win, saved_win) end
     if ctx.tab and ctx.tab ~= 0 and vim.api.nvim_tabpage_is_valid(saved_tab) then pcall(vim.api.nvim_set_current_tabpage, saved_tab) end
     pcall(vim.cmd, 'noautocmd set eventignore=' .. vim.fn.fnameescape(saved_ei))
+    __nvim_bridge.with_mods('cm_pop')
   end
   if not res[1] then error(res[2], 0) end
   return unpack(res, 2, res.n)

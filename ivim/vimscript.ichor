@@ -5707,6 +5707,31 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             s = AC.trim_ws(after_word(str.slice(s, m_off, str.len(s))))
             continue
         }
+        // Signed/special tab modifier: -tab, +tab, $tab, .tab, -Ntab, +Ntab
+        if m_off == 0 && str.len(s) >= 4 {
+            let b0t = str.byte_at(s, 0)
+            if b0t == 45 || b0t == 43 || b0t == 36 || b0t == 46 {
+                var toff: i64 = 1
+                while toff < str.len(s) && str.byte_at(s, toff) >= 48 && str.byte_at(s, toff) <= 57 { toff += 1 }
+                let tmw = first_word(str.slice(s, toff, str.len(s)))
+                if str.eq(tmw, "tab") == 1 && str.len(AC.trim_ws(after_word(str.slice(s, toff, str.len(s))))) > 0 {
+                    let cur_tn = ST.tab_num_of(ST.cur_tab())
+                    let tn_cnt = ST.tab_count()
+                    let delta_t = if toff > 1 { str.to_i64(str.slice(s, 1, toff)) } else { 1 }
+                    if b0t == 45 {
+                        mod_tab = if cur_tn - delta_t >= 0 { cur_tn - delta_t } else { 0 }
+                    } else if b0t == 43 {
+                        mod_tab = if cur_tn + delta_t <= tn_cnt { cur_tn + delta_t } else { tn_cnt }
+                    } else if b0t == 36 {
+                        mod_tab = tn_cnt
+                    } else {
+                        mod_tab = cur_tn
+                    }
+                    s = trim_left_ws_and_crlf(after_word(str.slice(s, toff, str.len(s))))
+                    continue
+                }
+            }
+        }
         let mw = first_word(s)
         if str.eq(mw, "noautocmd") == 1 || str.eq(mw, "noa") == 1 {
             mod_noa = 1; s = trim_left_ws_and_crlf(after_word(s))
@@ -8034,7 +8059,13 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             ST.set_err(em_nf2); ST.emit_msg(em_nf2, 1); return 1
         }
         if is_saveas == 1 && str.len(target_p) > 0 {
+            let old_bn_sa = ST.buf_get_name(b)
             ST.buf_set_name(b, eff_p)
+            if str.len(old_bn_sa) > 0 && str.eq(old_bn_sa, eff_p) == 0 && ST.buf_find_exact(old_bn_sa) <= 0 {
+                let old_nb = ST.buf_create(1, 0)
+                ST.buf_set_name(old_nb, old_bn_sa)
+                ST.buf_set_loaded_val(old_nb, 0)
+            }
         } else if str.len(ST.buf_get_name(b)) == 0 && str.len(target_p) > 0 && is_partial == 0 && is_append == 0 {
             ST.buf_set_name(b, eff_p)
         }
@@ -9297,6 +9328,20 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         if ST.au_ev_count() > 0 { let _ = host(HB_FLUSH_AU, V.mk_list()) }
         maybe_autochdir(host)
+        return 0
+    }
+    if str.eq(cname, "fclose") == 1 || str.eq(cname, "fcl") == 1 || str.eq(cname, "fclo") == 1 || str.eq(cname, "fclos") == 1 {
+        var ord_f = Vec.with_capacity(16)
+        ST.tab_win_order(ST.cur_tab(), ord_f)
+        var fi_c = ord_f.len() - 1
+        while fi_c >= 0 {
+            let fw = ord_f[fi_c]
+            if ST.win_is_valid(fw) == 1 && ST.win_is_float(fw) == 1 {
+                let _ = ST.win_close(fw, bang)
+                if ST.au_ev_count() > 0 { let _ = host(HB_FLUSH_AU, V.mk_list()) }
+            }
+            fi_c -= 1
+        }
         return 0
     }
     if str.eq(cname, "close") == 1 || str.eq(cname, "clo") == 1 || str.eq(cname, "hide") == 1 || str.eq(cname, "hid") == 1 {

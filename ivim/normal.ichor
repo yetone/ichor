@@ -6018,6 +6018,19 @@ fn feed_keys_impl(raw_keys_in: str, remap: i64, force_flush: i64, ex_fn: fn(str)
                 ST.set_in_textyankpost(0)
             }
         }
+        if ST.tpp_pending() > 0 && ST.is_running() == 1 {
+            let evd_tpp = ST.take_tpp_pending()
+            if ST.in_textyankpost() == 0 && ST.is_noautocmd() == 0 {
+                ST.set_in_textyankpost(1)
+                let prev_vev_p = V.tbl_get_s(ST.vars_v(), "event")
+                V.tbl_set_s(ST.vars_v(), "event", evd_tpp)
+                ST.clear_err()
+                let _ = ex_fn("doautocmd <nomodeline> TextPutPost")
+                if str.len(typ_saved_err) == 0 { typ_saved_err = ST.last_err() }
+                V.tbl_set_s(ST.vars_v(), "event", if prev_vev_p > 0 && V.kind(prev_vev_p) == VK_TABLE { prev_vev_p } else { V.mk_empty_dict() })
+                ST.set_in_textyankpost(0)
+            }
+        }
         // Fire live Neovim interactive autocmds (powers nvim-cmp, supermaven, gitsigns blame, render-markdown!)
         if ST.is_running() == 1 {
             let nm = ST.get_mode()
@@ -8606,6 +8619,8 @@ fn do_put_cmd(is_after: i64, cursor_after: i64, adjust_indent: i64, is_vis: i64,
         let _ = ST.buf_set_lines(b, ins_at, ins_at, all_lv, 1)
         ST.undo_group_end()
         let tot = V.tbl_len(all_lv)
+        let _ = ST.buf_set_mark(b, "[", ins_at + 1, 0)
+        let _ = ST.buf_set_mark(b, "]", ins_at + tot, 0)
         ST.chg_push(b, ins_at + 1, 0)
         if cursor_after == 1 {
             let maxl = ST.buf_line_count(b)
@@ -8614,6 +8629,9 @@ fn do_put_cmd(is_after: i64, cursor_after: i64, adjust_indent: i64, is_vis: i64,
         } else {
             let nr = ins_at + 1
             let _ = ST.win_set_cursor(w, nr, first_nonblank_col(ST.buf_get_line(b, nr - 1)))
+        }
+        if ST.in_textyankpost() == 0 && ST.has_autocmd_for("TextPutPost") == 1 {
+            ST.set_tpp_pending(ST.typ_build_event(if is_after == 1 { "p" } else { "P" }, rnm, all_lv, 1, 0, 1, 0))
         }
         return
     }
@@ -8686,15 +8704,20 @@ fn do_put_cmd(is_after: i64, cursor_after: i64, adjust_indent: i64, is_vis: i64,
         ST.buf_tick_hold_dec()
         ST.buf_push_on_lines(b, start_r0, old_r_end, start_r0 + ln_cnt, old_lbytes + added_lns)
         ST.undo_group_end()
+        let end_r_b = crow + ln_cnt - 1
+        let end_c_b = col + last_rep_len
+        let end_ln_b = ST.buf_get_line(b, end_r_b - 1)
+        let end_mk_b = if end_c_b > 0 { U.char_prev_off(end_ln_b, end_c_b) } else { 0 }
+        let _ = ST.buf_set_mark(b, "[", crow, col)
+        let _ = ST.buf_set_mark(b, "]", end_r_b, end_mk_b)
         ST.chg_push(b, crow, col)
         if cursor_after == 1 {
-            let end_r = crow + ln_cnt - 1
-            let end_c = col + last_rep_len
-            let end_ln = ST.buf_get_line(b, end_r - 1)
-            let cc = if end_c > 0 { U.char_prev_off(end_ln, end_c) } else { 0 }
-            let _ = ST.win_set_cursor(w, end_r, cc)
+            let _ = ST.win_set_cursor(w, end_r_b, end_mk_b)
         } else {
             let _ = ST.win_set_cursor(w, crow, col)
+        }
+        if ST.in_textyankpost() == 0 && ST.has_autocmd_for("TextPutPost") == 1 {
+            ST.set_tpp_pending(ST.typ_build_event(if is_after == 1 { "p" } else { "P" }, rnm, lv, 2, blk_w * cnt, 1, 0))
         }
         return
     }
@@ -8760,6 +8783,11 @@ fn do_put_cmd(is_after: i64, cursor_after: i64, adjust_indent: i64, is_vis: i64,
     let last_s = V.as_str(V.tbl_get_i(rlv, nr_lns))
     let end_c = if nr_lns == 1 { col + str.len(last_s) } else { str.len(last_s) }
     let new_ln = ST.buf_get_line(b, end_r - 1)
+    let _ = ST.buf_set_mark(b, "[", crow, col)
+    let _ = ST.buf_set_mark(b, "]", end_r, if end_c > 0 { U.char_prev_off(new_ln, end_c) } else { 0 })
+    if ST.in_textyankpost() == 0 && ST.has_autocmd_for("TextPutPost") == 1 {
+        ST.set_tpp_pending(ST.typ_build_event(if is_after == 1 { "p" } else { "P" }, rnm, rlv, 0, 0, 1, 0))
+    }
     if cursor_after == 1 {
         if ve_all == 1 && end_c >= str.len(new_ln) {
             let _ = ST.win_set_cursor_ve(w, end_r, end_c, 0, end_c)

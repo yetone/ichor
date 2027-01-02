@@ -470,6 +470,8 @@ static mut g_buf_was_abs: Vec[i64] = 0
 static mut g_buf_after_undo: Vec[i64] = 0
 static mut g_buf_read_err: Vec[i64] = 0
 static mut g_timer_redraw_msg: str = ""
+static mut g_vrt_explicit: i64 = 0
+static mut g_win_closing_valid: i64 = 0
 static mut g_ui_ever_attached: i64 = 0
 static mut g_buf_mod: Vec[i64] = 0
 static mut g_buf_tick: Vec[i64] = 0
@@ -727,6 +729,7 @@ static mut g_kwprg_tb: i64 = 0
 static mut g_kwprg_prev: i64 = 0
 static mut g_in_textyankpost: i64 = 0
 static mut g_typ_pending: i64 = 0
+static mut g_tpp_pending: i64 = 0
 static mut g_ex_ins_kind: i64 = 0
 static mut g_ex_ins_r1: i64 = 0
 static mut g_ex_ins_r2: i64 = 0
@@ -783,6 +786,7 @@ static mut g_chg_extra: Vec[i64] = 0
 // Namespaces
 static mut g_ns_names: StrVec = 0 // ns_id = index + 1
 static mut g_ns_by_name: StrMap = 0
+static mut g_ns_wins: Vec[i64] = 0 // 0 = all wins, or V.mk_list of win handles
 static mut g_active_hl_ns: i64 = 0
 
 // Extmarks
@@ -1511,6 +1515,7 @@ pub fn init() {
 
     g_ns_names = StrVec.with_capacity(64)
     g_ns_by_name = StrMap.with_capacity(64)
+    g_ns_wins = Vec.with_capacity(64)
 
     g_em_id = Vec.with_capacity(128)
     g_em_buf = Vec.with_capacity(128)
@@ -1763,8 +1768,10 @@ pub fn init() {
     let rtp_cfg = stdpath("config")
     let rtp_site = str.concat(stdpath("data"), "/site")
     let rtp_rt = if pos.has_env("VIMRUNTIME") == 1 && str.len(pos.getenv("VIMRUNTIME")) > 0 {
+        g_vrt_explicit = 1
         pos.getenv("VIMRUNTIME")
     } else {
+        g_vrt_explicit = 0
         let drt = str.concat(stdpath("data"), "/ivim/runtime")
         let _ = pos.setenv("VIMRUNTIME", drt)
         drt
@@ -2021,7 +2028,7 @@ fn init_default_colorscheme_hls() {
     // Neovim 0.10–0.13 Default Colorscheme (NvimDark)
     set_hl_rgb(0, "Normal", 0xe0e2ea, 0x14161b, 0)
     set_hl_rgb(0, "NormalFloat", 0xe0e2ea, 0x07080d, 0)
-    set_hl_rgb(0, "FloatBorder", 0x9b9ea4, 0x07080d, 0)
+    set_hl_link(0, "FloatBorder", "NormalFloat")
     set_hl_rgb(0, "Comment", 0x9b9ea4, -1, 2)
     set_hl_rgb(0, "Constant", 0xe0e2ea, -1, 0)
     set_hl_link(0, "String", "Constant")
@@ -2277,6 +2284,8 @@ pub fn startuptime_dump(path: str, elapsed_ms: i64) -> i64 {
     let _ = fs.write_text(path, sb.finish())
     1
 }
+pub fn vrt_explicit() -> i64 { g_vrt_explicit }
+pub fn set_win_closing_valid(w: i64) { g_win_closing_valid = w }
 pub fn screen_rows() -> i64 { g_screen_rows }
 pub fn screen_cols() -> i64 { g_screen_cols }
 pub fn set_screen_size(rows: i64, cols: i64) {
@@ -2802,6 +2811,9 @@ pub fn set_in_textyankpost(v: i64) { g_in_textyankpost = v }
 pub fn typ_pending() -> i64 { g_typ_pending }
 pub fn set_typ_pending(evd: i64) { g_typ_pending = evd }
 pub fn take_typ_pending() -> i64 { let v = g_typ_pending; g_typ_pending = 0; v }
+pub fn tpp_pending() -> i64 { g_tpp_pending }
+pub fn set_tpp_pending(evd: i64) { g_tpp_pending = evd }
+pub fn take_tpp_pending() -> i64 { let v = g_tpp_pending; g_tpp_pending = 0; v }
 pub fn ex_ins_active() -> i64 { if g_ex_ins_kind > 0 { 1 } else { 0 } }
 pub fn ex_ins_start(kind: i64, r1: i64, r2: i64) {
     g_ex_ins_kind = kind
@@ -6651,6 +6663,7 @@ pub fn buf_set_lines(b_raw: i64, start_in: i64, end_in: i64, rep_in: i64, record
     let b = resolve_buf(b_raw)
     if buf_is_valid(b) == 0 { return 0 }
     let bi = b - 1
+    if g_buf_loaded[bi] == 0 { g_buf_loaded[bi] = 1 }
     let n = g_buf_lcnt[bi]
     var s = if start_in < 0 { n + 1 + start_in } else { start_in }
     var e = if end_in < 0 { n + 1 + end_in } else { end_in }
@@ -6811,6 +6824,7 @@ pub fn buf_get_text(b_raw: i64, srow: i64, scol: i64, erow: i64, ecol: i64) -> i
 pub fn buf_set_text(b_raw: i64, srow: i64, scol: i64, erow: i64, ecol: i64, rep_in: i64) -> i64 {
     let b = resolve_buf(b_raw)
     if buf_is_valid(b) == 0 { return 0 }
+    if g_buf_loaded[b - 1] == 0 { g_buf_loaded[b - 1] = 1 }
     let n = buf_line_count(b)
     var sr = if srow < 0 { n + srow } else { srow }
     var er = if erow < 0 { n + erow } else { erow }
@@ -7689,7 +7703,7 @@ pub fn buf_undotree_dict(b_raw: i64) -> i64 {
     V.tbl_set_s(d, "seq_last", V.mk_int(g_buf_undo_seq[bi]))
     V.tbl_set_s(d, "seq_cur", V.mk_int(if cur >= 0 { g_un_seq[cur] } else { 0 }))
     V.tbl_set_s(d, "time_cur", V.mk_int(if cur >= 0 { g_un_time[cur] } else { 0 }))
-    V.tbl_set_s(d, "save_last", V.mk_int(g_buf_save_seq[bi]))
+    V.tbl_set_s(d, "save_last", V.mk_int(g_buf_save_cnt[bi]))
     V.tbl_set_s(d, "save_cur", V.mk_int(if cur >= 0 { g_un_save_nr[cur] } else { 0 }))
     V.tbl_set_s(d, "synced", V.mk_int(1))
     // Collect unique undo groups for buffer b
@@ -9223,7 +9237,9 @@ pub fn win_is_valid(w_raw: i64) -> i64 {
     let w = resolve_win(w_raw)
     let wi = w - 1000
     if wi < 0 || wi >= g_win_valid.len() { return 0 }
-    g_win_valid[wi]
+    if g_win_valid[wi] == 1 { return 1 }
+    if g_win_closing_valid > 0 && w == g_win_closing_valid { return 1 }
+    0
 }
 pub fn win_count_slots() -> i64 { g_win_valid.len() }
 pub fn tab_is_valid(t_raw: i64) -> i64 {
@@ -10543,6 +10559,30 @@ pub fn win_get_x(w_raw: i64) -> i64 { let w = resolve_win(w_raw); if win_is_vali
 pub fn win_get_y(w_raw: i64) -> i64 { let w = resolve_win(w_raw); if win_is_valid(w) == 0 { return 0 }; g_win_y[w - 1000] }
 pub fn win_get_w(w_raw: i64) -> i64 { let w = resolve_win(w_raw); if win_is_valid(w) == 0 { return 80 }; g_win_w[w - 1000] }
 pub fn win_get_h(w_raw: i64) -> i64 { let w = resolve_win(w_raw); if win_is_valid(w) == 0 { return 22 }; g_win_h[w - 1000] }
+fn win_resolve_cursor_rel(c: i64, tw_in: i64) {
+    let rel = V.as_str(V.tbl_get_s(c, "relative"))
+    if str.eq(rel, "cursor") != 1 { return }
+    let tw = resolve_win(tw_in)
+    if win_is_valid(tw) == 0 { return }
+    let twi = tw - 1000
+    let fr = V.as_int(V.tbl_get_s(c, "row"))
+    let fc = V.as_int(V.tbl_get_s(c, "col"))
+    let rel_r = g_win_crow[twi] - g_win_top[twi]
+    let cur_r = win_has_winbar(tw) + (if rel_r > 0 { rel_r } else { 0 })
+    var gutter: i64 = 0
+    let sc_o = V.as_str(get_option_val("signcolumn", 2, tw))
+    if str.starts_with(sc_o, "yes") == 1 { gutter += 2 }
+    if V.as_bool_i64(get_option_val("number", 2, tw)) == 1 || V.as_bool_i64(get_option_val("relativenumber", 2, tw)) == 1 {
+        let nwo = V.as_int(get_option_val("numberwidth", 2, tw))
+        gutter += if nwo > 0 { nwo } else { 4 }
+    }
+    let cur_c = gutter + g_win_ccol[twi]
+    V.tbl_set_s(c, "relative", V.mk_str("win"))
+    V.tbl_set_s(c, "win", V.mk_int(tw))
+    V.tbl_set_s(c, "row", V.mk_int(cur_r + fr))
+    V.tbl_set_s(c, "col", V.mk_int(cur_c + fc))
+}
+
 fn win_apply_float_geom(wi: i64) {
     if wi < 0 || wi >= g_win_is_float.len() || g_win_is_float[wi] == 0 { return }
     let c = g_win_cfg[wi]
@@ -10557,8 +10597,16 @@ fn win_apply_float_geom(wi: i64) {
         let tw = if V.tbl_has_s(c, "win") == 1 { resolve_win(V.as_int(V.tbl_get_s(c, "win"))) } else { cur_win() }
         if win_is_valid(tw) == 1 {
             let twi = tw - 1000
+            var b_top: i64 = 0; var b_left: i64 = 0
+            if g_win_is_float[twi] == 1 {
+                let pbv = V.tbl_get_s(g_win_cfg[twi], "border")
+                if (V.kind(pbv) == VK_STR && str.len(V.raw_str(pbv)) > 0 && str.eq(V.raw_str(pbv), "none") == 0) ||
+                   (V.kind(pbv) == VK_TABLE && V.tbl_len(pbv) > 0) {
+                    b_top = 1; b_left = 1
+                }
+            }
             let rel_r = g_win_crow[twi] - g_win_top[twi]
-            base_y = g_win_y[twi] + win_has_winbar(tw) + (if rel_r > 0 { rel_r } else { 0 })
+            base_y = g_win_y[twi] + b_top + win_has_winbar(tw) + (if rel_r > 0 { rel_r } else { 0 })
             var gutter: i64 = 0
             let sc_o = V.as_str(get_option_val("signcolumn", 2, tw))
             if str.starts_with(sc_o, "yes") == 1 { gutter += 2 }
@@ -10566,13 +10614,22 @@ fn win_apply_float_geom(wi: i64) {
                 let nwo = V.as_int(get_option_val("numberwidth", 2, tw))
                 gutter += if nwo > 0 { nwo } else { 4 }
             }
-            base_x = g_win_x[twi] + gutter + g_win_ccol[twi]
+            base_x = g_win_x[twi] + b_left + gutter + g_win_ccol[twi]
         }
     } else if str.eq(rel, "win") == 1 {
         let tw = if V.tbl_has_s(c, "win") == 1 { resolve_win(V.as_int(V.tbl_get_s(c, "win"))) } else { cur_win() }
         if win_is_valid(tw) == 1 {
-            base_y = g_win_y[tw - 1000]
-            base_x = g_win_x[tw - 1000]
+            let twi = tw - 1000
+            var b_top: i64 = 0; var b_left: i64 = 0
+            if g_win_is_float[twi] == 1 {
+                let pbv = V.tbl_get_s(g_win_cfg[twi], "border")
+                if (V.kind(pbv) == VK_STR && str.len(V.raw_str(pbv)) > 0 && str.eq(V.raw_str(pbv), "none") == 0) ||
+                   (V.kind(pbv) == VK_TABLE && V.tbl_len(pbv) > 0) {
+                    b_top = 1; b_left = 1
+                }
+            }
+            base_y = g_win_y[twi] + b_top
+            base_x = g_win_x[twi] + b_left
         }
     }
     var wy = base_y + fr
@@ -11132,6 +11189,8 @@ fn tab_order_remove(t: i64) -> i64 {
     let _ = g_tab_order.pop()
     idx
 }
+
+pub fn tab_count() -> i64 { g_tab_order.len() }
 
 pub fn tab_num_of(t: i64) -> i64 {
     if t <= 0 || tab_is_valid(t) == 0 { return 0 }
@@ -12265,7 +12324,10 @@ pub fn win_open(b_raw: i64, enter: i64, cfg_vid: i64) -> i64 {
     let c = V.deepcopy(cfg_vid)
     if is_fl == 1 {
         let prev_w_fl = cur_win()
-        if str.eq(V.raw_str(rel), "win") == 1 && V.tbl_has_s(c, "win") == 0 {
+        if str.eq(V.raw_str(rel), "cursor") == 1 {
+            let tw_c = if V.tbl_has_s(c, "win") == 1 { V.as_int(V.tbl_get_s(c, "win")) } else { prev_w_fl }
+            win_resolve_cursor_rel(c, tw_c)
+        } else if str.eq(V.raw_str(rel), "win") == 1 && V.tbl_has_s(c, "win") == 0 {
             V.tbl_set_s(c, "win", V.mk_int(prev_w_fl))
         }
         let w = win_create_raw(g_cur_tab, b, 1)
@@ -12330,15 +12392,60 @@ pub fn win_set_config(w_raw: i64, cfg_vid: i64) -> i64 {
     let w = resolve_win(w_raw)
     if win_is_valid(w) == 0 { return 0 }
     let wi = w - 1000
+    let was_float = g_win_is_float[wi]
     let dst = g_win_cfg[wi]
     var e = V.tbl_first_ent(cfg_vid)
     while e >= 0 {
         V.tbl_rawset(dst, V.ent_key(e), V.ent_val(e))
         e = V.tbl_next_ent(e)
     }
+    if was_float == 1 && V.tbl_has_s(cfg_vid, "split") == 1 {
+        let sp = V.tbl_get_s(cfg_vid, "split")
+        if V.kind(sp) == VK_STR && str.len(V.raw_str(sp)) > 0 {
+            let sps = V.raw_str(sp)
+            var vert: i64 = 0; var after: i64 = 1; var scope: i64 = 1
+            if str.eq(sps, "left") == 1 { vert = 1; after = 0 }
+            else if str.eq(sps, "right") == 1 { vert = 1; after = 1 }
+            else if str.eq(sps, "above") == 1 { vert = 0; after = 0 }
+            else if str.eq(sps, "below") == 1 { vert = 0; after = 1 }
+            var target_w: i64 = 0
+            if V.tbl_has_s(cfg_vid, "win") == 1 {
+                let tw = V.as_int(V.tbl_get_s(cfg_vid, "win"))
+                if tw == -1 { scope = 2 } else { target_w = tw }
+            }
+            V.tbl_set_s(dst, "relative", V.mk_str(""))
+            g_win_is_float[wi] = 0
+            g_win_split_dir[wi] = vert
+            let tab = g_win_tab[wi]
+            let leaf = lt_alloc(LT_LEAF, w)
+            g_win_node[wi] = leaf
+            let want_kind = if vert == 1 { LT_ROW } else { LT_COL }
+            let anchor = find_anchor_win(tab, target_w)
+            if scope == 2 || anchor < 1000 || g_win_node[anchor - 1000] < 0 {
+                lt_insert_root(tab, leaf, want_kind, after)
+            } else {
+                lt_insert_relative(tab, g_win_node[anchor - 1000], leaf, want_kind, after)
+            }
+            if V.tbl_has_s(cfg_vid, "width") == 1 {
+                let nw = V.as_int(V.tbl_get_s(cfg_vid, "width"))
+                if nw > 0 { g_win_req_w[wi] = nw; lt_set_req_w(leaf, nw) }
+            }
+            if V.tbl_has_s(cfg_vid, "height") == 1 {
+                let nh = V.as_int(V.tbl_get_s(cfg_vid, "height"))
+                if nh > 0 { g_win_req_h[wi] = nh; lt_set_req_h(leaf, nh) }
+            }
+            win_layout_recompute()
+            g_ui_rev += 1
+            return 1
+        }
+    }
     if V.tbl_has_s(cfg_vid, "relative") == 1 {
         let rs = V.as_str(V.tbl_get_s(cfg_vid, "relative"))
         g_win_is_float[wi] = if str.len(rs) > 0 { 1 } else { 0 }
+        if str.eq(rs, "cursor") == 1 {
+            let tw_c = if V.tbl_has_s(cfg_vid, "win") == 1 { V.as_int(V.tbl_get_s(cfg_vid, "win")) } else { cur_win() }
+            win_resolve_cursor_rel(dst, tw_c)
+        }
     }
     if V.tbl_has_s(cfg_vid, "width") == 1 {
         let nw = V.as_int(V.tbl_get_s(cfg_vid, "width"))
@@ -12366,12 +12473,14 @@ pub fn win_resize_wh(w_raw: i64, nw: i64, nh: i64) -> i64 {
     if nw > 0 {
         g_win_w[wi] = nw
         if g_win_is_float[wi] == 0 { g_win_req_w[wi] = nw; lt_set_req_w(g_win_node[wi], nw) }
+        else { V.tbl_set_s(g_win_cfg[wi], "width", V.mk_int(nw)) }
     }
     if nh > 0 {
         g_win_h[wi] = nh
         if g_win_is_float[wi] == 0 { g_win_req_h[wi] = nh; lt_set_req_h(g_win_node[wi], nh) }
+        else { V.tbl_set_s(g_win_cfg[wi], "height", V.mk_int(nh)) }
     }
-    if g_win_is_float[wi] == 0 { win_layout_recompute() } else { term_sync_all_sizes() }
+    if g_win_is_float[wi] == 0 { win_layout_recompute() } else { win_apply_float_geom(wi); term_sync_all_sizes() }
     g_ui_rev += 1
     1
 }
@@ -12382,13 +12491,21 @@ pub fn win_resize(w_raw: i64, opts_vid: i64) -> i64 {
     let wi = w - 1000
     if V.tbl_has_s(opts_vid, "width") == 1 {
         let nw = V.as_int(V.tbl_get_s(opts_vid, "width"))
-        if nw > 0 { g_win_w[wi] = nw; if g_win_is_float[wi] == 0 { g_win_req_w[wi] = nw; lt_set_req_w(g_win_node[wi], nw) } }
+        if nw > 0 {
+            g_win_w[wi] = nw
+            if g_win_is_float[wi] == 0 { g_win_req_w[wi] = nw; lt_set_req_w(g_win_node[wi], nw) }
+            else { V.tbl_set_s(g_win_cfg[wi], "width", V.mk_int(nw)) }
+        }
     }
     if V.tbl_has_s(opts_vid, "height") == 1 {
         let nh = V.as_int(V.tbl_get_s(opts_vid, "height"))
-        if nh > 0 { g_win_h[wi] = nh; if g_win_is_float[wi] == 0 { g_win_req_h[wi] = nh; lt_set_req_h(g_win_node[wi], nh) } }
+        if nh > 0 {
+            g_win_h[wi] = nh
+            if g_win_is_float[wi] == 0 { g_win_req_h[wi] = nh; lt_set_req_h(g_win_node[wi], nh) }
+            else { V.tbl_set_s(g_win_cfg[wi], "height", V.mk_int(nh)) }
+        }
     }
-    if g_win_is_float[wi] == 0 { win_layout_recompute() } else { term_sync_all_sizes() }
+    if g_win_is_float[wi] == 0 { win_layout_recompute() } else { win_apply_float_geom(wi); term_sync_all_sizes() }
     g_ui_rev += 1
     1
 }
@@ -15088,6 +15205,7 @@ pub fn buf_set_mark_off(b_raw: i64, name: str, row: i64, col: i64, off: i64) -> 
     let bi = b - 1
     if c >= 97 && c <= 122 { g_buf_has_alpha_marks[bi] = 1 }
     let bm = g_buf_marks[bi]
+    let mkey = if c == 96 { "'" } else { name }
     if c == 46 && off == 0 {
         let ex_dot = V.tbl_get_s(bm, ".")
         if V.kind(ex_dot) == VK_TABLE {
@@ -15103,8 +15221,8 @@ pub fn buf_set_mark_off(b_raw: i64, name: str, row: i64, col: i64, off: i64) -> 
     V.tbl_set_i(pair, 1, V.mk_int(row))
     V.tbl_set_i(pair, 2, V.mk_int(col))
     if off > 0 { V.tbl_set_i(pair, 3, V.mk_int(off)) }
-    V.tbl_set_s(bm, name, pair)
-    if V.tbl_count(g_buf_mark_voff[bi]) > 0 { V.tbl_set_s(g_buf_mark_voff[bi], name, VID_NIL) }
+    V.tbl_set_s(bm, mkey, pair)
+    if V.tbl_count(g_buf_mark_voff[bi]) > 0 { V.tbl_set_s(g_buf_mark_voff[bi], mkey, VID_NIL) }
     if (c >= 97 && c <= 122) || c == 34 || c == 46 || c == 94 {
         let fnm = g_buf_name.get(bi)
         if str.len(fnm) > 0 { fmark_set_entry(fnm, c, row, col, pos.epoch_ms() / 1000, 0, 1) }
@@ -15232,8 +15350,14 @@ pub fn buf_get_mark(b_raw: i64, name: str) -> i64 {
     }
     let b = resolve_buf(b_raw)
     if buf_is_valid(b) == 0 { return out }
-    let p = V.tbl_get_s(g_buf_marks[b - 1], name)
+    let mkey = if c == 96 { "'" } else { name }
+    let p = V.tbl_get_s(g_buf_marks[b - 1], mkey)
     if V.kind(p) == VK_TABLE { return p }
+    if (c == 39 || c == 96) && g_buf_loaded[b - 1] == 1 {
+        V.tbl_set_i(out, 1, V.mk_int(1))
+        V.tbl_set_i(out, 2, V.mk_int(0))
+        return out
+    }
     if (c >= 97 && c <= 122) || c == 34 || c == 46 || c == 94 {
         let fnm = buf_get_name(b)
         if str.len(fnm) > 0 {
@@ -15463,11 +15587,66 @@ pub fn ns_create(name: str) -> i64 {
     }
     let id = g_ns_names.len() + 1
     g_ns_names.push(name)
+    g_ns_wins.push(0)
     if str.len(name) > 0 { g_ns_by_name.insert(name, id) }
     id
 }
 pub fn ns_exists(ns: i64) -> i64 {
     if ns >= 1 && ns <= g_ns_names.len() { return 1 }
+    0
+}
+pub fn ns_set_opts(ns: i64, opts_vid: i64) {
+    if ns < 1 || ns > g_ns_wins.len() { return }
+    if V.kind(opts_vid) == VK_TABLE && V.tbl_has_s(opts_vid, "wins") == 1 {
+        let wv = V.tbl_get_s(opts_vid, "wins")
+        if V.kind(wv) == VK_TABLE {
+            let n = V.tbl_len(wv)
+            if n == 0 {
+                g_ns_wins[ns - 1] = 0
+            } else {
+                let cp = V.mk_list()
+                var i: i64 = 1
+                while i <= n {
+                    let wh = resolve_win(V.as_int(V.tbl_get_i(wv, i)))
+                    V.tbl_push(cp, V.mk_int(wh))
+                    i += 1
+                }
+                g_ns_wins[ns - 1] = cp
+            }
+        } else {
+            g_ns_wins[ns - 1] = 0
+        }
+        g_ui_rev += 1
+    }
+}
+pub fn ns_get_opts(ns: i64) -> i64 {
+    let d = V.mk_empty_dict()
+    if ns >= 1 && ns <= g_ns_wins.len() {
+        let wv = g_ns_wins[ns - 1]
+        if wv > 0 && V.kind(wv) == VK_TABLE {
+            let cp = V.mk_list()
+            var i: i64 = 1
+            while i <= V.tbl_len(wv) {
+                let wh = V.as_int(V.tbl_get_i(wv, i))
+                if win_is_valid(wh) == 1 { V.tbl_push(cp, V.mk_int(wh)) }
+                i += 1
+            }
+            if V.tbl_len(cp) > 0 { V.tbl_set_s(d, "wins", cp) }
+        }
+    }
+    d
+}
+pub fn ns_allows_win(ns: i64, w: i64) -> i64 {
+    if ns < 1 || ns > g_ns_wins.len() { return 1 }
+    let wv = g_ns_wins[ns - 1]
+    if wv <= 0 || V.kind(wv) != VK_TABLE { return 1 }
+    let n = V.tbl_len(wv)
+    if n == 0 { return 1 }
+    var i: i64 = 1
+    while i <= n {
+        if V.as_int(V.tbl_get_i(wv, i)) == w { return 1 }
+        i += 1
+    }
     0
 }
 pub fn ns_get_all() -> i64 {
@@ -16235,6 +16414,7 @@ pub fn em_buf_has_sign(b_raw: i64) -> i64 {
     0
 }
 
+pub fn em_ns(i: i64) -> i64 { g_em_ns[i] }
 pub fn em_row(i: i64) -> i64 { g_em_row[i] }
 pub fn em_col(i: i64) -> i64 { g_em_col[i] }
 pub fn em_erow(i: i64) -> i64 { if g_em_has_end[i] == 1 { g_em_erow[i] } else { g_em_row[i] } }
