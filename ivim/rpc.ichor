@@ -53,7 +53,7 @@ fn rpc_send_ui_event(cid: i64, ev_name: str, arg_s: str) -> i64 {
     let args_v = V.mk_list()
     if str.eq(ev_name, "error_exit") == 1 {
         V.tbl_push(args_v, V.mk_int(str.to_i64(arg_s)))
-    } else {
+    } else if str.eq(ev_name, "suspend") == 0 {
         V.tbl_push(args_v, V.mk_str(arg_s))
     }
     let ev = V.mk_list()
@@ -61,6 +61,12 @@ fn rpc_send_ui_event(cid: i64, ev_name: str, arg_s: str) -> i64 {
     V.tbl_push(ev, args_v)
     let evs = V.mk_list()
     V.tbl_push(evs, ev)
+    if str.eq(ev_name, "ui_send") == 1 || str.eq(ev_name, "suspend") == 1 {
+        let fev = V.mk_list()
+        V.tbl_push(fev, V.mk_str("flush"))
+        V.tbl_push(fev, V.mk_list())
+        V.tbl_push(evs, fev)
+    }
     let pkt = MP.encode_rpc_notify("redraw", evs)
     let _ = pos.write_fd(out_fd, pkt)
     1
@@ -173,6 +179,7 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
         }
         if str.eq(method, "nvim_input") == 1 {
             ST.set_useractive(1)
+            if ST.is_ui_suspended() == 1 { ENG.do_resume() }
             let orig_len = str.len(V.as_str(V.tbl_get_i(params, 1)))
             let raw = ENG.prep_nvim_input(params)
             let pkt = MP.encode_rpc_response(msgid, VID_NIL, V.mk_int(orig_len))
@@ -234,12 +241,16 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             let pkt = MP.encode_rpc_response(msgid, err_arr, VID_NIL)
             let _ = pos.write_fd(out_fd, pkt)
         } else {
+            if str.eq(method, "nvim_ui_attach") == 1 && ST.chan_has_ui(chan_id) == 1 {
+                send_ui_redraw(chan_id, out_fd)
+            }
             let wire_res = wrap_rpc_result(method, res)
             let pkt = MP.encode_rpc_response(msgid, VID_NIL, wire_res)
             let _ = pos.write_fd(out_fd, pkt)
             let _ = ENG.flush_scheduled_one_wave()
+            let _ = ENG.drain_queued_input()
             flush_rpc_notifications(chan_id, out_fd)
-            if should_push_redraw(chan_id, method) == 1 {
+            if str.eq(method, "nvim_ui_attach") == 0 && should_push_redraw(chan_id, method) == 1 {
                 send_ui_redraw(chan_id, out_fd)
             }
         }
@@ -363,6 +374,7 @@ fn accept_new_client() {
     let cfd = if g_listen_is_tcp == 1 { net.tcp_accept(g_listen_fd) } else { pos.unix_accept(g_listen_fd) }
     if cfd >= 0 {
         ST.set_cloexec(cfd)
+        let _ = pos.set_nonblock(cfd, 1)
         let cid = ST.chan_create("socket", "rpc", cfd, cfd, -1, 0)
         g_cli_chans.push(cid)
         g_cli_fds.push(cfd)
@@ -382,9 +394,15 @@ fn service_client_slot(idx: i64) {
     let chunk = pos.read_fd(cfd, 65536)
     if chunk.len() <= 0 {
         let rc = pos.last_read_rc()
-        if rc <= 0 {
+        if rc == 0 {
+            let dcid = g_cli_chans[idx]
+            let had_ui = ST.chan_has_ui(dcid)
+            if had_ui == 1 {
+                ST.chan_set_ui(dcid, 0, 0, 0, V.mk_empty_dict())
+                ENG.fire_ui_leave(dcid)
+            }
             let _ = pos.close_fd(cfd)
-            let _ = ST.chan_close(g_cli_chans[idx])
+            let _ = ST.chan_close(dcid)
             g_cli_fds[idx] = -1
         }
         return
@@ -466,23 +484,29 @@ fn embed_poll_nonblock() -> i64 {
         send_ui_redraw(g_stdio_cid, 1)
     }
     var work: i64 = 0
-    if poll_and_service(0, if g_stdio_closed == 1 { 0 } else { 1 }) == 1 && g_stdio_closed == 0 {
-        let chunk = pos.read_fd(0, 65536)
-        if chunk.len() > 0 {
-            g_stdio_ever_rx = 1
-            var cur = V.blob_bytes(g_stdio_rx_vid)
-            cur.append(chunk)
-            g_stdio_rx_vid = V.mk_blob(cur)
-            work += process_stdio_rx_reentrant()
-        } else if pos.last_read_rc() <= 0 {
-            if ST.is_headless() == 0 && ST.explicit_listen() == 1 && g_stdio_ever_rx == 0 && g_listen_fd >= 0 {
-                g_stdio_closed = 1
-            } else {
-                // EOF/error on stdin in --embed mode: stop immediately so wait()/uv.run() never spins!
-                ST.set_running(0)
-                return 0
+    var srv_pump: i64 = 0
+    while srv_pump < 8 && ST.is_running() == 1 {
+        let had_stdin = poll_and_service(0, if srv_pump == 0 && g_stdio_closed == 0 { 1 } else { 0 })
+        if had_stdin == 1 && g_stdio_closed == 0 {
+            let chunk = pos.read_fd(0, 65536)
+            if chunk.len() > 0 {
+                g_stdio_ever_rx = 1
+                var cur = V.blob_bytes(g_stdio_rx_vid)
+                cur.append(chunk)
+                g_stdio_rx_vid = V.mk_blob(cur)
+                work += process_stdio_rx_reentrant()
+            } else if pos.last_read_rc() <= 0 {
+                if ST.is_headless() == 0 && ST.explicit_listen() == 1 && g_stdio_ever_rx == 0 && g_listen_fd >= 0 {
+                    g_stdio_closed = 1
+                } else {
+                    // EOF/error on stdin in --embed mode: stop immediately so wait()/uv.run() never spins!
+                    ST.set_running(0)
+                    return 0
+                }
             }
+            break
         }
+        srv_pump += 1
     }
     if g_stdio_rx_vid != 0 && V.blob_bytes(g_stdio_rx_vid).len() > 0 {
         work += process_stdio_rx_reentrant()
@@ -579,6 +603,7 @@ pub fn run_embed_loop() {
         if ST.sched_count() > 0 {
             sc = ENG.flush_scheduled_one_wave()
         }
+        sc += ENG.drain_queued_input()
         flush_rpc_notifications(stdio_cid, 1)
         let need_ui = if tu > 0 || tw > 0 || sc > 0 || UI.is_dirty() == 1 { 1 } else { 0 }
         if need_ui == 1 {

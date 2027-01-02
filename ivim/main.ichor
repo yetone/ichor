@@ -386,7 +386,7 @@ pub fn main() -> i64 {
     if str.len(listen_addr) > 0 {
         ST.set_explicit_listen(1)
         let _ = RPC.listen_start(listen_addr)
-    } else if headless == 0 && embed == 0 && ex_mode == 0 {
+    } else if (headless == 0 || embed == 1) && ex_mode == 0 {
         let _ = RPC.listen_start("")
     }
     if pos.has_env("__NVIM_TEST_LOG") == 1 {
@@ -449,44 +449,50 @@ pub fn main() -> i64 {
     var fi: i64 = 0
     while fi < files.len() {
         let fp = files.get(fi)
+        let full_fp = if ST.is_uri_scheme(fp) == 1 { fp } else if str.len(fp) > 0 && str.byte_at(fp, 0) != 47 { ST.normalize_path(str.concat(ST.effective_cwd(), str.concat("/", fp))) } else { ST.normalize_path(fp) }
         var target_b: i64 = ST.cur_buf()
-        if fi == 0 {
-            let _ = ST.buf_load_file(target_b, fp)
-        } else if split_mode == 1 {
+        if fi > 0 {
             target_b = ST.buf_create(1, 0)
-            let _ = ST.buf_load_file(target_b, fp)
-            let _ = ST.win_split(0, target_b, 0)
-        } else if split_mode == 2 {
-            target_b = ST.buf_create(1, 0)
-            let _ = ST.buf_load_file(target_b, fp)
-            let _ = ST.win_split(1, target_b, 0)
-        } else if split_mode == 3 {
-            target_b = ST.buf_create(1, 0)
-            let _ = ST.buf_load_file(target_b, fp)
-            let _ = ST.tab_open(target_b, 0)
-        } else {
-            target_b = ST.buf_create(1, 0)
-            let _ = ST.buf_load_file(target_b, fp)
+            if split_mode == 1 { let _ = ST.win_split(0, target_b, 0) }
+            else if split_mode == 2 { let _ = ST.win_split(1, target_b, 0) }
+            else if split_mode == 3 { let _ = ST.tab_open(target_b, 0) }
         }
-        loaded_bufs.push(target_b)
-        if defer_buf_events == 0 {
+        let has_brc = if defer_buf_events == 0 && ENG.has_autocmd_match("BufReadCmd", full_fp, target_b) == 1 { 1 } else { 0 }
+        if has_brc == 1 {
+            ST.buf_set_name(target_b, full_fp)
+            loaded_bufs.push(target_b)
+            let brc_o = V.mk_empty_dict()
+            V.tbl_set_s(brc_o, "buffer", V.mk_int(target_b))
+            V.tbl_set_s(brc_o, "pattern", V.mk_str(fp))
+            ENG.exec_autocmds(V.mk_str("BufReadCmd"), brc_o)
+            ST.buf_set_modified(target_b, 0)
             let ao = V.mk_empty_dict()
             V.tbl_set_s(ao, "buffer", V.mk_int(target_b))
             if str.len(fp) > 0 { V.tbl_set_s(ao, "pattern", V.mk_str(fp)) }
-            ENG.exec_autocmds(V.mk_str("BufReadPre"), ao)
-            ENG.exec_autocmds(V.mk_str("BufRead"), ao)
-            ENG.exec_autocmds(V.mk_str("BufReadPost"), ao)
-            let det_ft = V.as_str(ST.get_option_val("filetype", 1, target_b))
-            if str.len(det_ft) > 0 {
-                let fto = V.mk_empty_dict(); V.tbl_set_s(fto, "buffer", V.mk_int(target_b)); V.tbl_set_s(fto, "pattern", V.mk_str(det_ft))
-                ENG.exec_autocmds(V.mk_str("FileType"), fto)
-            }
             ENG.exec_autocmds(V.mk_str("BufWinEnter"), ao)
             ENG.exec_autocmds(V.mk_str("BufEnter"), ao)
-            if fi == 0 && V.as_bool_i64(ST.get_option_val("autochdir", 0, 0)) == 1 {
-                let pdir_cli = ST.path_parent_dir(ST.buf_get_name(target_b))
-                if str.len(pdir_cli) > 0 && pos.stat_kind(pdir_cli) == 2 {
-                    let _ = ST.set_cwd_raw(pdir_cli)
+        } else {
+            let _ = ST.buf_load_file(target_b, fp)
+            loaded_bufs.push(target_b)
+            if defer_buf_events == 0 {
+                let ao = V.mk_empty_dict()
+                V.tbl_set_s(ao, "buffer", V.mk_int(target_b))
+                if str.len(fp) > 0 { V.tbl_set_s(ao, "pattern", V.mk_str(fp)) }
+                ENG.exec_autocmds(V.mk_str("BufReadPre"), ao)
+                ENG.exec_autocmds(V.mk_str("BufRead"), ao)
+                ENG.exec_autocmds(V.mk_str("BufReadPost"), ao)
+                let det_ft = V.as_str(ST.get_option_val("filetype", 1, target_b))
+                if str.len(det_ft) > 0 {
+                    let fto = V.mk_empty_dict(); V.tbl_set_s(fto, "buffer", V.mk_int(target_b)); V.tbl_set_s(fto, "pattern", V.mk_str(det_ft))
+                    ENG.exec_autocmds(V.mk_str("FileType"), fto)
+                }
+                ENG.exec_autocmds(V.mk_str("BufWinEnter"), ao)
+                ENG.exec_autocmds(V.mk_str("BufEnter"), ao)
+                if fi == 0 && V.as_bool_i64(ST.get_option_val("autochdir", 0, 0)) == 1 {
+                    let pdir_cli = ST.path_parent_dir(ST.buf_get_name(target_b))
+                    if str.len(pdir_cli) > 0 && pos.stat_kind(pdir_cli) == 2 {
+                        let _ = ST.set_cwd_raw(pdir_cli)
+                    }
                 }
             }
         }
@@ -514,14 +520,16 @@ pub fn main() -> i64 {
     }
     ST.set_in_cmdline_arg(0)
 
-    // Fire VimEnter autocmd (only if still running)
+    // Fire VimEnter autocmd (only if still running; --embed without --headless defers until first UI attach!)
     if ST.is_running() == 1 {
-        if !(embed == 1 && str.len(listen_addr) > 0 && headless == 0) {
+        if embed == 1 && headless == 0 {
+            ST.set_vim_enter_pending(1)
+        } else {
             V.tbl_set_s(ST.vars_v(), "vim_did_init", V.mk_int(1))
+            V.tbl_set_s(ST.vars_v(), "vim_did_enter", V.mk_int(1))
+            ENG.exec_autocmds(V.mk_str("VimEnter"), V.mk_empty_dict())
+            ENG.flush_scheduled()
         }
-        V.tbl_set_s(ST.vars_v(), "vim_did_enter", V.mk_int(1))
-        ENG.exec_autocmds(V.mk_str("VimEnter"), V.mk_empty_dict())
-        ENG.flush_scheduled()
     }
 
     // Run -s <scriptin> Normal keys if given
@@ -546,6 +554,14 @@ pub fn main() -> i64 {
         ST.set_running(1)
         ENG.exec_autocmds(V.mk_str("VimLeavePre"), V.mk_empty_dict())
         ENG.exec_autocmds(V.mk_str("VimLeave"), V.mk_empty_dict())
+        let rem_uis = ST.ui_attached_chans()
+        var rui: i64 = 0
+        while rui < rem_uis.len() {
+            let ucid = rem_uis[rui]
+            ST.chan_set_ui(ucid, 0, 0, 0, V.mk_empty_dict())
+            ENG.fire_ui_leave(ucid)
+            rui += 1
+        }
         ST.set_running(0)
         ST.buf_swap_cleanup_all()
         RPC.listen_cleanup()
@@ -563,6 +579,14 @@ pub fn main() -> i64 {
         ST.set_running(1)
         ENG.exec_autocmds(V.mk_str("VimLeavePre"), V.mk_empty_dict())
         ENG.exec_autocmds(V.mk_str("VimLeave"), V.mk_empty_dict())
+        let rem_uis = ST.ui_attached_chans()
+        var rui: i64 = 0
+        while rui < rem_uis.len() {
+            let ucid = rem_uis[rui]
+            ST.chan_set_ui(ucid, 0, 0, 0, V.mk_empty_dict())
+            ENG.fire_ui_leave(ucid)
+            rui += 1
+        }
         ST.set_running(0)
         ST.buf_swap_cleanup_all()
         RPC.listen_cleanup()

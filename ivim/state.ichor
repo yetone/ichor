@@ -2912,6 +2912,45 @@ fn echo_cap_top_mode() -> i64 {
     g_echo_cap_mode[g_echo_cap_stack.len() - 1]
 }
 
+pub fn emit_echo(s: str, add_hist: i64, is_err: i64) {
+    let cap_m = echo_cap_top_mode()
+    if is_err == 0 && g_mod_silent > 0 && g_mod_unsilent == 0 && cap_m < 0 { return }
+    if is_err == 0 && g_lua_dbg_active == 1 && cap_m <= 0 {
+        let sn_d = str.len(s)
+        var di_d: i64 = 0
+        while di_d <= sn_d {
+            var dj_d = di_d
+            while dj_d < sn_d && str.byte_at(s, dj_d) != 10 { dj_d += 1 }
+            g_lua_dbg_lines.push(str.slice(s, di_d, dj_d))
+            if dj_d >= sn_d { break }
+            di_d = dj_d + 1
+        }
+        g_ui_rev += 1
+        return
+    }
+    if is_err == 1 && cap_m == 2 { return }
+    if cap_m <= 0 {
+        set_status_msg(s)
+        g_msg_col = str.len(s)
+        if add_hist == 1 && str.len(s) > 0 { g_messages.push(s) }
+    }
+    if g_redir_mode != 0 {
+        g_redir_buf = str.concat(g_redir_buf, str.concat("\n", s))
+        redir_sync_var()
+    }
+    if g_echo_cap_stack.len() > 0 {
+        let top = g_echo_cap_stack.len() - 1
+        g_echo_cap_stack.set(top, str.concat(g_echo_cap_stack.get(top), str.concat("\n", s)))
+    } else if g_headless == 1 && g_embed == 0 && g_redir_mode == 0 {
+        if is_err == 1 {
+            let _ = pos.write_fd_str(2, str.concat(s, "\n"))
+        } else {
+            if g_headless_out_nl == 1 { let _ = pos.write_fd_str(1, str.concat("\n", s)) }
+            else { let _ = pos.write_fd_str(1, s); g_headless_out_nl = 1 }
+        }
+    }
+}
+
 pub fn emit_msg(s: str, is_err: i64) {
     let cap_m = echo_cap_top_mode()
     if is_err == 0 && g_mod_silent > 0 && g_mod_unsilent == 0 && cap_m < 0 { return }
@@ -7499,10 +7538,10 @@ pub fn is_uri_scheme(s: str) -> i64 {
     let c0 = str.byte_at(s, 0)
     if !((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) { return 0 }
     var i: i64 = 1
-    while i + 2 < n {
+    while i + 1 < n {
         let c = str.byte_at(s, i)
         if c == 58 {
-            return if str.byte_at(s, i + 1) == 47 && str.byte_at(s, i + 2) == 47 { 1 } else { 0 }
+            return if i >= 2 && str.byte_at(s, i + 1) == 47 { 1 } else { 0 }
         }
         if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46) {
             return 0
@@ -19284,6 +19323,50 @@ pub fn chan_set_ui(cid: i64, active: i64, w: i64, h: i64, opts: i64) {
     recompute_ui_size()
     win_layout_recompute()
 }
+static mut g_ui_suspended: i64 = 0
+static mut g_vim_enter_pending: i64 = 0
+pub fn is_ui_suspended() -> i64 { g_ui_suspended }
+pub fn set_ui_suspended(v: i64) { g_ui_suspended = if v != 0 { 1 } else { 0 } }
+pub fn vim_enter_pending() -> i64 { g_vim_enter_pending }
+pub fn set_vim_enter_pending(v: i64) { g_vim_enter_pending = if v != 0 { 1 } else { 0 } }
+pub fn ui_count() -> i64 {
+    var cnt: i64 = 0
+    var i: i64 = 0
+    while i < g_ch_valid.len() {
+        if g_ch_valid[i] == 1 && g_ch_ui[i] == 1 { cnt += 1 }
+        i += 1
+    }
+    cnt
+}
+pub fn ui_attached_chans() -> Vec[i64] {
+    var out = Vec.with_capacity(8)
+    var i: i64 = 0
+    while i < g_ch_valid.len() {
+        if g_ch_valid[i] == 1 && g_ch_ui[i] == 1 { out.push(i + 1) }
+        i += 1
+    }
+    out
+}
+pub fn ui_chan_has_stdout_tty(cid: i64) -> i64 {
+    if chan_has_ui(cid) == 0 { return 0 }
+    let o = g_ch_ui_opts[cid - 1]
+    if V.kind(o) == VK_TABLE && V.tbl_has_s(o, "stdout_tty") == 1 && V.as_bool_i64(V.tbl_get_s(o, "stdout_tty")) == 1 {
+        return 1
+    }
+    0
+}
+pub fn ui_broadcast_event(ev_name: str, arg_s: str, require_stdout_tty: i64) {
+    var i: i64 = 0
+    while i < g_ch_valid.len() {
+        if g_ch_valid[i] == 1 && g_ch_ui[i] == 1 {
+            let cid = i + 1
+            if require_stdout_tty == 0 || ui_chan_has_stdout_tty(cid) == 1 {
+                let _ = call_ui_send_ev(cid, ev_name, arg_s)
+            }
+        }
+        i += 1
+    }
+}
 pub fn has_any_ui() -> i64 {
     var i: i64 = 0
     while i < g_ch_valid.len() {
@@ -20617,6 +20700,92 @@ fn term_spawn_pty(cmd: str, rows: i64, cols: i64, cwd: str, env_v: i64) -> Vec[i
     res.push(pid)
     res.push(master)
     res.push(master)
+    res
+}
+
+pub fn pty_spawn_argv(av: StrVec, rows: i64, cols: i64, cwd: str, env_v: i64) -> Vec[i64] {
+    var res = Vec.with_capacity(4)
+    if av.len() == 0 { return res }
+    let master = c_sext32(c_posix_openpt(2))
+    if master < 0 { return res }
+    if c_sext32(c_grantpt(master)) != 0 || c_sext32(c_unlockpt(master)) != 0 {
+        let _ = c_close(master)
+        return res
+    }
+    let eff_r = if rows > 0 { rows } else { 24 }
+    let eff_c = if cols > 0 { cols } else { 80 }
+    let _ = NDL.ioctl_set_winsize(master, eff_r, eff_c)
+    let pts = c_ptsname(master)
+    if str.len(pts) == 0 {
+        let _ = c_close(master)
+        return res
+    }
+    g_last_pty_path = pts
+    var env_ks = StrVec.with_capacity(8)
+    var env_vs = StrVec.with_capacity(8)
+    if V.kind(env_v) == VK_TABLE {
+        var ee = V.tbl_first_ent(env_v)
+        while ee >= 0 {
+            let ek = V.ent_key(ee)
+            let ev = V.ent_val(ee)
+            if V.kind(ek) == VK_STR && V.kind(ev) != VK_NIL {
+                env_ks.push(V.raw_str(ek))
+                env_vs.push(V.as_str(ev))
+            }
+            ee = V.tbl_next_ent(ee)
+        }
+    }
+    let argc_p = av.len()
+    var cstrs = Vec.with_capacity(argc_p)
+    let argv_p = NDL.alloc_bytes((argc_p + 1) * 8)
+    var ai_p: i64 = 0
+    while ai_p < argc_p {
+        let cp = NDL.alloc_cstr(av.get(ai_p))
+        cstrs.push(cp)
+        NDL.mem_store64(argv_p, ai_p * 8, cp)
+        ai_p += 1
+    }
+    NDL.mem_store64(argv_p, argc_p * 8, 0)
+    let empty_sigset = NDL.alloc_bytes(128)
+    let sig_setmask_op = if NDL.is_macos() == 1 { 3 } else { 2 }
+    let prog_p = av.get(0)
+    let pid = c_sext32(c_fork())
+    if pid == 0 {
+        let _ = c_sigprocmask(sig_setmask_op, empty_sigset, 0)
+        let _ = c_close(master)
+        let _ = c_setsid()
+        let slave = c_sext32(c_open2(pts, 2))
+        if slave < 0 { c__exit(126) }
+        let _ = NDL.ioctl_set_winsize(slave, eff_r, eff_c)
+        let _ = c_dup2(slave, 0)
+        let _ = c_dup2(slave, 1)
+        let _ = c_dup2(slave, 2)
+        if slave > 2 { let _ = c_close(slave) }
+        if str.len(cwd) > 0 { let _ = pos.chdir(cwd) }
+        let _ = c_setenv("TERM", "xterm-256color", 1)
+        let _ = c_setenv("LINES", str.from_i64(eff_r), 1)
+        let _ = c_setenv("COLUMNS", str.from_i64(eff_c), 1)
+        var eki: i64 = 0
+        while eki < env_ks.len() {
+            let _ = c_setenv(env_ks.get(eki), env_vs.get(eki), 1)
+            eki += 1
+        }
+        let _ = c_execv(prog_p, argv_p)
+        c__exit(127)
+    }
+    NDL.free_ptr(empty_sigset)
+    NDL.free_ptr(argv_p)
+    var fi_p: i64 = 0
+    while fi_p < cstrs.len() { NDL.free_ptr(cstrs[fi_p]); fi_p += 1 }
+    if pid < 0 {
+        let _ = c_close(master)
+        return res
+    }
+    let _ = pos.set_nonblock(master, 1)
+    res.push(pid)
+    res.push(master)
+    res.push(master)
+    res.push(-1)
     res
 }
 

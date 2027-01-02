@@ -7142,14 +7142,30 @@ fn handle_normal_or_visual_key(k: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn
                 ST.set_search_stat_str("")
                 reset_pending(); return
             }
-            if k == 102 { // gf (with v0.13.0 file:// URI support!)
+            if k == 102 { // gf (with &includeexpr + URI + file:// support!)
                 if ST.is_buf_locked() == 1 {
                     ST.set_err("E788: Not allowed to edit another buffer now")
                     reset_pending(); return
                 }
                 var cf = AC.cfile_under_cursor()
+                let inex = AC.trim_ws(V.as_str(ST.get_option_val("includeexpr", 1, b)))
+                if str.len(inex) > 0 && str.len(cf) > 0 {
+                    let prev_vfn = V.tbl_get_s(ST.vars_v(), "fname")
+                    V.tbl_set_s(ST.vars_v(), "fname", V.mk_str(cf))
+                    let ev_cf = expr_fn(inex)
+                    V.tbl_set_s(ST.vars_v(), "fname", if prev_vfn > 0 { prev_vfn } else { V.mk_str("") })
+                    if str.len(ev_cf) > 0 { cf = ev_cf }
+                }
                 if str.starts_with(cf, "file://") == 1 { cf = str.slice(cf, 7, str.len(cf)) }
-                if str.len(cf) > 0 && pos.stat_kind(cf) == 1 { let _ = ST.buf_load_file(b, cf) }
+                if str.len(cf) > 0 {
+                    if ST.is_uri_scheme(cf) == 1 || pos.stat_kind(cf) == 1 {
+                        reset_pending()
+                        let fne_a = V.mk_list(); V.tbl_set_i(fne_a, 1, V.mk_str(cf))
+                        let esc_cf = V.as_str(AC.call_builtin_fn("fnameescape", fne_a))
+                        let _ = ex_fn(str.concat("edit ", esc_cf))
+                        return
+                    }
+                }
                 reset_pending(); return
             }
             reset_pending(); return
@@ -8023,10 +8039,16 @@ fn handle_normal_or_visual_key(k: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn
         ST.mc_toggle(w, r0 + 1, c0)
         reset_pending(); return
     }
-    if k == 12 { // <C-l> clear hlsearch & clear multicursors (v0.13.0!)
+    if k == 12 { // <C-l> clear hlsearch, status msg & multicursors (v0.13.0!)
         ST.set_hlsearch_active(0)
+        ST.set_status_msg("")
         ST.mc_clear(w)
         reset_pending(); return
+    }
+    if k == 26 { // <C-z> suspend!
+        reset_pending()
+        let _ = ex_fn("suspend")
+        return
     }
     if k == 15 { let _ = ST.jump_back(); reset_pending(); return } // <C-o>
     if k == 9 { let _ = ST.jump_fwd(); reset_pending(); return }   // <C-i>

@@ -187,6 +187,9 @@ const HB_API_GET_EXTMARKS: i64 = 1205
 const HB_API_SET_LINES: i64    = 1206
 const HB_API_GET_LINES: i64    = 1207
 const HB_API_LINE_COUNT: i64   = 1208
+const HB_INPUTSECRET: i64      = 1209
+const HB_PIPE_CREATE: i64      = 1210
+const HB_SUSPEND: i64          = 1211
 
 static mut g_rng_state: i64 = 0
 static mut g_echo_msg_id: i64 = 0
@@ -379,6 +382,14 @@ pub fn drain_feedkeys() -> i64 {
     }
     g_fk_draining = 0
     ran
+}
+
+pub fn drain_queued_input() -> i64 {
+    if ST.defer_input() == 0 && ST.in_wait() == 0 && ST.input_has() == 1 {
+        let pend_in = ST.input_drain_all()
+        if str.len(pend_in) > 0 { feed_keys_ex(pend_in, 1, 0); return 1 }
+    }
+    0
 }
 
 // ===========================================================================
@@ -677,7 +688,7 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                         let prev_ab = ST.au_cur_abuf()
                         let has_af_ov = if V.kind(opts_vid) == VK_TABLE && V.tbl_has_s(opts_vid, "_afile") == 1 { 1 } else { 0 }
                         let file_val = if has_af_ov == 1 { V.as_str(V.tbl_get_s(opts_vid, "_afile")) } else if has_pat == 1 { pat_s } else { rel_afile(ST.buf_get_name(target_b)) }
-                        let match_val = if is_nonfile_event(ev_nm) == 0 && str.len(pat_s) > 0 && str.byte_at(pat_s, 0) != 47 && str.byte_at(pat_s, 0) != 60 && str.contains(pat_s, "://") == 0 { AC.fnamemodify(pat_s, ":p") } else { pat_s }
+                        let match_val = if is_nonfile_event(ev_nm) == 0 && str.len(pat_s) > 0 && str.byte_at(pat_s, 0) != 47 && str.byte_at(pat_s, 0) != 60 && ST.is_uri_scheme(pat_s) == 0 { AC.fnamemodify(pat_s, ":p") } else { pat_s }
                         let ev_win = if (str.eq(ev_nm, "WinClosed") == 1 || str.eq(ev_nm, "WinNew") == 1 || str.eq(ev_nm, "WinResized") == 1 || str.eq(ev_nm, "WinScrolled") == 1) && str.to_i64(pat_s) >= 1000 { str.to_i64(pat_s) } else { trigger_win }
                         let block_nest = if ST.au_nested(i) == 0 { 1 } else { 0 }
                         if block_nest == 1 { g_au_no_nest += 1 }
@@ -1046,10 +1057,13 @@ pub fn flush_scheduled_one_wave() -> i64 {
     var i: i64 = 0
     while i < cbs.len() {
         let p_us = ST.undo_get_source(); let p_uc = ST.undo_get_chan()
+        let p_iel = ST.in_ex_lua_cmd()
         ST.undo_set_source(0, 0)
+        ST.set_in_ex_lua_cmd(0)
         LUA.clear_err()
         let _ = LUA.call_val(cbs[i], V.mk_list(), host_cb())
         if LUA.has_err() == 1 { LUA.clear_err() }
+        ST.set_in_ex_lua_cmd(p_iel)
         ST.undo_set_source(p_us, p_uc)
         i += 1
     }
@@ -1066,10 +1080,13 @@ pub fn flush_scheduled() {
         var i: i64 = 0
         while i < cbs.len() {
             let p_us = ST.undo_get_source(); let p_uc = ST.undo_get_chan()
+            let p_iel = ST.in_ex_lua_cmd()
             ST.undo_set_source(0, 0)
+            ST.set_in_ex_lua_cmd(0)
             LUA.clear_err()
             let _ = LUA.call_val(cbs[i], V.mk_list(), host_cb())
             if LUA.has_err() == 1 { LUA.clear_err() }
+            ST.set_in_ex_lua_cmd(p_iel)
             ST.undo_set_source(p_us, p_uc)
             i += 1
         }
@@ -1086,10 +1103,13 @@ pub fn flush_scheduled_budget(max_ms: i64) -> i64 {
         let cb = ST.sched_pop_one()
         if cb == 0 { break }
         let p_us = ST.undo_get_source(); let p_uc = ST.undo_get_chan()
+        let p_iel = ST.in_ex_lua_cmd()
         ST.undo_set_source(0, 0)
+        ST.set_in_ex_lua_cmd(0)
         LUA.clear_err()
         let _ = LUA.call_val(cb, V.mk_list(), host_cb())
         if LUA.has_err() == 1 { LUA.clear_err() }
+        ST.set_in_ex_lua_cmd(p_iel)
         ST.undo_set_source(p_us, p_uc)
         ran += 1
         ran += drain_feedkeys() + flush_buf_attach_events()
@@ -1873,7 +1893,7 @@ fn rpc_dispatch_inner(method: str, args: i64, chan_id: i64) -> i64 {
             if is_trunc == 1 { let _ = ST.call_ui_flush_cb() }
             return V.mk_int(msg_id)
         }
-        ST.emit_msg(msg_s, is_e)
+        ST.emit_echo(msg_s, V.as_bool_i64(V.tbl_get_i(args, 2)), is_e)
         if is_e == 1 && ST.in_ex_lua_cmd() == 1 && str.len(msg_s) > 0 { ST.set_err(msg_s) }
         return V.mk_int(msg_id)
     }
@@ -2129,11 +2149,16 @@ fn rpc_dispatch_inner(method: str, args: i64, chan_id: i64) -> i64 {
            str.eq(method, "nvim_set_current_win") == 1 || str.eq(method, "nvim_ui_try_resize") == 1 {
             let _ = may_trigger_win_scrolled_resized()
         }
-        if str.eq(method, "nvim_ui_attach") == 1 {
+        if str.eq(method, "nvim_ui_attach") == 1 && str.len(AC.api_err()) == 0 {
             ST.set_status_msg("")
             let _ = may_trigger_win_scrolled_resized()
-            exec_autocmds(V.mk_str("UIEnter"), V.mk_empty_dict())
+            let ucid = if chan_id > 0 { chan_id } else { 1 }
+            fire_ui_enter(ucid)
             flush_scheduled()
+        }
+        if str.eq(method, "nvim_ui_detach") == 1 && str.len(AC.api_err()) == 0 {
+            let ucid = if chan_id > 0 { chan_id } else { 1 }
+            fire_ui_leave(ucid)
         }
         return out[0]
     }
@@ -2141,6 +2166,31 @@ fn rpc_dispatch_inner(method: str, args: i64, chan_id: i64) -> i64 {
     let a1 = V.tbl_get_i(args, 1)
     let a2 = V.tbl_get_i(args, 2)
     let a3 = V.tbl_get_i(args, 3)
+
+    if str.eq(method, "nvim_ui_set_focus") == 1 {
+        let gained = V.as_bool_i64(a1)
+        if gained == 1 && ST.is_ui_suspended() == 1 { do_resume() }
+        exec_autocmds(V.mk_str(if gained == 1 { "FocusGained" } else { "FocusLost" }), V.mk_empty_dict())
+        return VID_NIL
+    }
+    if str.eq(method, "nvim_ui_term_event") == 1 {
+        let ev_nm = V.as_str(a1)
+        if str.eq(ev_nm, "termresponse") == 1 {
+            if V.kind(a2) != VK_STR {
+                AC.set_api_err_quiet("Invalid 'termresponse': expected String")
+                return VID_NIL
+            }
+            let seq_s = V.raw_str(a2)
+            V.tbl_set_s(ST.vars_v(), "termresponse", V.mk_str(seq_s))
+            let ao_tr = V.mk_empty_dict()
+            let d_tr = V.mk_empty_dict()
+            V.tbl_set_s(d_tr, "sequence", V.mk_str(seq_s))
+            V.tbl_set_s(d_tr, "chan", V.mk_int(if chan_id > 0 { chan_id } else { 1 }))
+            V.tbl_set_s(ao_tr, "data", d_tr)
+            exec_autocmds(V.mk_str("TermResponse"), ao_tr)
+        }
+        return VID_NIL
+    }
 
     if str.eq(method, "nvim_set_current_dir") == 1 {
         let p = OPT.expand_env_tilde(V.as_str(a1))
@@ -2442,6 +2492,7 @@ fn rpc_dispatch_inner(method: str, args: i64, chan_id: i64) -> i64 {
     }
     if str.eq(method, "nvim_input") == 1 {
         ST.set_useractive(1)
+        if ST.is_ui_suspended() == 1 { do_resume() }
         let ld_v = V.tbl_get_s(ST.vars_g(), "mapleader")
         let ll_v = V.tbl_get_s(ST.vars_g(), "maplocalleader")
         let ld = if V.kind(ld_v) == VK_STR { V.raw_str(ld_v) } else { "" }
@@ -2465,6 +2516,10 @@ fn rpc_dispatch_inner(method: str, args: i64, chan_id: i64) -> i64 {
                 ST.input_push(raw)
                 return V.mk_int(str.len(raw))
             }
+        }
+        if chan_id == 0 {
+            ST.input_push(raw)
+            return V.mk_int(str.len(V.as_str(a1)))
         }
         if is_in_fast_event() == 1 {
             fk_enqueue(raw, 1, 0)
@@ -2517,6 +2572,7 @@ fn rpc_dispatch_inner(method: str, args: i64, chan_id: i64) -> i64 {
         return VID_NIL
     }
     if str.eq(method, "nvim_input_mouse") == 1 {
+        if ST.is_ui_suspended() == 1 { do_resume() }
         let btn = V.as_str(a1); let act = V.as_str(a2); let mod_s = V.as_str(a3)
         let row = V.as_int(V.tbl_get_i(args, 5)); let col = V.as_int(V.tbl_get_i(args, 6))
         if str.eq(btn, "wheel") == 1 {
@@ -3352,9 +3408,51 @@ pub fn flush_pending_map() {
 pub fn has_pending_map() -> i64 { NM.has_pending_map() }
 pub fn pending_map_age_ms() -> i64 { NM.pending_map_age_ms() }
 
+pub fn has_autocmd_match(ev: str, pat: str, bufnr: i64) -> i64 {
+    has_matching_autocmd(ev, pat, bufnr)
+}
+
+pub fn fire_ui_enter(cid: i64) {
+    if ST.vim_enter_pending() == 1 {
+        ST.set_vim_enter_pending(0)
+        V.tbl_set_s(ST.vars_v(), "vim_did_init", V.mk_int(1))
+        V.tbl_set_s(ST.vars_v(), "vim_did_enter", V.mk_int(1))
+        exec_autocmds(V.mk_str("VimEnter"), V.mk_empty_dict())
+    }
+    if ST.is_ui_suspended() == 1 { do_resume() }
+    let prev_ev = V.tbl_get_s(ST.vars_v(), "event")
+    let evd = V.mk_empty_dict()
+    V.tbl_set_s(evd, "chan", V.mk_int(cid))
+    V.tbl_set_s(ST.vars_v(), "event", evd)
+    exec_autocmds(V.mk_str("UIEnter"), V.mk_empty_dict())
+    V.tbl_set_s(ST.vars_v(), "event", if prev_ev > 0 { prev_ev } else { V.mk_empty_dict() })
+}
+
+pub fn fire_ui_leave(cid: i64) {
+    let prev_ev = V.tbl_get_s(ST.vars_v(), "event")
+    let evd = V.mk_empty_dict()
+    V.tbl_set_s(evd, "chan", V.mk_int(cid))
+    V.tbl_set_s(ST.vars_v(), "event", evd)
+    exec_autocmds(V.mk_str("UILeave"), V.mk_empty_dict())
+    V.tbl_set_s(ST.vars_v(), "event", if prev_ev > 0 { prev_ev } else { V.mk_empty_dict() })
+}
+
+pub fn do_suspend() {
+    if ST.is_ui_suspended() == 1 { return }
+    ST.set_ui_suspended(1)
+    exec_autocmds(V.mk_str("VimSuspend"), V.mk_empty_dict())
+    ST.ui_broadcast_event("suspend", "", 0)
+}
+
+pub fn do_resume() {
+    if ST.is_ui_suspended() == 0 { return }
+    ST.set_ui_suspended(0)
+    exec_autocmds(V.mk_str("VimResume"), V.mk_empty_dict())
+}
+
 pub fn exec_ex(cmd: str) -> i64 {
     init()
-    let rc = VS.exec_ex_script(cmd, host_cb())
+    let rc = VS.exec_ex_command(cmd, host_cb())
     flush_scheduled()
     rc
 }
@@ -4398,6 +4496,7 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                 return VID_NIL
             }
             let wait_ms = if rem_ms < 5 { rem_ms } else { 5 }
+            let _ = ST.call_embed_poll_cb()
             if pos.poll_fd(rfd, wait_ms) > 0 {
                 let chunk = pos.read_fd(rfd, 65536)
                 if chunk.len() > 0 { rbuf.append(chunk) } else { break }
@@ -4441,6 +4540,12 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                         }
                     } else if mt == 2 {
                         let nm = V.as_str(V.tbl_get_i(msg, 2))
+                        if str.eq(nm, "redraw") == 1 {
+                            g_rpc_waiting_cid = prev_wait_cid
+                            let _ = ST.chan_close(cid)
+                            LUA.raise_err("failed to parse redraw event")
+                            return VID_NIL
+                        }
                         let np = V.tbl_get_i(msg, 3)
                         let saved_ae = AC.api_err()
                         let _ = rpc_dispatch(nm, np, cid)
@@ -4454,6 +4559,7 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                     rbuf = rem_b
                 }
             }
+            let _ = ST.call_embed_poll_cb()
             let _ = poll_timers_and_procs()
         }
         g_rpc_waiting_cid = prev_wait_cid
@@ -5473,7 +5579,26 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         ST.set_defer_input(prev_defer_ld)
         return VID_NIL
     }
-    if fid == HB_INPUT {
+    if fid == HB_SUSPEND {
+        do_suspend()
+        return VID_NIL
+    }
+    if fid == HB_PIPE_CREATE {
+        let fds = pos.pipe_create()
+        if fds.len() < 2 || fds[0] < 0 || fds[1] < 0 { return VID_NIL }
+        if V.kind(a1) == VK_TABLE && V.tbl_has_s(a1, "nonblock") == 1 && V.as_bool_i64(V.tbl_get_s(a1, "nonblock")) == 1 {
+            let _ = pos.set_nonblock(fds[0], 1)
+        }
+        if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "nonblock") == 1 && V.as_bool_i64(V.tbl_get_s(a2, "nonblock")) == 1 {
+            let _ = pos.set_nonblock(fds[1], 1)
+        }
+        let d = V.mk_empty_dict()
+        V.tbl_set_s(d, "read", V.mk_int(fds[0]))
+        V.tbl_set_s(d, "write", V.mk_int(fds[1]))
+        return d
+    }
+    if fid == HB_INPUT || fid == HB_INPUTSECRET {
+        let is_secret = if fid == HB_INPUTSECRET { 1 } else { 0 }
         let nargs_i = V.tbl_len(args)
         var prompt_s = ""
         var def_s = ""
@@ -5610,14 +5735,14 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         ST.set_input_prompt("")
         ST.set_cmd_buf(""); ST.set_cmd_pos(0); ST.set_cmd_prefix(0)
         ST.set_mode(if str.eq(prev_mode_i, "c") == 1 { "n" } else { prev_mode_i })
-        if aborted == 0 && str.eq(prev_mode_i, "i") == 0 && str.len(prompt_s) > 0 {
+        if is_secret == 0 && aborted == 0 && str.eq(prev_mode_i, "i") == 0 && str.len(prompt_s) > 0 {
             ST.set_status_msg(str.concat(prompt_s, cur_s))
         }
         UI.mark_dirty()
         if aborted == 1 {
             return if has_cancel == 1 { cancel_vid } else { V.mk_str("") }
         }
-        if str.len(cur_s) > 0 { ST.hist_add("@", cur_s) }
+        if is_secret == 0 && str.len(cur_s) > 0 { ST.hist_add("@", cur_s) }
         return V.mk_str(cur_s)
     }
     if fid == HB_GETCHAR || fid == HB_GETCHARSTR {
@@ -6294,6 +6419,7 @@ pub fn init() {
     V.tbl_set_s(br, "lsp_stop", V.mk_func(HB_LSP_STOP, "lsp_stop"))
     V.tbl_set_s(br, "pipe_write", V.mk_func(HB_PIPE_WRITE, "pipe_write"))
     V.tbl_set_s(br, "pipe_close", V.mk_func(HB_PIPE_CLOSE, "pipe_close"))
+    V.tbl_set_s(br, "pipe_create", V.mk_func(HB_PIPE_CREATE, "pipe_create"))
     V.tbl_set_s(br, "proc_kill", V.mk_func(HB_PROC_KILL, "proc_kill"))
     V.tbl_set_s(br, "tcp_listen", V.mk_func(HB_TCP_LISTEN, "tcp_listen"))
     V.tbl_set_s(br, "tcp_accept", V.mk_func(HB_TCP_ACCEPT, "tcp_accept"))
@@ -6725,7 +6851,14 @@ vim.log = { levels = { TRACE = 0, DEBUG = 1, INFO = 2, WARN = 3, ERROR = 4, OFF 
 vim.notify = function(msg, level, opts)
   vim.api.nvim_echo({{tostring(msg), ''}}, true, { err = (level == 4) })
 end
-vim.notify_once = vim.notify
+local _notified_once = {}
+vim.notify_once = function(msg, level, opts)
+  local key = tostring(msg)
+  if _notified_once[key] then return false end
+  _notified_once[key] = true
+  vim.notify(msg, level, opts)
+  return true
+end
 vim.deprecate = function() end
 vim.keycode = function(s, parse_info)
   local enc = vim.api.nvim_replace_termcodes(s, true, true, true)
@@ -9592,6 +9725,11 @@ uv.new_async = function(cb)
   function h:send() if type(cb) == 'function' and not self._closed then vim.schedule(cb) end end
   return h
 end
+uv.pipe = function(read_flags, write_flags)
+  local res = B.pipe_create(read_flags, write_flags)
+  if not res then return nil, 'EMFILE' end
+  return res
+end
 uv.new_pipe = function(ipc)
   local h = make_uv_handle('pipe')
   h._data = nil
@@ -9656,7 +9794,7 @@ uv.new_pipe = function(ipc)
   end
   function h:read_stop()
     self._cb = nil
-    if self._is_sock and self._fd >= 0 then B.tcp_watch(self._fd, 0, nil) end
+    if self._fd and self._fd >= 0 and not self._is_spawn_pipe then B.tcp_watch(self._fd, 0, nil) end
     return 0
   end
   function h:write(d, cb)
@@ -9667,6 +9805,7 @@ uv.new_pipe = function(ipc)
   end
   function h:shutdown(cb)
     if self._fd and self._fd >= 0 then
+      if not self._is_spawn_pipe then B.tcp_watch(self._fd, 0, nil) end
       if self._is_sock then B.tcp_close(self._fd) else B.pipe_close(self._fd) end
       self._fd = -1
     end
@@ -9675,6 +9814,7 @@ uv.new_pipe = function(ipc)
   end
   function h:close(cb)
     if self._fd and self._fd >= 0 then
+      if not self._is_spawn_pipe then B.tcp_watch(self._fd, 0, nil) end
       if self._is_sock then B.tcp_close(self._fd) else B.pipe_close(self._fd) end
       self._fd = -1
     end
@@ -9724,9 +9864,6 @@ end
 vim._in_thread = false
 vim.is_thread = function() return vim._in_thread == true end
 vim._core = vim._core or {}
-vim._core.path_is_url = function(p)
-  return type(p) == 'string' and p:match('^%a[%w+.-]*:') ~= nil
-end
 local function _uv_check_thread_vals(vals, n)
   for i = 1, n do
     local v = vals[i]
@@ -9859,7 +9996,7 @@ uv.pipe_connect = function(h, path, cb)
     if type(cb) == 'function' then vim.schedule(function() cb('ENOENT') end) end
     return nil, 'ENOENT'
   end
-  h._fd = fd; h._active = true
+  h._fd = fd; h._active = true; h._is_sock = true
   if type(cb) == 'function' then vim.schedule(function() cb(nil) end) end
   return 0
 end

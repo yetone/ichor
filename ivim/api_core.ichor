@@ -3495,7 +3495,7 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let o = opt_dict(args, 3)
         let is_e = if V.tbl_has_s(o, "err") == 1 { V.as_bool_i64(V.tbl_get_s(o, "err")) } else { 0 }
         let msg_s = sb.finish()
-        ST.emit_msg(msg_s, is_e)
+        ST.emit_echo(msg_s, V.as_bool_i64(a2), is_e)
         if is_e == 1 && ST.in_ex_lua_cmd() == 1 && str.len(msg_s) > 0 { ST.set_err(msg_s) }
         out[0] = VID_NIL; return 1
     }
@@ -3599,6 +3599,14 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
     }
     if str.eq(method, "nvim_list_uis") == 1 { out[0] = ST.ui_list(); return 1 }
     if str.eq(method, "nvim_ui_attach") == 1 {
+        if chan_id > 0 && ST.chan_has_ui(chan_id) == 1 {
+            set_api_err_quiet(str.concat("UI already attached to channel: ", str.from_i64(chan_id)))
+            out[0] = VID_NIL; return 1
+        }
+        if ST.ui_count() >= 16 {
+            set_api_err_quiet("Maximum UI count reached")
+            out[0] = VID_NIL; return 1
+        }
         let uw = V.as_int(a1); let uh = V.as_int(a2)
         if uw <= 0 || uh <= 0 {
             set_api_err_quiet("Expected width > 0 and height > 0")
@@ -3656,25 +3664,45 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_ui_detach") == 1 {
-        if chan_id > 0 { ST.chan_set_ui(chan_id, 0, 0, 0, V.mk_empty_dict()) }
+        if chan_id <= 0 || ST.chan_has_ui(chan_id) == 0 {
+            set_api_err_quiet(str.concat("UI not attached to channel: ", str.from_i64(if chan_id > 0 { chan_id } else { 1 })))
+            out[0] = VID_NIL; return 1
+        }
+        ST.chan_set_ui(chan_id, 0, 0, 0, V.mk_empty_dict())
         out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_ui_try_resize") == 1 {
-        if chan_id > 0 && ST.chan_has_ui(chan_id) == 1 {
-            ST.chan_set_ui(chan_id, 1, V.as_int(a1), V.as_int(a2), ST.chan_ui_opts(chan_id))
-        } else { ST.set_screen_size(V.as_int(a2), V.as_int(a1)) }
+        if chan_id <= 0 || ST.chan_has_ui(chan_id) == 0 {
+            set_api_err_quiet(str.concat("UI not attached to channel: ", str.from_i64(if chan_id > 0 { chan_id } else { 1 })))
+            out[0] = VID_NIL; return 1
+        }
+        ST.chan_set_ui(chan_id, 1, V.as_int(a1), V.as_int(a2), ST.chan_ui_opts(chan_id))
         out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_ui_try_resize_grid") == 1 {
+        if chan_id <= 0 || ST.chan_has_ui(chan_id) == 0 {
+            set_api_err_quiet(str.concat("UI not attached to channel: ", str.from_i64(if chan_id > 0 { chan_id } else { 1 })))
+            out[0] = VID_NIL; return 1
+        }
         if V.as_int(a1) == 1 {
-            if chan_id > 0 && ST.chan_has_ui(chan_id) == 1 {
-                ST.chan_set_ui(chan_id, 1, V.as_int(a2), V.as_int(a3), ST.chan_ui_opts(chan_id))
-            } else { ST.set_screen_size(V.as_int(a3), V.as_int(a2)) }
+            ST.chan_set_ui(chan_id, 1, V.as_int(a2), V.as_int(a3), ST.chan_ui_opts(chan_id))
         }
         out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_ui_set_option") == 1 {
-        if chan_id > 0 { ST.chan_ui_set_opt(chan_id, V.as_str(a1), a2) }
+        if chan_id <= 0 || ST.chan_has_ui(chan_id) == 0 {
+            set_api_err_quiet(str.concat("UI not attached to channel: ", str.from_i64(if chan_id > 0 { chan_id } else { 1 })))
+            out[0] = VID_NIL; return 1
+        }
+        ST.chan_ui_set_opt(chan_id, V.as_str(a1), a2)
+        out[0] = VID_NIL; return 1
+    }
+    if str.eq(method, "nvim__screenshot") == 1 {
+        let sc_cid = V.as_int(a1)
+        if sc_cid <= 0 || ST.chan_has_ui(sc_cid) == 0 {
+            set_api_err_quiet(str.concat("UI not attached to channel: ", str.from_i64(sc_cid)))
+            out[0] = VID_NIL; return 1
+        }
         out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_select_popupmenu_item") == 1 {
@@ -3984,8 +4012,11 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
     }
     if str.eq(method, "nvim_ui_send") == 1 {
         let content = V.as_str(a1)
-        if ST.is_embed() == 0 && ST.is_headless() == 0 && pos.isatty(1) == 1 && str.len(content) > 0 {
-            let _ = pos.write_fd_str(1, content)
+        if str.len(content) > 0 {
+            ST.ui_broadcast_event("ui_send", content, 1)
+            if ST.is_embed() == 0 && ST.is_headless() == 0 && pos.isatty(1) == 1 {
+                let _ = pos.write_fd_str(1, content)
+            }
         }
         out[0] = VID_NIL; return 1
     }
@@ -4547,7 +4578,7 @@ pub fn fnamemodify(p_in: str, mods: str) -> str {
                 }
             }
             else if m == 112 { // :p full path (directories end with '/')
-                var skip_p: i64 = 0
+                var skip_p: i64 = if ST.is_uri_scheme(p) == 1 { 1 } else { 0 }
                 if str.len(p) > 0 && str.byte_at(p, 0) == 126 {
                     if str.len(p) == 1 || str.byte_at(p, 1) == 47 {
                         var hm = pos.getenv("HOME")
@@ -7244,6 +7275,7 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             var out_eof: i64 = if out_fd < 0 { 1 } else { 0 }
             var err_eof: i64 = if err_fd < 0 { 1 } else { 0 }
             ST.wait_depth_inc()
+            ST.wait_fast_inc()
             var interrupted_s: i64 = 0
             let max_cap_bytes: i64 = 33554432 // 32 MiB cap prevents OOM on infinite commands like `yes`
             loop {
@@ -7295,6 +7327,7 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                     if pfds.len() > 0 { let _ = pos.poll_many(pfds, 20) } else { sys.sleep_ms(10) }
                 }
             }
+            ST.wait_fast_dec()
             ST.wait_depth_dec()
             if out_fd >= 0 { let _ = pos.close_fd(out_fd) }
             if err_fd >= 0 { let _ = pos.close_fd(err_fd) }
@@ -7710,7 +7743,7 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         return V.mk_int(-1)
     }
-    if str.eq(name, "input") == 1 {
+    if str.eq(name, "input") == 1 || str.eq(name, "inputsecret") == 1 {
         let def_s = if n >= 2 { V.as_str(a2) } else { "" }
         if ST.in_feedkeys() == 1 {
             ST.set_mode("c"); ST.set_cmd_prefix(64); ST.set_cmd_buf(def_s); ST.set_cmd_pos(str.len(def_s))
@@ -11188,6 +11221,11 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         var sp = Vec.with_capacity(4)
         var argv_v = VID_NIL
+        let use_pty = if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "pty") == 1 && V.as_bool_i64(V.tbl_get_s(a2, "pty")) == 1 { 1 } else { 0 }
+        let pty_w = if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "width") == 1 { V.as_int(V.tbl_get_s(a2, "width")) } else { 80 }
+        let pty_h = if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "height") == 1 { V.as_int(V.tbl_get_s(a2, "height")) } else { 24 }
+        let job_env = if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "env") == 1 { V.tbl_get_s(a2, "env") } else { VID_NIL }
+        let job_cwd = if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "cwd") == 1 { V.as_str(V.tbl_get_s(a2, "cwd")) } else { "" }
         if V.kind(a1) == VK_TABLE {
             var av = StrVec.with_capacity(V.tbl_len(a1) + 1)
             argv_v = V.mk_list()
@@ -11213,15 +11251,25 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                 V.tbl_push(argv_v, V.mk_str(s_arg))
                 i += 1
             }
-            let cwd = if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "cwd") == 1 { V.as_str(V.tbl_get_s(a2, "cwd")) } else { "" }
             NDL.signal_unblock_for_spawn()
-            sp = pos.spawn_argv(av, cwd)
+            if use_pty == 1 {
+                sp = ST.pty_spawn_argv(av, pty_h, pty_w, job_cwd, job_env)
+            } else {
+                sp = pos.spawn_argv(av, job_cwd)
+            }
             NDL.signal_reblock_after_spawn()
         } else {
             NDL.signal_unblock_for_spawn()
-            sp = pos.spawn_async(V.as_str(a1))
+            if use_pty == 1 {
+                var sh_av = StrVec.with_capacity(3)
+                sh_av.push("/bin/sh"); sh_av.push("-c"); sh_av.push(V.as_str(a1))
+                sp = ST.pty_spawn_argv(sh_av, pty_h, pty_w, job_cwd, job_env)
+            } else {
+                sp = pos.spawn_async(V.as_str(a1))
+            }
             NDL.signal_reblock_after_spawn()
         }
+        if sp.len() < 4 { return V.mk_int(-1) }
         let pid = sp[0]
         if pid <= 0 { return V.mk_int(-1) }
         let is_rpc = if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "rpc") == 1 && V.as_bool_i64(V.tbl_get_s(a2, "rpc")) == 1 { 1 } else { 0 }
