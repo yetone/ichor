@@ -4,6 +4,22 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.42.2] - 2027-01-02
+
+### Summary — Apple × Raycast Grouped-Card Preferences Redesign & Pixel-Perfect Footer / Detail-Badge Micro-UX Polish
+
+- **Grouped-Card Preferences Redesign ([`raycast/app.ichor`](raycast/app.ichor))**:
+  - Replaced the cramped flat Preferences form with a scrollable three-card Apple/Linear settings layout (**APPEARANCE**, **WINDOW & CLIPBOARD**, **SYSTEM & DATA**) featuring consistent two-column title/subtitle + right-aligned control rows, full-bleed hairline separators, removed redundant top title / bottom `Done` button / raw host telemetry dump, and preserved 100% of preferences & clipboard privacy controls.
+- **Native-Grade Pill Toggle Switches & Compact Empty-Label Controls ([`ui/web_pack.ichor`](ui/web_pack.ichor), [`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`ui/backend_linux.ichor`](ui/backend_linux.ichor))**:
+  - Styled Web Wasm32 `role="switch"` toggles as smooth gliding capsule pill switches (zero browser default checkboxes, zero gradients, reduced-motion aware), restored crisp `.iui-hud .iui-card` styling & `.iui-select` chevron spacing, and compacted empty-label `WK_TOGGLE` switches cleanly on macOS AppKit (`NSSwitch`) and Linux GTK3 (`GtkSwitch`).
+- **Footer Capsule Padding & Optical Icon/Text Alignment ([`ui/web_pack.ichor`](ui/web_pack.ichor), [`ui/layout.ichor`](ui/layout.ichor), [`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`raycast/app.ichor`](raycast/app.ichor))**:
+  - Expanded ghost action button horizontal breathing room (`.iui-surf-9` `4px 10px`, native `SURF_GHOST_BTN` `+22px`) and balanced outer footer capsule inset (`8px`/`6px`).
+  - Optically centered the `@brand` SVG geometry (`viewBox` midpoint `12.0`), flex-centered footer context/toast labels (`height: 20px; line-height: 1`), and vertically centered single-line `WK_LABEL` / `WK_HEADING` frames in macOS AppKit so the brand icon and label align dead-center horizontally.
+- **Single-Line Auto-Sized Detail Badges & Split-List Title Priority ([`raycast/app.ichor`](raycast/app.ichor), [`ui/web_pack.ichor`](ui/web_pack.ichor), [`ui/layout.ichor`](ui/layout.ichor), [`ui/backend_macos.ichor`](ui/backend_macos.ichor))**:
+  - Removed the hardcoded `80×22` width cap on `det_bdg`, added automatic `ui.relayout` on badge text change, enforced single-line non-wrapping badge rendering across Web (`white-space: nowrap`) and macOS AppKit (`setMaximumNumberOfLines:1` + `setUsesSingleLineMode:1`), hid empty badges, and prioritized split-pane row titles over subtitles so long labels like `"Open Browser"` and `"Search GitHub Repositories"` never wrap or clip awkwardly.
+
+---
+
 ## [0.42.1] - 2027-01-02
 
 ### Summary — Fix Raycast Extension Viewport Vertical Stretch Bug & Refine Official `Ichor` Theme Palette

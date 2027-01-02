@@ -1881,6 +1881,9 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(tf, "setSelectable:", 0)
         let _ = msg1(tf, "setAlignment:", 1)
         let _ = msg1(tf, "setLineBreakMode:", 4)
+        let _ = msg1(tf, "setMaximumNumberOfLines:", 1)
+        let bcell = msg0(tf, "cell")
+        if bcell != 0 { let _ = msg1(bcell, "setUsesSingleLineMode:", 1) }
         let _ = msg1(tf, "setTextColor:", nscolor_rgb(0xFFFFFF, 1.0))
         apply_font(tf, wid)
         add_subview_owned(pill, tf)
@@ -2034,6 +2037,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let _ = msg1(lbl, "setEditable:", 0)
             let _ = msg1(lbl, "setBezeled:", 0)
             let _ = msg1(lbl, "setDrawsBackground:", 0)
+            if str.len(txt) == 0 { let _ = fmsg1(lbl, g_s_set_hidden, 1) }
             apply_font(lbl, wid)
             add_subview_owned(wrap, lbl)
             add_subview_owned(pview, wrap)
@@ -3510,6 +3514,13 @@ pub fn apply_layout_rec(wid: i64) {
         if k == WK_LABEL && L.get_surface(wid) == SURF_POP_HDR {
             let pw = if L.rect_w(wid) > 20 { L.rect_w(wid) - 20 } else { L.rect_w(wid) }
             set_frame(h, L.rect_x(wid) + 10, L.rect_y(wid) + 3, pw, L.rect_h(wid))
+        } else if (k == WK_LABEL || k == WK_HEADING) && L.get_wrap(wid) == 0 {
+            let fs = L.get_font_sz(wid)
+            let lh = fs + 2
+            let rh = L.rect_h(wid)
+            let dy = if rh > lh { (rh - lh) / 2 } else { 0 }
+            let fh = if rh - dy > lh + 3 { rh - dy } else { lh + 3 }
+            set_frame(h, L.rect_x(wid), L.rect_y(wid) + dy, L.rect_w(wid), fh)
         } else if k == WK_INPUT && L.parent(wid) > 0 && L.kind(L.parent(wid)) == WK_POPOVER {
             let iw = if L.rect_w(wid) > 20 { L.rect_w(wid) - 20 } else { L.rect_w(wid) }
             set_frame(h, L.rect_x(wid) + 10, L.rect_y(wid) + 5, iw, if L.rect_h(wid) > 6 { L.rect_h(wid) - 6 } else { L.rect_h(wid) })
@@ -3521,10 +3532,19 @@ pub fn apply_layout_rec(wid: i64) {
             if sl != 0 { let _ = fmsg_f64(sl, g_s_set_cr, (L.rect_h(wid) / 2) as f64) }
         }
         if k == WK_TOGGLE {
+            let sw = L.get_aux_h(wid)
             let lbl = L.get_aux2_h(wid)
+            let empty_lbl = if str.len(L.get_text(wid)) == 0 { 1 } else { 0 }
+            if sw != 0 {
+                let sy = if L.rect_h(wid) > 24 { (L.rect_h(wid) - 24) / 2 } else { 0 }
+                set_frame(sw, 0, sy, 42, 24)
+            }
             if lbl != 0 {
-                let lw = if L.rect_w(wid) > 52 { L.rect_w(wid) - 50 } else { 80 }
-                set_frame(lbl, 48, 4, lw, 22)
+                let _ = fmsg1(lbl, g_s_set_hidden, empty_lbl)
+                if empty_lbl == 0 {
+                    let lw = if L.rect_w(wid) > 52 { L.rect_w(wid) - 50 } else { 80 }
+                    set_frame(lbl, 48, 4, lw, 22)
+                }
             }
         } else if k == WK_HSPLIT || k == WK_VSPLIT {
             layout_split(wid)
@@ -3533,7 +3553,8 @@ pub fn apply_layout_rec(wid: i64) {
             let bh = L.rect_h(wid)
             let lbl = L.get_aux_h(wid)
             let iv = L.get_aux2_h(wid)
-            if lbl != 0 { set_frame(lbl, 0, (bh - 14) / 2, bw, 15) }
+            let px = if bw > 8 { 4 } else { 0 }
+            if lbl != 0 { set_frame(lbl, px, (bh - 14) / 2, bw - px * 2, 15) }
             if iv != 0 { set_frame(iv, (bw - 12) / 2, (bh - 12) / 2, 12, 12) }
         } else if k == WK_TEXTAREA {
             let tv = L.get_aux_h(wid)

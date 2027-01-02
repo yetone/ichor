@@ -1009,15 +1009,19 @@ pub fn create_widget(wid: i64) with sys.Ffi {
     }
 
     if k == WK_TOGGLE {
-        let hbox = __raw.call_c2_i64(g_gtk_box_new, 0, 8)
+        let has_lbl = if str.len(txt) > 0 { 1 } else { 0 }
+        let hbox = __raw.call_c2_i64(g_gtk_box_new, 0, if has_lbl == 1 { 8 } else { 0 })
         let sw = __raw.call_c0_i64(g_gtk_sw_new)
         let _ = __raw.call_c2_i64(g_gtk_sw_set_act, sw, if L.get_checked(wid) != 0 { 1 } else { 0 })
         connect_sig(sw, "notify::active", __raw.fn_ptr(gtk_cb_switch), wid)
-        let cs = cstr_alloc(txt)
-        let lbl = __raw.call_c1_i64(g_gtk_label_new, cs)
-        cstr_free(cs)
         let _ = __raw.call_c5_i64(g_gtk_box_pack_start, hbox, sw, 0, 0, 0)
-        let _ = __raw.call_c5_i64(g_gtk_box_pack_start, hbox, lbl, 0, 0, 0)
+        var lbl: i64 = 0
+        if has_lbl == 1 {
+            let cs = cstr_alloc(txt)
+            lbl = __raw.call_c1_i64(g_gtk_label_new, cs)
+            cstr_free(cs)
+            let _ = __raw.call_c5_i64(g_gtk_box_pack_start, hbox, lbl, 0, 0, 0)
+        }
         if pfix != 0 { let _ = __raw.call_c4_i64(g_gtk_fixed_put, pfix, hbox, 0, 0) }
         L.set_native_h(wid, hbox)
         L.set_aux_h(wid, sw)
