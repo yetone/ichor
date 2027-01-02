@@ -7086,6 +7086,11 @@ fn feed_keys_impl(raw_keys_in: str, remap: i64, force_flush: i64, ex_fn: fn(str)
                 if now_ins == 1 { let _ = ex_fn("doautocmd <nomodeline> CursorMovedI") }
                 else if str.eq(nm, "c") == 0 && str.eq(nm, "t") == 0 { ST.cm_sync(); let _ = ex_fn("doautocmd <nomodeline> CursorMoved") }
             }
+            if ST.au_ev_count() > 0 && ST.is_running() == 1 {
+                let saved_err_fa = ST.last_err()
+                let _ = ex_fn("_ivim_flush_au")
+                if str.len(saved_err_fa) > 0 && str.len(ST.last_err()) == 0 { ST.set_err(saved_err_fa) }
+            }
             if str.len(typ_saved_err) > 0 { ST.set_err(typ_saved_err) }
         }
     }
@@ -7689,6 +7694,36 @@ fn handle_normal_or_visual_key(k: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn
                 let _ = ST.win_move_to_new_tab(w)
             } else if k == 103 { // <C-w>g<Tab> / <C-w>gt / <C-w>gT
                 g_prefix = 103; return
+            } else if k == 120 || k == 24 { // <C-w>x / <C-w><C-x>: exchange current window with next/prev
+                var ord_x = Vec.with_capacity(16)
+                ST.tab_win_order(ST.cur_tab(), ord_x)
+                if ord_x.len() > 1 {
+                    var idx_x: i64 = -1
+                    var xi: i64 = 0
+                    while xi < ord_x.len() { if ord_x[xi] == w { idx_x = xi; break }; xi += 1 }
+                    if idx_x >= 0 {
+                        let dst_idx = if g_count > 0 {
+                            let di = idx_x + g_count
+                            if di < ord_x.len() { di } else { ord_x.len() - 1 }
+                        } else if idx_x + 1 < ord_x.len() { idx_x + 1 } else { idx_x - 1 }
+                        let other_w = ord_x[dst_idx]
+                        if other_w != w && ST.win_is_valid(other_w) == 1 {
+                            let b1 = ST.win_get_buf(w)
+                            let b2 = ST.win_get_buf(other_w)
+                            ST.au_ev_push("WinLeave", ST.buf_get_name(b1), b1, 0)
+                            let _ = ex_fn("_ivim_flush_au")
+                            if ST.win_is_valid(w) == 1 && ST.win_is_valid(other_w) == 1 && ST.buf_is_valid(b1) == 1 && ST.buf_is_valid(b2) == 1 {
+                                ST.noautocmd_inc()
+                                let _ = ST.win_set_buf(w, b2)
+                                let _ = ST.win_set_buf(other_w, b1)
+                                let _ = ST.set_cur_win(other_w)
+                                ST.noautocmd_dec()
+                                ST.au_ev_push("WinEnter", ST.buf_get_name(b1), b1, 0)
+                                let _ = ex_fn("_ivim_flush_au")
+                            }
+                        }
+                    }
+                }
             } else if k == 116 || k == 98 { // t / b
                 var ord = Vec.with_capacity(16)
                 ST.tab_win_order(ST.cur_tab(), ord)

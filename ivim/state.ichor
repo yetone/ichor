@@ -439,6 +439,8 @@ static mut g_on_key_lua_fn: i64 = 0
 static mut g_on_key_lua_cnt: i64 = 0
 static mut g_in_on_key: i64 = 0
 static mut g_luamod_dev: i64 = 0
+static mut g_winclosed_depth: i64 = 0
+static mut g_buf_deleting: i64 = 0
 static mut g_rec_paste_init: i64 = 0
 static mut g_rec_paste_data: StrVec = 0
 static mut g_rec_paste_crlf: Vec[i64] = 0
@@ -666,6 +668,11 @@ static mut g_win_dir_acd: Vec[i64] = 0       // :lcd window-local dir
 static mut g_win_eval_wb: StrVec = 0   // Evaluated %! / %{...} winbar string per window
 static mut g_win_eval_stl: StrVec = 0  // Evaluated %! / %{...} statusline string per window
 static mut g_win_is_float: Vec[i64] = 0
+static mut g_win_is_aucmd: Vec[i64] = 0
+static mut g_aucmd_win_id: i64 = 0
+static mut g_aucmd_win_depth: i64 = 0
+static mut g_aucmd_orig_w: i64 = 0
+static mut g_aucmd_buf_stack: Vec[i64] = 0
 static mut g_win_cfg: Vec[i64] = 0     // floating config dict vid
 static mut g_win_split_dir: Vec[i64] = 0 // 0=horiz, 1=vert
 static mut g_win_req_w: Vec[i64] = 0     // requested fixed width (0=auto)
@@ -1444,6 +1451,11 @@ pub fn init() {
     g_win_eval_wb = StrVec.with_capacity(32)
     g_win_eval_stl = StrVec.with_capacity(32)
     g_win_is_float = Vec.with_capacity(32)
+    g_win_is_aucmd = Vec.with_capacity(32)
+    g_aucmd_win_id = 0
+    g_aucmd_win_depth = 0
+    g_aucmd_orig_w = 0
+    g_aucmd_buf_stack = Vec.with_capacity(8)
     g_win_cfg = Vec.with_capacity(32)
     g_win_split_dir = Vec.with_capacity(32)
     g_win_req_w = Vec.with_capacity(32)
@@ -5458,6 +5470,11 @@ pub fn in_on_key() -> i64 { g_in_on_key }
 pub fn set_in_on_key(v: i64) { g_in_on_key = v }
 pub fn luamod_dev() -> i64 { g_luamod_dev }
 pub fn set_luamod_dev(v: i64) { g_luamod_dev = v }
+pub fn winclosed_depth() -> i64 { g_winclosed_depth }
+pub fn winclosed_depth_inc() { g_winclosed_depth += 1 }
+pub fn winclosed_depth_dec() { if g_winclosed_depth > 0 { g_winclosed_depth -= 1 } }
+pub fn buf_deleting() -> i64 { g_buf_deleting }
+pub fn set_buf_deleting(b: i64) { g_buf_deleting = b }
 pub fn rec_paste_push(data: str, crlf: i64) -> i64 {
     if g_rec_paste_init == 0 {
         g_rec_paste_data = StrVec.with_capacity(8)
@@ -5729,6 +5746,20 @@ pub fn buf_can_delete(b_raw: i64, force: i64) -> i64 {
         set_err("E89: No write since last change for buffer")
         return 0
     }
+    // Check if closing windows showing b would close a tab containing an active autocmd window (E813)
+    if g_aucmd_win_depth > 0 {
+        var cwi_chk: i64 = 0
+        while cwi_chk < g_win_valid.len() {
+            if g_win_valid[cwi_chk] == 1 && g_win_buf[cwi_chk] == b && g_win_is_float[cwi_chk] == 0 {
+                let wt_chk = g_win_tab[cwi_chk]
+                if tab_normal_win_count(wt_chk) <= 1 && tab_has_aucmd_win(wt_chk) == 1 {
+                    set_err("E813: Cannot close autocmd window")
+                    return 0
+                }
+            }
+            cwi_chk += 1
+        }
+    }
     1
 }
 
@@ -5757,6 +5788,20 @@ pub fn buf_delete_ex(b_raw: i64, force: i64, unload_only: i64, queue_au: i64, is
     if force == 0 && g_buf_mod[bi] == 1 && no_write_bt == 0 {
         set_err("E89: No write since last change for buffer")
         return 0
+    }
+    // Check if closing windows showing b would close a tab containing an active autocmd window (E813)
+    if g_aucmd_win_depth > 0 {
+        var cwi_chk: i64 = 0
+        while cwi_chk < g_win_valid.len() {
+            if g_win_valid[cwi_chk] == 1 && g_win_buf[cwi_chk] == b && g_win_is_float[cwi_chk] == 0 {
+                let wt_chk = g_win_tab[cwi_chk]
+                if tab_normal_win_count(wt_chk) <= 1 && tab_has_aucmd_win(wt_chk) == 1 {
+                    set_err("E813: Cannot close autocmd window")
+                    return 0
+                }
+            }
+            cwi_chk += 1
+        }
     }
     if b == cur_buf() && (str.eq(g_mode, "v") == 1 || str.eq(g_mode, "V") == 1 || str.eq(g_mode, U.utf8_encode(22)) == 1 ||
                           str.eq(g_mode, "s") == 1 || str.eq(g_mode, "S") == 1 || str.eq(g_mode, U.utf8_encode(19)) == 1) {
@@ -9855,6 +9900,7 @@ fn win_create_raw(tab: i64, buf: i64, is_float: i64) -> i64 {
     g_win_fold_expr_tick.push(-1)
     g_win_fold_ind_tick.push(-1)
     g_win_is_float.push(is_float)
+    g_win_is_aucmd.push(0)
     g_win_cfg.push(V.mk_empty_dict())
     g_win_split_dir.push(0)
     g_win_req_w.push(0)
@@ -11644,11 +11690,110 @@ pub fn set_cur_win_raw(w: i64) {
     if win_is_valid(w) == 1 { g_cur_win = w }
 }
 
+pub fn win_is_aucmd(w_raw: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let wi = w - 1000
+    if wi >= 0 && wi < g_win_is_aucmd.len() { g_win_is_aucmd[wi] } else { 0 }
+}
+
+pub fn tab_has_aucmd_win(t: i64) -> i64 {
+    if g_aucmd_win_id >= 1000 && g_aucmd_win_depth > 0 {
+        let awi = g_aucmd_win_id - 1000
+        if awi >= 0 && awi < g_win_valid.len() && g_win_valid[awi] == 1 && g_win_tab[awi] == t {
+            return 1
+        }
+    }
+    0
+}
+
+pub fn aucmd_orig_win() -> i64 { g_aucmd_orig_w }
+
+pub fn aucmd_win_enter(target_b: i64) -> i64 {
+    let b = resolve_buf(target_b)
+    if buf_is_valid(b) == 0 { return g_cur_win }
+    if g_aucmd_win_depth == 0 { g_aucmd_orig_w = g_cur_win }
+    if g_aucmd_win_id < 1000 {
+        let aw = win_create_raw(g_cur_tab, b, 1)
+        let awi = aw - 1000
+        g_aucmd_win_id = aw
+        g_win_is_aucmd[awi] = 1
+        V.tbl_set_s(g_win_cfg[awi], "relative", V.mk_str("editor"))
+        V.tbl_set_s(g_win_cfg[awi], "width", V.mk_int(g_screen_cols))
+        V.tbl_set_s(g_win_cfg[awi], "height", V.mk_int(if g_screen_rows > 2 { g_screen_rows - 2 } else { 1 }))
+        V.tbl_set_s(g_win_cfg[awi], "row", V.mk_int(0))
+        V.tbl_set_s(g_win_cfg[awi], "col", V.mk_int(0))
+    } else {
+        let awi = g_aucmd_win_id - 1000
+        if g_aucmd_win_depth > 0 {
+            g_aucmd_buf_stack.push(g_win_buf[awi])
+        } else {
+            g_win_vars[awi] = V.mk_empty_dict()
+            g_win_dir.set(awi, "")
+            g_win_prev_dir.set(awi, "")
+        }
+        g_win_valid[awi] = 1
+        g_win_tab[awi] = g_cur_tab
+        g_win_buf[awi] = b
+        g_win_is_float[awi] = 1
+        g_win_is_aucmd[awi] = 1
+        g_win_crow[awi] = 1
+        g_win_ccol[awi] = 0
+        g_win_top[awi] = 1
+        g_win_left[awi] = 0
+        V.tbl_set_s(g_win_cfg[awi], "relative", V.mk_str("editor"))
+    }
+    g_aucmd_win_depth += 1
+    g_cur_win = g_aucmd_win_id
+    sync_os_cwd_to_effective()
+    g_aucmd_win_id
+}
+
+pub fn aucmd_win_leave(orig_w: i64, orig_t: i64) {
+    if g_aucmd_win_depth > 0 { g_aucmd_win_depth -= 1 }
+    if g_aucmd_win_depth > 0 && g_aucmd_win_id >= 1000 {
+        if g_aucmd_buf_stack.len() > 0 {
+            let prev_b_au = g_aucmd_buf_stack.pop()
+            let awi = g_aucmd_win_id - 1000
+            if buf_is_valid(prev_b_au) == 1 { g_win_buf[awi] = prev_b_au }
+        }
+        g_cur_win = g_aucmd_win_id
+        sync_os_cwd_to_effective()
+        return
+    }
+    if g_aucmd_win_depth == 0 && g_aucmd_win_id >= 1000 {
+        g_aucmd_buf_stack.clear()
+        let aw = g_aucmd_win_id
+        let awi = aw - 1000
+        let was_cur = if g_cur_win == aw { 1 } else { 0 }
+        g_win_valid[awi] = 0
+        if was_cur == 1 {
+            if win_is_valid(orig_w) == 1 && g_win_is_aucmd[orig_w - 1000] == 0 {
+                g_cur_win = orig_w
+                g_cur_tab = g_win_tab[orig_w - 1000]
+                g_tab_curwin[g_cur_tab - 1] = orig_w
+            } else {
+                var wi: i64 = 0
+                while wi < g_win_valid.len() {
+                    if g_win_valid[wi] == 1 && g_win_tab[wi] == g_cur_tab && g_win_is_float[wi] == 0 {
+                        g_cur_win = 1000 + wi
+                        g_tab_curwin[g_cur_tab - 1] = g_cur_win
+                        break
+                    }
+                    wi += 1
+                }
+            }
+        }
+        sync_os_cwd_to_effective()
+        win_layout_recompute()
+    }
+}
+
 pub fn set_cur_win(w_raw: i64) -> i64 {
     let w = resolve_win(w_raw)
     if win_is_valid(w) == 0 { return 0 }
     let old_w = g_cur_win
-    let old_b = if win_is_valid(old_w) == 1 { g_win_buf[old_w - 1000] } else { 0 }
+    let old_b = if old_w >= 1000 && old_w - 1000 < g_win_buf.len() { g_win_buf[old_w - 1000] } else { 0 }
     let new_b = g_win_buf[w - 1000]
     let old_eff = if w != old_w { effective_cwd() } else { "" }
     if w != old_w && g_noautocmd_depth == 0 && win_is_valid(old_w) == 1 {
@@ -11914,6 +12059,7 @@ pub fn au_exists_query(s: str) -> i64 {
         grp_id = g0; ev_q = parts.get(1); pat_q = parts.get(2)
     }
     let want_buf = if str.eq(pat_q, "<buffer>") == 1 { cur_buf() } else { 0 }
+    let fic = V.as_bool_i64(get_option_val("fileignorecase", 0, 0))
     var i: i64 = 0
     while i < g_au_id.len() {
         if g_au_dead[i] == 0 {
@@ -11924,7 +12070,8 @@ pub fn au_exists_query(s: str) -> i64 {
                 if want_buf > 0 {
                     ok_p = if g_au_buf[i] == want_buf { 1 } else { 0 }
                 } else {
-                    ok_p = if g_au_buf[i] == 0 && str.eq(g_au_pat.get(i), pat_q) == 1 { 1 } else { 0 }
+                    let p_eq = if fic == 1 { str_eq_ci(g_au_pat.get(i), pat_q) } else { str.eq(g_au_pat.get(i), pat_q) }
+                    ok_p = if g_au_buf[i] == 0 && p_eq == 1 { 1 } else { 0 }
                 }
             }
             if ok_g == 1 && ok_e == 1 && ok_p == 1 { return 1 }
@@ -12045,9 +12192,11 @@ pub fn tab_open_pre_at(file_path: str, after_pos: i64) -> i64 {
     let old_tab = g_cur_tab
     let old_w = g_cur_win
     let old_b = cur_buf()
+    let old_nm = buf_get_name(old_b)
     let old_eff = effective_cwd()
-    if g_noautocmd_depth == 0 && has_autocmd_for("TabLeave") == 1 {
-        au_ev_push("TabLeave", buf_get_name(old_b), old_b, 0)
+    if g_noautocmd_depth == 0 {
+        if has_autocmd_for("WinLeave") == 1 { au_ev_push("WinLeave", old_nm, old_b, 0) }
+        if has_autocmd_for("TabLeave") == 1 { au_ev_push("TabLeave", old_nm, old_b, 0) }
     }
     let t = tab_create_raw()
     if after_pos == 0 {
@@ -12065,7 +12214,7 @@ pub fn tab_open_pre_at(file_path: str, after_pos: i64) -> i64 {
     if tab_is_valid(old_tab) == 1 && str.len(g_tab_dir.get(old_tab - 1)) > 0 {
         g_tab_dir.set(t - 1, g_tab_dir.get(old_tab - 1))
     }
-    // Neovim creates new tab initially holding old_b when TabNew fires, then switches to new buffer!
+    // Neovim creates new tab initially holding old_b when WinEnter/TabNew/TabEnter fire, then switches to new buffer!
     let w = win_create_raw(t, old_b, 0)
     if win_is_valid(old_w) == 1 && str.len(g_win_dir.get(old_w - 1000)) > 0 {
         g_win_dir.set(w - 1000, g_win_dir.get(old_w - 1000))
@@ -12080,8 +12229,11 @@ pub fn tab_open_pre_at(file_path: str, after_pos: i64) -> i64 {
     win_layout_recompute()
     win_sync_snapshot(w)
     check_dir_changed_transition(old_eff, 0)
-    if g_noautocmd_depth == 0 && has_autocmd_for("TabNew") == 1 {
-        au_ev_push("TabNew", file_path, old_b, 0)
+    if g_noautocmd_depth == 0 {
+        if has_autocmd_for("WinEnter") == 1 { au_ev_push("WinEnter", old_nm, old_b, 0) }
+        if has_autocmd_for("TabNew") == 1 { au_ev_push("TabNew", file_path, old_b, 0) }
+        if has_autocmd_for("TabEnter") == 1 { au_ev_push("TabEnter", old_nm, old_b, 0) }
+        if has_autocmd_for("BufLeave") == 1 { au_ev_push("BufLeave", old_nm, old_b, 0) }
     }
     t
 }
@@ -12110,7 +12262,6 @@ pub fn tab_open_post(file_path: str) {
     check_dir_changed_transition(old_eff, 0)
     if g_noautocmd_depth == 0 {
         let fnm = buf_get_name(b)
-        if has_autocmd_for("TabEnter") == 1 { au_ev_push("TabEnter", fnm, b, 0) }
         if has_autocmd_for("TabNewEntered") == 1 { au_ev_push("TabNewEntered", fnm, b, 0) }
         if has_autocmd_for("BufEnter") == 1 { au_ev_push("BufEnter", fnm, b, 0) }
         let det_ft = V.as_str(get_option_val("filetype", 1, b))
@@ -12127,6 +12278,10 @@ pub fn tab_open_with_file(file_path: str) -> i64 {
 pub fn tab_close(t_raw: i64) -> i64 {
     let t = resolve_tab(t_raw)
     if tab_is_valid(t) == 0 { return 0 }
+    if tab_has_aucmd_win(t) == 1 {
+        set_err("E813: Cannot close autocmd window")
+        return 0
+    }
     var valid_cnt: i64 = 0
     var i: i64 = 0
     while i < g_tab_valid.len() {
@@ -12151,7 +12306,7 @@ pub fn tab_close(t_raw: i64) -> i64 {
                 let _ = buf_set_mark(closed_b, "\"", g_win_crow[wi], g_win_ccol[wi])
             }
             g_win_valid[wi] = 0
-            if has_autocmd_for("WinClosed") == 1 {
+            if g_winclosed_depth == 0 && has_autocmd_for("WinClosed") == 1 {
                 au_ev_push("WinClosed", str.from_i64(1000 + wi), closed_b, 0)
             }
             g_win_node[wi] = -1
@@ -12710,6 +12865,9 @@ pub fn win_split_tree_sized(vert: i64, scope: i64, after_in: i64, target_raw: i6
     g_win_node[wi] = leaf
     let want_kind = if vert == 1 { LT_ROW } else { LT_COL }
     let eqa = V.as_bool_i64(get_option_val("equalalways", 0, 0))
+    if eqa == 1 && req_sz == 0 && tab >= 1 && tab <= g_tab_root.len() && g_tab_root[tab - 1] >= 0 {
+        lt_clear_reqs_rec(g_tab_root[tab - 1])
+    }
     if scope == 2 || anchor == 0 {
         lt_insert_root(tab, leaf, want_kind, after)
         if req_sz > 0 {
@@ -13039,6 +13197,9 @@ pub fn win_set_config(w_raw: i64, cfg_vid: i64) -> i64 {
     let w = resolve_win(w_raw)
     if win_is_valid(w) == 0 { return 0 }
     let wi = w - 1000
+    if g_win_is_aucmd[wi] == 1 && (V.tbl_has_s(cfg_vid, "split") == 1 || V.tbl_has_s(cfg_vid, "vertical") == 1 || V.tbl_has_s(cfg_vid, "win") == 1) {
+        return -2
+    }
     let was_float = g_win_is_float[wi]
     let dst = g_win_cfg[wi]
     var e = V.tbl_first_ent(cfg_vid)
@@ -13326,9 +13487,18 @@ pub fn win_close(w_raw: i64, force: i64) -> i64 {
     let w = resolve_win(w_raw)
     if win_is_valid(w) == 0 { return 0 }
     let wi = w - 1000
+    if g_win_is_aucmd[wi] == 1 {
+        set_err("E813: Cannot close autocmd window")
+        return 0
+    }
     let tab = g_win_tab[wi]
     let normal_cnt = tab_normal_win_count(tab)
     if g_win_is_float[wi] == 0 && normal_cnt <= 1 {
+        if tab_has_aucmd_win(tab) == 1 {
+            if tab == g_cur_tab { set_err("E814: Cannot close window, only autocmd window would remain") }
+            else { set_err("E813: Cannot close autocmd window") }
+            return 0
+        }
         if tab_close(tab) == 1 { return 1 }
         return 0
     }
@@ -13432,7 +13602,10 @@ pub fn win_close(w_raw: i64, force: i64) -> i64 {
         g_el_winid.insert(lqfb_k, 0)
         let _ = buf_delete_impl(lqfb, 1, 0, 0)
     }
-    if has_autocmd_for("WinClosed") == 1 {
+    if g_cur_win == w && g_noautocmd_depth == 0 && has_autocmd_for("WinLeave") == 1 {
+        au_ev_push("WinLeave", buf_get_name(closed_b), closed_b, 0)
+    }
+    if g_winclosed_depth == 0 && has_autocmd_for("WinClosed") == 1 {
         au_ev_push("WinClosed", str.from_i64(1000 + wi), closed_b, 0)
     }
     if closed_b > 0 && buf_is_valid(closed_b) == 1 && g_noautocmd_depth == 0 {
@@ -18676,6 +18849,27 @@ pub fn augroup_set_cur(gid: i64) { g_aug_cur = gid }
 pub fn augroup_find(name: str) -> i64 { g_aug_by_name.get_or(name, 0) }
 pub fn augroup_cur() -> i64 { g_aug_cur }
 
+pub fn split_au_pats(ps: str, out: StrVec) {
+    let pl = str.len(ps)
+    var st: i64 = 0
+    var ci: i64 = 0
+    var bdepth: i64 = 0
+    while ci <= pl {
+        if ci < pl {
+            let ch = str.byte_at(ps, ci)
+            if ch == 92 && ci + 1 < pl { ci += 2; continue }
+            if ch == 123 { bdepth += 1; ci += 1; continue }
+            if ch == 125 { if bdepth > 0 { bdepth -= 1 }; ci += 1; continue }
+        }
+        if ci == pl || (str.byte_at(ps, ci) == 44 && bdepth == 0) {
+            let sub = str.slice(ps, st, ci)
+            if str.len(sub) > 0 { out.push(sub) }
+            st = ci + 1
+        }
+        ci += 1
+    }
+}
+
 pub fn autocmd_create(events_vid: i64, opts_vid: i64) -> i64 {
     var grp: i64 = 0
     if V.tbl_has_s(opts_vid, "group") == 1 {
@@ -18699,32 +18893,14 @@ pub fn autocmd_create(events_vid: i64, opts_vid: i64) -> i64 {
         let pv = V.tbl_get_s(opts_vid, "pattern")
         if V.kind(pv) == VK_STR {
             let ps = V.raw_str(pv)
-            if str.contains(ps, ",") == 1 {
-                var st: i64 = 0; var ci: i64 = 0; let pl = str.len(ps)
-                while ci <= pl {
-                    if ci == pl || str.byte_at(ps, ci) == 44 {
-                        let sub = str.slice(ps, st, ci)
-                        if str.len(sub) > 0 { pats.push(sub) }
-                        st = ci + 1
-                    }
-                    ci += 1
-                }
-            } else { pats.push(ps) }
+            if str.contains(ps, ",") == 1 { split_au_pats(ps, pats) }
+            else if str.len(ps) > 0 { pats.push(ps) }
         } else if V.kind(pv) == VK_TABLE {
             var pi: i64 = 1
             while pi <= V.tbl_len(pv) {
                 let ps = V.as_str(V.tbl_get_i(pv, pi))
-                if str.contains(ps, ",") == 1 {
-                    var st: i64 = 0; var ci: i64 = 0; let pl = str.len(ps)
-                    while ci <= pl {
-                        if ci == pl || str.byte_at(ps, ci) == 44 {
-                            let sub = str.slice(ps, st, ci)
-                            if str.len(sub) > 0 { pats.push(sub) }
-                            st = ci + 1
-                        }
-                        ci += 1
-                    }
-                } else if str.len(ps) > 0 { pats.push(ps) }
+                if str.contains(ps, ",") == 1 { split_au_pats(ps, pats) }
+                else if str.len(ps) > 0 { pats.push(ps) }
                 pi += 1
             }
         }

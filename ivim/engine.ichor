@@ -477,6 +477,9 @@ fn rel_afile(p: str) -> str {
 fn dp_run_on_start() {
     let n = ST.dp_count()
     if n == 0 { return }
+    let saved_au_dp = ST.cur_win()
+    let restore_au_dp = if ST.win_is_aucmd(saved_au_dp) == 1 && ST.win_is_valid(ST.aucmd_orig_win()) == 1 { 1 } else { 0 }
+    if restore_au_dp == 1 { ST.set_cur_win_raw(ST.aucmd_orig_win()) }
     let tick = ST.dp_next_tick()
     var i: i64 = 0
     while i < n {
@@ -495,6 +498,7 @@ fn dp_run_on_start() {
         }
         i += 1
     }
+    if restore_au_dp == 1 { ST.set_cur_win_raw(saved_au_dp) }
 }
 
 pub fn exec_autocmds(events_vid: i64, opts_vid: i64) {
@@ -576,6 +580,8 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
     let need_ctx_sw = if is_winclosed == 0 && has_buf_opt == 1 && target_b != cur_b && ST.buf_is_valid(target_b) == 1 { 1 } else { 0 }
     var sw_win: i64 = 0
     var sw_win_prev_b: i64 = 0
+    var sw_used_aucmd: i64 = 0
+    let sw_saved_tab = ST.cur_tab()
     let sw_saved_r = ST.win_get_crow(cur_w)
     let sw_saved_c = ST.win_get_ccol(cur_w)
     let sw_saved_top = ST.win_get_top(cur_w)
@@ -596,8 +602,8 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
             sw_win_prev_b = target_b
             let _ = ST.set_cur_win(vis_w)
         } else {
-            ST.win_set_buf_raw_temp(cur_w, target_b)
-            ST.win_set_dir_raw(cur_w, "", "")
+            sw_used_aucmd = 1
+            let _ = ST.aucmd_win_enter(target_b)
         }
         ST.sync_os_cwd_to_effective()
         ST.noautocmd_dec()
@@ -606,6 +612,7 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
     var ei: i64 = 0
     while ei < evs.len() {
         let ev_nm = evs.get(ei)
+        if str.eq(ev_nm, "WinClosed") == 1 && ST.winclosed_depth() > 0 { ei += 1; continue }
         if has_buf_opt == 1 && is_winclosed == 0 {
             let w_chk = ST.win_find_for_autocmd(target_b, ev_nm)
             if w_chk == -1 { ei += 1; continue }
@@ -616,7 +623,7 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                 ei += 1; continue
             }
         }
-        let trigger_win = ST.cur_win()
+        let trigger_win = if sw_used_aucmd == 1 { cur_w } else { ST.cur_win() }
         var p_idx: i64 = 0
         while p_idx < pats.len() {
             let pat_s = pats.get(p_idx)
@@ -716,9 +723,13 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
             if str.eq(ev_nm, "TextYankPost") == 1 || str.eq(ev_nm, "TextPutPost") == 1 { ST.textlock_inc() }
             if str.eq(ev_nm, "OptionSet") == 1 { ST.buf_lock_inc() }
             var did_wc_valid: i64 = 0
-            if str.eq(ev_nm, "WinClosed") == 1 && str.len(pat_s) > 0 {
-                let wc_id = str.to_i64(pat_s)
-                if wc_id >= 1000 { ST.set_win_closing_valid(wc_id); did_wc_valid = 1 }
+            let is_wc_ev = if str.eq(ev_nm, "WinClosed") == 1 { 1 } else { 0 }
+            if is_wc_ev == 1 {
+                ST.winclosed_depth_inc()
+                if str.len(pat_s) > 0 {
+                    let wc_id = str.to_i64(pat_s)
+                    if wc_id >= 1000 { ST.set_win_closing_valid(wc_id); did_wc_valid = 1 }
+                }
             }
             let prev_au_usrc = ST.undo_get_source(); let prev_au_uch = ST.undo_get_chan()
             ST.undo_set_source(0, 0)
@@ -745,7 +756,9 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                         let prev_af = ST.au_cur_afile()
                         let prev_ab = ST.au_cur_abuf()
                         let has_af_ov = if V.kind(opts_vid) == VK_TABLE && V.tbl_has_s(opts_vid, "_afile") == 1 { 1 } else { 0 }
-                        let file_val = if has_af_ov == 1 { V.as_str(V.tbl_get_s(opts_vid, "_afile")) } else if has_pat == 1 { pat_s } else { rel_afile(ST.buf_get_name(target_b)) }
+                        let file_val = if has_af_ov == 1 { V.as_str(V.tbl_get_s(opts_vid, "_afile")) }
+                                       else if has_pat == 1 { if is_nonfile_event(ev_nm) == 0 { rel_afile(pat_s) } else { pat_s } }
+                                       else { rel_afile(ST.buf_get_name(target_b)) }
                         let match_val = if is_nonfile_event(ev_nm) == 0 && str.len(pat_s) > 0 && str.byte_at(pat_s, 0) != 47 && str.byte_at(pat_s, 0) != 60 && ST.is_uri_scheme(pat_s) == 0 { AC.fnamemodify(pat_s, ":p") } else { pat_s }
                         let ev_win = if (str.eq(ev_nm, "WinClosed") == 1 || str.eq(ev_nm, "WinNew") == 1 || str.eq(ev_nm, "WinResized") == 1 || str.eq(ev_nm, "WinScrolled") == 1) && str.to_i64(pat_s) >= 1000 { str.to_i64(pat_s) } else { trigger_win }
                         let block_nest = if ST.au_nested(i) == 0 { 1 } else { 0 }
@@ -776,8 +789,12 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                             let _ = VS.exec_ex_script(str.concat("call ", str.concat(V.raw_str(cb), "()")), host_cb())
                         } else if str.len(ST.au_cmd(i)) > 0 {
                             let _ = VS.exec_ex_script(ST.au_cmd(i), host_cb())
-                            if str.eq(ev_nm, "OptionSet") == 1 && str.len(ST.last_err()) > 0 && str.contains(ST.last_err(), "Autocommands for ") == 0 {
-                                ST.set_err(str.concat("OptionSet Autocommands for \"", str.concat(pat_s, str.concat("\": ", ST.last_err()))))
+                            if str.len(ST.last_err()) > 0 && str.contains(ST.last_err(), "Autocommands for ") == 0 {
+                                let au_disp_p = if au_b > 0 { str.concat("<buffer=", str.concat(str.from_i64(au_b), ">")) } else { au_p }
+                                let pfx_au = str.concat(ev_nm, str.concat(" Autocommands for \"", str.concat(au_disp_p, "\": ")))
+                                let prev_em_au = ST.get_errmsg_var()
+                                ST.set_err(str.concat(pfx_au, ST.last_err()))
+                                if str.len(prev_em_au) > 0 { ST.set_errmsg_var(prev_em_au) }
                             }
                         }
                         if str.eq(ev_nm, "FileType") == 1 && prev_au_sb > 0 { ST.set_mod_sandbox(prev_au_sb) }
@@ -814,6 +831,7 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                 }
             }
             if did_wc_valid == 1 { ST.set_win_closing_valid(0) }
+            if is_wc_ev == 1 { ST.winclosed_depth_dec() }
             if str.eq(ev_nm, "TextYankPost") == 1 || str.eq(ev_nm, "TextPutPost") == 1 { ST.textlock_dec() }
             if str.eq(ev_nm, "OptionSet") == 1 { ST.buf_lock_dec() }
             ST.undo_set_source(prev_au_usrc, prev_au_uch)
@@ -823,19 +841,23 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
     }
 
     if need_ctx_sw == 1 {
-        let cb_moved_win = if sw_win == 0 && ST.cur_win() != cur_w { 1 } else { 0 }
         ST.noautocmd_inc()
-        if sw_win > 0 && ST.win_is_valid(sw_win) == 1 && ST.buf_is_valid(sw_win_prev_b) == 1 {
-            let _ = ST.win_set_buf(sw_win, sw_win_prev_b)
-        }
-        if ST.win_is_valid(cur_w) == 1 {
-            if sw_win == 0 && ST.buf_is_valid(cur_b) == 1 {
-                ST.win_set_buf_raw_temp(cur_w, cur_b)
-                ST.win_set_dir_raw(cur_w, sw_saved_wdir, sw_saved_wprev)
-                let _ = ST.win_set_cursor(cur_w, sw_saved_r, sw_saved_c)
-                ST.win_set_top(cur_w, sw_saved_top)
+        if sw_used_aucmd == 1 {
+            ST.aucmd_win_leave(cur_w, sw_saved_tab)
+        } else {
+            let cb_moved_win = if sw_win == 0 && ST.cur_win() != cur_w { 1 } else { 0 }
+            if sw_win > 0 && ST.win_is_valid(sw_win) == 1 && ST.buf_is_valid(sw_win_prev_b) == 1 {
+                let _ = ST.win_set_buf(sw_win, sw_win_prev_b)
             }
-            if cb_moved_win == 0 { let _ = ST.set_cur_win(cur_w) }
+            if ST.win_is_valid(cur_w) == 1 {
+                if sw_win == 0 && ST.buf_is_valid(cur_b) == 1 {
+                    ST.win_set_buf_raw_temp(cur_w, cur_b)
+                    ST.win_set_dir_raw(cur_w, sw_saved_wdir, sw_saved_wprev)
+                    let _ = ST.win_set_cursor(cur_w, sw_saved_r, sw_saved_c)
+                    ST.win_set_top(cur_w, sw_saved_top)
+                }
+                if cb_moved_win == 0 { let _ = ST.set_cur_win(cur_w) }
+            }
         }
         if sw_clear_keep == 1 { ST.set_keep_cwd_override(sw_saved_keep) }
         ST.sync_os_cwd_to_effective()
@@ -859,7 +881,10 @@ pub fn flush_pending_autocmds() -> i64 {
     var deferred_buf = Vec.with_capacity(2)
     var deferred_vv = Vec.with_capacity(2)
     var fired: i64 = 0
-    while ST.au_ev_pop(ev_s, ev_i) == 1 {
+    let wave_lim = ST.au_ev_count()
+    var popped_w: i64 = 0
+    while popped_w < wave_lim && ST.au_ev_pop(ev_s, ev_i) == 1 {
+        popped_w += 1
         let ev_nm = ev_s.get(0)
         let ev_pat = ev_s.get(1)
         let ev_buf = ev_i[0]
@@ -931,6 +956,9 @@ pub fn flush_pending_autocmds() -> i64 {
         if allow_chan_only == 1 { g_au_no_nest = 0 }
         exec_autocmds(V.mk_str(ev_nm), ao)
         if allow_chan_only == 1 { g_au_no_nest = saved_nn }
+        if is_chan_ev == 1 && str.len(ST.last_err()) > 0 {
+            ST.clear_err()
+        }
         if is_dc == 1 { ST.set_in_dirchanged(ST.in_dirchanged() - 1) }
         fired += 1
     }
@@ -2556,7 +2584,14 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
     ST.set_api_chan_active(prev_api_d)
     if handled == 1 {
         if ST.ba_ev_count() > 0 { let _ = flush_buf_attach_events() }
-        if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
+        if ST.au_ev_count() > 0 {
+            if str.eq(method, "nvim_buf_set_name") == 1 { ST.clear_err() }
+            let _ = flush_pending_autocmds()
+            if str.eq(method, "nvim_buf_set_name") == 1 && str.len(ST.last_err()) > 0 {
+                AC.set_api_err_quiet(ST.last_err())
+                ST.clear_err()
+            }
+        }
         if str.eq(method, "nvim_set_current_win") == 1 || str.eq(method, "nvim_open_win") == 1 || str.eq(method, "nvim_win_close") == 1 || str.eq(method, "nvim_win_set_cursor") == 1 {
             check_cursor_moved()
         }
@@ -2819,7 +2854,7 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
     if str.eq(method, "nvim_exec_lua") == 1 {
         let r = LUA.run_code_named(V.as_str(a1), "=[string \"<nvim>\"]", a2, host_cb())
         if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
-        if LUA.has_err() == 1 { AC.set_api_err(LUA.err_str()); return VID_NIL }
+        if LUA.has_err() == 1 { AC.set_api_err_quiet(LUA.err_str()); return VID_NIL }
         return r
     }
     if str.eq(method, "nvim_call_function") == 1 {
@@ -2966,6 +3001,10 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
     if str.eq(method, "nvim_win_close") == 1 {
         let w = AC.check_valid_win(V.as_int(a1))
         if w < 0 { return VID_NIL }
+        if ST.win_is_aucmd(w) == 1 {
+            AC.set_api_err_quiet("Vim:E813: Cannot close autocmd window")
+            return VID_NIL
+        }
         let force = V.as_bool_i64(a2)
         let wb = ST.win_get_buf(w)
         if ST.is_noautocmd() == 0 && wb > 0 && ST.buf_is_valid(wb) == 1 && ST.buf_win_count(wb) <= 1 {
@@ -4246,7 +4285,18 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
             LUA.raise_err(err_s)
             return VID_NIL
         }
-        if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
+        if ST.au_ev_count() > 0 {
+            let prev_api_err = ST.last_err()
+            if str.eq(name, "nvim_buf_set_name") == 1 { ST.clear_err() }
+            let _ = flush_pending_autocmds()
+            if str.len(ST.last_err()) > 0 && str.eq(name, "nvim_buf_set_name") == 1 {
+                let err_au = ST.last_err()
+                ST.clear_err()
+                LUA.raise_err(err_au)
+                return VID_NIL
+            }
+            if str.len(prev_api_err) > 0 && str.len(ST.last_err()) == 0 { ST.set_err(prev_api_err) }
+        }
         // In Neovim Lua API, Vimscript Blobs appear as Lua binary strings and Ext handles (buf/win/tab) as plain integers!
         var r_lua = r
         let rk = V.kind(r)
@@ -5782,6 +5832,18 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
     }
     if fid == HB_WITH_MODS {
         let op = V.as_str(a1)
+        if str.eq(op, "aucmd_enter") == 1 {
+            let tb = ST.resolve_buf(V.as_int(a2))
+            if tb > 0 && ST.buf_is_valid(tb) == 1 && ST.win_find_by_buf_in_tab(tb, ST.cur_tab()) <= 0 {
+                let _ = ST.aucmd_win_enter(tb)
+                return VID_TRUE
+            }
+            return VID_FALSE
+        }
+        if str.eq(op, "aucmd_leave") == 1 {
+            ST.aucmd_win_leave(V.as_int(a2), V.as_int(a3))
+            return VID_NIL
+        }
         if str.eq(op, "cm_push") == 1 {
             g_cm_suppress += 1
             return VID_NIL
@@ -5901,6 +5963,7 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
             let cur_empty = if ST.buf_is_listed(cur_b) == 1 && ST.buf_is_modified(cur_b) == 0 && ST.buf_line_count(cur_b) == 1 && str.len(ST.buf_get_line(cur_b, 0)) == 0 { 1 } else { 0 }
             if str.len(cur_bt) > 0 || str.len(cur_bh) > 0 || str.len(cur_nm) > 0 || cur_empty == 0 {
                 target_b = ST.buf_create(1, 0)
+                if str.len(full) > 0 { ST.buf_set_name(target_b, full) }
             } else {
                 target_b = cur_b
                 if ST.is_noautocmd() == 0 {
@@ -5940,6 +6003,12 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
             let lo = V.mk_empty_dict(); V.tbl_set_s(lo, "buffer", V.mk_int(cur_b))
             exec_autocmds(V.mk_str("BufLeave"), lo)
             exec_autocmds(V.mk_str("BufWinLeave"), lo)
+            if ST.buf_is_valid(target_b) == 0 {
+                let e143 = str.concat("Vim(edit):E143: Autocommands unexpectedly deleted new buffer ", path)
+                ST.set_err(e143)
+                ST.set_errmsg_var(str.concat("E143: Autocommands unexpectedly deleted new buffer ", path))
+                return V.mk_int(1)
+            }
             let _ = ST.win_set_buf_ex(w, target_b, 0)
             if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
             if ST.buf_is_valid(cur_b) == 1 && V.is_truthy_vim(ST.get_option_val("hidden", 0, 0)) == 0 && ST.buf_is_modified(cur_b) == 0 {
@@ -6772,6 +6841,7 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
             else { gc_cur_mode = 0 }
         }
         if has_cur_opt == 0 && ST.cmd_msg_active() == 1 { gc_cur_mode = 1 }
+        if has_cur_opt == 0 && ST.win_is_aucmd(ST.cur_win()) == 1 { gc_cur_mode = 3 }
         // Blocking getchar() in --embed mode: pump RPC until input arrives!
         if ST.is_embed() == 1 {
             if ST.input_has() == 0 && ST.ui_was_detached() == 1 {
@@ -13048,13 +13118,18 @@ vim._with_c = function(ctx, fn)
     kc_b = vim.fn.getcwd(-1, -1, 0)
   end
   local saved_go_winbl = nil
+  local used_aucmd = false
   if (ctx.tab and ctx.tab ~= 0) or (target_win and target_win ~= 0) or (target_buf and target_buf ~= 0) then
     __nvim_bridge.with_mods('cm_push')
     pcall(vim.cmd, 'noautocmd set eventignore=all')
     if ctx.tab and ctx.tab ~= 0 then pcall(vim.api.nvim_set_current_tabpage, ctx.tab) end
     if target_win and target_win ~= 0 then pcall(vim.api.nvim_set_current_win, target_win) end
     if target_buf and target_buf ~= 0 then
-      pcall(vim.api.nvim_set_current_buf, target_buf)
+      if not (target_win and target_win ~= 0) and __nvim_bridge.with_mods('aucmd_enter', target_buf) then
+        used_aucmd = true
+      else
+        pcall(vim.api.nvim_set_current_buf, target_buf)
+      end
       if not (target_win and target_win ~= 0) then
         saved_go_winbl = vim.go.winblend
         vim.go.winblend = 0
@@ -13114,8 +13189,13 @@ vim._with_c = function(ctx, fn)
     __nvim_bridge.with_mods('cm_push')
     pcall(vim.cmd, 'noautocmd set eventignore=all')
     if saved_go_winbl ~= nil then vim.go.winblend = saved_go_winbl end
-    if target_buf and target_buf ~= 0 and vim.api.nvim_buf_is_valid(saved_buf) then pcall(vim.api.nvim_set_current_buf, saved_buf) end
-    if target_win and target_win ~= 0 and vim.api.nvim_win_is_valid(saved_win) then pcall(vim.api.nvim_set_current_win, saved_win) end
+    if used_aucmd then
+      __nvim_bridge.with_mods('aucmd_leave', saved_win, saved_tab)
+      if vim.api.nvim_win_is_valid(saved_win) then pcall(vim.api.nvim_set_current_win, saved_win) end
+    else
+      if target_buf and target_buf ~= 0 and vim.api.nvim_buf_is_valid(saved_buf) then pcall(vim.api.nvim_set_current_buf, saved_buf) end
+      if target_win and target_win ~= 0 and vim.api.nvim_win_is_valid(saved_win) then pcall(vim.api.nvim_set_current_win, saved_win) end
+    end
     if ctx.tab and ctx.tab ~= 0 and vim.api.nvim_tabpage_is_valid(saved_tab) then pcall(vim.api.nvim_set_current_tabpage, saved_tab) end
     pcall(vim.cmd, 'noautocmd set eventignore=' .. vim.fn.fnameescape(saved_ei))
     __nvim_bridge.with_mods('cm_pop')

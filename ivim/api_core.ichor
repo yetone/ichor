@@ -2486,6 +2486,10 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
     }
     if str.eq(method, "nvim_win_hide") == 1 {
         let w = check_valid_win(V.as_int(a1)); if w < 0 { out[0] = VID_NIL; return 1 }
+        if ST.win_is_aucmd(w) == 1 {
+            set_api_err_quiet("Vim:E813: Cannot close autocmd window")
+            out[0] = VID_NIL; return 1
+        }
         let _ = ST.win_close(w, 1); out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_win_is_valid") == 1 {
@@ -2580,7 +2584,14 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let w = check_valid_win(V.as_int(a1)); if w < 0 { out[0] = VID_NIL; return 1 }
         out[0] = ST.win_get_config_api(w); return 1
     }
-    if str.eq(method, "nvim_win_set_config") == 1 { let _ = ST.win_set_config(V.as_int(a1), opt_dict(args, 2)); out[0] = VID_NIL; return 1 }
+    if str.eq(method, "nvim_win_set_config") == 1 {
+        let w_sc = check_valid_win(V.as_int(a1)); if w_sc < 0 { out[0] = VID_NIL; return 1 }
+        let rc_sc = ST.win_set_config(w_sc, opt_dict(args, 2))
+        if rc_sc == -2 {
+            set_api_err_quiet(str.concat("Failed to move window ", str.concat(str.from_i64(w_sc), " into split")))
+        }
+        out[0] = VID_NIL; return 1
+    }
     if str.eq(method, "nvim_win_get_var") == 1 {
         let w = check_valid_win(V.as_int(a1)); if w < 0 { out[0] = VID_NIL; return 1 }
         let wv = ST.win_vars(w); let k = V.as_str(a2)
@@ -7798,6 +7809,9 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     }
     if str.eq(name, "setline") == 1 {
         let b = ST.cur_buf()
+        let w_sl = ST.cur_win()
+        let sr_sl = ST.win_get_crow(w_sl)
+        let sc_sl = ST.win_get_ccol(w_sl)
         let l1 = resolve_line_spec(a1)
         if l1 <= 0 { return V.mk_int(1) }
         let cur_n = ST.buf_line_count(b)
@@ -7833,6 +7847,11 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                 let _ = ST.buf_set_lines(b, cur_n, cur_n, lv, 1)
             }
         }
+        let max_r_sl = ST.buf_line_count(b)
+        let nr_sl = if sr_sl > max_r_sl { max_r_sl } else if sr_sl < 1 { 1 } else { sr_sl }
+        let nln_sl = ST.buf_get_line(b, nr_sl - 1)
+        let nc_sl = if str.len(nln_sl) == 0 { 0 } else if sc_sl >= str.len(nln_sl) { U.char_prev_off(nln_sl, str.len(nln_sl)) } else { sc_sl }
+        let _ = ST.win_set_cursor(w_sl, nr_sl, nc_sl)
         if ST.is_noautocmd() == 0 && ST.state_au_depth() == 0 && b == ST.cur_buf() && ST.has_autocmd_for("TextChanged") == 1 && str.eq(ST.get_mode(), "i") == 0 && str.eq(ST.get_mode(), "R") == 0 {
             ST.au_ev_push("TextChanged", ST.buf_get_name(b), b, 0)
         }
