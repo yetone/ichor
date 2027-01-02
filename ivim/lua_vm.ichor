@@ -3530,10 +3530,12 @@ pub fn lua_str_format(fmt: str, args: i64, start_arg: i64, host: fn(i64, i64) ->
 // ===========================================================================
 fn call_tbl_lib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     let n = V.tbl_len(args)
+    let argn = V.tbl_get_argn(args)
     let t = V.tbl_get_i(args, 1)
     if fid == BI_TBL_INS {
-        if n == 2 { V.tbl_push(t, V.tbl_get_i(args, 2)) }
-        else if n >= 3 { V.tbl_insert_at(t, V.as_int(V.tbl_get_i(args, 2)), V.tbl_get_i(args, 3)) }
+        let eff_n = if argn > n { argn } else { n }
+        if eff_n == 2 { V.tbl_push(t, V.tbl_get_i(args, 2)) }
+        else if eff_n >= 3 { V.tbl_insert_at(t, V.as_int(V.tbl_get_i(args, 2)), V.tbl_get_i(args, 3)) }
         set_mret1(VID_NIL); return VID_NIL
     }
     if fid == BI_TBL_REM {

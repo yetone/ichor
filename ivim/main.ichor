@@ -682,11 +682,15 @@ pub fn main() -> i64 {
         let _ = ENG.run_lua("pcall(require, 'vim._core.exrc')", V.mk_list())
     }
 
-    // 2.2. Load runtime plugins unless --noplugin / noloadplugins
+    // 2.2. Mark vim_did_init=1 (after init.lua, before plugin/ loading — exact Neovim main.c order!)
+    V.tbl_set_s(ST.vars_v(), "vim_did_init", V.mk_int(1))
+
+    // Load runtime plugins unless --noplugin / noloadplugins (non-after first, then re-read rtp for after/)
     if noplugin == 0 && V.is_truthy_vim(ST.get_option_val("loadplugins", 0, 0)) == 1 && ST.is_running() == 1 {
         let _ = ENG.exec_ex("filetype plugin indent on")
         let _ = ENG.exec_ex("packloadall!")
-        let _ = ENG.exec_ex("runtime! plugin/*.vim plugin/*.lua")
+        let _ = ENG.exec_ex("IvimLoadPluginsMain plugin/**/*.vim plugin/**/*.lua")
+        let _ = ENG.exec_ex("IvimLoadPluginsAfter plugin/**/*.vim plugin/**/*.lua")
         ST.clear_messages()
         ST.set_err("")
     }

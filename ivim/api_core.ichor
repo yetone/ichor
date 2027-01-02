@@ -1249,7 +1249,7 @@ fn check_valid_buf(b_raw: i64) -> i64 {
 fn check_valid_win(w_raw: i64) -> i64 {
     let w = ST.resolve_win(w_raw)
     if ST.win_is_valid(w) == 0 {
-        set_api_err(str.concat("Invalid window id: ", str.from_i64(w_raw)))
+        set_api_err_quiet(str.concat("Invalid window id: ", str.from_i64(w_raw)))
         return -1
     }
     w
@@ -1361,6 +1361,64 @@ fn expand_runtime_braces(pat: str, out_pats: StrVec) {
     out_pats.push(clean)
 }
 
+fn collect_glob_starstar(base_dir: str, fglob: str, fic: i64, out_v: StrVec, depth: i64) {
+    if depth > 16 || pos.stat_kind(base_dir) != 2 { return }
+    let ents = pos.listdir(base_dir)
+    if ents.len() == 0 { return }
+    var sorted = StrVec.with_capacity(ents.len())
+    var ei: i64 = 0
+    while ei < ents.len() { sorted.push(ents.get(ei)); ei += 1 }
+    var si: i64 = 1
+    while si < sorted.len() {
+        let key = sorted.get(si)
+        var sj = si - 1
+        while sj >= 0 && str_lex_cmp(sorted.get(sj), key) > 0 {
+            sorted.set(sj + 1, sorted.get(sj))
+            sj -= 1
+        }
+        sorted.set(sj + 1, key)
+        si += 1
+    }
+    let lf = if fic == 1 { U.str_lower(fglob) } else { fglob }
+    var mi: i64 = 0
+    while mi < sorted.len() {
+        let en = sorted.get(mi)
+        let fp = if str.eq(base_dir, "/") == 1 { str.concat("/", en) } else { str.concat(base_dir, str.concat("/", en)) }
+        let sk = pos.stat_kind(fp)
+        if sk == 1 {
+            let ok_m = if fic == 1 { RX.glob_match(lf, U.str_lower(en)) } else { RX.glob_match(fglob, en) }
+            if ok_m == 1 { out_v.push(fp) }
+        } else if sk == 2 {
+            collect_glob_starstar(fp, fglob, fic, out_v, depth + 1)
+        }
+        mi += 1
+    }
+}
+
+pub fn glob_plugin_files(root_dir: str, out_l: i64) {
+    if pos.stat_kind(root_dir) != 2 { return }
+    let fic = V.as_bool_i64(ST.get_option_val("fileignorecase", 0, 0))
+    var files_v = StrVec.with_capacity(16)
+    collect_glob_starstar(root_dir, "*.vim", fic, files_v, 0)
+    collect_glob_starstar(root_dir, "*.lua", fic, files_v, 0)
+    var si: i64 = 1
+    while si < files_v.len() {
+        let key = files_v.get(si)
+        var sj = si - 1
+        while sj >= 0 && str_lex_cmp(files_v.get(sj), key) > 0 {
+            files_v.set(sj + 1, files_v.get(sj))
+            sj -= 1
+        }
+        files_v.set(sj + 1, key)
+        si += 1
+    }
+    var i: i64 = 0
+    while i < files_v.len() {
+        V.tbl_push(out_l, V.mk_str(files_v.get(i)))
+        i += 1
+    }
+}
+
 fn find_runtime_files_in_dir(d: str, pat: str, fic: i64, want_all: i64, out_l: i64) -> i64 {
     if str.len(d) == 0 { return 0 }
     if str.len(pat) == 0 {
@@ -1385,7 +1443,21 @@ fn find_runtime_files_in_dir(d: str, pat: str, fic: i64, want_all: i64, out_l: i
             return 1
         }
         if fic == 1 {
-            let tdir = if str.len(subdir) > 0 { str.concat(d, str.concat("/", subdir)) } else { d }
+            if str.eq(subdir, "**") == 1 || (str.len(subdir) >= 3 && str.eq(str.slice(subdir, str.len(subdir) - 3, str.len(subdir)), "/**") == 1) {
+        let sub_base = if str.eq(subdir, "**") == 1 { "" } else { str.slice(subdir, 0, str.len(subdir) - 3) }
+        let tdir_ss = if str.len(sub_base) > 0 { str.concat(d, str.concat("/", sub_base)) } else { d }
+        var ss_out = StrVec.with_capacity(16)
+        collect_glob_starstar(tdir_ss, fglob, fic, ss_out, 0)
+        var mi_ss: i64 = 0
+        while mi_ss < ss_out.len() {
+            V.tbl_push(out_l, V.mk_str(ss_out.get(mi_ss)))
+            found = 1
+            if want_all == 0 { return 1 }
+            mi_ss += 1
+        }
+        return found
+    }
+    let tdir = if str.len(subdir) > 0 { str.concat(d, str.concat("/", subdir)) } else { d }
             if pos.stat_kind(tdir) == 2 {
                 let lf = U.str_lower(fglob)
                 let ents = pos.listdir(tdir)
@@ -1400,6 +1472,20 @@ fn find_runtime_files_in_dir(d: str, pat: str, fic: i64, want_all: i64, out_l: i
                     ei += 1
                 }
             }
+        }
+        return found
+    }
+    if str.eq(subdir, "**") == 1 || (str.len(subdir) >= 3 && str.eq(str.slice(subdir, str.len(subdir) - 3, str.len(subdir)), "/**") == 1) {
+        let sub_base = if str.eq(subdir, "**") == 1 { "" } else { str.slice(subdir, 0, str.len(subdir) - 3) }
+        let tdir_ss = if str.len(sub_base) > 0 { str.concat(d, str.concat("/", sub_base)) } else { d }
+        var ss_out = StrVec.with_capacity(16)
+        collect_glob_starstar(tdir_ss, fglob, fic, ss_out, 0)
+        var mi_ss: i64 = 0
+        while mi_ss < ss_out.len() {
+            V.tbl_push(out_l, V.mk_str(ss_out.get(mi_ss)))
+            found = 1
+            if want_all == 0 { return 1 }
+            mi_ss += 1
         }
         return found
     }
@@ -1614,7 +1700,7 @@ fn collect_runtime_dirs(out_dirs: StrVec) {
     }
 }
 
-pub fn find_runtime_files_for_pats(pats_vid: i64, want_all: i64, out_l: i64) -> i64 {
+pub fn find_runtime_files_for_pats_phase(pats_vid: i64, want_all: i64, phase: i64, out_l: i64) -> i64 {
     var exp_pats = StrVec.with_capacity(16)
     var has_empty: i64 = 0
     var pi: i64 = 1
@@ -1628,7 +1714,7 @@ pub fn find_runtime_files_for_pats(pats_vid: i64, want_all: i64, out_l: i64) -> 
     var all_dirs = StrVec.with_capacity(32)
     collect_runtime_dirs(all_dirs)
     var any_found: i64 = 0
-    if has_empty == 1 {
+    if has_empty == 1 && phase == 0 {
         var di: i64 = 0
         while di < all_dirs.len() {
             let d = all_dirs.get(di)
@@ -1643,6 +1729,10 @@ pub fn find_runtime_files_for_pats(pats_vid: i64, want_all: i64, out_l: i64) -> 
     var di: i64 = 0
     while di < all_dirs.len() {
         let d = all_dirs.get(di)
+        let is_aft_d = if (str.len(d) >= 6 && str.eq(str.slice(d, str.len(d) - 6, str.len(d)), "/after") == 1) || str.eq(d, "after") == 1 { 1 } else { 0 }
+        if (phase == 1 && is_aft_d == 1) || (phase == 2 && is_aft_d == 0) {
+            di += 1; continue
+        }
         var ei: i64 = 0
         while ei < exp_pats.len() {
             if find_runtime_files_in_dir(d, exp_pats.get(ei), fic, want_all, out_l) == 1 {
@@ -1654,6 +1744,10 @@ pub fn find_runtime_files_for_pats(pats_vid: i64, want_all: i64, out_l: i64) -> 
         di += 1
     }
     any_found
+}
+
+pub fn find_runtime_files_for_pats(pats_vid: i64, want_all: i64, out_l: i64) -> i64 {
+    find_runtime_files_for_pats_phase(pats_vid, want_all, 0, out_l)
 }
 
 pub fn find_runtime_files_for_pat(pat: str, want_all: i64, out_l: i64) -> i64 {
@@ -7217,38 +7311,59 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return V.mk_str(res_sp)
     }
     if str.eq(name, "glob") == 1 {
-        let expr = OPT.expand_env_tilde(V.as_str(a1))
+        let expr_raw = OPT.expand_env_tilde(V.as_str(a1))
         let want_list = if n >= 3 && V.is_truthy_lua(a3) == 1 { 1 } else { 0 }
         let out_l = V.mk_list()
         var out_sb = StringBuilder.with_capacity(128)
-        let el = str.len(expr)
-        var last_sl: i64 = -1
-        var k: i64 = 0
-        while k < el { if str.byte_at(expr, k) == 47 { last_sl = k }; k += 1 }
-        let dir = if last_sl > 0 { str.slice(expr, 0, last_sl) } else if last_sl == 0 { "/" } else { ST.get_cwd() }
-        let pat = if last_sl >= 0 { str.slice(expr, last_sl + 1, el) } else { expr }
+        let fic_g = V.as_bool_i64(ST.get_option_val("fileignorecase", 0, 0))
+        var exp_globs = StrVec.with_capacity(4)
+        expand_runtime_braces(expr_raw, exp_globs)
         var matched = StrVec.with_capacity(16)
-        if pos.stat_kind(dir) == 2 {
-            if str.starts_with(pat, ".") == 1 {
-                if RX.glob_match(pat, ".") == 1 {
-                    matched.push(if last_sl >= 0 { str.concat(dir, "/.") } else { "." })
+        let seen_g = StrMap.with_capacity(16)
+        var gi_e: i64 = 0
+        while gi_e < exp_globs.len() {
+            let expr = exp_globs.get(gi_e)
+            let el = str.len(expr)
+            var last_sl: i64 = -1
+            var k: i64 = 0
+            while k < el { if str.byte_at(expr, k) == 47 { last_sl = k }; k += 1 }
+            let dir = if last_sl > 0 { str.slice(expr, 0, last_sl) } else if last_sl == 0 { "/" } else { ST.get_cwd() }
+            let pat = if last_sl >= 0 { str.slice(expr, last_sl + 1, el) } else { expr }
+            if str.eq(dir, "**") == 1 || (str.len(dir) >= 3 && str.eq(str.slice(dir, str.len(dir) - 3, str.len(dir)), "/**") == 1) {
+                let bdir_g = if str.eq(dir, "**") == 1 { ST.get_cwd() } else { str.slice(dir, 0, str.len(dir) - 3) }
+                var ss_g = StrVec.with_capacity(16)
+                collect_glob_starstar(bdir_g, pat, fic_g, ss_g, 0)
+                var ssi: i64 = 0
+                while ssi < ss_g.len() {
+                    let hit = ss_g.get(ssi)
+                    if seen_g.contains(hit) == 0 { seen_g.insert(hit, 1); matched.push(hit) }
+                    ssi += 1
                 }
-                if RX.glob_match(pat, "..") == 1 {
-                    matched.push(if last_sl >= 0 { str.concat(dir, "/..") } else { ".." })
+            } else if pos.stat_kind(dir) == 2 {
+                if str.starts_with(pat, ".") == 1 {
+                    if RX.glob_match(pat, ".") == 1 {
+                        let h1 = if last_sl >= 0 { str.concat(dir, "/.") } else { "." }
+                        if seen_g.contains(h1) == 0 { seen_g.insert(h1, 1); matched.push(h1) }
+                    }
+                    if RX.glob_match(pat, "..") == 1 {
+                        let h2 = if last_sl >= 0 { str.concat(dir, "/..") } else { ".." }
+                        if seen_g.contains(h2) == 0 { seen_g.insert(h2, 1); matched.push(h2) }
+                    }
+                }
+                let ents = pos.listdir(dir)
+                var ei: i64 = 0
+                while ei < ents.len() {
+                    let en = ents.get(ei)
+                    if RX.glob_match(pat, en) == 1 {
+                        let h3 = if last_sl >= 0 { str.concat(dir, str.concat("/", en)) } else { en }
+                        if seen_g.contains(h3) == 0 { seen_g.insert(h3, 1); matched.push(h3) }
+                    }
+                    ei += 1
                 }
             }
-            let ents = pos.listdir(dir)
-            var ei: i64 = 0
-            while ei < ents.len() {
-                let en = ents.get(ei)
-                if RX.glob_match(pat, en) == 1 {
-                    matched.push(if last_sl >= 0 { str.concat(dir, str.concat("/", en)) } else { en })
-                }
-                ei += 1
-            }
+            gi_e += 1
         }
         // Sort matched filenames lexicographically
-        let fic_g = V.as_bool_i64(ST.get_option_val("fileignorecase", 0, 0))
         var si_g: i64 = 1
         while si_g < matched.len() {
             let key_g = matched.get(si_g)

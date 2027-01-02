@@ -2528,7 +2528,7 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
     if handled == 1 {
         if ST.ba_ev_count() > 0 { let _ = flush_buf_attach_events() }
         if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
-        if str.eq(method, "nvim_set_current_win") == 1 || str.eq(method, "nvim_open_win") == 1 || str.eq(method, "nvim_win_close") == 1 {
+        if str.eq(method, "nvim_set_current_win") == 1 || str.eq(method, "nvim_open_win") == 1 || str.eq(method, "nvim_win_close") == 1 || str.eq(method, "nvim_win_set_cursor") == 1 {
             check_cursor_moved()
         }
         if str.eq(method, "nvim_win_set_height") == 1 || str.eq(method, "nvim_win_set_width") == 1 || str.eq(method, "nvim_win_set_config") == 1 ||
@@ -12043,7 +12043,7 @@ local function sig_to_num(sig)
   local map = { term = 15, kill = 9, int = 2, hup = 1, quit = 3, pipe = 13, usr1 = 10, usr2 = 12 }
   return map[s] or 15
 end
-function vim.system(cmd, opts, on_exit)
+local function _ivim_real_system(cmd, opts, on_exit)
   if type(opts) == 'function' then on_exit = opts; opts = {} end
   opts = opts or {}
   if type(cmd) ~= 'table' or type(cmd[1]) ~= 'string' or cmd[1] == '' then
@@ -12288,6 +12288,11 @@ function vim.system(cmd, opts, on_exit)
   end
   return obj
 end
+vim._real_system = _ivim_real_system
+if vim.system == nil or vim.system == vim._lazy_system_stub then
+  vim.system = _ivim_real_system
+end
+package.loaded['vim._core.system'] = { run = _ivim_real_system }
 "
     let _ = LUA.run_code(code, V.mk_list(), host_cb())
 }
@@ -12435,8 +12440,12 @@ if vrt ~= '' then
   else
     local function _ivim_lazy_system(cmd, opts, on_exit)
       B.lazy_boot(9)
+      if type(vim._real_system) == 'function' then
+        return vim._real_system(cmd, opts, on_exit)
+      end
       return vim.system(cmd, opts, on_exit)
     end
+    vim._lazy_system_stub = _ivim_lazy_system
     vim.system = _ivim_lazy_system
     package.preload['vim._core.system'] = function()
       return { run = _ivim_lazy_system }

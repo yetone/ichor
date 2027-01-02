@@ -4439,6 +4439,39 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     }
 }
 
+fn format_tab_buf_label(raw_nm: str) -> str {
+    if str.len(raw_nm) == 0 { return "[No Name]" }
+    var nm = raw_nm
+    if ST.is_uri_scheme(nm) == 0 {
+        let rel = AC.fnamemodify(nm, ":.")
+        if str.len(rel) > 0 { nm = rel }
+    }
+    let n = str.len(nm)
+    var last_sl: i64 = -1
+    var k: i64 = 0
+    while k < n { if str.byte_at(nm, k) == 47 { last_sl = k }; k += 1 }
+    if last_sl < 0 { return nm }
+    var sb = StringBuilder.with_capacity(n)
+    var seg_s: i64 = 0
+    var i: i64 = 0
+    while i <= last_sl {
+        if str.byte_at(nm, i) == 47 {
+            if i > seg_s {
+                var p = seg_s
+                if str.byte_at(nm, p) == 46 && p + 1 < i { sb.push_byte(46); p += 1 }
+                let nxt = U.char_next_off(nm, p)
+                sb.push_str(str.slice(nm, p, if nxt <= i { nxt } else { i }))
+            }
+            sb.push_byte(47)
+            seg_s = i + 1
+        }
+        i += 1
+    }
+    if last_sl + 1 < n { sb.push_str(str.slice(nm, last_sl + 1, n)) }
+    let res = sb.finish()
+    if str.len(res) > 0 { res } else { "[No Name]" }
+}
+
 fn render_win_chrome(w: i64, is_cur: i64, tx: i64, ty: i64, tw: i64, th: i64, ns: i64, winhl: str, d_fg: i64, d_bg: i64) {
     let ct = ST.cur_tab()
     let cmdh = V.as_int(ST.get_option_val("cmdheight", 3, ct))
@@ -5065,8 +5098,7 @@ pub fn compose_screen() {
                 let ti_m = ST.tab_order_at(oi_m)
                 if ST.tab_is_valid(ti_m) == 1 {
                     let tb_m = ST.win_get_buf(ST.tab_get_win(ti_m))
-                    let bn_m = AC.path_basename(ST.buf_get_name(tb_m))
-                    let nm_m = if str.len(bn_m) > 0 { bn_m } else { "[No Name]" }
+                    let nm_m = format_tab_buf_label(ST.buf_get_name(tb_m))
                     tot_nat_w += 2 + U.strwidth(nm_m)
                 }
                 oi_m += 1
@@ -5119,8 +5151,7 @@ pub fn compose_screen() {
                         if any_mod == 1 && x < max_end { x += put_text(0, x, max_end - x, "+", afg, abg, aat) }
                         if x < max_end { x += put_text(0, x, max_end - x, " ", afg, abg, aat) }
                     }
-                    let bn = AC.path_basename(ST.buf_get_name(tb))
-                    let nm_s = if str.len(bn) > 0 { bn } else { "[No Name]" }
+                    let nm_s = format_tab_buf_label(ST.buf_get_name(tb))
                     let nm_lim = if max_end - x > 1 { max_end - x - 1 } else { max_end - x }
                     if nm_lim > 0 { x += put_text(0, x, nm_lim, nm_s, afg, abg, aat) }
                     if x < max_end { x += put_text(0, x, max_end - x, " ", afg, abg, aat) }
