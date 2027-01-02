@@ -606,19 +606,19 @@ pub fn func_lua_ref_desc(vid: i64) -> str {
     let fn_id = V.func_id(vid)
     if fn_id < 0 {
         let cid = (0 - fn_id) - 1
-        var raw_s = if cid >= 0 && cid < g_cl_src.len() { g_cl_src.get(cid) } else { "[string]" }
-        if str.len(raw_s) > 1 && (str.byte_at(raw_s, 0) == 64 || str.byte_at(raw_s, 0) == 61) {
-            raw_s = str.slice(raw_s, 1, str.len(raw_s))
+        var raw_s = if cid >= 0 && cid < g_cl_src.len() { g_cl_src.get(cid) } else { "" }
+        if str.len(raw_s) > 1 && str.byte_at(raw_s, 0) == 64 {
+            let src_p = str.slice(raw_s, 1, str.len(raw_s))
+            var def_ln: i64 = 0
+            if cid >= 0 && cid < g_cl_proto.len() {
+                let pid = g_cl_proto[cid]
+                if pid >= 0 && pid < g_bc_p_linedef.len() { def_ln = g_bc_p_linedef[pid] }
+                else if cid < g_cl_ast.len() && g_cl_ast[cid] >= 0 { def_ln = LP.nline(g_cl_ast[cid]) }
+            }
+            return str.concat("<Lua ", str.concat(str.from_i64(vid), str.concat(": ", str.concat(src_p, str.concat(":", str.concat(str.from_i64(def_ln), ">"))))))
         }
-        var def_ln: i64 = 0
-        if cid >= 0 && cid < g_cl_proto.len() {
-            let pid = g_cl_proto[cid]
-            if pid >= 0 && pid < g_bc_p_linedef.len() { def_ln = g_bc_p_linedef[pid] }
-            else if cid < g_cl_ast.len() && g_cl_ast[cid] >= 0 { def_ln = LP.nline(g_cl_ast[cid]) }
-        }
-        return str.concat("<Lua ", str.concat(str.from_i64(vid), str.concat(": ", str.concat(raw_s, str.concat(":", str.concat(str.from_i64(def_ln), ">"))))))
     }
-    str.concat("<Lua ", str.concat(str.from_i64(vid), ": [C]:-1>"))
+    str.concat("<Lua ", str.concat(str.from_i64(vid), ">"))
 }
 
 fn snap_err_stack() {
