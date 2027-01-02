@@ -2537,6 +2537,8 @@ static mut g_ui_flush_cb: fn() -> i64 = default_embed_poll
 static mut g_ui_flush_set: i64 = 0
 static mut g_lua_func_desc_cb: fn(i64) -> str = default_lua_func_desc
 static mut g_lua_func_desc_set: i64 = 0
+static mut g_lua_ref_desc_cb: fn(i64) -> str = default_lua_func_desc
+static mut g_lua_ref_desc_set: i64 = 0
 static mut g_dw_inited: i64 = 0
 static mut g_dw_dict: Vec[i64] = 0
 static mut g_dw_pat: StrVec = 0
@@ -2587,6 +2589,10 @@ pub fn call_ui_send_ev(cid: i64, ev: str, arg: str) -> i64 { if g_ui_send_ev_set
 pub fn set_ui_flush_cb(cb: fn() -> i64) { g_ui_flush_cb = cb; g_ui_flush_set = 1 }
 pub fn call_ui_flush_cb() -> i64 { if g_ui_flush_set == 0 { return 0 }; g_ui_flush_cb() }
 pub fn set_lua_func_desc_cb(cb: fn(i64) -> str) { g_lua_func_desc_cb = cb; g_lua_func_desc_set = 1 }
+pub fn set_lua_ref_desc_cb(cb: fn(i64) -> str) { g_lua_ref_desc_cb = cb; g_lua_ref_desc_set = 1 }
+pub fn buf_set_init_tick(b: i64, t: i64) {
+    if b >= 1 && b <= g_buf_tick.len() { g_buf_tick[b - 1] = t }
+}
 pub fn fmt_opt_val_str(vid: i64) -> str {
     if V.kind(vid) == 8 && V.func_id(vid) != 900000 {
         if g_lua_func_desc_set == 1 { return g_lua_func_desc_cb(vid) }
@@ -6899,6 +6905,19 @@ pub fn buf_set_text(b_raw: i64, srow: i64, scol: i64, erow: i64, ecol: i64, rep_
     }
     let old_er_rel = er - sr
     let old_ec_rel = if sr == er { ec - sc } else { ec }
+    // Snapshot window cursors for windows showing buffer b so buf_set_text adjusts them like Neovim C
+    var st_w_ids = Vec.with_capacity(4)
+    var st_w_r0 = Vec.with_capacity(4)
+    var st_w_c = Vec.with_capacity(4)
+    var wi_st: i64 = 0
+    while wi_st < g_win_valid.len() {
+        if g_win_valid[wi_st] == 1 && g_win_buf[wi_st] == b {
+            st_w_ids.push(wi_st)
+            st_w_r0.push(g_win_crow[wi_st] - 1)
+            st_w_c.push(g_win_ccol[wi_st])
+        }
+        wi_st += 1
+    }
     g_ba_suppress_bytes = 1
     g_em_suppress_row_adj = 1
     let ok = buf_set_lines(b, sr, er + 1, merged, 1)
@@ -6908,6 +6927,43 @@ pub fn buf_set_text(b_raw: i64, srow: i64, scol: i64, erow: i64, ecol: i64, rep_
     if ok == 1 {
         let new_er_abs = sr + new_er_rel
         let new_ec_abs = if new_er_rel == 0 { sc + new_ec_rel } else { new_ec_rel }
+        let row_delta_w = new_er_abs - er
+        let new_lcnt_w = buf_line_count(b)
+        var wki: i64 = 0
+        while wki < st_w_ids.len() {
+            let wi_u = st_w_ids[wki]
+            if wi_u < g_win_valid.len() && g_win_valid[wi_u] == 1 && g_win_buf[wi_u] == b {
+                let or0 = st_w_r0[wki]
+                let oc0 = st_w_c[wki]
+                var nr0 = or0
+                var nc0 = oc0
+                if or0 > er {
+                    nr0 = or0 + row_delta_w
+                } else if or0 == er && oc0 >= ec {
+                    nr0 = new_er_abs
+                    nc0 = new_ec_abs + (oc0 - ec)
+                } else if sr == er && new_er_rel == 0 && or0 == sr && oc0 >= sc && oc0 < ec {
+                    // Single-line edit spanning cursor keeps column clamped to new line length
+                    nr0 = sr
+                    nc0 = oc0
+                } else if or0 > sr || (or0 == sr && oc0 >= sc) {
+                    nr0 = sr
+                    nc0 = sc
+                }
+                if nr0 < 0 { nr0 = 0 }
+                if nr0 >= new_lcnt_w { nr0 = if new_lcnt_w > 0 { new_lcnt_w - 1 } else { 0 } }
+                let ln_u = buf_get_line(b, nr0)
+                let ln_ul = str.len(ln_u)
+                let is_ins_u = if (1000 + wi_u == g_cur_win) && (str.eq(g_mode, "i") == 1 || str.eq(g_mode, "R") == 1) { 1 } else { 0 }
+                let max_cu = if is_ins_u == 1 { ln_ul } else if ln_ul > 0 { ln_ul - 1 } else { 0 }
+                if nc0 < 0 { nc0 = 0 }
+                if nc0 > max_cu { nc0 = max_cu }
+                while nc0 > 0 && nc0 < ln_ul && (str.byte_at(ln_u, nc0) & 192) == 128 { nc0 -= 1 }
+                g_win_crow[wi_u] = nr0 + 1
+                g_win_ccol[wi_u] = nc0
+            }
+            wki += 1
+        }
         if g_mod_lockmarks == 0 && (g_in_filter == 0 || g_mod_keepmarks == 0) {
             let bi_m = b - 1
             let bm_t = g_buf_marks[bi_m]
@@ -6932,6 +6988,13 @@ pub fn buf_set_text(b_raw: i64, srow: i64, scol: i64, erow: i64, ecol: i64, rep_
                                     V.tbl_set_i(mp_t, 2, V.mk_int(if nc_t >= 0 { nc_t } else { 0 }))
                                 } else if mcol_t > sc {
                                     V.tbl_set_i(mp_t, 2, V.mk_int(sc))
+                                }
+                            } else if er > sr {
+                                // Multi-line nvim_buf_set_text deletes marks on replaced lines (sr+1..er) and before ec on er+1
+                                if mr_t == er + 1 && mcol_t >= ec {
+                                    V.tbl_set_i(mp_t, 1, V.mk_int(new_er_abs + 1))
+                                } else {
+                                    V.tbl_set_i(mp_t, 1, V.mk_int(0))
                                 }
                             } else {
                                 if mr_t == sr + 1 && mcol_t <= sc {
@@ -17552,6 +17615,7 @@ pub fn keymap_maparg(lhs_in: str, mode_in: str, abbr: i64, as_dict: i64) -> i64 
                (str.eq(g_km_lhs.get(i), lhs) == 1 || str.eq(g_km_lhs.get(i), lhs_in) == 1) {
                 if as_dict == 1 { return km_entry_to_dict(i, 0) }
                 if V.kind(g_km_cb[i]) == VK_FUNC {
+                    if g_lua_ref_desc_set == 1 { return V.mk_str(g_lua_ref_desc_cb(g_km_cb[i])) }
                     return V.mk_str(str.concat("<Lua ", str.concat(str.from_i64(g_km_cb[i]), ">")))
                 }
                 return V.mk_str(g_km_rhs.get(i))

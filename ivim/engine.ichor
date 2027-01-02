@@ -420,6 +420,7 @@ static mut g_ft_loading: i64 = 0
 static mut g_cm_suppress: i64 = 0
 static mut g_au_no_nest: i64 = 0
 
+pub fn is_waiting_rpc() -> i64 { if g_rpc_waiting_cid > 0 { 1 } else { 0 } }
 pub fn has_matching_autocmd(ev_nm: str, pat_s: str, target_b: i64) -> i64 {
     if ST.is_noautocmd() == 1 || ST.is_event_ignored(ev_nm) == 1 { return 0 }
     let n_au = ST.au_len()
@@ -1000,6 +1001,7 @@ fn flush_ba_events_only() -> i64 {
                     }
                 } else if ev_kind == 4 {
                     let cb_dt = ST.ba_on_detach(i)
+                    ST.ba_kill(i)
                     if V.kind(cb_dt) == VK_FUNC {
                         let da = V.mk_list()
                         V.tbl_set_i(da, 1, V.mk_str("detach"))
@@ -1012,7 +1014,6 @@ fn flush_ba_events_only() -> i64 {
                             LUA.clear_err()
                             if str.contains(le_d, "E1159") == 1 { ST.set_err(le_d) }
                         }
-                        ST.ba_kill(i)
                         fired += 1
                     }
                 } else if ev_kind == 1 {
@@ -1102,6 +1103,7 @@ pub fn flush_buf_attach_events() -> i64 {
         while i < n_ba {
             if ST.ba_dead(i) == 0 && ST.ba_buf(i) == b_id {
                 let cb_dt = ST.ba_on_detach(i)
+                ST.ba_kill(i)
                 if V.kind(cb_dt) == VK_FUNC {
                     let da = V.mk_list()
                     V.tbl_set_i(da, 1, V.mk_str("detach"))
@@ -1116,7 +1118,6 @@ pub fn flush_buf_attach_events() -> i64 {
                     } else if str.contains(ST.last_err(), "E1159") == 1 {
                         det_err = ST.last_err()
                     }
-                    ST.ba_kill(i)
                     fired += 1
                 }
             }
@@ -5476,7 +5477,7 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
     }
     if fid == HB_DOAUTOCMD {
         var s = V.as_str(a1)
-        let is_all = if V.tbl_len(args) >= 4 && V.as_int(V.tbl_get_i(args, 4)) == 1 { 1 } else { 0 }
+        let is_all = if V.as_int(V.tbl_get_i(args, 4)) == 1 { 1 } else { 0 }
         if str.starts_with(s, "<nomodeline>") == 1 { s = str.slice(s, 12, str.len(s)) }
         while str.len(s) > 0 && str.byte_at(s, 0) == 32 { s = str.slice(s, 1, str.len(s)) }
         if str.len(s) > 0 {
@@ -5496,6 +5497,8 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
             let ev_nm = if sp >= 0 { str.slice(s, 0, sp) } else { s }
             var pat = if sp >= 0 { str.slice(s, sp + 1, str.len(s)) } else { "" }
             while str.len(pat) > 0 && (str.byte_at(pat, 0) == 32 || str.byte_at(pat, 0) == 9) { pat = str.slice(pat, 1, str.len(pat)) }
+            let saved_nn_da = g_au_no_nest
+            g_au_no_nest = 0
             if is_all == 1 {
                 let n_sl = ST.buf_count_slots()
                 var bi_da: i64 = 1
@@ -5504,11 +5507,17 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                         let ao = V.mk_empty_dict()
                         V.tbl_set_s(ao, "buffer", V.mk_int(bi_da))
                         if str.len(grp_nm) > 0 { V.tbl_set_s(ao, "group", V.mk_str(grp_nm)) }
-                        if str.len(pat) > 0 { V.tbl_set_s(ao, "pattern", V.mk_str(pat)) }
+                        if str.len(pat) > 0 {
+                            V.tbl_set_s(ao, "pattern", V.mk_str(pat))
+                        } else if str.eq(ev_nm, "FileType") == 1 {
+                            let bft = V.as_str(ST.get_option_val("filetype", 1, bi_da))
+                            if str.len(bft) > 0 { V.tbl_set_s(ao, "pattern", V.mk_str(bft)) }
+                        }
                         exec_autocmds(V.mk_str(ev_nm), ao)
                     }
                     bi_da += 1
                 }
+                g_au_no_nest = saved_nn_da
                 return V.mk_int(0)
             }
             let ao = V.mk_empty_dict()
@@ -5537,6 +5546,7 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
             if is_mc == 1 && str.contains(pat, ":") == 1 {
                 V.tbl_set_s(ST.vars_v(), "event", if saved_vev > 0 { saved_vev } else { V.mk_empty_dict() })
             }
+            g_au_no_nest = saved_nn_da
         }
         return V.mk_int(0)
     }
@@ -7066,6 +7076,7 @@ fn dw_dispatch_cb(cb: i64, d: i64, k: str, vd: i64) -> i64 {
 }
 
 fn eng_lua_func_desc(vid: i64) -> str { LUA.func_lua_desc(vid) }
+fn eng_lua_ref_desc(vid: i64) -> str { LUA.func_lua_ref_desc(vid) }
 fn eng_syn_stack_at(b: i64, l: i64, c: i64) -> i64 { UI.syn_stack_at(b, l, c) }
 
 pub fn init() {
@@ -7078,6 +7089,7 @@ pub fn init() {
     ST.set_ba_flush_cb(flush_ba_events_only)
     ST.dict_watcher_set_cb(dw_dispatch_cb)
     ST.set_lua_func_desc_cb(eng_lua_func_desc)
+    ST.set_lua_ref_desc_cb(eng_lua_ref_desc)
     ST.set_stdio_on_print_cb(stdio_on_print_dispatch)
     g_rpc_w_cid = Vec.with_capacity(8)
     g_rpc_w_mid = Vec.with_capacity(8)
@@ -7561,45 +7573,85 @@ end
 package.preload['jit.profile'] = package.preload['jit.profile'] or function() return { start = function() end, stop = function() end, dumpstack = function() return '' end } end
 package.preload['jit.util'] = package.preload['jit.util'] or function() return { funcinfo = function() return {} end, funck = function() return nil end, funcbc = function() return nil end } end
 package.preload['string.buffer'] = package.preload['string.buffer'] or function()
-  local ok, sb = pcall(require, 'vim._core.stringbuffer')
-  if ok and sb and sb.new then return sb end
   local buf_mt = {}
   buf_mt.__index = buf_mt
+  function buf_mt:_norm()
+    if #self._p > 1 then self._p = { table.concat(self._p) } end
+    if self._skip > 0 then
+      if self._p[1] then
+        self._p[1] = self._p[1]:sub(self._skip + 1)
+        self._len = self._len - self._skip
+      end
+      self._skip = 0
+    end
+    return self
+  end
   function buf_mt:put(...)
     for i = 1, select('#', ...) do
       local v = select(i, ...)
-      if v ~= nil then self._p[#self._p + 1] = tostring(v) end
+      if v ~= nil then
+        local s = tostring(v)
+        self._p[#self._p + 1] = s
+        self._len = self._len + #s
+      end
     end
     return self
   end
   function buf_mt:putf(fmt, ...)
-    self._p[#self._p + 1] = string.format(fmt, ...)
+    local s = string.format(fmt, ...)
+    self._p[#self._p + 1] = s
+    self._len = self._len + #s
     return self
   end
   function buf_mt:set(s)
-    self._p = s ~= nil and { tostring(s) } or {}
+    self._p = {}
+    self._skip = 0
+    self._len = 0
+    if s ~= nil then
+      local ss = tostring(s)
+      self._p[1] = ss
+      self._len = #ss
+    end
     return self
   end
   function buf_mt:get(n)
-    local full = table.concat(self._p)
-    if n == nil then self._p = {}; return full end
+    self:_norm()
+    local full = self._p[1] or ''
+    if n == nil or n >= #full then
+      self._p = {}; self._skip = 0; self._len = 0
+      return full
+    end
     local res = full:sub(1, n)
-    local rem = full:sub(n + 1)
-    self._p = #rem > 0 and { rem } or {}
+    self._skip = n
     return res
   end
   function buf_mt:skip(n)
-    local full = table.concat(self._p)
-    local rem = full:sub((n or 0) + 1)
-    self._p = #rem > 0 and { rem } or {}
+    local d = n or 0
+    if d < 0 then d = 0 end
+    self._skip = math.min(self._len, self._skip + d)
     return self
   end
-  function buf_mt:reset() self._p = {}; return self end
-  function buf_mt:free() self._p = {}; return self end
-  function buf_mt:tostring() return table.concat(self._p) end
-  function buf_mt:__tostring() return table.concat(self._p) end
-  function buf_mt:__len() return #table.concat(self._p) end
-  return { new = function() return setmetatable({ _p = {} }, buf_mt) end }
+  function buf_mt:ref()
+    self:_norm()
+    return self._ptr, self._len - self._skip
+  end
+  function buf_mt:reset() self._p = {}; self._skip = 0; self._len = 0; return self end
+  function buf_mt:free() self._p = {}; self._skip = 0; self._len = 0; return self end
+  function buf_mt:tostring() return self:_norm()._p[1] or '' end
+  function buf_mt:__tostring() return self:_norm()._p[1] or '' end
+  function buf_mt:__len() return self._len - self._skip end
+  return {
+    new = function()
+      local b = setmetatable({ _p = {}, _skip = 0, _len = 0 }, buf_mt)
+      b._ptr = setmetatable({}, {
+        __index = function(_, k)
+          local s = b:_norm()._p[1] or ''
+          return s:byte(k + 1)
+        end,
+      })
+      return b
+    end,
+  }
 end
 package.preload['table.clear'] = package.preload['table.clear'] or function()
   return function(t) for k in pairs(t) do t[k] = nil end end

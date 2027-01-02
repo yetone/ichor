@@ -601,6 +601,26 @@ pub fn func_lua_desc(vid: i64) -> str {
     "<Lua [C]:-1>"
 }
 
+pub fn func_lua_ref_desc(vid: i64) -> str {
+    if V.kind(vid) != VK_FUNC { return V.as_str(vid) }
+    let fn_id = V.func_id(vid)
+    if fn_id < 0 {
+        let cid = (0 - fn_id) - 1
+        var raw_s = if cid >= 0 && cid < g_cl_src.len() { g_cl_src.get(cid) } else { "[string]" }
+        if str.len(raw_s) > 1 && (str.byte_at(raw_s, 0) == 64 || str.byte_at(raw_s, 0) == 61) {
+            raw_s = str.slice(raw_s, 1, str.len(raw_s))
+        }
+        var def_ln: i64 = 0
+        if cid >= 0 && cid < g_cl_proto.len() {
+            let pid = g_cl_proto[cid]
+            if pid >= 0 && pid < g_bc_p_linedef.len() { def_ln = g_bc_p_linedef[pid] }
+            else if cid < g_cl_ast.len() && g_cl_ast[cid] >= 0 { def_ln = LP.nline(g_cl_ast[cid]) }
+        }
+        return str.concat("<Lua ", str.concat(str.from_i64(vid), str.concat(": ", str.concat(raw_s, str.concat(":", str.concat(str.from_i64(def_ln), ">"))))))
+    }
+    str.concat("<Lua ", str.concat(str.from_i64(vid), ": [C]:-1>"))
+}
+
 fn snap_err_stack() {
     g_err_stack.clear()
     var i = g_stack_src.len() - 1
@@ -2478,6 +2498,15 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str(str.concat("cannot open ", p))); return VID_NIL
         }
         let code = fs.read_text(p)
+        if bc_is_dumped(code) == 1 {
+            let fn_bc = bc_undump_closure(code, str.concat("@", p))
+            if fn_bc == VID_NIL {
+                if fid == BI_DOFILE { raise_err("invalid bytecode chunk"); return VID_NIL }
+                g_mret.clear(); g_mret.push(VID_NIL); g_mret.push(V.mk_str("invalid bytecode chunk")); return VID_NIL
+            }
+            if fid == BI_DOFILE { return call_val(fn_bc, V.mk_list(), host) }
+            set_mret1(fn_bc); return fn_bc
+        }
         let blk = LP.parse_chunk(code)
         if blk < 0 {
             let pmsg = str.concat(p, str.concat(":", str.concat(str.from_i64(LP.parse_err_line()), str.concat(": ", LP.parse_err()))))

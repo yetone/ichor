@@ -341,8 +341,10 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             let wire_res = wrap_rpc_result(method, res)
             let pkt = MP.encode_rpc_response(msgid, VID_NIL, wire_res)
             let _ = pos.write_fd(out_fd, pkt)
-            let _ = ENG.flush_scheduled_one_wave()
-            let _ = ENG.drain_queued_input()
+            if ENG.is_waiting_rpc() == 0 {
+                let _ = ENG.flush_scheduled_one_wave()
+                let _ = ENG.drain_queued_input()
+            }
             flush_rpc_notifications(chan_id, out_fd)
             if str.eq(method, "nvim_ui_attach") == 0 && should_push_redraw(chan_id, method) == 1 {
                 send_ui_redraw(chan_id, out_fd)
