@@ -1,125 +1,96 @@
 <p align="center">
   <a href="https://ichorlang.org">
-    <img src="assets/ichor-logo.png" alt="ICHOR [0.3] — 0% LLVM, Batteries-Included DB/HTTP Stdlib, 100% Pure-Ichor Self-Hosted Zero-GC Systems Language" width="100%" />
+    <img src="assets/ichor-logo.png" alt="ICHOR [0.41] — 0% LLVM, 0% MSVC, Self-Hosted Systems Language, IchorUI, IchorCast, ivim & Browser" width="100%" />
   </a>
 </p>
 
 <p align="center">
-  <strong>0% LLVM · 0% Clang · 0% <code>ld</code>/<code>as</code>/<code>codesign</code> · 100% Pure-Ichor Repository (0% Go · C · Rust · Python · Shell · JS/HTML/CSS) · Built-In <code>std.sqlite</code> / <code>std.pg</code> (SCRAM-SHA-256) / <code>std.mysql</code> / <code>std.redis</code> / <code>std.http</code> · Cross-Arch Bit-Identical · 30/30 Soundness &amp; Fuzzing Suite</strong>
+  <strong>0% LLVM · 0% Clang · 0% MSVC · 4-Target Bit-Identical Self-Hosted Native Compiler (macOS ARM64 · Linux x86-64/ARM64 · Windows x64 · Wasm32) · Wave 9 Codegen (<code>-11.5%</code> insns &amp; <code>1.30×</code> cycles vs Clang <code>-O3</code>) · IchorUI · IchorCast (50/50 Raycast Extensions) · ivim (12/12 vs Neovim v0.13.0) · Ichor Browser · 35/35 Soundness Audit</strong>
 </p>
 
 <p align="center">
-  <a href="https://ichorlang.org"><strong>Official Website — ichorlang.org (Rendered Live by <code>std/ui.ichor</code> in Wasm32)</strong></a> ·
-  <a href="docs/NEOVIM.md"><strong>100% Pure-Ichor Neovim v0.13.0</strong></a> ·
-  <a href="docs/BROWSER.md"><strong>100% Pure-Ichor Web Browser</strong></a> ·
-  <a href="std/ui.ichor"><code>std/ui.ichor</code> Wasm32 UI Lib</a> ·
-  <a href="docs/SPEC.md">Language Spec (v0.3.0)</a> ·
-  <a href="docs/VS_GRACE.md">Honest Benchmarks &amp; 30/30 Audit</a> ·
+  <a href="https://ichorlang.org"><strong>Official Website — ichorlang.org</strong></a> ·
+  <a href="https://ichorlang.org/ui.html"><strong>IchorUI Studio (Live Wasm)</strong></a> ·
+  <a href="https://ichorlang.org/ichorcast.html"><strong>IchorCast (Live Wasm)</strong></a> ·
+  <a href="https://github.com/yetone/ichor/releases/tag/v0.41.0"><strong>Download v0.41.0</strong></a> ·
+  <a href="https://github.com/yetone/ichor-textmate"><strong>TextMate Grammar</strong></a> ·
+  <a href="docs/SPEC.md">Spec</a> ·
+  <a href="docs/VS_GRACE.md">Benchmarks</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 ---
 
-## v0.3.0 — Batteries-Included Standard Library (SQLite3, PostgreSQL, MySQL, Redis, HTTP/1.1)
+## v0.41.0 — Unified All-Platform Release & Official Website Launch
 
-Every database and network client ships directly in [`std/`](std/) with **zero C files, zero header files, zero Clang**, capability enforcement (`with fs.Read, fs.Write` / `with net.Connect`), and **live real-server CI** ([`tests/live_db_ci_test.ichor`](tests/live_db_ci_test.ichor) against official `postgres:16`, `mysql:8.0`, `redis:7`, and `libsqlite3` + offline loopback TCP integration in [`tests/stdlib_db_http_test.ichor`](tests/stdlib_db_http_test.ichor)):
+Every product in the Ichor ecosystem is compiled by the zero-LLVM self-hosted compiler (`PATH=/nonexistent`, `Stage-1 == Stage-2` bit-identical across all 4 native targets + Wasm32), published with `SHA256SUMS.txt` + pinned RFC 8032 Ed25519 signature (`SHA256SUMS.txt.sig`), and notarized with Apple Developer ID on macOS (`IchorCast-0.41.0-arm64.dmg`):
 
-| Module | Implementation | Highlights |
+| Product | Description | Live / Downloads (`v0.41.0`) |
 |---|---|---|
-| **[`std/sqlite.ichor`](std/sqlite.ichor)** | Zero-header runtime `dlopen` (`libsqlite3.dylib` / `libsqlite3.so.0`) | Parameterized `SqliteStmt` (`bind_i64/f64/str/blob/null`), WAL mode, transactions/rollback, `last_insert_rowid`, `changes`, `errmsg`, SQLi-safe |
-| **[`std/pg.ichor`](std/pg.ichor)** | 100% Pure-Ichor **PostgreSQL Wire Protocol v3.0** | Trust, Cleartext, MD5, & full **RFC 7677 `SCRAM-SHA-256`** (w/ `ServerSignature` verification), Simple Query & **Extended `Parse/Bind/Describe/Execute/Sync`** (`$1`, `$2`...), NULLs, SQLSTATE, transactions |
-| **[`std/mysql.ichor`](std/mysql.ichor)** | 100% Pure-Ichor **MySQL / MariaDB Protocol v10** | `HandshakeV10`, **`caching_sha2_password`** (MySQL 8 default) + `mysql_native_password` + `AuthSwitchRequest`, `COM_PING`, `COM_QUERY`, `OK`/`ERR`/`EOF`, `last_insert_id`, `0xFB` NULLs |
-| **[`std/redis.ichor`](std/redis.ichor)** | 100% Pure-Ichor **Redis / Valkey RESP2 & RESP3** | Binary-safe RESP encoder/decoder (`+`, `-`, `:`, `$`, `*`, `_`, `#`, `,`, `%`, `~`), `AUTH`, `PING`, `SET`/`SET EX`/`GET`, `INCR`/`INCRBY`, `DEL`, `HSET`/`HGET`, `LPUSH`/`RPUSH`/`LRANGE`, `SADD`/`SMEMBERS`, `exec` |
-| **[`std/http.ichor`](std/http.ichor)** | 100% Pure-Ichor **HTTP/1.1 Client & Server** | `http.get`, `http.post`, `http.request`, case-insensitive headers, `Content-Length`, **`Transfer-Encoding: chunked`**, plus server `http.read_request` / `http.write_response` |
-| **[`std/net.ichor`](std/net.ichor)** & **[`std/crypto.ichor`](std/crypto.ichor)** | POSIX TCP Client/Server + Pure-Ichor RFC/FIPS Crypto | `tcp_connect/listen/accept/local_port/send/recv/recv_exact`, `sha256_raw`, `hmac_sha256`, `pbkdf2_hmac_sha256`, `sha1_raw/hex`, `md5_raw/hex`, CSPRNG `random_bytes` |
+| **Ichor Compiler (`ichor 0.41.0`)** | Zero-LLVM, zero-MSVC self-hosted compiler with Wave 9 optimizer, Octagon DBM verifier, `ichor lsp`, `ichor fmt`, `ichor test`, 195 B static ELF64, direct Mach-O / ELF64 / PE32+ / Wasm32 linkers | [`darwin-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-0.41.0-darwin-arm64) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-0.41.0-windows-x64.exe) |
+| **IchorCast (`v0.41.0`)** | Pure-Ichor native launcher: **50/50** unmodified official Raycast extensions (`245/245` commands), read-only Raycast migration (`~mg`), 8 Studio themes, Apple notarized DMG + Ed25519 auto-updater (`~up`) | [**macOS Notarized DMG**](https://github.com/yetone/ichor/releases/download/v0.41.0/IchorCast-0.41.0-arm64.dmg) · [Live Wasm](https://ichorlang.org/ichorcast.html) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorcast-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorcast-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorcast-0.41.0-windows-x64.exe) |
+| **IchorUI Studio (`v0.41.0`)** | Zero-Electron cross-platform system-native UI framework (`AppKit`, `GTK3`, `Win32`, `Wasm32`) with first-class Wasm32 closures, reactive data-binding, and 10,000-row virtual tables ([`docs/ICHORUI.md`](docs/ICHORUI.md)) | [Live Wasm (`63 KiB`)](https://ichorlang.org/ui.html) · [`darwin-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorui_studio-0.41.0-darwin-arm64) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorui_studio-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorui_studio-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorui_studio-0.41.0-windows-x64.exe) |
+| **`ivim` (`v0.41.0`)** | Pure-Ichor Neovim v0.13.0 compatible editor beating official Neovim + LuaJIT on **12/12** benchmark dimensions via pure-Ichor ARM64 JIT + 512-line paged rope (`429/492` upstream specs PASS, [`docs/IVIM.md`](docs/IVIM.md)) | [`darwin-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ivim-0.41.0-darwin-arm64) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ivim-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ivim-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ivim-0.41.0-windows-x64.exe) |
+| **Ichor Browser (`v0.41.0`)** | Pure-Ichor web browser engine (`v0.9.1` Chrome 159 visual parity on Reddit & X, Shadow DOM, CSS Scoping/Selectors L4, Flexbox/Grid, SVG, TLS 1.3, ES2025 JS VM & SPA runtime, [`docs/BROWSER.md`](docs/BROWSER.md)) | [`darwin-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-browser-0.41.0-darwin-arm64) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-browser-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-browser-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-browser-0.41.0-windows-x64.exe) |
+
+Verify any release download locally:
+```sh
+gh release download v0.41.0 -R yetone/ichor -D ./v0.41.0
+(cd v0.41.0 && shasum -a 256 -c SHA256SUMS.txt)
+python3 scripts/release-ichorcast.py v0.41.0 ./v0.41.0 --verify-only
+```
 
 ---
 
-## Zero-LLVM Native Compiler (`PATH=/nonexistent`)
+## Zero-LLVM, Zero-MSVC Native Compiler (`PATH=/nonexistent`)
 
-Ichor v0.2.0 replaces LLVM/Clang entirely with a **15,373-line pure-`.ichor` native compiler backend** (plus 2,896-line pure-`.ichor` runtime = **18,269 LOC total** across 11 files) that compiles, optimizes, encodes machine code, links, and signs standalone executables with **zero external tools** (`PATH=/nonexistent` works end-to-end):
+Ichor replaces LLVM, Clang, GCC, MSVC, `ld`, `as`, and `codesign` with a self-hosted pure-`.ichor` compiler and systems runtime:
 
-- **Typed SSA MIR & Optimizer** ([`compiler/mir.ichor`](compiler/mir.ichor), [`compiler/mir_opt.ichor`](compiler/mir_opt.ichor)): Entry-block `mem2reg`, intra-block store-to-load forwarding, `x * 2 -> x + x`, `MOP_BR_CMP` fused branch-compare, dead-code elimination, and fallthrough jump elision.
-- **Native ARM64 & x86-64 Codegen + Hot-Slot Register Promotion** ([`compiler/arm64_isel.ichor`](compiler/arm64_isel.ichor), [`compiler/x64_isel.ichor`](compiler/x64_isel.ichor), [`compiler/arm64_enc.ichor`](compiler/arm64_enc.ichor), [`compiler/x64_enc.ichor`](compiler/x64_enc.ichor)): Linear-scan register allocation + zero-phi loop-weighted hot-slot register promotion, guaranteed $O(1)$-stack `become` self-tailcalls (even with >8 stack arguments), defined `i64::MIN / -1` wrapping on x86-64 (zero `SIGFPE`), and strict IEEE-754 `NaN != NaN == 1`.
-- **Direct Executable Linkers — Zero `ld`, Zero `as`, Zero `codesign`**:
-  - **macOS ARM64 Mach-O** ([`compiler/macho_linker.ichor`](compiler/macho_linker.ichor)): Emits ready-to-run `MH_EXECUTE` arm64 binaries with chained fixups, `LC_UUID`, and an embedded pure-Ichor **SHA-256 ad-hoc `LC_CODE_SIGNATURE` (`CodeDirectory v=20400`)** that passes `codesign -dvvv` and runs natively on Apple Silicon.
-  - **Linux x86-64 & ARM64 ELF64** ([`compiler/elf_linker.ichor`](compiler/elf_linker.ichor)): Emits dynamic `ET_EXEC` ELF64 binaries (`PT_INTERP`, `.plt`/`.got.plt`, `.rela.plt`, `libc.so.6` + `libm.so.6`) natively and cross-compiled from any host.
-  - **WebAssembly (`--target wasm32`)**: Emits zero-dependency `.wasm` binaries directly from [`compiler/ichorc.ichor`](compiler/ichorc.ichor).
+- **Typed SSA MIR & Wave 9 Optimizer** ([`compiler/mir.ichor`](compiler/mir.ichor), [`compiler/mir_opt.ichor`](compiler/mir_opt.ichor)): Entry-block `mem2reg`, store-to-load forwarding, 64-bit bitmask constant-set & dual-range fusion, read-only container header caching, `MOP_BR_CMP` branch fusion, lock-free parallel compilation (`1T == 8T` bit-identical), and dual-ISA AVX-512/AVX2/FMA3/NEON vectorization.
+- **Direct Native Linkers (4 Native Targets + Wasm32)**:
+  - **macOS ARM64 Mach-O** ([`compiler/macho_linker.ichor`](compiler/macho_linker.ichor)): Standalone `MH_EXECUTE` arm64 binaries with chained fixups and embedded SHA-256 `LC_CODE_SIGNATURE`.
+  - **Linux x86-64 & ARM64 ELF64** ([`compiler/elf_linker.ichor`](compiler/elf_linker.ichor)): Dynamic ELF64 and **195-byte** zero-libc 2-PHDR static ELF64 executables.
+  - **Windows x86-64 PE32+** ([`compiler/pe_linker.ichor`](compiler/pe_linker.ichor)): Direct `.exe` generation with zero MSVC/MinGW.
+  - **WebAssembly (`--target wasm32`)**: Standalone `.wasm` modules with first-class closures powering [`ichorlang.org`](https://ichorlang.org), [`ui.html`](https://ichorlang.org/ui.html), and [`ichorcast.html`](https://ichorlang.org/ichorcast.html).
+- **Soundness, Tooling & Batteries-Included Stdlib**:
+  - $2n \times 2n$ Antoine Miné Integer Octagon DBM static verifier (`requires`, `ensures`, bounds/div0 elision), whole-program static `with` capabilities, **35/35** soundness audit ([`tests/soundness_audit.ichor`](tests/soundness_audit.ichor)), built-in **`ichor lsp`** (LSP 3.17) + **`ichor fmt`**, and official MIT TextMate grammar ([`editors/textmate/`](editors/textmate/) / [`yetone/ichor-textmate`](https://github.com/yetone/ichor-textmate)).
+  - Built-in [`std/`](std/): `std.ichorui`, `std.sqlite`, `std.pg` (SCRAM-SHA-256), `std.mysql`, `std.redis`, `std.http`, `std.tls` (TLS 1.3), `std.net`, `std.thread`/`std.sync` (OS threads + HW atomics), `std.regex`, `std.json`, `std.crypto` (HW SHA-256 / CRC-32C / Ed25519), and declarative `extern "<lib>"` FFI.
 
-### Cross-Architecture Bit-Identical & Diverse Double-Compiling (DDC) Verification
+### Verified `v0.41.0` Cross-Arch Bit-Identical Self-Hosting Fixed Point (`Stage-1 == Stage-2`)
 
-Every v0.2.0 compiler binary is **bit-for-bit identical** regardless of whether it was compiled natively on Apple Silicon macOS ARM64, cross-compiled on Linux x86-64 (`PATH=/nonexistent`, zero Clang), **or independently reproduced via Ken Thompson Diverse Double-Compiling (DDC) from the human-inspectable text-only `v0.1.1` LLVM IR seed** (`git show v0.1.1:bootstrap/ichor_stage0.ll.gz`):
-
-| Target | Raw Binary | Gzip Seed (`bootstrap/`) | Verified SHA-256 (Identical Across macOS ARM64 &amp; Linux x86-64) |
+| Target | Raw Binary | Seed (`bootstrap/`) | Verified `v0.41.0` SHA-256 (`Stage-1 == Stage-2`) |
 |---|---:|---:|---|
-| **`macos-arm64`** | 892,857 B | 216 KiB (`ichor_stage0.macos-arm64.gz`) | `384453138e43860383d819bfccfc05179efdaced51418aff8c366b0531608107` |
-| **`linux-x64`** | 1,248,480 B | 248 KiB (`ichor_stage0.linux-x64.gz`) | `d00798b15e74286ca2753be67c5131ab623e423e141866a5d155336c4b1378cf` |
-| **`linux-arm64`** | 920,800 B | 209 KiB (`ichor_stage0.linux-arm64.gz`) | `d40bb469547fff5eb66d477a4105159aff2a3072b0661155ebf3ae93f244431e` |
+| **`macos-arm64`** | `1,982,041` B | `ichor_stage0.macos-arm64.gz` | `af5492e57d35e1f4aa494307c154dbd6d87999ac8f040b0130f5aa747f4d4eae` |
+| **`linux-x64`** | `2,285,664` B | `ichor_stage0.linux-x64.gz` | `de16a24d48c2cf4a333c19130d3cdc3fd35d483f5022d0832287daf28850f095` |
+| **`linux-arm64`** | `1,970,280` B | `ichor_stage0.linux-arm64.gz` | `c102c36515cd6835dc36219573671adbd0299b7c9757bd0b5b5d32bbf0b21d54` |
+| **`windows-x64`** | `2,652,672` B | `ichor_stage0.windows-x64.gz` | `a57566156b7ba7e978c130a924b1ff3a411c8e8fd822a4e0547fb9dfd20d8917` |
 
 ---
 
-## Honest v0.2.0 Zero-LLVM Benchmarks (Compile Time & Runtime)
+## Verified Highlights & Benchmarks
 
-Measured live on **Apple Silicon (`mica`, macOS arm64)** under `PATH=/nonexistent` (zero Clang, zero LLVM) across all **18/18 bit-exact workloads** ([`bench/run_vs_grace.ichor`](bench/run_vs_grace.ichor)). Full Before → After progression, Linux x86-64 timings, and archived v0.1.1 LLVM-backend 3-way / Clang `-O3` tables are disclosed transparently in [`docs/VS_GRACE.md`](docs/VS_GRACE.md):
-
-| Workload (18/18 Bit-Exact) | Build Time (`v0.2.0`) | Initial Zero-LLVM | **v0.2.0 After Reg-Promo** | v0.2.0 Speedup | Archived v0.1.1 LLVM `-O3` | Honest Notes |
-|---|---:|---:|---:|---:|---:|---|
-| **Full Compiler Self-Host** (18.3k LOC) | **264 ms** | — | **264 ms** (562 ms x64) | — | ~4–6 s (Clang) | **~15–20× faster builds**, `PATH=/nonexistent` |
-| **`json`** (100k strict RFC 8259) | **16.0 ms** | ~24 ms | **11.8 ms** | **~2.0×** | 10.4 ms | **1.13× of LLVM `-O3`**; faster than Grace 0.2.17 (`13.6 ms`) |
-| **`crc32c`** (100 MB, native HW CRC32CX) | **14.2 ms** | ~35 ms | **19.0 ms** | **~1.8×** | 15.0 ms | **1.26× of LLVM `-O3`**, zero LLVM |
-| **`sieve_50m`** (50M `Bytes`, Octagon) | **14.4 ms** | ~300 ms | **166.5 ms** | **~1.8×** | 129.0 ms | **1.29× of LLVM `-O3`**, `bounds_elided=3` |
-| **`sort`** (2M `i64`, 128-way IPS4o) | **14.0 ms** | ~55 ms | **26.6 ms** | **~2.1×** | 17.5 ms | Faster than Blood (`27.8 ms`) with zero LLVM |
-| **`nbody`** (5M `f64` orbital steps) | **19.0 ms** | 829 ms | **296.0 ms** | **2.80×** | 177.7 ms | **Faster than Go 1.25.7 (`307.6 ms`)** with zero LLVM |
-| **`mandelbrot`** (2000×2000 `f64`) | **14.5 ms** | 2027 ms | **1076.4 ms** | **1.88×** | 665.0 ms | ~1.62× of LLVM `-O3` |
-| **`collatz`** (1..1M) | **19.2 ms** | ~420 ms | **189.9 ms** | **~2.2×** | 110.4 ms | Leaf GPR hot-slot promotion |
-| **`quicksort`** (2M `i64` Hoare) | **16.0 ms** | ~410 ms | **233.5 ms** | **~1.8×** | 127.7 ms | ~1.83× of LLVM `-O3` |
-| **`spectral_norm`** (N=2000 `Vec[f64]`) | **19.5 ms** | 770 ms | **356.5 ms** | **2.16×** | 122.9 ms | Loop-invariant scalar hoisting not yet in MIR |
-| **`sha256`** (64 MiB) / **`base64`** (32 MiB) | **14.8 / 14.2 ms** | 744 / ~180 ms | **510.1 / 98.7 ms** | **1.46× / ~1.8×** | 176.6 / 46.2 ms (port) | Portable scalar (ARMv8 SHA-256 / NEON `tbl` encoders planned) |
-| **`churn`** (4.0 GB RAII `Vec`) | **14.7 ms** | — | **626.7 ms** | — | 152.4 ms | Faster than Grace 0.2.17 (`978.7 ms`) |
-
-> **Honest Tradeoff Disclosure**: Dropping LLVM eliminates 100% of external compiler/linker/codesign dependencies and gives **14–22 ms** native builds (**264 ms** full self-host), at the cost of ~1.3×–1.8× slower runtime on compute-heavy scalar loops (and portable-scalar crypto/Base64 until hardware crypto instructions are added to `arm64_enc.ichor`). Archived v0.1.1 LLVM-backend benchmarks (`1.24×` Grace 0.2.17, `0.99×` Clang 17 `-O3` C) remain preserved and clearly separated in [`docs/VS_GRACE.md`](docs/VS_GRACE.md).
-
----
-
-## Zero Cheats, Zero Silent Parser Holes — 30 / 30 Soundness, Fuzzing & Stdlib Audit
-
-[`tests/soundness_audit.ichor`](tests/soundness_audit.ichor) runs on every CI commit (`ubuntu-latest` + `macos-latest`, **zero Clang installed**) in **100% pure Ichor**:
-
-- **Audits 1–21 (Anti-Cheat, Octagon DBM, Language Completeness, RAII & Safe Strings)**: Kampfer mutation audits (1–5), Native + Wasm32 structs (6), sound $2n \times 2n$ Octagon DBM with `oct_forget`/overflow-clamping/aliasing/closed-world `ensures` (7, 9, 10, 15, 16, 17), randomized differential stdlib + strict RFC 8259 JSON (8, 11), strict static type/immutability/move/exhaustive-match/generics/modules/closures (12–14), transitive `with` capabilities + Wasm32 checking (18–19), RAII drops across `break`/`continue`/returns (`1.5 GB` churn @ `~2.2 MiB` RSS, 20), and $O(1)$ bounds-checked `str.byte_at`/`str.slice` (21).
-- **Audit 22 (Zero-Toolchain Native Execution)**: Compiles and runs native Mach-O/ELF64 binaries with `PATH=/nonexistent` (zero `clang`, `ld`, `as`, `codesign`, `chmod`, `uname`).
-- **Audits 23–25 (Strict Lexer, Strict Parser, Multi-File `^` Carets & Type Soundness)**: Rejects unterminated strings/chars/comments, illegal characters, missing delimiters, dangling operators, unknown types (`Striing`, `i32`), duplicate definitions, missing/void returns, stray `break`/`continue`, `if`/`else` branch mismatches, invalid `become` signatures, `take` use-after-move inside loops, and user-code `Ptr` type confusion — all with exact multi-file `file:line:col` source-line + `^` caret diagnostics.
-- **Audit 26 (Cross-Arch Defined Arithmetic & Strict IEEE-754)**: Verifies `i64::MIN / -1 == i64::MIN` and `i64::MIN % -1 == 0` (zero x86-64 hardware `SIGFPE`), all 4 signed div/mod quadrants, and strict IEEE-754 `NaN != NaN == 1`, `NaN == NaN == 0`, `NaN < 1.0 == 0` on both ARM64 and x86-64.
-- **Audit 27 (Adversarial Compiler Crash/Hang Fuzzer — [`tests/compiler_fuzz.ichor`](tests/compiler_fuzz.ichor))**: Feeds **211 crafted pathological, deeply-nested (320-deep `(((`, `{{{`, `---`, `if`), PRNG-token, and byte-mutated programs** to `PATH=/nonexistent ./build/ichor check` — **0 crashes, 0 hangs, 0 silent accepts**.
-- **Audit 28 (Differential Codegen & ABI Fuzzer — [`tests/diff_fuzz.ichor`](tests/diff_fuzz.ichor))**: Stress-tests 20-arg mixed GPR/FPR stack-arg ABI, 32 simultaneously live variables across calls & loops, 50,000-step 8-arg & 10-arg stack-arg `become` self-tailcalls, and **256 randomized generated loop/bitwise/div/mod kernels** against an independent pure-Ichor reference interpreter — **identical checksum `8222573548489961324` on both macOS ARM64 and Linux x86-64**.
-- **Audits 29–30 (Stdlib Database & HTTP Clients + Capability Enforcement — [`tests/stdlib_db_http_test.ichor`](tests/stdlib_db_http_test.ichor))**: Type-directed capability enforcement rejecting `sqlite.open`/`net.tcp_listen`/`pg.connect` inside `with pure` (with zero cross-struct false positives), plus real `libsqlite3` (WAL, BLOB/NULL/f64, rollback, SQLi defense), real loopback TCP PostgreSQL v3 SCRAM-SHA-256 + Extended Query, MySQL v10 `caching_sha2_password`, Redis RESP2/3, HTTP/1.1 client/server chunked encoding, and RFC/FIPS crypto vectors — plus a dedicated CI job ([`tests/live_db_ci_test.ichor`](tests/live_db_ci_test.ichor)) against **live official `postgres:16`, `mysql:8.0`, and `redis:7` containers**.
-
----
-
-## Real Non-Toy Software Written in Pure Ichor
-
-1. **Self-Hosted Zero-LLVM Compiler & Native Linkers (`compiler/`, `runtime/`)**: 19k LOC pure `.ichor`, self-hosts under `PATH=/nonexistent`.
-2. **100% Pure-Ichor Neovim v0.13.0 (`nvim/`, [`docs/NEOVIM.md`](docs/NEOVIM.md))**: Complete standalone **Neovim v0.13.0 (API Level 15)** implementation (`17,783` LOC pure `.ichor`, 1.0 MB macOS ARM64 / 1.3 MB Linux x86-64 binary, 0% C/LuaJIT/libuv/msgpack-c): pure-Ichor Lua 5.1/LuaJIT VM, `vim.*` stdlib, Vimscript, all **379/379 options**, **169 API functions (0 missing non-deprecated)**, **69/69 UI events**, modal editing + v0.13.0 Multiple Cursors, 24-bit TrueColor ANSI TUI, and live two-way Msgpack-RPC (`--embed`, `--listen`, `--server --remote*`) verified **61/61 differentially against official upstream Neovim v0.13.0**.
-3. **100% Pure-Ichor Web Browser Engine & Desktop App (`browser/`, [`docs/BROWSER.md`](docs/BROWSER.md))**: Built from bare POSIX TCP sockets to anti-aliased TrueType CJK pixels (TLS 1.3 + HTTP/1.1 + Gzip + HTML5 + CSS4 + Flexbox/Grid/Tables + ES2025 JS VM & Live SPA Runtime + Wasm32 VM + Chrome-grade macOS AppKit GUI) — runs **real official React 18.3.1, Vue 3.5.13, Preact 10.25.4, ES Modules (`importmap` / dynamic `import()`), and live online TodoMVC SPAs (`todomvc.com` React/Vue/Preact + live HTTPS `fetch()`)**, plus **280/301 (`93.0%`) Chrome WPT WebAudio (`4,640/4,693`, `98.8%`)**, **83.2% TC39 Test262 (`22,100/26,563`)**, **99.81% WaSP Acid2**, **12/12 CI standards**, **23/23 WPT HTML**, and **16/16 live websites**.
-4. **Pure-Ichor Declarative Wasm32 UI Library & Official Website ([`std/ui.ichor`](std/ui.ichor), [`site/app.ichor`](site/app.ichor) → `ichorlang.org`)**: Renders 600+ DOM/SVG nodes, 150 CSSOM rules, 11 reactive event handlers, live 6×6 Octagon prover, and 60 FPS 640×320 RGBA framebuffer with **0 HTML strings** (`0` `innerHTML`, `0` `.js`/`.html`/`.css` files in repo).
+- **Wave 9 Zero-LLVM Compiler vs Clang `-O3` (Real-World HTML Corpus)**: **`14.61B` vs `16.50B` instructions (`-11.5%`)**, **`3.26B` vs `4.23B` cycles (`1.30×` faster 1T)**, wall parity at `t=8` (`169.2 ms` vs `169.1 ms`), plus **`31/34` wins vs Grace** (`0.78×` ARM64 Stdlib) — full methodology, tradeoffs, and rollback switches in [`docs/VS_GRACE.md`](docs/VS_GRACE.md) and [`CHANGELOG.md`](CHANGELOG.md).
+- **`ivim` vs Official Neovim v0.13.0 + LuaJIT (`mote.local`, 5-run median)**: **`12 / 12` wins** across startup (`10.14` vs `10.73 ms`), 100K-line open (`15.53` vs `18.36 ms`), mid-buffer 1K edits (`1.23` vs `2.42 ms`), 20K regex substitution (`13.43` vs `28.76 ms`), Lua compute JIT (`4.72` vs `6.60 ms`, ARM64 JIT with clean bytecode fallback on x86-64/Windows), syntax scroll (`1.78` vs `88.67 ms`), peak RSS (`24.08` vs `30.48 MB`), and Msgpack-RPC (`38.89` vs `51.38 ms`).
+- **IchorCast + Raycast Extensions (`raycast/ext_worker/VALIDATION.md`)**: **`50 / 50`** unmodified official extensions installed & bundled (`245/245` commands), **`50 / 50`** Node & Bun crash-free launches, **`25 / 25`** macOS AppKit & **`25 / 25`** Linux GTK3 native `ext_bridge` E2E passes.
 
 <p align="center">
   <a href="https://ichorlang.org">
-    <img src="site/poster.jpg" alt="ICHOR [REEL 01] — 4K Constructivist Clockwork Noir Promo Film & Pure-Ichor std.ui Wasm32 Homepage" width="100%" />
+    <img src="site/poster.jpg" alt="ICHOR [0.41] — 4K Constructivist Clockwork Noir Promo Film & Pure-Ichor std.ui Wasm32 Homepage" width="100%" />
   </a>
   <br />
-  <sub><a href="https://ichorlang.org"><strong>ichorlang.org — Rendered Directly by <code>std/ui.ichor</code> in WebAssembly</strong></a> · <a href="https://ichorlang.org/ichor_promo.mp4">Direct 4K MP4</a></sub>
+  <sub><a href="https://ichorlang.org"><strong>ichorlang.org — Rendered Directly by <code>std/ui.ichor</code> in WebAssembly</strong></a> · <a href="https://ichorlang.org/ui.html">IchorUI Studio</a> · <a href="https://ichorlang.org/ichorcast.html">IchorCast Web</a></sub>
 </p>
 
 ---
 
-## Zero-Clang Self-Hosting Bootstrap (Stage-1 == Stage-2)
+## Zero-Clang Self-Hosting Bootstrap (`Stage-1 == Stage-2`)
 
-Unpack your platform's verified native seed (requires **only `gzip`** — **zero `clang`, zero `ld`, zero `as`, zero `codesign`**):
+Unpack your platform's verified native seed (requires **only `gzip`** — **zero `clang`, zero `ld`, zero `as`, zero `codesign`, zero MSVC**):
 
 ```sh
 git clone https://github.com/yetone/ichor && cd ichor
 mkdir -p build
-# Choose macos-arm64, linux-x64, or linux-arm64:
+# Choose macos-arm64, linux-x64, linux-arm64, or windows-x64:
 gzip -dc bootstrap/ichor_stage0.macos-arm64.gz > build/ichor_stage0
 chmod +x build/ichor_stage0
 
@@ -128,19 +99,19 @@ PATH=/nonexistent ./build/ichor_stage0 build bootstrap/bootstrap.ichor -o build/
 PATH=/nonexistent ./build/bootstrap --verify
 ```
 
-Want to verify the seed without trusting any binary (Ken Thompson Diverse Double-Compiling)? Check out tag `v0.1.1`'s text-only LLVM IR seed (`bootstrap/ichor_stage0.ll.gz`), build `v0.1.1`, compile `v0.2.0` Stage-1 → Stage-2 → Stage-3, and compare SHA-256 against the table above — **every byte matches identically** (`docs/VS_GRACE.md#5-verified-self-hosting-fixed-point--ddc-trusting-trust-audit`).
-
 ---
 
-## Verified Capabilities & Honest Scope (v0.3.0)
+## Editor Support (`source.ichor`)
 
-| Dimension | Ichor 0.3.0 (100% Pure `.ichor` Repository) |
-|---|---|
-| **Zero-Dependency Backend** | Pure-Ichor SSA MIR + MIR Optimizer + ARM64 & x86-64 encoders/regalloc/hot-slot promotion + direct Mach-O (embedded SHA-256 `LC_CODE_SIGNATURE`) + direct Linux ELF64 dynamic linker + zero-dep Wasm32 — **0% LLVM, 0% Clang, 0% `ld`/`as`/`codesign`** |
-| **Language Purity** | Compiler, runtime, `std.ui` Wasm32 UI lib, bootstrapper, test runner, Wasm32 VM, 28/28 soundness + fuzzers, benchmark suites, site generator, and web browser — **0 `.go`, 0 `.c`, 0 `.h`, 0 `.rs`, 0 `.py`, 0 `.sh`, 0 `.js`, 0 `.html`, 0 `.css`** |
-| **Type System & Diagnostics** | Strict lexer/parser (256-depth nesting guard, zero silent skips), multi-file `file:line:col` source-line + `^` caret diagnostics, duplicate-def & missing-return checking, `take` loop-move checking, `Ptr` user-code lockdown, exhaustive `match`, monomorphized generics, capturing closures, multi-file `use` modules |
-| **Sound Static Verifier** | $2n \times 2n$ Antoine Miné Integer Octagon DBM with `oct_forget`, overflow-safe clamping, alias-aware container bounds, closed-world `ensures`, relational `requires`, and fixed-point transitive `with` capabilities (native + Wasm32) |
-| **Honest Current Non-Goals** | Single-threaded (no threads/async/LSP/DWARF yet); lexical escape-aware RAII + `take` move checking rather than a full Rust lifetime borrow checker; Windows PE/COFF target not yet implemented; hardware SHA-256 / NEON Base64 encoders not yet ported to the zero-LLVM backend (runs portable scalar); compute-bound scalar loops are ~1.3×–1.8× slower than LLVM `-O3` in exchange for 14–22 ms builds and zero external toolchain. |
+- Official MIT-licensed TextMate grammar & VS Code syntax package: [`editors/textmate/`](editors/textmate/) and standalone mirror [`yetone/ichor-textmate`](https://github.com/yetone/ichor-textmate) (`v0.1.0`, PCRE & Oniguruma verified for VS Code, Cursor, Windsurf, Shiki, and future GitHub Linguist integration).
+- Built-in LSP 3.17 server (`ichor lsp`) and deterministic formatter (`ichor fmt`).
+
+## Honest Current Scope
+
+- Memory safety uses conservative escape-aware RAII + flow-sensitive `take` move tracking rather than a full Rust lifetime borrow checker; escaping cyclic graphs or unproved aliasing conservatively retain allocations rather than risking UAF/double-free.
+- Static `with` clauses enforce compile-time capability checking rather than resumable algebraic effect handlers.
+- Native OS threads + atomics + `Mutex`/`RwLock`/`CondVar`/`Channel` are implemented (`with sys.Thread`), while `async`/`await` coroutines, a static `Send`/`Sync` race-freedom proof, full DWARF/PDB line tables, and a package registry are not yet built.
+- Note on repository purity: the Ichor compiler, runtime, stdlib, IchorUI, IchorCast native app, ivim, Ichor Browser, and `ichorlang.org` are written in pure `.ichor`; `raycast/ext_worker/` provides the Node/Bun compatibility host required to run unmodified third-party JavaScript/TypeScript Raycast extensions, and `scripts/` provides Apple Developer ID notarization & Ed25519 release signing/verification tooling.
 
 ## License
 

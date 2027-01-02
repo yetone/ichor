@@ -166,6 +166,7 @@ def main():
     parser.add_argument('tag')
     parser.add_argument('directory', type=Path)
     parser.add_argument('--publish', type=Path, metavar='NOTES')
+    parser.add_argument('--title', default='')
     parser.add_argument('--verify-only', action='store_true')
     parser.add_argument('--ed25519-seed', type=Path, default=DEFAULT_SEED)
     parser.add_argument('--ed25519-pub', default='')
@@ -226,9 +227,12 @@ def main():
         if not args.publish:
             shutil.copytree(stage, root.with_name(root.name + '-signed'))
             return
-        gh('create', args.tag, '--verify-tag', '--draft', '--notes-file', args.publish, *assets)
+        create_args = ['create', args.tag, '--verify-tag', '--draft', '--notes-file', args.publish]
+        if args.title:
+            create_args.extend(['--title', args.title])
+        gh(*create_args, *assets)
         check_remote(args.tag, assets, True)
-        gh('edit', args.tag, '--draft=false')
+        gh('edit', args.tag, '--draft=false', '--latest')
         check_remote(args.tag, assets, False)
 
 

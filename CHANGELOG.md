@@ -4,6 +4,28 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.41.0] - 2027-01-02
+
+### Summary — Unified All-Platform Flagship Release, Upgraded `ichorlang.org` Pure-Ichor Website, `ichor 0.41.0` Version Alignment & Official TextMate Grammar (`source.ichor`)
+
+Unifies all five Ichor product lines (**`ichor` compiler**, **`IchorCast`**, **`IchorUI Studio`**, **`ivim`** with `429/492` Neovim spec parity from `v0.40.1`, and **`Ichor Browser`** including `browser-v0.9.1` Chrome 159 Reddit & X parity) into a single Developer ID notarized + RFC 8032 Ed25519 signed all-platform release (`v0.41.0`), upgrades [`ichorlang.org`](https://ichorlang.org) and `README.md` from `v0.13.0` / `v0.3.0` to `v0.41.0`, aligns `ichor --version` & `ichor-lsp` to `0.41.0`, refreshes all 4 deterministic `stage0` seeds, and ships the official MIT TextMate grammar (`source.ichor`):
+
+- **Compiler, LSP & Release Pipeline Alignment**:
+  - Updated `ichor --version` / `--help` ([`compiler/ichorc.ichor`](compiler/ichorc.ichor)), `ichor-lsp` `serverInfo.version` ([`compiler/lsp.ichor`](compiler/lsp.ichor)), `IchorCast` updater version ([`raycast/app.ichor`](raycast/app.ichor)), and [`tests/ichorui_updater_test.ichor`](tests/ichorui_updater_test.ichor) to `0.41.0`.
+  - Refreshed all four bit-identical `Stage-1 == Stage-2` deterministic `bootstrap/ichor_stage0.*.gz` seeds (`PATH=/nonexistent`):
+    - `macos-arm64` (`1,982,041` B): `af5492e57d35e1f4aa494307c154dbd6d87999ac8f040b0130f5aa747f4d4eae`
+    - `linux-x64` (`2,285,664` B): `de16a24d48c2cf4a333c19130d3cdc3fd35d483f5022d0832287daf28850f095`
+    - `linux-arm64` (`1,970,280` B): `c102c36515cd6835dc36219573671adbd0299b7c9757bd0b5b5d32bbf0b21d54`
+    - `windows-x64` (`2,652,672` B): `a57566156b7ba7e978c130a924b1ff3a411c8e8fd822a4e0547fb9dfd20d8917`
+  - Added `--title` and `--latest` support to [`scripts/release-ichorcast.py`](scripts/release-ichorcast.py) while keeping all Apple Developer ID signing, notarization, Gatekeeper, and Ed25519 verification gates intact.
+- **Official Website Upgrade ([`site/app.ichor`](site/app.ichor), [`site/gen_site.ichor`](site/gen_site.ichor) → [`ichorlang.org`](https://ichorlang.org))**:
+  - Upgraded the pure-Ichor `std.ui` Wasm32 website from `v0.13.0` to `v0.41.0` while preserving its Constructivist Clockwork Noir design system, 4K promo reel, 60 FPS RGBA framebuffer canvas, live Wasm32 compute benchmarks, and live 6×6 Octagon DBM prover.
+  - Added the **Pure-Ichor Production Ecosystem** showcase (**IchorUI Studio**, **IchorCast v0.41.0**, **ivim**, **Ichor Browser**) with direct live Wasm app links (`ui.html`, `ichorcast.html`), a **Unified `v0.41.0` 5-Product / 5-Target Download & Verification Matrix**, Wave 9 vs Clang `-O3` & `ivim` 12/12 vs Neovim v0.13.0 benchmark tabs, and live `v0.41.0` Stage-1 == Stage-2 SHA-256 digests.
+- **Editor & GitHub Integration**:
+  - Added MIT-licensed official TextMate grammar (`source.ichor`) at [`editors/textmate/`](editors/textmate/) and standalone Linguist-ready mirror [`yetone/ichor-textmate`](https://github.com/yetone/ichor-textmate) (`v0.1.0`), plus `.gitattributes` rules for immediate `.ichor` GitHub syntax highlighting and non-Ichor language-bar filtering.
+
+---
+
 ## [0.40.1] - 2027-01-02
 
 ### Summary — `ivim` Reaches **429/492** (`+30` vs `v0.39.0`) Upstream Neovim v0.13.0 Functional Specs + Real-Config Hero GIF / Avante / Telescope 20× Speedup & 36× Lua VM Memory Reduction

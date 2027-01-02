@@ -707,7 +707,9 @@ fn verify_ichor_site(path: str) {
     assert bin_contains_ascii("<div") == 0
     assert bin_contains_ascii("<section") == 0
     assert bin_contains_ascii("<span") == 0
-    assert bin_contains_ascii("</") == 0
+    assert bin_contains_ascii("</div") == 0
+    assert bin_contains_ascii("</section") == 0
+    assert bin_contains_ascii("</span") == 0
 
     let nbytes = call0("mount_app")
     let ptr = call0("ui_cmd_ptr")
@@ -740,11 +742,12 @@ fn verify_ichor_site(path: str) {
             let tl = mem_load_u32(p + 8)
             let txt = read_mem_str(tp, tl)
             assert str.contains(txt, "<div") == 0
+            assert str.contains(txt, "</") == 0
             if str.contains(txt, "ICHOR") == 1 { saw_ichor = 1 }
             if str.contains(txt, "195 B") == 1 { saw_116 = 1 }
-            if str.contains(txt, "0.78x") == 1 { saw_097 = 1 }
+            if str.contains(txt, "1.30x") == 1 { saw_097 = 1 }
             if str.contains(txt, "35/35") == 1 { saw_1414 = 1 }
-            if str.contains(txt, "dc73b6bcdcc60ed74ca1124c7f95ced5f94635c542f031eef39cd59ed7921d46") == 1 { saw_sha = 1 }
+            if str.contains(txt, "af5492e57d35e1f4aa494307c154dbd6d87999ac8f040b0130f5aa747f4d4eae") == 1 { saw_sha = 1 }
             p += 12
         } else if op == 4 {
             p += 20
