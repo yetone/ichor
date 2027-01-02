@@ -14,6 +14,8 @@ extern "/usr/lib/libobjc.A.dylib" {
     fn objc_allocateClassPair(parent: i64, name: str, extra: i64) -> i64
     fn objc_registerClassPair(klass: i64)
     fn class_addMethod(klass: i64, sel: i64, imp: i64, enc: str) -> i64
+    fn class_getInstanceMethod(klass: i64, sel: i64) -> i64
+    fn method_setImplementation(method: i64, imp: i64) -> i64
     fn send0(obj: i64, op: i64) -> i64 = "objc_msgSend"
     fn send1(obj: i64, op: i64, a: i64) -> i64 = "objc_msgSend"
     fn send2(obj: i64, op: i64, a: i64, b: i64) -> i64 = "objc_msgSend"
@@ -144,6 +146,8 @@ fn on_event(ev: i64, wid: i64, value: i64) {
         }
     } else if kind == IUI_EV_DROP {
         assert str.eq(ui.drop_paths(), "/tmp/One.txt\n/tmp/第二个.txt") == 1
+    } else if kind == IUI_EV_KEY && ev == 91 && value == IUI_KEY_DOWN {
+        ui.set_selected(wid, ui.get_selected(wid) + 1)
     } else if kind == IUI_EV_CHANGE || kind == IUI_EV_SUBMIT || kind == IUI_EV_KEY {
         edits += 1
     }
@@ -195,6 +199,7 @@ fn churn(win: i64, rounds: i64) {
             let list = ui.list(box, 43)
             let _ = ui.add_rich_item(list, IUI_RITEM_SECTION, "", "Section", "", "", "", -1)
             ui.list_add(list, "Item")
+            ui.list_add(list, "Next")
             let canvas = ui.canvas(box, 80, 50, 44)
             let table = ui.table(box, 45, 46)
             ui.set_flex(table, 0)
@@ -211,6 +216,20 @@ fn churn(win: i64, rounds: i64) {
             ui.richtext_commit(rich)
             ui.relayout(win)
             ui.end_update()
+            // Tear down both sources of animation while they share a live timer.
+            ui.set_transform(box, 1500, 2250, 950)
+            let tween = ui.anim_tween(box, IUI_ANIM_SCALE, 950, 1000, 140, IUI_EASE_LINEAR, 0)
+            ui.set_selection_animated(list, 1)
+            ui.set_selected(list, 1)
+            ui.set_selected(list, 2)
+            mac.mac_motion_step(8)
+            assert ui.anim_is_running(tween) == 1 && ui.get_scale(box) > 950
+            let timer = get(mac.animation_timer(), "retain")
+            let pill = mac.mac_pill_layer(list)
+            assert timer != 0 && pill != 0 && get(pill, "isHidden") == 0
+            let _ = send(weak, "addObject:", timer)
+            let _ = send(weak, "addObject:", pill)
+            let _ = send(weak, "addObject:", get(ui.native_handle(box), "layer"))
             assert ui.native_handle(box) != 0 && ui.native_handle(btn) != 0
             assert ui.native_handle(list) != 0 && ui.native_handle(canvas) != 0
             let doc = L.get_aux_h(list)
@@ -243,6 +262,9 @@ fn churn(win: i64, rounds: i64) {
                 let _ = send(text_refs, "addObject:", field)
             }
             ui.destroy_widget(box)
+            assert mac.mac_pill_count() == 0 && mac.animation_timer() == 0 && ui.anim_active_count() == 0
+            assert get(timer, "isValid") == 0
+            let _ = get(timer, "release")
             assert ui.native_handle(rich) == 0 && L.get_aux_h(split) == 0
             assert ui.live_widget_count() == baseline + 1
             assert ui.native_handle(box) == 0 && ui.native_handle(btn) == 0
@@ -281,6 +303,11 @@ fn churn(win: i64, rounds: i64) {
 // AppKit and Core Animation finish work on several turns even when no
 // windows are on screen. Use the same quiet interval at both checkpoints.
 fn settled_heap() -> i64 {
+    let pool = get(objc_getClass("NSAutoreleasePool"), "new")
+    let _ = get(get(objc_getClass("NSApplication"), "sharedApplication"), "updateWindows")
+    let _ = get(objc_getClass("CATransaction"), "flush")
+    let _ = get(pool, "drain")
+    pump()
     var low = ui.clipboard_heap_bytes()
     var i: i64 = 0
     while i < 25 {
@@ -304,9 +331,7 @@ fn check_churn(hud: i64) {
     churn(hud, 1000)
     let after = settled_heap()
     if sample == 1 { let _ = os.kill_pid(os.getpid(), 17) }
-    let delta = str.from_i64(after - before)
-    let report = str.concat("1,000 HUD subtree cycles, 0 live handles, heap delta (bytes) = ", delta)
-    println(report)
+    mac_report_number("1,000 HUD subtree transform and sliding pill cycles, 0 live handles, heap delta (bytes) = ", after - before)
     // AppKit caches and the run loop can jitter between samples. The weak
     // handle check above has no tolerance, including pooled list subviews.
     assert after > 0 && after - before < 65536
@@ -323,9 +348,17 @@ fn check_windows(win: i64) {
         assert ui.is_window_visible(hud) == 1 && ui.is_window_visible(win) == 1
     }
     check_churn(hud)
+    mac_check_transform(hud)
+    mac_check_hud_rows(hud)
+    mac_check_hud(hud)
     // A queued message for a dead window cannot reach a re-used widget ID.
     mac.post_event(hud, 99, 100)
+    if headless == 0 {
+        ui.show_window(hud)
+        assert mac.mac_hud_count() == 1 && mac.animation_timer() != 0
+    }
     ui.close_window(hud)
+    assert mac.mac_hud_count() == 0 && mac.animation_timer() == 0
     assert ui.window_count() == 1 && closes == 1 && ui.is_window_visible(hud) == 0
     ui.close_window(hud)
     assert closes == 1
@@ -535,7 +568,7 @@ fn check_table(table: i64) {
     assert ui.table_sort_asc(table) == 0
     assert send(get(child(header, 0), "title"), "hasSuffix:", ns("▼")) != 0
     assert str.eq(ui.table_cell(table, 9999, 0), "alpha") == 1
-    println(str.concat("PASS 10,000 rows, native sort, edit, scroll, select. Reused row views = ", str.from_i64(n)))
+    mac_report_number("PASS 10,000 rows, native sort, edit, scroll, select. Reused row views = ", n)
 }
 
 fn check_tree(tree: i64) {
@@ -771,8 +804,190 @@ fn check_scrollbar(id: i64) {
     assert get(sv, "hasVerticalScroller") != 0 && get(sv, "autohidesScrollers") != 0
 }
 
+fn mac_report_number(label: str, value: i64) {
+    let number = str.from_i64(value)
+    let line = str.concat(label, number)
+    println(line)
+    ui.clipboard_dispose(line)
+    ui.clipboard_dispose(number)
+}
+
+fn mac_check_motion_defaults() {
+    let flag = os.getenv("ICHORUI_REDUCED_MOTION")
+    if str.len(flag) == 0 {
+        let workspace = get(objc_getClass("NSWorkspace"), "sharedWorkspace")
+        assert ui.is_reduced_motion() == (get(workspace, "accessibilityDisplayShouldReduceMotion") & 1)
+    } else { assert ui.is_reduced_motion() == str.eq(flag, "1") }
+    ui.clipboard_dispose(flag)
+    // Exercise both paths irrespective of the machine's accessibility settings.
+    ui.set_reduced_motion(0)
+    let hz = mac.display_refresh_hz()
+    assert hz >= 60 && hz <= 240 && ui.display_refresh_hz() == hz
+    var screen = get(objc_getClass("NSScreen"), "mainScreen")
+    if screen == 0 { screen = get(get(objc_getClass("NSScreen"), "screens"), "firstObject") }
+    if send(screen, "respondsToSelector:", sel_registerName("maximumFramesPerSecond")) != 0 {
+        let fps = get(screen, "maximumFramesPerSecond")
+        assert hz == (if fps < 60 { 60 } else if fps > 240 { 240 } else { fps })
+    } else { assert hz == 60 }
+    mac_report_number("PASS native reduced motion preference and refresh rate (Hz) = ", hz)
+}
+
+// Only replace the getter in this test process, and restore it before
+// pumping AppKit. This also covers ProMotion on a 60 Hz test host.
+static mut mac_test_hz: i64 = 120
+fn mac_test_screen_rate(obj: i64, cmd: i64) -> i64 { mac_test_hz }
+fn mac_screen_rate_imp() -> i64 with sys.Ffi { __raw.ptr_to_i64(__raw.fn_ptr(mac_test_screen_rate)) }
+
+fn mac_check_timer_rates(id: i64) {
+    let screen = get(objc_getClass("NSScreen"), "mainScreen")
+    let method = class_getInstanceMethod(get(screen, "class"), sel_registerName("maximumFramesPerSecond"))
+    if method == 0 { return }
+    let original = method_setImplementation(method, mac_screen_rate_imp())
+    mac_test_hz = 30
+    let low = ui.display_refresh_hz()
+    mac_test_hz = 360
+    let high = ui.display_refresh_hz()
+    mac_test_hz = 120
+    let tween = ui.anim_tween(id, IUI_ANIM_CUSTOM, 0, 200, 200, IUI_EASE_LINEAR, 0)
+    let _ = method_setImplementation(method, original)
+    assert low == 60 && high == 240
+    let interval = component(mac.animation_timer(), sel_registerName("timeInterval"))
+    assert math.abs(interval - 1.0 / 120.0) < 0.0000001
+    mac.mac_motion_step(0)
+    assert ui.anim_value(tween) == 1
+    mac.mac_motion_step(500)
+    assert ui.anim_value(tween) == 101
+    ui.anim_cancel(tween)
+    assert mac.animation_timer() == 0
+    println("PASS simulated 120 Hz NSTimer, screen rate limits and 1..100 ms tick clamp")
+}
+
+// KVC boxes the real CALayer struct. Read the complete 128 bytes, including
+// the entries that must stay zero and the two homogeneous diagonal entries.
+fn mac_value(obj: i64, key: str) -> i64 { send(obj, "valueForKey:", ns(key)) }
+
+fn mac_assert_matrix(layer: i64, scale: f64, x: f64, y: f64) with sys.Ffi {
+    let matrix = mac_value(layer, "transform")
+    assert matrix != 0 && send(layer, "animationForKey:", ns("transform")) == 0
+    let buf = __raw.stack_alloc(128)
+    let _ = send2(matrix, sel_registerName("getValue:size:"), __raw.ptr_to_i64(buf), 128)
+    var i: i64 = 0
+    while i < 16 {
+        let entry = os.f64_from_bits(__raw.load64(buf, i * 8))
+        if i == 0 || i == 5 { assert entry == scale }
+        else if i == 10 || i == 15 { assert entry == 1.0 }
+        else if i == 12 { assert entry == x }
+        else if i == 13 { assert entry == y }
+        else { assert entry == 0.0 }
+        i += 1
+    }
+}
+
+fn mac_check_transform(id: i64) {
+    let window = L.kind(id) == WK_WINDOW
+    let view = if window { get(ui.native_handle(id), "contentView") } else { ui.native_handle(id) }
+    let win = L.window_of(id)
+    let original = mac_value(view, "frame")
+    let w = frame_value(view, 16) as f64
+    let h = frame_value(view, 24) as f64
+    assert w > 0.0 && h > 0.0
+    ui.set_transform(id, 0, 0, 1000)
+    let layer = get(view, "layer")
+    assert get(view, "wantsLayer") != 0 && layer != 0
+    let point = mac_value(layer, "anchorPoint")
+    var anchor = IUI_ANCHOR_CENTER
+    while anchor <= IUI_ANCHOR_TOP {
+        ui.set_transform_anchor(id, anchor)
+        ui.set_transform(id, 1250, -2500, 750)
+        let ax = if anchor == IUI_ANCHOR_BOTTOM_RIGHT { w } else { w * 0.5 }
+        var ay = if anchor == IUI_ANCHOR_CENTER { h * 0.5 } else if anchor == IUI_ANCHOR_TOP { 0.0 } else { h }
+        if get(view, "isFlipped") == 0 { ay = h - ay }
+        mac_assert_matrix(layer, 0.75, 1.25 + ax * 0.25, ay * 0.25 - 2.5)
+        ui.relayout(win)
+        ui.relayout(win)
+        mac_assert_matrix(layer, 0.75, 1.25 + ax * 0.25, ay * 0.25 - 2.5)
+        assert send(original, "isEqual:", mac_value(view, "frame")) != 0
+        assert send(point, "isEqual:", mac_value(layer, "anchorPoint")) != 0
+        ui.set_transform(id, 0, 0, 1000)
+        mac_assert_matrix(layer, 1.0, 0.0, 0.0)
+        assert send(original, "isEqual:", mac_value(view, "frame")) != 0
+        anchor += 1
+    }
+    ui.set_transform_anchor(id, IUI_ANCHOR_CENTER)
+    if L.kind(id) != WK_WINDOW {
+        ui.set_transform(id, 0, 0, 500)
+        ui.set_size(id, 263, 113)
+        ui.relayout(win)
+        assert frame_value(view, 16) == 263 && frame_value(view, 24) == 113
+        mac_assert_matrix(layer, 0.5, 65.75, 28.25)
+        ui.set_transform(id, 0, 0, 1000)
+    }
+}
+
+fn mac_wait_motion() {
+    let deadline = os.epoch_ms() + 2000
+    while mac.animation_timer() != 0 && os.epoch_ms() < deadline { pump() }
+    assert mac.animation_timer() == 0 && mac.mac_hud_count() == 0
+}
+
+fn mac_check_hud(hud: i64) {
+    let native = ui.native_handle(hud)
+    let view = get(native, "contentView")
+    let layer = get(view, "layer")
+    let alpha = sel_registerName("alphaValue")
+    ui.show_window(hud)
+    assert ui.is_window_visible(hud) == 1
+    if headless == 0 {
+        assert mac.animation_timer() != 0 && component(native, alpha) == 0.0
+        let d = 1.0 - 0.985
+        mac_assert_matrix(layer, 0.985, (frame_value(view, 16) as f64) * 0.5 * d, 6.0 + (frame_value(view, 24) as f64) * 0.5 * d)
+        mac.mac_motion_step(32)
+        assert component(native, alpha) > 0.0 && component(native, alpha) < 1.0
+        mac_wait_motion()
+        assert component(native, alpha) == 1.0
+        mac_assert_matrix(layer, 1.0, 0.0, 0.0)
+        ui.hide_window(hud)
+        mac.mac_motion_step(45)
+        let partial = component(native, alpha)
+        assert ui.is_window_visible(hud) == 0 && get(native, "isVisible") != 0
+        assert partial > 0.0 && partial < 1.0
+        let mid = mac_value(layer, "transform")
+        ui.show_window(hud)
+        assert component(native, alpha) == partial && send(mid, "isEqual:", mac_value(layer, "transform")) != 0
+        mac.mac_motion_step(32)
+        assert component(native, alpha) > partial
+        mac_wait_motion()
+        assert ui.is_window_visible(hud) == 1 && component(native, alpha) == 1.0
+        mac_assert_matrix(layer, 1.0, 0.0, 0.0)
+    }
+    ui.hide_window(hud)
+    if headless == 0 {
+        mac.mac_motion_step(89)
+        assert get(native, "isVisible") != 0 && component(native, alpha) < 1.0
+        mac.mac_motion_step(1)
+    }
+    assert ui.is_window_visible(hud) == 0 && component(native, alpha) == 1.0 && mac.animation_timer() == 0
+    mac_assert_matrix(layer, 1.0, 0.0, 0.0)
+    ui.set_reduced_motion(1)
+    ui.show_window(hud)
+    assert ui.is_window_visible(hud) == 1 && component(native, alpha) == 1.0 && mac.animation_timer() == 0
+    ui.hide_window(hud)
+    assert ui.is_window_visible(hud) == 0 && component(native, alpha) == 1.0 && mac.animation_timer() == 0
+    mac_assert_matrix(layer, 1.0, 0.0, 0.0)
+    ui.set_reduced_motion(0)
+    if headless == 1 { println("PASS synchronous headless HUD and reduced motion") }
+    else { println("PASS visible HUD entrance, mid-hide reversal, 90 ms exit and reduced motion") }
+}
+
 fn check_animation(win: i64, root: i64) {
     let box = ui.vstack(root)
+    mac_check_timer_rates(box)
+    ui.set_flex(box, 0)
+    ui.set_size(box, 211, 83)
+    ui.relayout(win)
+    mac_check_transform(box)
+    mac_check_transform(win)
+    println("PASS view and window transform matrices, three anchors, resize and identity without frame drift")
     let view = ui.native_handle(box)
     let alpha = sel_registerName("alphaValue")
     ui.set_opacity(box, 500)
@@ -784,7 +999,8 @@ fn check_animation(win: i64, root: i64) {
     let timer = get(mac.animation_timer(), "retain")
     assert timer != 0 && get(timer, "isValid") != 0
     let interval = component(timer, sel_registerName("timeInterval"))
-    assert interval > 0.015 && interval < 0.018
+    let expected = 1.0 / (mac.display_refresh_hz() as f64)
+    assert interval > expected - 0.000001 && interval < expected + 0.000001
     let spring = ui.anim_spring(box, IUI_ANIM_CUSTOM, -1000, 1000, 180, 22, 88)
     assert mac.animation_timer() == timer
     let deadline = os.epoch_ms() + 6500
@@ -802,7 +1018,156 @@ fn check_animation(win: i64, root: i64) {
     assert mac.animation_timer() != 0
     ui.destroy_widget(box)
     assert mac.animation_timer() == 0
-    println("PASS native window/view opacity, one 16 ms timer, tween and spring convergence, idle invalidation")
+    println("PASS native window/view opacity, one adaptive timer, tween and spring convergence, idle invalidation")
+}
+
+// Compare to the actual document subview, so the test is independent of the
+// backend's layout constants and includes any scrollbar or cell insets.
+fn mac_assert_pill(pill: i64, row: i64) {
+    assert get(pill, "isHidden") == 0
+    assert send(mac_value(row, "frame"), "isEqual:", mac_value(pill, "frame")) != 0
+    assert get(get(row, "layer"), "backgroundColor") == 0
+    assert get(get(pill, "animationKeys"), "count") == 0
+}
+
+fn mac_check_hud_rows(win: i64) {
+    // The HUD reuses rows. Resize a normal row while targeting the taller
+    // calculator card, then remove another active pill from the same timer.
+    ui.begin_update()
+    let root = ui.vstack(win)
+    let grid = ui.grid(root, 2, 0)
+    ui.list_add(grid, "A")
+    ui.list_add(grid, "B")
+    let list = ui.list(root, 0)
+    ui.set_flex(list, 0)
+    ui.set_size(list, 320, 160)
+    ui.list_add(list, "Row")
+    let _ = ui.add_rich_item(list, IUI_RITEM_CALC, "", "4", "2 + 2", "Math", "", -1)
+    ui.relayout(win)
+    ui.end_update()
+    ui.set_selected(grid, 0)
+    ui.set_selected(list, 0)
+    ui.set_selection_animated(grid, 1)
+    ui.set_selection_animated(list, 1)
+    let pill = mac.mac_pill_layer(list)
+    let doc = L.get_aux_h(list)
+    mac_assert_pill(pill, child(doc, 0))
+    let w = frame_value(pill, 16)
+    let h = frame_value(pill, 24)
+    ui.set_selected(grid, 1)
+    let timer = mac.animation_timer()
+    ui.set_size(list, 288, 160)
+    ui.relayout(win)
+    ui.set_selected(list, 1)
+    mac.mac_motion_step(16)
+    assert frame_value(pill, 16) < w && frame_value(pill, 16) > 268
+    assert frame_value(pill, 24) > h && frame_value(pill, 24) < 98
+    ui.set_selection_animated(grid, 0)
+    assert mac.mac_pill_count() == 1 && mac.mac_pill_layer(list) == pill
+    assert timer != 0 && mac.animation_timer() == timer
+    mac.mac_motion_step(69)
+    mac_assert_pill(pill, child(doc, 1))
+    assert mac.animation_timer() == 0
+    ui.destroy_widget(root)
+    assert mac.mac_pill_count() == 0
+    println("PASS shared timer, HUD variable row height and width, simultaneous pill cleanup")
+}
+
+fn mac_check_pill(id: i64) {
+    let win = L.window_of(id)
+    let kind = L.kind(id)
+    let doc = if kind == WK_TABLE { L.get_aux2_h(id) } else { L.get_aux_h(id) }
+    ui.set_theme(win, IUI_THEME_ICHOR)
+    ui.begin_update()
+    if kind == WK_TABLE { let _ = ui.table_add_col(id, "Value", 1) }
+    var row: i64 = 0
+    while row < 5 {
+        if kind == WK_TABLE { let _ = ui.table_add_row(id, "Item") }
+        else { ui.list_add(id, "Item") }
+        row += 1
+    }
+    ui.relayout(win)
+    ui.end_update()
+    if kind == WK_TABLE { ui.table_commit(id) }
+    ui.set_selected(id, -1)
+    ui.set_selection_animated(id, 1)
+    let pill = mac.mac_pill_layer(id)
+    let parent = get(doc, "layer")
+    assert pill != 0 && mac.mac_pill_count() == 1 && get(pill, "isHidden") != 0
+    assert get(pill, "superlayer") == parent && get(get(parent, "sublayers"), "firstObject") == pill
+    assert component(pill, sel_registerName("cornerRadius")) > 0.0 && component(pill, sel_registerName("borderWidth")) == 1.0
+    assert get(pill, "borderColor") != 0 && get(pill, "backgroundColor") != 0
+    assert rgb(send(objc_getClass("NSColor"), "colorWithCGColor:", get(pill, "backgroundColor"))) == 0xC42B22
+    ui.set_selected(id, 0)
+    mac_assert_pill(pill, child(doc, 0))
+    assert mac.animation_timer() == 0
+    ui.set_selected(id, 1)
+    ui.set_selected(id, 0)
+    assert mac.animation_timer() == 0
+    ui.set_selected(id, 4)
+    let timer = get(mac.animation_timer(), "retain")
+    assert timer != 0 && get(get(child(doc, 4), "layer"), "backgroundColor") == 0
+    // An unrelated core cancellation cannot invalidate a native animation.
+    let tween = ui.anim_tween(id, IUI_ANIM_CUSTOM, 0, 100, 100, IUI_EASE_LINEAR, 0)
+    ui.anim_cancel(tween)
+    assert mac.animation_timer() == timer
+    mac.mac_motion_step(8)
+    mac.mac_motion_step(8)
+    let y = frame_value(pill, 8)
+    assert y > frame_value(child(doc, 0), 8) && y < frame_value(child(doc, 4), 8)
+    if kind == WK_GRID {
+        assert frame_value(pill, 0) > frame_value(child(doc, 0), 0)
+        assert frame_value(pill, 0) < frame_value(child(doc, 4), 0)
+    }
+    let mid = mac_value(pill, "frame")
+    ui.set_selected(id, 2)
+    assert send(mid, "isEqual:", mac_value(pill, "frame")) != 0 && mac.animation_timer() == timer
+    mac.mac_motion_step(16)
+    assert send(mid, "isEqual:", mac_value(pill, "frame")) == 0
+    mac.mac_motion_step(68)
+    assert mac.animation_timer() == timer
+    mac.mac_motion_step(1)
+    mac_assert_pill(pill, child(doc, 2))
+    assert mac.animation_timer() == 0 && get(timer, "isValid") == 0
+    let _ = get(timer, "release")
+    ui.set_theme(win, IUI_THEME_NORD)
+    assert rgb(send(objc_getClass("NSColor"), "colorWithCGColor:", get(pill, "backgroundColor"))) == 0x88C0D0
+    mac_assert_pill(pill, child(doc, 2))
+    let hit = if kind == WK_LIST { child(doc, 3) } else { get(get(child(doc, 3), "subviews"), "lastObject") }
+    let _ = send(hit, "performClick:", 0)
+    assert ui.get_selected(id) == 3 && mac.animation_timer() != 0
+    mac_wait_motion()
+    mac_assert_pill(pill, child(doc, 3))
+    ui.set_selected(id, 0)
+    ui.simulate_key(id, IUI_KEY_DOWN)
+    mac.mac_motion_step(8)
+    ui.simulate_key(id, IUI_KEY_DOWN)
+    assert ui.get_selected(id) == 2 && mac.animation_timer() != 0
+    mac.mac_motion_step(85)
+    mac_assert_pill(pill, child(doc, 2))
+    assert mac.animation_timer() == 0
+    ui.set_reduced_motion(1)
+    ui.set_selected(id, 4)
+    assert mac.animation_timer() == 0
+    mac_assert_pill(pill, child(doc, 4))
+    ui.set_reduced_motion(0)
+    ui.set_selected(id, 0)
+    ui.set_selected(id, -1)
+    assert get(pill, "isHidden") != 0 && mac.animation_timer() == 0
+    ui.set_selected(id, 1)
+    let _ = get(pill, "retain")
+    ui.set_selection_animated(id, 0)
+    assert get(pill, "superlayer") == 0 && mac.mac_pill_count() == 0
+    assert get(get(child(doc, 1), "layer"), "backgroundColor") != 0
+    let _ = get(pill, "release")
+    ui.set_selection_animated(id, 1)
+    let next_pill = get(mac.mac_pill_layer(id), "retain")
+    mac_assert_pill(next_pill, child(doc, 1))
+    if kind == WK_TABLE { ui.table_clear(id) } else { ui.list_clear(id) }
+    assert get(next_pill, "isHidden") != 0 && mac.animation_timer() == 0
+    ui.destroy_widget(id)
+    assert get(next_pill, "superlayer") == 0 && mac.mac_pill_count() == 0
+    let _ = get(next_pill, "release")
 }
 
 fn check_native_widgets(win: i64, root: i64) {
@@ -810,6 +1175,10 @@ fn check_native_widgets(win: i64, root: i64) {
     check_split(root, 1)
     check_split(root, 0)
     check_animation(win, root)
+    mac_check_pill(ui.list(root, 91))
+    mac_check_pill(ui.grid(root, 3, 91))
+    mac_check_pill(ui.table(root, 91, 0))
+    println("PASS list, grid, table pills, retargeting, native clicks, simulated arrows, reduced motion, theme and teardown")
     let box = ui.vstack(root)
     check_scrollbar(ui.list(box, 0))
     check_scrollbar(ui.scroll(box))
@@ -918,7 +1287,10 @@ fn check_table_input(id: i64) {
 }
 
 pub fn main() -> i64 {
+    let early_hz = ui.display_refresh_hz()
     assert ui.platform() == IUI_PLAT_MACOS && ui.backend_active() == 1
+    assert early_hz == ui.display_refresh_hz()
+    mac_check_motion_defaults()
     // AppKit holds newly initialized text views until launch notifications
     // finish, including when the test drives the run loop without NSApp.run.
     let _ = get(get(objc_getClass("NSApplication"), "sharedApplication"), "finishLaunching")

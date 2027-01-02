@@ -51,6 +51,7 @@ const MAC_KEY_CMD_D: i64     = 15
 
 // ObjC runtime & AppKit function pointers
 static mut g_mac_ready: i64 = 0
+static mut g_mac_appkit: i64 = 0
 static mut g_objc_cls: i64 = 0
 static mut g_objc_sel: i64 = 0
 static mut g_objc_msg: i64 = 0
@@ -166,6 +167,10 @@ static mut g_s_set_tint: i64 = 0
 static mut g_s_set_tag: i64 = 0
 static mut g_s_set_wants_lay: i64 = 0
 static mut g_s_layer: i64 = 0
+static mut g_s_set_transform: i64 = 0
+static mut g_s_flipped: i64 = 0
+static mut g_s_set_alpha: i64 = 0
+static mut g_s_reduce_motion: i64 = 0
 static mut g_s_set_bg: i64 = 0
 static mut g_s_set_cr: i64 = 0
 static mut g_s_set_bw: i64 = 0
@@ -756,7 +761,7 @@ fn objc_win_resign_key(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     }
     let nswin = msg0(notif_p, "object")
     let wid = L.find_by_native_h(nswin)
-    if L.is_window_open(wid) == 1 && L.get_hud(wid) == 1 {
+    if L.is_window_open(wid) == 1 && L.get_hud(wid) == 1 && L.get_visible(wid) == 1 {
         emit_event(wid, MAC_EV_BLUR, L.get_ev_id(wid), 0)
     }
     0
@@ -806,7 +811,7 @@ fn objc_on_action(self_p: i64, cmd_p: i64, sender_p: i64) -> i64 {
         g_last_sel_wid = lw
         g_last_sel_idx = ridx
         L.set_selected(lw, ridx)
-        if L.kind(lw) == WK_GRID { refresh_grid_selection(lw) } else { refresh_list_selection(lw) }
+        mac_selection_changed(lw)
         L.begin_update()
         emit_event(lw, MAC_EV_SELECT, L.get_ev_id(lw), ridx)
         if was_same == 1 {
@@ -939,12 +944,19 @@ fn objc_win_close(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     0
 }
 
+// Like timer completions, changing the core preference can dispatch user
+// events. Keep that work on the AppKit target, outside FFI-only paint paths.
+fn mac_motion_preference(self_p: i64, cmd_p: i64, enable: i64) -> i64 {
+    if enable == 1 { IchorUiCore.set_reduced_motion(1) }
+    IchorUiCore.is_reduced_motion()
+}
+
 fn objc_on_timer(self_p: i64, cmd_p: i64, timer_p: i64) -> i64 {
     if timer_p != 0 && timer_p == g_anim_timer {
         let now = time.now_ns() / 1000000
         let dt = now - g_anim_ms
         g_anim_ms = now
-        if IchorUiCore.anim_step(dt) == 0 && g_anim_timer == timer_p { set_anim_running(0) }
+        mac_motion_step(dt)
         return 0
     }
     if timer_p != 0 && timer_p == g_clip_paste_timer { finish_clip_paste(); return 0 }
@@ -1017,25 +1029,41 @@ fn add_objc_method(klass: i64, sel_name: str, imp_ptr: Ptr, enc: str) with sys.F
     cstr_free(cs)
 }
 
+// display_refresh_hz is also a public query before the first widget exists.
+// Load just the runtime/AppKit here, without starting the application loop.
+fn mac_load_appkit() -> i64 with sys.Ffi {
+    if g_mac_appkit != 0 { return 1 }
+    if __raw.target_os() != 1 { return 0 }
+    let h_objc = __libc.dlopen("/usr/lib/libobjc.A.dylib", 1)
+    let h_app = __libc.dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", 1)
+    if __raw.is_null(h_objc) == 1 || __raw.is_null(h_app) == 1 { return 0 }
+    g_objc_cls = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_getClass"))
+    g_objc_sel = __raw.ptr_to_i64(__libc.dlsym(h_objc, "sel_registerName"))
+    g_objc_msg = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_msgSend"))
+    g_objc_alloc_cls = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_allocateClassPair"))
+    g_objc_add_meth = __raw.ptr_to_i64(__libc.dlsym(h_objc, "class_addMethod"))
+    g_objc_reg_cls = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_registerClassPair"))
+    if g_objc_msg == 0 || g_objc_alloc_cls == 0 { return 0 }
+
+    g_mac_appkit = __raw.ptr_to_i64(h_app)
+    1
+}
+
 pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_dispatch_fn = cb
     g_has_dispatch = 1
     if g_mac_ready == 1 { return 1 }
-    if __raw.target_os() != 1 { return 0 }
+    if mac_load_appkit() == 0 { return 0 }
 
     g_headless = IchorUiCore.is_headless()
 
-    let h_objc = __libc.dlopen("/usr/lib/libobjc.A.dylib", 1)
-    let h_app = __libc.dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", 1)
+    let h_app = __raw.i64_to_ptr(g_mac_appkit)
     let h_fnd = __libc.dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", 1)
     let h_qc = __libc.dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 1)
     let h_carb = __libc.dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", 1)
     let h_as = __libc.dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", 1)
     let h_cf = __libc.dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 1)
-    if __raw.is_null(h_objc) == 1 || __raw.is_null(h_app) == 1 || __raw.is_null(h_fnd) == 1 {
-        return 0
-    }
-    let _ = h_qc
+    if __raw.is_null(h_fnd) == 1 || __raw.is_null(h_qc) == 1 { return 0 }
     if __raw.is_null(h_carb) == 0 {
         g_carb_get_tgt = __raw.ptr_to_i64(__libc.dlsym(h_carb, "GetApplicationEventTarget"))
         g_carb_inst_hnd = __raw.ptr_to_i64(__libc.dlsym(h_carb, "InstallEventHandler"))
@@ -1069,14 +1097,6 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
         g_clip_close = __raw.ptr_to_i64(__libc.dlsym(h_sys, "close"))
     }
 
-    g_objc_cls = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_getClass"))
-    g_objc_sel = __raw.ptr_to_i64(__libc.dlsym(h_objc, "sel_registerName"))
-    g_objc_msg = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_msgSend"))
-    g_objc_alloc_cls = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_allocateClassPair"))
-    g_objc_add_meth = __raw.ptr_to_i64(__libc.dlsym(h_objc, "class_addMethod"))
-    g_objc_reg_cls = __raw.ptr_to_i64(__libc.dlsym(h_objc, "objc_registerClassPair"))
-    if g_objc_msg == 0 || g_objc_alloc_cls == 0 { return 0 }
-
     if __raw.is_null(h_sys) == 1 { return 0 }
     // dispatch_get_main_queue() is an inline reference to this libdispatch object.
     g_main_queue = __raw.ptr_to_i64(__libc.dlsym(h_sys, "_dispatch_main_q"))
@@ -1089,6 +1109,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_proc_shortcuts = Vec.with_capacity(16)
     g_timer_evs = Vec.with_capacity(16)
     g_timer_wins = Vec.with_capacity(16)
+    g_hud_motion = Vec.with_capacity(4 * MAC_HUD_STRIDE)
 
     // Pre-cache hot Objective-C classes, selectors, workspace & permanent resource maps
     g_c_tf = cls("NSTextField")
@@ -1122,6 +1143,9 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_s_set_tag = sel("setTag:")
     g_s_set_wants_lay = sel("setWantsLayer:")
     g_s_layer = sel("layer")
+    g_s_set_transform = sel("setTransform:")
+    g_s_flipped = sel("isFlipped")
+    g_s_set_alpha = sel("setAlphaValue:")
     g_s_set_bg = sel("setBackgroundColor:")
     g_s_set_cr = sel("setCornerRadius:")
     g_s_set_bw = sel("setBorderWidth:")
@@ -1165,6 +1189,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_in_cap = Vec.with_capacity(64)
     g_in_str = StrVec.with_capacity(64)
 
+    g_mac_pills = Vec.with_capacity(8 * MAC_PILL_STRIDE)
     g_lv_wid = Vec.with_capacity(8)
     g_lv_clip = Vec.with_capacity(8)
     g_lv_last_w = Vec.with_capacity(8)
@@ -1289,6 +1314,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
             add_objc_method(tc, "windowDidResize:", __raw.fn_ptr(objc_win_resize), "v@:@")
             add_objc_method(tc, "windowWillClose:", __raw.fn_ptr(objc_win_close), "v@:@")
             add_objc_method(tc, "windowDidResignKey:", __raw.fn_ptr(objc_win_resign_key), "v@:@")
+            add_objc_method(tc, "ichorReduceMotion:", __raw.fn_ptr(mac_motion_preference), "q@:q")
             add_objc_method(tc, "onTimer:", __raw.fn_ptr(objc_on_timer), "v@:@")
             add_objc_method(tc, "onListScroll:", __raw.fn_ptr(objc_list_scroll), "v@:@")
             add_objc_method(tc, "control:textView:doCommandBySelector:", __raw.fn_ptr(objc_do_command), "c@:@@:")
@@ -1296,6 +1322,19 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
         }
     }
     g_target = msg0(msg0(tc, "alloc"), "init")
+
+    // Resolve the environment once here. Drawing callbacks only read the
+    // core's cached flag, including subsequent explicit application overrides.
+    let _ = IchorUiCore.is_reduced_motion()
+    g_s_reduce_motion = sel("ichorReduceMotion:")
+    let motion = os.getenv("ICHORUI_REDUCED_MOTION")
+    if str.len(motion) == 0 {
+        let reduce = sel("accessibilityDisplayShouldReduceMotion")
+        if msg1(g_ws, "respondsToSelector:", reduce) != 0 && fmsg0(g_ws, reduce) != 0 {
+            let _ = fmsg1(g_target, g_s_reduce_motion, 1)
+        }
+    }
+    IchorUiCore.clipboard_dispose(motion)
 
     g_mac_ready = 1
     if g_headless == 1 { let _ = clipboard_private_board(1) }
@@ -2175,6 +2214,223 @@ fn find_or_add_lv(wid: i64) -> i64 with sys.Ffi {
     idx
 }
 
+// One owned layer per opted-in document, independent of recycled row views.
+// Packed records: widget, layer, elapsed (-1 hidden), start and goal xywh.
+// Keep floating-point start coordinates for continuous mid-glide retargets.
+const MAC_PILL_MS: i64 = 85
+const MAC_PILL_LAYER: i64 = 1
+const MAC_PILL_TIME: i64 = 2
+const MAC_PILL_FROM: i64 = 3
+const MAC_PILL_TO: i64 = 7
+const MAC_PILL_STRIDE: i64 = 11
+static mut g_mac_pills: Vec = 0
+
+pub fn mac_pill_count() -> i64 {
+    if g_mac_ready == 0 { return 0 }
+    g_mac_pills.len() / MAC_PILL_STRIDE
+}
+
+fn mac_pill_slot(id: i64) -> i64 {
+    if g_mac_ready == 0 { return -1 }
+    var b: i64 = 0
+    while b < g_mac_pills.len() {
+        if g_mac_pills[b] == id { return b }
+        b += MAC_PILL_STRIDE
+    }
+    return -1
+}
+
+pub fn mac_pill_layer(id: i64) -> i64 {
+    let b = mac_pill_slot(id)
+    if b < 0 { return 0 }
+    g_mac_pills[b + MAC_PILL_LAYER]
+}
+
+fn mac_pill_active() -> i64 {
+    var b: i64 = 0
+    while b < g_mac_pills.len() {
+        let t = g_mac_pills[b + MAC_PILL_TIME]
+        if t >= 0 && t < MAC_PILL_MS { return 1 }
+        b += MAC_PILL_STRIDE
+    }
+    0
+}
+
+fn mac_pill_colors(layer: i64, theme: i64) with sys.Ffi {
+    let rgb = mt_sel_rgb(theme)
+    let border = mt_sel_border_alpha(theme)
+    let alpha = if border > 0.0 { border } else { mt_border_alpha(theme) }
+    catx_begin_no_anim()
+    let _ = fmsg1(layer, g_s_set_bg, cgcolor_rgb(rgb, mt_sel_alpha(theme)))
+    let _ = fmsg1(layer, g_s_set_bc, cgcolor_rgb(rgb, alpha))
+    catx_commit()
+}
+
+fn mac_pill_coord(index: i64, progress: f64) -> f64 {
+    let start = os.f64_from_bits(g_mac_pills[index + MAC_PILL_FROM])
+    let goal = g_mac_pills[index + MAC_PILL_TO] as f64
+    if progress >= 1.0 { return goal }
+    start + (goal - start) * progress
+}
+
+fn mac_pill_step(dt_ms: i64) with sys.Ffi {
+    if mac_pill_active() == 0 { return }
+    let snap = fmsg1(g_target, g_s_reduce_motion, 0)
+    catx_begin_no_anim()
+    var b: i64 = 0
+    while b < g_mac_pills.len() {
+        let t = g_mac_pills[b + MAC_PILL_TIME]
+        if t >= 0 && t < MAC_PILL_MS {
+            let elapsed = if snap == 1 || t + dt_ms >= MAC_PILL_MS { MAC_PILL_MS } else { t + dt_ms }
+            g_mac_pills[b + MAC_PILL_TIME] = elapsed
+            let p = mac_spring_progress(elapsed, MAC_PILL_MS)
+            // CGRect is a homogeneous four-double aggregate on arm64.
+            let _ = __raw.call_objc_rgba(g_objc_msg, g_mac_pills[b + MAC_PILL_LAYER], g_s_set_frame,
+                mac_pill_coord(b, p), mac_pill_coord(b + 1, p), mac_pill_coord(b + 2, p), mac_pill_coord(b + 3, p))
+        }
+        b += MAC_PILL_STRIDE
+    }
+    catx_commit()
+}
+
+fn mac_pill_target(b: i64, x: i64, y: i64, w: i64, h: i64) with sys.Ffi {
+    let layer = g_mac_pills[b + MAC_PILL_LAYER]
+    let t = g_mac_pills[b + MAC_PILL_TIME]
+    if w <= 0 || h <= 0 {
+        if t >= 0 {
+            g_mac_pills[b + MAC_PILL_TIME] = -1
+            catx_begin_no_anim()
+            let _ = fmsg1(layer, g_s_set_hidden, 1)
+            catx_commit()
+            if t < MAC_PILL_MS { set_anim_running(IchorUiCore.anim_active_count()) }
+        }
+        return
+    }
+    let goal = b + MAC_PILL_TO
+    let snap = fmsg1(g_target, g_s_reduce_motion, 0)
+    // Scroll/layout notifications for an unchanged destination must not
+    // restart a spring. A new destination starts at the current model frame.
+    if t >= 0 && (snap == 0 || t == MAC_PILL_MS) &&
+        g_mac_pills[goal] == x && g_mac_pills[goal + 1] == y &&
+        g_mac_pills[goal + 2] == w && g_mac_pills[goal + 3] == h { return }
+    if t < 0 || snap == 1 {
+        g_mac_pills[b + MAC_PILL_TIME] = MAC_PILL_MS
+        catx_begin_no_anim()
+        set_frame(layer, x, y, w, h)
+        let _ = fmsg1(layer, g_s_set_hidden, 0)
+        catx_commit()
+    } else {
+        let p = mac_spring_progress(t, MAC_PILL_MS)
+        var i: i64 = 0
+        while i < 4 {
+            g_mac_pills[b + MAC_PILL_FROM + i] = os.f64_to_bits(mac_pill_coord(b + i, p))
+            i += 1
+        }
+        // Opposite key repeats can land back at the starting row before
+        // the first tick. There is no distance left to animate in that case.
+        let from = b + MAC_PILL_FROM
+        let arrived = os.f64_from_bits(g_mac_pills[from]) == (x as f64) &&
+            os.f64_from_bits(g_mac_pills[from + 1]) == (y as f64) &&
+            os.f64_from_bits(g_mac_pills[from + 2]) == (w as f64) &&
+            os.f64_from_bits(g_mac_pills[from + 3]) == (h as f64)
+        g_mac_pills[b + MAC_PILL_TIME] = if arrived { MAC_PILL_MS } else { 0 }
+    }
+    g_mac_pills[goal] = x
+    g_mac_pills[goal + 1] = y
+    g_mac_pills[goal + 2] = w
+    g_mac_pills[goal + 3] = h
+    set_anim_running(IchorUiCore.anim_active_count())
+}
+
+fn mac_pill_doc(id: i64) -> i64 {
+    if L.kind(id) == WK_TABLE { L.get_aux2_h(id) } else { L.get_aux_h(id) }
+}
+
+fn mac_pill_sync(id: i64) with sys.Ffi {
+    let b = mac_pill_slot(id)
+    if b < 0 { return }
+    let doc = mac_pill_doc(id)
+    let k = L.kind(id)
+    let idx = L.get_selected(id)
+    let count = if k == WK_TABLE { L.table_row_count(id) } else { L.item_count(id) }
+    if doc == 0 || idx < 0 || idx >= count {
+        mac_pill_target(b, 0, 0, 0, 0)
+    } else if k == WK_TABLE {
+        mac_pill_target(b, 0, idx * DATA_ROW_H, ffi_objc_frame_wh(doc) >> 32, DATA_ROW_H)
+    } else if k == WK_LIST && L.get_hud(L.window_of(id)) == 1 {
+        // A virtual row may be off screen and have no bound NSView yet.
+        let rect = list_item_rect(id, idx)
+        let pad = if L.kind(L.parent(id)) == WK_POPOVER { 4 } else { 10 }
+        let width = if L.rect_w(id) > pad * 2 + 8 { L.rect_w(id) - pad * 2 } else { 240 }
+        let x = if L.item_kind(id, idx) == RITEM_ROW { pad } else { 10 }
+        mac_pill_target(b, x, rect >> 32, width, rect & 0xFFFFFFFF)
+    } else {
+        let views = fmsg0(doc, g_s_subviews)
+        if idx >= fmsg0(views, g_s_count) { mac_pill_target(b, 0, 0, 0, 0); return }
+        let frame = __raw.stack_alloc(32)
+        __raw.call_objc_get_rect(g_objc_msg, fmsg1(views, g_s_obj_at, idx), sel("frame"), frame)
+        mac_pill_target(b, __raw.load64(frame, 0), __raw.load64(frame, 8), __raw.load64(frame, 16), __raw.load64(frame, 24))
+    }
+}
+
+fn mac_pill_remove(id: i64) with sys.Ffi {
+    let b = mac_pill_slot(id)
+    if b < 0 { return }
+    let layer = g_mac_pills[b + MAC_PILL_LAYER]
+    var i = MAC_PILL_STRIDE
+    while i > 0 {
+        i -= 1
+        remove_slot(g_mac_pills, b + i)
+    }
+    catx_begin_no_anim()
+    let _ = msg0(layer, "removeFromSuperlayer")
+    release_obj(layer)
+    catx_commit()
+    set_anim_running(IchorUiCore.anim_active_count())
+}
+
+pub fn set_widget_sel_anim(id: i64, on: i64) with sys.Ffi {
+    let k = L.kind(id)
+    if g_mac_ready == 0 || (k != WK_LIST && k != WK_GRID && k != WK_TABLE) { return }
+    let doc = mac_pill_doc(id)
+    if doc == 0 { return }
+    if on == 0 {
+        mac_pill_remove(id)
+    } else if mac_pill_slot(id) < 0 {
+        let _ = fmsg1(doc, g_s_set_wants_lay, 1)
+        let parent = fmsg0(doc, g_s_layer)
+        if parent == 0 { return }
+        let layer = msg0(cls("CALayer"), "new")
+        if layer == 0 { return }
+        catx_begin_no_anim()
+        let _ = fmsg1(layer, g_s_set_hidden, 1)
+        let _ = fmsg_f64(layer, g_s_set_cr, if k == WK_GRID { 10.0 } else { 9.0 })
+        let _ = fmsg_f64(layer, g_s_set_bw, 1.0)
+        mac_pill_colors(layer, L.get_dark(L.window_of(id)))
+        let _ = msg2(parent, "insertSublayer:atIndex:", layer, 0)
+        catx_commit()
+        let end = g_mac_pills.len() + MAC_PILL_STRIDE
+        g_mac_pills.push(id)
+        g_mac_pills.push(layer)
+        g_mac_pills.push(-1)
+        while g_mac_pills.len() < end { g_mac_pills.push(0) }
+    }
+    // Clear the old static fill on enable and restore it on disable.
+    if k == WK_LIST { refresh_list_selection(id) }
+    else if k == WK_GRID { refresh_grid_selection(id) }
+    else { update_table_selection(id) }
+}
+
+fn mac_selection_changed(id: i64) {
+    // Plain rows and tiles are already transparent. Avoid repainting every
+    // cell for every key repeat. HUD calculator cards have their own chrome.
+    let grid = L.kind(id) == WK_GRID
+    if mac_pill_layer(id) != 0 && (grid || L.get_hud(L.window_of(id)) == 0) {
+        mac_pill_sync(id)
+    } else if grid { refresh_grid_selection(id) }
+    else { refresh_list_selection(id) }
+}
+
 fn apply_hud_row_sel_style(row_v: i64, is_sel: i64, theme: i64) {
     if is_sel == 1 {
         let srgb = mt_sel_rgb(theme)
@@ -2187,7 +2443,10 @@ fn apply_hud_row_sel_style(row_v: i64, is_sel: i64, theme: i64) {
 fn apply_calc_sel_style(card_v: i64, is_sel: i64, theme: i64) {
     let is_d = mt_is_dark(theme)
     let bdr = mt_border(theme)
-    if is_sel == 1 {
+    if is_sel == 2 {
+        // The selected card's normal background would cover the pill.
+        apply_layer_rgba(card_v, -1, 0.0, 12, 0, 0.0)
+    } else if is_sel == 1 {
         let bg = if theme >= 2 { mt_card_bg(theme) } else { 0xFFFFFF }
         let ba = if theme >= 2 { if is_d == 1 { 0.92 } else { 0.96 } } else { if is_d == 1 { 0.065 } else { 0.88 } }
         apply_layer_rgba(card_v, bg, ba, 12, if theme >= 2 { mt_accent(theme) } else { bdr }, if theme >= 2 { 0.42 } else if is_d == 1 { 0.14 } else { 0.12 })
@@ -2201,7 +2460,9 @@ fn apply_calc_sel_style(card_v: i64, is_sel: i64, theme: i64) {
 fn refresh_list_selection(wid: i64) {
     let doc = L.get_aux_h(wid)
     if doc == 0 { return }
-    let sel_idx = L.get_selected(wid)
+    let pill = mac_pill_layer(wid)
+    if pill != 0 { mac_pill_sync(wid) }
+    let sel_idx = if pill == 0 { L.get_selected(wid) } else { -1 }
     let win = L.window_of(wid)
     let is_hud = if win > 0 { L.get_hud(win) } else { 0 }
     let theme = if win > 0 { L.get_dark(win) } else { 1 }
@@ -2209,6 +2470,7 @@ fn refresh_list_selection(wid: i64) {
         let subviews = fmsg0(doc, g_s_subviews)
         if subviews == 0 { return }
         let n = fmsg0(subviews, g_s_count)
+        catx_begin_no_anim()
         var i: i64 = 0
         while i < n {
             let row_v = fmsg1(subviews, g_s_obj_at, i)
@@ -2216,6 +2478,7 @@ fn refresh_list_selection(wid: i64) {
             else { apply_layer_rgba(row_v, -1, 0.0, 6, 0, 0.0) }
             i += 1
         }
+        catx_commit()
         return
     }
     let lv = find_lv(wid)
@@ -2223,10 +2486,11 @@ fn refresh_list_selection(wid: i64) {
     catx_begin_no_anim()
     let cv = g_lv_calc_v[lv]
     if cv != 0 {
-        let want_cs = (if g_lv_calc_idx[lv] == sel_idx { 1 } else { 0 }) * 16 + theme
+        let mode = if g_lv_calc_idx[lv] != L.get_selected(wid) { 0 } else if pill != 0 { 2 } else { 1 }
+        let want_cs = mode * 16 + theme
         if g_lv_calc_sel[lv] != want_cs {
             g_lv_calc_sel[lv] = want_cs
-            apply_calc_sel_style(cv, if g_lv_calc_idx[lv] == sel_idx { 1 } else { 0 }, theme)
+            apply_calc_sel_style(cv, mode, theme)
         }
     }
     var p: i64 = 0
@@ -2251,7 +2515,9 @@ fn refresh_grid_selection(wid: i64) {
     let subviews = fmsg0(doc, g_s_subviews)
     if subviews == 0 { return }
     let n = fmsg0(subviews, g_s_count)
-    let sel_idx = L.get_selected(wid)
+    let pill = mac_pill_layer(wid)
+    if pill != 0 { mac_pill_sync(wid) }
+    let sel_idx = if pill == 0 { L.get_selected(wid) } else { -1 }
     let win = L.window_of(wid)
     let theme = if win > 0 { L.get_dark(win) } else { 1 }
     let srgb = mt_sel_rgb(theme)
@@ -2857,7 +3123,8 @@ fn sync_visible_list_rows(wid: i64, reset_scroll: i64) with sys.Ffi {
     let pad_x: i64 = if in_pop == 1 { 4 } else { 10 }
     let row_w = if L.rect_w(wid) > pad_x * 2 + 8 { L.rect_w(wid) - pad_x * 2 } else { 240 }
     let view_h = if L.rect_h(wid) > 0 { L.rect_h(wid) } else { 360 }
-    let sel_idx = L.get_selected(wid)
+    let pill = mac_pill_layer(wid)
+    let sel_idx = if pill == 0 { L.get_selected(wid) } else { -1 }
 
     if g_lv_last_w[lv] != row_w || g_lv_last_dark[lv] != dark {
         g_lv_items_gen[lv] = g_lv_items_gen[lv] + 1
@@ -2965,7 +3232,7 @@ fn sync_visible_list_rows(wid: i64, reset_scroll: i64) with sys.Ffi {
                     if g_lv_calc_v[lv] != 0 {
                         let _ = fmsg0(g_lv_calc_v[lv], g_s_rem_super)
                     }
-                    let is_cs = if i == sel_idx { 1 } else { 0 }
+                    let is_cs = if i != L.get_selected(wid) { 0 } else if pill != 0 { 2 } else { 1 }
                     let cv = build_calc_card(wid, doc, i, g_vis_y[i], row_w, dark, is_cs)
                     g_lv_calc_v[lv] = cv
                     g_lv_calc_idx[lv] = i
@@ -3041,6 +3308,16 @@ fn sync_visible_list_rows(wid: i64, reset_scroll: i64) with sys.Ffi {
         p += 1
     }
 
+    if pill != 0 {
+        // Reuse the geometry pass above, including offscreen/variable-height rows.
+        let idx = L.get_selected(wid)
+        let b = mac_pill_slot(wid)
+        if idx < 0 || idx >= cnt { mac_pill_target(b, 0, 0, 0, 0) }
+        else {
+            let x = if L.item_kind(wid, idx) == RITEM_ROW { pad_x } else { 10 }
+            mac_pill_target(b, x, g_vis_y[idx], row_w, g_vis_h[idx])
+        }
+    }
     catx_commit()
     g_in_list_sync = 0
 }
@@ -3299,6 +3576,13 @@ pub fn apply_layout_rec(wid: i64) {
             }
         }
     }
+    // Changing the bounds changes the pivot, even if the model did not move.
+    let hud = if k == WK_WINDOW { mac_hud_find(wid) } else { -1 }
+    if hud >= 0 {
+        mac_hud_apply(hud)
+    } else if L.get_tx(wid) != 0 || L.get_ty(wid) != 0 || L.get_scale(wid) != 1000 {
+        set_widget_transform(wid, L.get_tx(wid), L.get_ty(wid), L.get_scale(wid), L.get_transform_anchor(wid))
+    }
     var ch = L.first_child(wid)
     while ch != 0 {
         apply_layout_rec(ch)
@@ -3403,14 +3687,11 @@ pub fn set_selected(wid: i64, idx: i64) {
         let _ = msg1(h, "selectItemAtIndex:", idx)
     } else if k == WK_TABS {
         let _ = msg1(h, "selectTabViewItemAtIndex:", idx)
-    } else if k == WK_LIST {
-        refresh_list_selection(wid)
+    } else if k == WK_LIST || k == WK_GRID {
+        mac_selection_changed(wid)
         scroll_to_selected(wid)
     } else if k == WK_TABLE {
         update_table_selection(wid)
-    } else if k == WK_GRID {
-        refresh_grid_selection(wid)
-        scroll_to_selected(wid)
     }
 }
 
@@ -3602,6 +3883,10 @@ pub fn set_theme(win: i64, theme: i64) {
     while i <= total {
         if L.valid(i) == 0 || L.window_of(i) != win { i += 1; continue }
         let k = L.kind(i)
+        if k == WK_LIST || k == WK_GRID || k == WK_TABLE {
+            let pill = mac_pill_layer(i)
+            if pill != 0 { mac_pill_colors(pill, theme) }
+        }
         if k == WK_TABLE { sync_table(i) }
         else if k == WK_TREE { sync_tree(i) }
         else if k == WK_CARD && L.get_bg(i) < 0 && L.get_surface(i) == 0 {
@@ -4204,11 +4489,10 @@ pub fn run(win: i64) -> i64 {
     if g_mac_ready == 0 || L.is_window_open(win) == 0 { return 0 }
     apply_layout(win)
     if g_headless == 1 { return 0 }
-    L.set_visible(win, 1)
-    let nswin = L.get_native_h(win)
-    if nswin != 0 {
-        let _ = msg1(nswin, "makeKeyAndOrderFront:", 0)
-        let _ = msg1(g_ns_app, "activateIgnoringOtherApps:", 1)
+    if L.get_hud(win) == 1 || L.get_borderless(win) == 1 { show_window(win) }
+    else {
+        L.set_visible(win, 1)
+        mac_order_front(L.get_native_h(win))
     }
     g_running = 1
     let _ = msg0(g_ns_app, "run")
@@ -4309,43 +4593,178 @@ pub fn simulate_key(wid: i64, key_code: i64) {
 // Production HUD Controls: Smooth Animations, Global Hotkey, Tray, Confetti, Window Tiling
 // ===========================================================================
 
-pub fn show_window(win: i64) {
-    if g_mac_ready == 0 { return }
-    let nswin = L.get_native_h(win)
-    if nswin == 0 { return }
-    if L.is_window_open(win) == 0 { return }
-    L.set_visible(win, 1)
-    g_active_win = win
-    if g_headless == 1 { return }
-    let alpha = (L.get_opacity(win) as f64) / 1000.0
-    let _ = msg_f64(nswin, "setAlphaValue:", 0.0)
-    let _ = msg1(nswin, "makeKeyAndOrderFront:", 0)
-    let _ = msg1(g_ns_app, "activateIgnoringOtherApps:", 1)
-    let ac = cls("NSAnimationContext")
-    if ac != 0 {
-        let _ = msg0(ac, "beginGrouping")
-        let cur = msg0(ac, "currentContext")
-        if cur != 0 { let _ = msg_f64(cur, "setDuration:", 0.14) }
-        let anim = msg0(nswin, "animator")
-        if anim != 0 { let _ = msg_f64(anim, "setAlphaValue:", alpha) }
-        else { let _ = msg_f64(nswin, "setAlphaValue:", alpha) }
-        let _ = msg0(ac, "endGrouping")
-    } else {
-        let _ = msg_f64(nswin, "setAlphaValue:", alpha)
+// Only in-flight HUDs occupy slots. Keep the starting pose so reversing an
+// entrance or exit can sample its exact current pose without a presentation
+// layer readback. The model's frame and transform stay independent.
+const MAC_HUD_STRIDE: i64 = 6
+const MAC_HUD_HIDE: i64 = 1
+const MAC_HUD_MS: i64 = 2
+const MAC_HUD_ALPHA: i64 = 3
+const MAC_HUD_TY: i64 = 4
+const MAC_HUD_SCALE: i64 = 5
+static mut g_hud_motion: Vec = 0
+
+pub fn mac_hud_count() -> i64 {
+    if g_mac_ready == 0 { return 0 }
+    g_hud_motion.len() / MAC_HUD_STRIDE
+}
+
+fn mac_hud_find(win: i64) -> i64 {
+    var b: i64 = 0
+    while b < g_hud_motion.len() {
+        if g_hud_motion[b] == win { return b }
+        b += MAC_HUD_STRIDE
+    }
+    return -1
+}
+
+fn mac_hud_remove(b: i64) {
+    var i = MAC_HUD_STRIDE
+    while i > 0 {
+        i -= 1
+        remove_slot(g_hud_motion, b + i)
     }
 }
 
+fn mac_hud_cancel(win: i64) {
+    let b = mac_hud_find(win)
+    if b < 0 { return }
+    mac_hud_remove(b)
+    set_anim_running(IchorUiCore.anim_active_count())
+}
+
+fn mac_hud_progress(b: i64) -> f64 {
+    let elapsed = g_hud_motion[b + MAC_HUD_MS]
+    if g_hud_motion[b + MAC_HUD_HIDE] == 1 { return (elapsed as f64) / 90.0 }
+    mac_spring_progress(elapsed, 140)
+}
+
+fn mac_hud_value(b: i64, field: i64, progress: f64) -> f64 {
+    let start = os.f64_from_bits(g_hud_motion[b + field])
+    let hiding = g_hud_motion[b + MAC_HUD_HIDE]
+    var goal = if field == MAC_HUD_TY { 0.0 } else { 1.0 }
+    if hiding == 1 {
+        goal = if field == MAC_HUD_ALPHA { 0.0 } else if field == MAC_HUD_TY { 3.0 } else { 0.988 }
+    }
+    start + (goal - start) * progress
+}
+
+fn mac_hud_pose(win: i64, alpha: f64, ty: f64, scale: f64) {
+    let nswin = L.get_native_h(win)
+    let _ = fmsg_f64(nswin, g_s_set_alpha, alpha)
+    mac_apply_transform(fmsg0(nswin, g_s_content_view), 0.0, ty, scale, IUI_ANCHOR_CENTER)
+}
+
+fn mac_hud_apply(b: i64) {
+    let t = mac_hud_progress(b)
+    mac_hud_pose(g_hud_motion[b], mac_hud_value(b, MAC_HUD_ALPHA, t),
+        mac_hud_value(b, MAC_HUD_TY, t), mac_hud_value(b, MAC_HUD_SCALE, t))
+}
+
+fn mac_hud_start(win: i64, hide: i64) {
+    var b = mac_hud_find(win)
+    if b >= 0 {
+        if g_hud_motion[b + MAC_HUD_HIDE] == hide { return }
+        let t = mac_hud_progress(b)
+        var field = MAC_HUD_ALPHA
+        while field <= MAC_HUD_SCALE {
+            g_hud_motion[b + field] = os.f64_to_bits(mac_hud_value(b, field, t))
+            field += 1
+        }
+        g_hud_motion[b + MAC_HUD_HIDE] = hide
+        g_hud_motion[b + MAC_HUD_MS] = 0
+    } else {
+        b = g_hud_motion.len()
+        g_hud_motion.push(win)
+        g_hud_motion.push(hide)
+        g_hud_motion.push(0)
+        g_hud_motion.push(os.f64_to_bits(if hide == 1 { 1.0 } else { 0.0 }))
+        g_hud_motion.push(os.f64_to_bits(if hide == 1 { 0.0 } else { 6.0 }))
+        g_hud_motion.push(os.f64_to_bits(if hide == 1 { 1.0 } else { 0.985 }))
+    }
+    mac_hud_apply(b)
+    set_anim_running(IchorUiCore.anim_active_count())
+}
+
+fn mac_hud_step(dt_ms: i64) {
+    var b = g_hud_motion.len()
+    while b > 0 {
+        b -= MAC_HUD_STRIDE
+        let win = g_hud_motion[b]
+        let hide = g_hud_motion[b + MAC_HUD_HIDE]
+        let duration = if hide == 1 { 90 } else { 140 }
+        let elapsed = g_hud_motion[b + MAC_HUD_MS] + dt_ms
+        if elapsed < duration && IchorUiCore.is_reduced_motion() == 0 {
+            g_hud_motion[b + MAC_HUD_MS] = elapsed
+            mac_hud_apply(b)
+        } else {
+            mac_hud_remove(b)
+            if hide == 1 {
+                mac_hud_pose(win, 0.0, 3.0, 0.988)
+                let _ = msg1(L.get_native_h(win), "orderOut:", 0)
+            }
+            mac_hud_pose(win, 1.0, 0.0, 1.0)
+        }
+    }
+}
+
+fn mac_order_front(nswin: i64) {
+    let _ = msg1(nswin, "makeKeyAndOrderFront:", 0)
+    let _ = msg1(g_ns_app, "activateIgnoringOtherApps:", 1)
+}
+
+pub fn show_window(win: i64) {
+    if g_mac_ready == 0 || L.is_window_open(win) == 0 { return }
+    let nswin = L.get_native_h(win)
+    if nswin == 0 { return }
+    L.set_visible(win, 1)
+    g_active_win = win
+    let animate = g_headless == 0 && fmsg1(g_target, g_s_reduce_motion, 0) == 0
+    if L.get_hud(win) == 1 || L.get_borderless(win) == 1 {
+        // Suppress AppKit's own window animation as well as implicit layer actions.
+        let _ = msg1(nswin, "setAnimationBehavior:", 2)
+        if animate {
+            if mac_hud_find(win) >= 0 || msg0(nswin, "isVisible") == 0 { mac_hud_start(win, 0) }
+        } else {
+            mac_hud_cancel(win)
+            mac_hud_pose(win, 1.0, 0.0, 1.0)
+        }
+    } else if animate {
+        // Preserve the existing standard-window fade and explicit opacity.
+        set_widget_opacity(win, 0)
+        mac_order_front(nswin)
+        let ac = cls("NSAnimationContext")
+        let _ = msg0(ac, "beginGrouping")
+        let _ = msg_f64(msg0(ac, "currentContext"), "setDuration:", 0.14)
+        let _ = fmsg_f64(msg0(nswin, "animator"), g_s_set_alpha, (L.get_opacity(win) as f64) / 1000.0)
+        let _ = msg0(ac, "endGrouping")
+        return
+    } else { set_widget_opacity(win, L.get_opacity(win)) }
+    if g_headless == 0 { mac_order_front(nswin) }
+}
+
 pub fn hide_window(win: i64) {
-    if g_mac_ready == 0 { return }
+    if g_mac_ready == 0 || L.is_window_open(win) == 0 { return }
     let nswin = L.get_native_h(win)
     L.set_visible(win, 0)
-    if nswin == 0 || g_headless == 1 { return }
-    let _ = msg1(nswin, "orderOut:", 0)
+    if nswin == 0 { return }
+    if L.get_hud(win) == 1 || L.get_borderless(win) == 1 {
+        if g_headless == 0 && fmsg1(g_target, g_s_reduce_motion, 0) == 0 && msg0(nswin, "isVisible") != 0 {
+            mac_hud_start(win, 1)
+            return
+        }
+        mac_hud_cancel(win)
+        let _ = msg1(nswin, "orderOut:", 0)
+        mac_hud_pose(win, 1.0, 0.0, 1.0)
+    } else if g_headless == 0 {
+        let _ = msg1(nswin, "orderOut:", 0)
+    }
 }
 
 pub fn is_window_visible(win: i64) -> i64 {
     if L.is_window_open(win) == 0 { return 0 }
-    if g_headless == 1 { return L.get_visible(win) }
+    // A second hotkey during the exit should reverse it immediately.
+    if g_headless == 1 || mac_hud_find(win) >= 0 { return L.get_visible(win) }
     msg0(L.get_native_h(win), "isVisible") & 1
 }
 
@@ -4770,6 +5189,7 @@ extern "/usr/lib/libobjc.A.dylib" {
 fn finish_window(win: i64) {
     if L.is_window_open(win) == 0 { return }
     L.mark_window_closed(win)
+    mac_hud_cancel(win)
     L.set_visible(win, 0)
     if g_active_win == win {
         g_active_win = 0
@@ -4875,6 +5295,7 @@ fn destroy_native(wid: i64, win: i64) {
         destroy_native(ch, win)
         ch = next
     }
+    if k == WK_LIST || k == WK_GRID || k == WK_TABLE { mac_pill_remove(wid) }
     if k == WK_LIST { forget_list(wid) }
     if k == WK_TABLE || k == WK_TREE { unobserve_scroll(fmsg0(aux, g_s_content_view)) }
     if k == WK_GRID {
@@ -5368,6 +5789,8 @@ fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
     let height = L.rect_h(wid) - head
     if width <= 0 || height <= 0 {
         let _ = fmsg1(L.get_aux_h(wid), g_s_set_hidden, 1)
+        let b = mac_pill_slot(wid)
+        if b >= 0 { mac_pill_target(b, 0, 0, 0, 0) }
         return
     }
     g_in_data_sync = 1
@@ -5399,6 +5822,7 @@ fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
         if tree == 0 { data_header(wid, width, theme, cols, weight) }
         let total = count * DATA_ROW_H
         set_frame(doc, 0, 0, width, if total > height { total } else { height })
+        if tree == 0 { mac_pill_sync(wid) }
     }
     let bounds = __raw.stack_alloc(32)
     __raw.call_objc_get_rect(g_objc_msg, fmsg0(sv, g_s_content_view), g_s_bounds, bounds)
@@ -5507,13 +5931,16 @@ fn objc_table_all(view: i64, cmd: i64, sender: i64) {
 }
 
 fn paint_table_row(id: i64, view: i64, row: i64, theme: i64) {
-    if L.table_is_selected(id, row) == 1 {
+    // Other members of a multiselection keep their own static highlight.
+    if L.table_is_selected(id, row) == 1 && (row != L.get_selected(id) || mac_pill_layer(id) == 0) {
         apply_layer_rgba(view, mt_accent(theme), mt_sel_alpha(theme), 6, 0, 0.0)
     } else { apply_layer_rgba(view, -1, 0.0, 6, 0, 0.0) }
 }
 
 pub fn update_table_selection(id: i64) with sys.Ffi {
     if L.kind(id) != WK_TABLE || L.get_aux2_h(id) == 0 { return }
+    mac_pill_sync(id)
+    catx_begin_no_anim()
     let theme = L.get_dark(L.window_of(id))
     let rows = fmsg0(L.get_aux2_h(id), g_s_subviews)
     let n = fmsg0(rows, g_s_count)
@@ -5526,6 +5953,7 @@ pub fn update_table_selection(id: i64) with sys.Ffi {
         }
         i += 1
     }
+    catx_commit()
 }
 
 // Header buttons use the same cumulative column weights as the row labels.
@@ -5949,7 +6377,7 @@ pub fn update_split_config(id: i64) with sys.Ffi {
 }
 
 pub fn set_widget_opacity(id: i64, permille: i64) with sys.Ffi {
-    let _ = msg_f64(L.get_native_h(id), "setAlphaValue:", (permille as f64) / 1000.0)
+    let _ = fmsg_f64(L.get_native_h(id), g_s_set_alpha, (permille as f64) / 1000.0)
 }
 
 pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {
@@ -5973,22 +6401,96 @@ static mut g_anim_ms: i64 = 0
 
 pub fn animation_timer() -> i64 { g_anim_timer }
 
+pub fn display_refresh_hz() -> i64 with sys.Ffi {
+    if mac_load_appkit() == 0 { return 60 }
+    let screens = cls("NSScreen")
+    var screen = msg0(screens, "mainScreen")
+    if screen == 0 { screen = msg0(msg0(screens, "screens"), "firstObject") }
+    let fps = sel("maximumFramesPerSecond")
+    if msg1(screen, "respondsToSelector:", fps) == 0 { return 60 }
+    let hz = fmsg0(screen, fps)
+    if hz < 60 { return 60 }
+    if hz > 240 { return 240 }
+    hz
+}
+
+// Unit step of a critically damped spring, normalized at eight time constants.
+// Sampling elapsed time gives the same pose at 60, 120 or 240 Hz.
+fn mac_spring_progress(elapsed: i64, duration: i64) -> f64 {
+    if elapsed <= 0 { return 0.0 }
+    if elapsed >= duration { return 1.0 }
+    let x = 8.0 * (elapsed as f64) / (duration as f64)
+    return (1.0 - (1.0 + x) * math.exp(0.0 - x)) / (1.0 - 9.0 * math.exp(0.0 - 8.0))
+}
+
+pub fn mac_motion_step(dt_ms: i64) {
+    if g_mac_ready == 0 { return }
+    let dt = if dt_ms < 1 { 1 } else if dt_ms > 100 { 100 } else { dt_ms }
+    mac_pill_step(dt)
+    mac_hud_step(dt)
+    // Completion callbacks may cancel or start other animations.
+    let _ = IchorUiCore.anim_step(dt)
+    set_anim_running(IchorUiCore.anim_active_count())
+}
+
 pub fn set_anim_running(active: i64) with sys.Ffi {
     if g_mac_ready == 0 { return }
-    if active <= 0 {
+    if L.open_window_count() == 0 || (active <= 0 && mac_hud_count() == 0 && mac_pill_active() == 0) {
         let timer = g_anim_timer
         g_anim_timer = 0
         if timer != 0 { let _ = msg0(timer, "invalidate") }
     } else if g_anim_timer == 0 {
+        let interval = 1.0 / (display_refresh_hz() as f64)
+        // time.now_ns uses CLOCK_MONOTONIC. Subtract absolute timestamps
+        // so fractional milliseconds carry through to subsequent ticks.
         g_anim_ms = time.now_ns() / 1000000
         // The run loop retains the timer until invalidation.
         g_anim_timer = __raw.call_objc_timer(g_objc_msg, cls("NSTimer"),
             sel("timerWithTimeInterval:target:selector:userInfo:repeats:"),
-            0.016, g_target, sel("onTimer:"), 0, 1)
+            interval, g_target, sel("onTimer:"), 0, 1)
         let _ = msg2(msg0(cls("NSRunLoop"), "mainRunLoop"), "addTimer:forMode:", g_anim_timer, g_common_modes)
     }
 }
 
-pub fn set_widget_transform(id: i64, tx_fp: i64, ty_fp: i64, scale_permille: i64, anchor: i64) with sys.Ffi {}
-pub fn set_widget_sel_anim(id: i64, on: i64) with sys.Ffi {}
-pub fn display_refresh_hz() -> i64 with sys.Ffi { 60 }
+fn mac_apply_transform(view: i64, tx: f64, ty: f64, scale: f64, anchor: i64) with sys.Ffi {
+    if view == 0 { return }
+    let _ = fmsg1(view, g_s_set_wants_lay, 1)
+    let layer = fmsg0(view, g_s_layer)
+    if layer == 0 { return }
+    var x = tx
+    var y = ty
+    if scale != 1.0 {
+        let bounds = __raw.stack_alloc(32)
+        __raw.call_objc_get_rect(g_objc_msg, view, g_s_bounds, bounds)
+        let w = __raw.load64(bounds, 16) as f64
+        let h = __raw.load64(bounds, 24) as f64
+        let ax = if anchor == IUI_ANCHOR_BOTTOM_RIGHT { w } else { w * 0.5 }
+        var ay = h * 0.5
+        if anchor == IUI_ANCHOR_BOTTOM_RIGHT { ay = h }
+        if anchor == IUI_ANCHOR_TOP { ay = 0.0 }
+        if fmsg0(view, g_s_flipped) == 0 { ay = h - ay }
+        x += ax * (1.0 - scale)
+        y += ay * (1.0 - scale)
+    }
+    // On Darwin arm64 a 128-byte CATransform3D is passed indirectly in x2.
+    // Bake the pivot into m41/m42, leaving anchorPoint and NSView.frame alone.
+    let matrix = __raw.stack_alloc(128)
+    __raw.memset(matrix, 0, 128)
+    __raw.store64(matrix, 0, os.f64_to_bits(scale))
+    __raw.store64(matrix, 40, os.f64_to_bits(scale))
+    __raw.store64(matrix, 80, os.f64_to_bits(1.0))
+    __raw.store64(matrix, 96, os.f64_to_bits(x))
+    __raw.store64(matrix, 104, os.f64_to_bits(y))
+    __raw.store64(matrix, 120, os.f64_to_bits(1.0))
+    catx_begin_no_anim()
+    let _ = fmsg1(layer, g_s_set_transform, __raw.ptr_to_i64(matrix))
+    catx_commit()
+}
+
+pub fn set_widget_transform(id: i64, tx_fp: i64, ty_fp: i64, scale_permille: i64, anchor: i64) with sys.Ffi {
+    if g_mac_ready == 0 { return }
+    var view = L.get_native_h(id)
+    if L.kind(id) == WK_WINDOW { view = fmsg0(view, g_s_content_view) }
+    mac_apply_transform(view, (tx_fp as f64) / 1000.0, (ty_fp as f64) / 1000.0,
+        (scale_permille as f64) / 1000.0, anchor)
+}
