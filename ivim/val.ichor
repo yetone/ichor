@@ -1697,15 +1697,18 @@ pub fn tbl_push(vid: i64, vvid: i64) {
 
 pub fn tbl_insert_at(vid: i64, pos_i: i64, vvid: i64) {
     let n = tbl_len(vid)
-    var p = pos_i
-    if p < 1 { p = 1 }
-    if p > n + 1 { p = n + 1 }
-    var i = n
-    while i >= p {
-        tbl_set_i(vid, i + 1, tbl_get_i(vid, i))
+    if pos_i < 0 {
+        tbl_set_i(vid, pos_i, vvid)
+        return
+    }
+    var e = n + 1
+    if pos_i > e { e = pos_i }
+    var i = e
+    while i > pos_i {
+        tbl_set_i(vid, i, tbl_get_i(vid, i - 1))
         i -= 1
     }
-    tbl_set_i(vid, p, vvid)
+    tbl_set_i(vid, pos_i, vvid)
 }
 
 pub fn tbl_remove_at(vid: i64, pos_i: i64) -> i64 {

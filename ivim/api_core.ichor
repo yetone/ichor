@@ -3987,12 +3987,7 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let want_all = V.as_bool_i64(a2)
         let out_l = V.mk_list()
         if V.kind(a1) == VK_TABLE {
-            var pi: i64 = 1
-            while pi <= V.tbl_len(a1) {
-                let hit = find_runtime_files_for_pat(V.as_str(V.tbl_get_i(a1, pi)), want_all, out_l)
-                if hit == 1 && want_all == 0 { break }
-                pi += 1
-            }
+            let _ = find_runtime_files_for_pats(a1, want_all, out_l)
         } else {
             let _ = find_runtime_files_for_pat(V.as_str(a1), want_all, out_l)
         }
@@ -11633,6 +11628,35 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     if str.eq(name, "log10") == 1 { return V.mk_float(math.log(V.as_float(a1)) / 2.302585092994046) }
     if str.eq(name, "sqrt") == 1 { return V.mk_float(math.sqrt(V.as_float(a1))) }
     if str.eq(name, "pow") == 1 { return V.mk_float(math.pow(V.as_float(a1), V.as_float(a2))) }
+    if str.eq(name, "sin") == 1 { return V.mk_float(math.sin(V.as_float(a1))) }
+    if str.eq(name, "cos") == 1 { return V.mk_float(math.cos(V.as_float(a1))) }
+    if str.eq(name, "tan") == 1 { let x = V.as_float(a1); return V.mk_float(math.sin(x) / math.cos(x)) }
+    if str.eq(name, "exp") == 1 { return V.mk_float(math.exp(V.as_float(a1))) }
+    if str.eq(name, "sinh") == 1 { let x = V.as_float(a1); return V.mk_float((math.exp(x) - math.exp(0.0 - x)) * 0.5) }
+    if str.eq(name, "cosh") == 1 { let x = V.as_float(a1); return V.mk_float((math.exp(x) + math.exp(0.0 - x)) * 0.5) }
+    if str.eq(name, "tanh") == 1 {
+        let x = V.as_float(a1); let ep = math.exp(x); let em = math.exp(0.0 - x)
+        return V.mk_float((ep - em) / (ep + em))
+    }
+    if str.eq(name, "fmod") == 1 {
+        let x = V.as_float(a1); let y = V.as_float(a2)
+        return V.mk_float(x - ((x / y) as i64 as f64) * y)
+    }
+    if str.eq(name, "atan") == 1 { return V.mk_float(vim_atan(V.as_float(a1))) }
+    if str.eq(name, "atan2") == 1 { return V.mk_float(vim_atan2(V.as_float(a1), V.as_float(a2))) }
+    if str.eq(name, "asin") == 1 { let x = V.as_float(a1); return V.mk_float(vim_atan2(x, math.sqrt(1.0 - x * x))) }
+    if str.eq(name, "acos") == 1 { let x = V.as_float(a1); return V.mk_float(vim_atan2(math.sqrt(1.0 - x * x), x)) }
+    if str.eq(name, "isnan") == 1 { let x = V.as_float(a1); return V.mk_int(if x != x { 1 } else { 0 }) }
+    if str.eq(name, "isinf") == 1 {
+        let x = V.as_float(a1)
+        return V.mk_int(if x == x && (x - x) != 0.0 { if x > 0.0 { 1 } else { -1 } } else { 0 })
+    }
+    if str.eq(name, "iconv") == 1 {
+        var ok_ic = Vec.with_capacity(1); ok_ic.push(0)
+        let res_ic = iconv_convert(V.as_str(a1), V.as_str(a2), V.as_str(a3), ok_ic)
+        if ok_ic[0] == 0 { return V.mk_str("") }
+        return V.mk_str(res_ic)
+    }
     if str.eq(name, "str2nr") == 1 {
         let s = trim_ws(V.as_str(a1))
         var base = if n >= 2 { V.as_int(a2) } else { 10 }
@@ -13948,7 +13972,8 @@ fn vim_json_encode_rec(vid: i64, mpt: i64, seen: Vec[i64], path: str, sb: String
 
     let tk = V.tbl_kind(vid)
     let cnt = V.tbl_count(vid)
-    let is_arr = if tk == 2 { 0 } else if cnt == 0 { 1 } else { V.tbl_is_list(vid) }
+    let is_edmt = if V.empty_dict_mt() > 0 && V.tbl_get_mt(vid) == V.empty_dict_mt() { 1 } else { 0 }
+    let is_arr = if tk == 2 || is_edmt == 1 { 0 } else if cnt == 0 { 1 } else { V.tbl_is_list(vid) }
     if is_arr == 1 {
         sb.push_byte(91)
         let ln = V.tbl_len(vid)
@@ -15053,4 +15078,163 @@ pub fn do_join_lines(b: i64, w: i64, r0: i64, end_r: i64, add_space: i64, is_ex:
         let cc_j = if last_col < final_len { last_col } else if final_len > 0 { final_len - 1 } else { 0 }
         let _ = ST.win_set_cursor(w, r0 + 1, cc_j)
     }
+}
+
+fn vim_atan(x_in: f64) -> f64 {
+    if x_in != x_in { return x_in }
+    let pi_2 = 1.5707963267948966
+    var neg: i64 = 0
+    var x = x_in
+    if x < 0.0 { neg = 1; x = 0.0 - x }
+    var inv: i64 = 0
+    if x > 1.0 { inv = 1; x = 1.0 / x }
+    // Half-angle reduction twice so |t| <= tan(pi/16) < 0.2 for fast Taylor convergence
+    let t1 = x / (1.0 + math.sqrt(1.0 + x * x))
+    let t = t1 / (1.0 + math.sqrt(1.0 + t1 * t1))
+    let t2 = t * t
+    var sum = t
+    var term = t
+    var k: i64 = 1
+    while k <= 12 {
+        term = 0.0 - term * t2
+        sum = sum + term / ((2 * k + 1) as f64)
+        k += 1
+    }
+    var r = sum * 4.0
+    if inv == 1 { r = pi_2 - r }
+    if neg == 1 { r = 0.0 - r }
+    r
+}
+
+fn vim_atan2(y: f64, x: f64) -> f64 {
+    let pi = 3.141592653589793
+    let pi_2 = 1.5707963267948966
+    if x > 0.0 { return vim_atan(y / x) }
+    if x < 0.0 {
+        if y >= 0.0 { return vim_atan(y / x) + pi }
+        return vim_atan(y / x) - pi
+    }
+    if y > 0.0 { return pi_2 }
+    if y < 0.0 { return 0.0 - pi_2 }
+    0.0
+}
+
+fn iconv_norm_enc(enc: str) -> str {
+    let n = str.len(enc)
+    var sb = StringBuilder.with_capacity(n)
+    var i: i64 = 0
+    while i < n {
+        let b = str.byte_at(enc, i)
+        if b == 45 || b == 95 || b == 32 { i += 1; continue }
+        if b >= 65 && b <= 90 { sb.push_byte(b + 32) } else { sb.push_byte(b) }
+        i += 1
+    }
+    sb.finish()
+}
+
+fn iconv_enc_id(enc: str) -> i64 {
+    let e = iconv_norm_enc(enc)
+    if str.eq(e, "utf8") == 1 { return 1 }
+    if str.eq(e, "latin1") == 1 || str.eq(e, "iso88591") == 1 { return 2 }
+    if str.eq(e, "ascii") == 1 || str.eq(e, "usascii") == 1 { return 3 }
+    if str.eq(e, "utf16le") == 1 || str.eq(e, "ucs2le") == 1 || str.eq(e, "utf16") == 1 || str.eq(e, "ucs2") == 1 { return 4 }
+    if str.eq(e, "utf16be") == 1 || str.eq(e, "ucs2be") == 1 { return 5 }
+    if str.eq(e, "utf32le") == 1 || str.eq(e, "ucs4le") == 1 || str.eq(e, "utf32") == 1 || str.eq(e, "ucs4") == 1 { return 6 }
+    if str.eq(e, "utf32be") == 1 || str.eq(e, "ucs4be") == 1 { return 7 }
+    if str.eq(e, "cp1252") == 1 || str.eq(e, "windows1252") == 1 { return 8 }
+    0
+}
+
+pub fn iconv_convert(s: str, from_enc: str, to_enc: str, ok_out: Vec[i64]) -> str {
+    let fid = iconv_enc_id(from_enc)
+    let tid = iconv_enc_id(to_enc)
+    if fid == 0 || tid == 0 { ok_out[0] = 0; return "" }
+    ok_out[0] = 1
+    if fid == tid { return s }
+    let n = str.len(s)
+    // Decode input bytes to Unicode codepoints
+    var cps = Vec.with_capacity(n + 4)
+    var i: i64 = 0
+    if fid == 1 { // UTF-8
+        while i < n {
+            let b0 = str.byte_at(s, i) & 255
+            if b0 < 0x80 { cps.push(b0); i += 1 }
+            else {
+                let cp = U.utf8_decode_at(s, i)
+                let sl = U.utf8_seq_len(b0)
+                cps.push(cp)
+                i += if i + sl <= n { sl } else { 1 }
+            }
+        }
+    } else if fid == 2 || fid == 3 || fid == 8 { // Latin-1 / ASCII / CP1252
+        while i < n {
+            let b0 = str.byte_at(s, i) & 255
+            cps.push(b0)
+            i += 1
+        }
+    } else if fid == 4 || fid == 5 { // UTF-16LE / UTF-16BE
+        while i + 1 < n {
+            let b0 = str.byte_at(s, i) & 255
+            let b1 = str.byte_at(s, i + 1) & 255
+            let u1 = if fid == 4 { b0 | (b1 << 8) } else { (b0 << 8) | b1 }
+            i += 2
+            if u1 >= 0xD800 && u1 <= 0xDBFF && i + 1 < n {
+                let c0 = str.byte_at(s, i) & 255
+                let c1 = str.byte_at(s, i + 1) & 255
+                let u2 = if fid == 4 { c0 | (c1 << 8) } else { (c0 << 8) | c1 }
+                if u2 >= 0xDC00 && u2 <= 0xDFFF {
+                    cps.push(0x10000 + (((u1 - 0xD800) << 10) | (u2 - 0xDC00)))
+                    i += 2
+                    continue
+                }
+            }
+            cps.push(u1)
+        }
+    } else if fid == 6 || fid == 7 { // UTF-32LE / UTF-32BE
+        while i + 3 < n {
+            let b0 = str.byte_at(s, i) & 255
+            let b1 = str.byte_at(s, i + 1) & 255
+            let b2 = str.byte_at(s, i + 2) & 255
+            let b3 = str.byte_at(s, i + 3) & 255
+            let cp = if fid == 6 { b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) }
+                     else { (b0 << 24) | (b1 << 16) | (b2 << 8) | b3 }
+            cps.push(cp)
+            i += 4
+        }
+    }
+    // Encode codepoints to target encoding
+    var out = StringBuilder.with_capacity(cps.len() * 2 + 8)
+    var ci: i64 = 0
+    while ci < cps.len() {
+        let cp = cps[ci]
+        if tid == 1 { // UTF-8
+            if cp < 0x80 { out.push_byte(cp) }
+            else { out.push_str(U.utf8_encode(cp)) }
+        } else if tid == 2 || tid == 3 || tid == 8 { // Latin-1 / ASCII / CP1252
+            out.push_byte(if cp <= 255 { cp } else { 63 })
+        } else if tid == 4 || tid == 5 { // UTF-16LE / UTF-16BE
+            if cp <= 0xFFFF {
+                let lo = cp & 255; let hi = (cp >> 8) & 255
+                if tid == 4 { out.push_byte(lo); out.push_byte(hi) }
+                else { out.push_byte(hi); out.push_byte(lo) }
+            } else {
+                let v = cp - 0x10000
+                let w1 = 0xD800 | ((v >> 10) & 0x3FF)
+                let w2 = 0xDC00 | (v & 0x3FF)
+                if tid == 4 {
+                    out.push_byte(w1 & 255); out.push_byte((w1 >> 8) & 255)
+                    out.push_byte(w2 & 255); out.push_byte((w2 >> 8) & 255)
+                } else {
+                    out.push_byte((w1 >> 8) & 255); out.push_byte(w1 & 255)
+                    out.push_byte((w2 >> 8) & 255); out.push_byte(w2 & 255)
+                }
+            }
+        } else if tid == 6 || tid == 7 { // UTF-32LE / UTF-32BE
+            let b0 = cp & 255; let b1 = (cp >> 8) & 255; let b2 = (cp >> 16) & 255; let b3 = (cp >> 24) & 255
+            if tid == 6 { out.push_byte(b0); out.push_byte(b1); out.push_byte(b2); out.push_byte(b3) }
+            else { out.push_byte(b3); out.push_byte(b2); out.push_byte(b1); out.push_byte(b0) }
+        }
+        ci += 1
+    }
+    out.finish()
 }

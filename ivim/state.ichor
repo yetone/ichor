@@ -438,6 +438,10 @@ static mut g_on_key_ns: Vec[i64] = 0
 static mut g_on_key_lua_fn: i64 = 0
 static mut g_on_key_lua_cnt: i64 = 0
 static mut g_in_on_key: i64 = 0
+static mut g_luamod_dev: i64 = 0
+static mut g_rec_paste_init: i64 = 0
+static mut g_rec_paste_data: StrVec = 0
+static mut g_rec_paste_crlf: Vec[i64] = 0
 static mut g_cli_files: StrVec = 0
 static mut g_eval_stl: str = ""
 static mut g_input_prompt: str = ""
@@ -4842,13 +4846,33 @@ pub fn syn_list_buf(b_raw: i64, grp_filter: str) -> str {
         }
         i += 1
     }
+    var seen_kw_grps = StrVec.with_capacity(16)
     i = 0
     while i < g_syn_kw_buf.len() {
         if g_syn_kw_buf[i] == b {
             let g = g_syn_kw_grp.get(i)
             if str.len(grp_filter) == 0 || str.eq(g, grp_filter) == 1 {
-                sb.push_byte(10); sb.push_str(g); sb.push_str("   xxx "); sb.push_str(g_syn_kw_word.get(i))
-                cnt += 1
+                var already: i64 = 0
+                var si: i64 = 0
+                while si < seen_kw_grps.len() {
+                    if str.eq(seen_kw_grps.get(si), g) == 1 { already = 1; break }
+                    si += 1
+                }
+                if already == 0 {
+                    seen_kw_grps.push(g)
+                    sb.push_byte(10)
+                    sb.push_str(g)
+                    if str.len(g) >= 15 { sb.push_str(" xxx") } else { sb.push_str("   xxx") }
+                    var ji = i
+                    while ji < g_syn_kw_buf.len() {
+                        if g_syn_kw_buf[ji] == b && str.eq(g_syn_kw_grp.get(ji), g) == 1 {
+                            sb.push_byte(32)
+                            sb.push_str(g_syn_kw_word.get(ji))
+                            cnt += 1
+                        }
+                        ji += 1
+                    }
+                }
             }
         }
         i += 1
@@ -5432,6 +5456,27 @@ pub fn set_on_key_lua_cnt(n: i64) { g_on_key_lua_cnt = n }
 pub fn on_key_lua_cnt() -> i64 { g_on_key_lua_cnt }
 pub fn in_on_key() -> i64 { g_in_on_key }
 pub fn set_in_on_key(v: i64) { g_in_on_key = v }
+pub fn luamod_dev() -> i64 { g_luamod_dev }
+pub fn set_luamod_dev(v: i64) { g_luamod_dev = v }
+pub fn rec_paste_push(data: str, crlf: i64) -> i64 {
+    if g_rec_paste_init == 0 {
+        g_rec_paste_data = StrVec.with_capacity(8)
+        g_rec_paste_crlf = Vec.with_capacity(8)
+        g_rec_paste_init = 1
+    }
+    let idx = g_rec_paste_data.len()
+    g_rec_paste_data.push(data)
+    g_rec_paste_crlf.push(crlf)
+    idx
+}
+pub fn rec_paste_data(idx: i64) -> str {
+    if g_rec_paste_init == 0 || idx < 0 || idx >= g_rec_paste_data.len() { return "" }
+    g_rec_paste_data.get(idx)
+}
+pub fn rec_paste_crlf(idx: i64) -> i64 {
+    if g_rec_paste_init == 0 || idx < 0 || idx >= g_rec_paste_crlf.len() { return 0 }
+    g_rec_paste_crlf[idx]
+}
 
 pub fn buf_win_count(b_raw: i64) -> i64 {
     let b = resolve_buf(b_raw)

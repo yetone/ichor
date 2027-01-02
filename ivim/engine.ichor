@@ -196,6 +196,10 @@ const HB_RESTART: i64          = 1214
 const HB_JOBWAIT: i64          = 1215
 const HB_TTY_WINSIZE: i64      = 1216
 const HB_FOLD_UPDATE: i64      = 1217
+const HB_ICONV: i64            = 1218
+const HB_LUAMOD_DEV: i64       = 1219
+const HB_SETVAR: i64           = 1220
+const HB_GETVAR: i64           = 1221
 
 static mut g_rng_state: i64 = 0
 static mut g_echo_msg_id: i64 = 0
@@ -1152,6 +1156,7 @@ fn handle_sched_lua_err() {
         let full_e = str.concat("vim.schedule callback: ", err_body)
         ST.set_errmsg_var(full_e)
         ST.emit_msg(full_e, 1)
+        if ST.has_any_ui() == 1 { ST.set_more_prompt(1) }
         UI.mark_dirty()
     }
 }
@@ -2212,6 +2217,14 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
             }
             return VID_TRUE
         }
+        if ST.rec_reg() > 0 && str.len(data) > 0 {
+            let pid_r = ST.rec_paste_push(data, crlf)
+            var psb = StringBuilder.with_capacity(12)
+            psb.push_byte(0x80); psb.push_byte(0xfd); psb.push_byte(0x76)
+            psb.push_str(str.from_i64(pid_r))
+            psb.push_byte(13)
+            ST.set_rec_buf(str.concat(ST.rec_buf(), psb.finish()))
+        }
         return AC.do_nvim_paste(data, crlf, ph)
     }
     if str.eq(method, "nvim_echo") == 1 {
@@ -2223,6 +2236,7 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
         }
         var sb = StringBuilder.with_capacity(64)
         let text_list = V.mk_list()
+        var first_hl = ""
         var i: i64 = 1
         while i <= V.tbl_len(a1) {
             let chunk = V.tbl_get_i(a1, i)
@@ -2231,6 +2245,9 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
                 return VID_NIL
             }
             let cs_ch = V.raw_str(V.tbl_get_i(chunk, 1))
+            if str.len(first_hl) == 0 && V.tbl_len(chunk) >= 2 && V.kind(V.tbl_get_i(chunk, 2)) == VK_STR {
+                first_hl = V.raw_str(V.tbl_get_i(chunk, 2))
+            }
             sb.push_str(cs_ch)
             V.tbl_push(text_list, V.mk_str(cs_ch))
             i += 1
@@ -2275,6 +2292,18 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
             return V.mk_int(msg_id)
         }
         ST.emit_echo(msg_s, V.as_bool_i64(V.tbl_get_i(args, 2)), is_e)
+        if is_e == 0 && str.len(first_hl) > 0 {
+            ST.set_status_hl_grp(first_hl)
+            ST.ui_rev_bump()
+            UI.mark_dirty()
+        }
+        if is_e == 0 && ST.has_any_ui() == 1 && ST.ui_has_ext("ext_messages") == 0 && str.contains(msg_s, "\n") == 1 {
+            let ml_chk = if str.len(msg_s) > 1 && str.byte_at(msg_s, str.len(msg_s) - 1) == 10 { str.slice(msg_s, 0, str.len(msg_s) - 1) } else { msg_s }
+            if str.contains(ml_chk, "\n") == 1 {
+                ST.set_more_prompt(1)
+                UI.mark_dirty()
+            }
+        }
         if is_e == 1 && str.len(msg_s) > 0 {
             ST.set_err(msg_s)
             if ST.has_any_ui() == 1 && (str.contains(msg_s, "\n") == 1 || U.strwidth(msg_s) >= ST.screen_cols() - 11) {
@@ -4145,7 +4174,7 @@ fn is_fast_vim_fn(name: str) -> i64 {
        str.eq(name, "getftype") == 1 || str.eq(name, "getfperm") == 1 || str.eq(name, "resolve") == 1 ||
        str.eq(name, "exepath") == 1 || str.eq(name, "executable") == 1 || str.eq(name, "environ") == 1 ||
        str.eq(name, "getenv") == 1 || str.eq(name, "stdpath") == 1 || str.eq(name, "keytrans") == 1 ||
-       str.eq(name, "mode") == 1 { return 1 }
+       str.eq(name, "mode") == 1 || str.eq(name, "iconv") == 1 { return 1 }
     0
 }
 
@@ -4221,7 +4250,12 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         // In Neovim Lua API, Vimscript Blobs appear as Lua binary strings and Ext handles (buf/win/tab) as plain integers!
         var r_lua = r
         let rk = V.kind(r)
-        if rk == VK_BLOB {
+        if rk == VK_FLOAT && (str.eq(name, "nvim_call_function") == 1 || str.eq(name, "nvim_call_dict_function") == 1) {
+            let sf = V.mk_empty_dict()
+            V.tbl_rawset(sf, VID_TRUE, V.mk_int(3))
+            V.tbl_rawset(sf, VID_FALSE, r)
+            r_lua = sf
+        } else if rk == VK_BLOB {
             r_lua = V.mk_str(V.blob_bytes(r).to_str())
         } else if rk == VK_EXT {
             r_lua = V.mk_int(V.ext_handle(r))
@@ -4608,11 +4642,78 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
     }
     if fid == HB_REGEX_MATCH {
         let pat = V.as_str(a1); let s = V.as_str(a2)
-        if RX.vim_search(pat, s, 0, 0) == 1 {
+        let ic = if V.kind(a3) == VK_BOOL { V.as_bool_i64(a3) } else { 0 }
+        let matched_rx = RX.vim_search(pat, s, 0, ic)
+        if is_in_fast_event() == 0 && (RX.last_step_exceeded() == 1 || RX.last_steps() >= 50) {
+            ST.set_wait_interrupted(0)
+            ST.wait_depth_inc()
+            let _ = poll_timers_and_procs()
+            ST.wait_depth_dec()
+            if ST.wait_interrupted() == 1 {
+                ST.set_wait_interrupted(0)
+                LUA.raise_err("interrupted")
+                return VID_NIL
+            }
+        }
+        if matched_rx == 1 {
             LUA.clear_mret()
             let r0 = V.mk_int(RX.last_match_start(0))
             LUA.push_mret(r0); LUA.push_mret(V.mk_int(RX.last_match_end(0)))
             return r0
+        }
+        LUA.clear_mret()
+        return VID_NIL
+    }
+    if fid == HB_ICONV {
+        let argc_ic = if V.tbl_get_argn(args) >= 0 { V.tbl_get_argn(args) } else { V.tbl_len(args) }
+        if argc_ic < 3 {
+            LUA.raise_err("Expected at least 3 arguments")
+            return VID_NIL
+        }
+        if V.kind(a1) != VK_STR { LUA.raise_err("bad argument #1 to '?' (expected string)"); return VID_NIL }
+        if V.kind(a2) != VK_STR { LUA.raise_err("bad argument #2 to '?' (expected string)"); return VID_NIL }
+        if V.kind(a3) != VK_STR { LUA.raise_err("bad argument #3 to '?' (expected string)"); return VID_NIL }
+        var ok_ic = Vec.with_capacity(1); ok_ic.push(0)
+        let res_ic = AC.iconv_convert(V.raw_str(a1), V.raw_str(a2), V.raw_str(a3), ok_ic)
+        if ok_ic[0] == 0 { return VID_NIL }
+        return V.mk_str(res_ic)
+    }
+    if fid == HB_LUAMOD_DEV {
+        if V.kind(a1) == VK_STR && str.len(V.raw_str(a1)) > 0 {
+            let _ = pos.write_fd_str(2, V.raw_str(a1))
+            ST.set_exit_code(1)
+            ST.set_running(0)
+            return VID_NIL
+        }
+        return V.mk_bool(ST.luamod_dev())
+    }
+    if fid == HB_GETVAR {
+        let sc = V.as_str(a1)
+        let hd = V.as_int(a2)
+        let k_s = V.as_str(a3)
+        var t_v: i64 = 0
+        if str.eq(sc, "g") == 1 { t_v = ST.vars_g() }
+        else if str.eq(sc, "v") == 1 { t_v = ST.vars_v() }
+        else if str.eq(sc, "b") == 1 { t_v = ST.buf_vars(hd) }
+        else if str.eq(sc, "w") == 1 { t_v = ST.win_vars(hd) }
+        else if str.eq(sc, "t") == 1 { t_v = ST.tab_vars(hd) }
+        if t_v > 0 && V.tbl_has_s(t_v, k_s) == 1 { return V.tbl_get_s(t_v, k_s) }
+        return VID_NIL
+    }
+    if fid == HB_SETVAR {
+        let sc = V.as_str(a1)
+        let hd = V.as_int(a2)
+        let k_s = V.as_str(a3)
+        let val_v = V.tbl_get_i(args, 4)
+        var t_v: i64 = 0
+        if str.eq(sc, "g") == 1 { t_v = ST.vars_g() }
+        else if str.eq(sc, "v") == 1 { t_v = ST.vars_v() }
+        else if str.eq(sc, "b") == 1 { t_v = ST.buf_vars(hd) }
+        else if str.eq(sc, "w") == 1 { t_v = ST.win_vars(hd) }
+        else if str.eq(sc, "t") == 1 { t_v = ST.tab_vars(hd) }
+        if t_v > 0 {
+            if V.kind(val_v) == VK_NIL { V.tbl_set_s(t_v, k_s, VID_NIL) }
+            else { V.tbl_set_s(t_v, k_s, val_v) }
         }
         return VID_NIL
     }
@@ -4626,7 +4727,14 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         return t
     }
     if fid == HB_SET_EDICT_MT { V.set_empty_dict_mt(a1); return VID_NIL }
-    if fid == HB_SCHEDULE { ST.sched_push(a1); return VID_NIL }
+    if fid == HB_SCHEDULE {
+        if V.kind(a1) != VK_FUNC {
+            LUA.raise_err("vim.schedule: expected function")
+            return VID_NIL
+        }
+        ST.sched_push(a1)
+        return VID_NIL
+    }
     if fid == HB_ON_KEY { return V.mk_int(ST.on_key_set(a1, V.as_int(a2))) }
     if fid == HB_SET_ON_KEY_FN { ST.set_on_key_lua_fn(a1); return VID_NIL }
     if fid == HB_SET_ON_KEY_CNT { ST.set_on_key_lua_cnt(V.as_int(a1)); return VID_NIL }
@@ -4717,14 +4825,31 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
     }
     if fid == HB_STR_UTFIDX {
         let s = V.as_str(a1)
+        let slen = str.len(s)
         if V.kind(a2) == VK_STR {
             let enc_s = V.raw_str(a2)
-            let bi = if V.kind(a3) == VK_INT { V.as_int(a3) } else { str.len(s) }
+            var bi = slen
+            if V.kind(a3) == VK_INT { bi = V.as_int(a3) }
+            else if V.kind(a3) == VK_FLOAT {
+                let bf = V.as_float(a3)
+                if bf < 0.0 || bf > (slen as f64) { bi = slen + 1 } else { bi = bf as i64 }
+            }
+            if bi < 0 || bi > slen {
+                LUA.clear_mret(); LUA.push_mret(VID_NIL); return VID_NIL
+            }
             let is16 = if str.eq(enc_s, "utf-16") == 1 { 1 } else { 0 }
             let r = V.mk_int(U.str_utfindex(s, bi, is16))
             LUA.clear_mret(); LUA.push_mret(r); return r
         }
-        let bi = if V.kind(a2) == VK_INT { V.as_int(a2) } else { str.len(s) }
+        var bi = slen
+        if V.kind(a2) == VK_INT { bi = V.as_int(a2) }
+        else if V.kind(a2) == VK_FLOAT {
+            let bf = V.as_float(a2)
+            if bf < 0.0 || bf > (slen as f64) { bi = slen + 1 } else { bi = bf as i64 }
+        }
+        if bi < 0 || bi > slen {
+            LUA.clear_mret(); LUA.push_mret(VID_NIL); LUA.push_mret(VID_NIL); return VID_NIL
+        }
         let u32 = V.mk_int(U.str_utfindex(s, bi, 0))
         let u16 = V.mk_int(U.str_utfindex(s, bi, 1))
         LUA.clear_mret(); LUA.push_mret(u32); LUA.push_mret(u16)
@@ -4732,15 +4857,32 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
     }
     if fid == HB_STR_BYTEIDX {
         let s = V.as_str(a1)
+        let slen = str.len(s)
         if V.kind(a2) == VK_STR {
             let enc_s = V.raw_str(a2)
-            let ui = if V.kind(a3) == VK_INT { V.as_int(a3) } else { str.len(s) }
+            var ui = slen
+            if V.kind(a3) == VK_INT { ui = V.as_int(a3) }
+            else if V.kind(a3) == VK_FLOAT {
+                let uf = V.as_float(a3)
+                if uf < 0.0 || uf > (slen as f64) { return VID_NIL }
+                ui = uf as i64
+            }
             let is16 = if str.eq(enc_s, "utf-16") == 1 { 1 } else { 0 }
-            return V.mk_int(U.str_byteindex(s, ui, is16))
+            let br_s = U.str_byteindex_strict(s, ui, is16)
+            if br_s < 0 { return VID_NIL }
+            return V.mk_int(br_s)
         }
-        let ui = if V.kind(a2) == VK_INT { V.as_int(a2) } else { str.len(s) }
+        var ui = slen
+        if V.kind(a2) == VK_INT { ui = V.as_int(a2) }
+        else if V.kind(a2) == VK_FLOAT {
+            let uf = V.as_float(a2)
+            if uf < 0.0 || uf > (slen as f64) { return VID_NIL }
+            ui = uf as i64
+        }
         let is16 = if V.kind(a3) == VK_BOOL { V.as_bool_i64(a3) } else { 0 }
-        return V.mk_int(U.str_byteindex(s, ui, is16))
+        let br_s = U.str_byteindex_strict(s, ui, is16)
+        if br_s < 0 { return VID_NIL }
+        return V.mk_int(br_s)
     }
     if fid == HB_GLOB_MATCH { return V.mk_bool(RX.glob_match(V.as_str(a1), V.as_str(a2))) }
     if fid == HB_ENV_GET {
@@ -7259,6 +7401,10 @@ pub fn init() {
     V.tbl_set_s(br, "b64_dec", V.mk_func(HB_B64_DEC, "base64_decode"))
     V.tbl_set_s(br, "diff", V.mk_func(HB_DIFF, "diff"))
     V.tbl_set_s(br, "regex_match", V.mk_func(HB_REGEX_MATCH, "regex_match"))
+    V.tbl_set_s(br, "iconv", V.mk_func(HB_ICONV, "iconv"))
+    V.tbl_set_s(br, "luamod_dev", V.mk_func(HB_LUAMOD_DEV, "luamod_dev"))
+    V.tbl_set_s(br, "getvar", V.mk_func(HB_GETVAR, "getvar"))
+    V.tbl_set_s(br, "setvar", V.mk_func(HB_SETVAR, "setvar"))
     V.tbl_set_s(br, "inspect", V.mk_func(HB_INSPECT, "inspect"))
     V.tbl_set_s(br, "deepcopy", V.mk_func(HB_DEEPCOPY, "deepcopy"))
     V.tbl_set_s(br, "deep_equal", V.mk_func(HB_DEEPEQ, "deep_equal"))
@@ -7382,6 +7528,12 @@ pub fn init() {
     let vrt = pos.getenv("VIMRUNTIME")
     let init_pkg = if str.len(vrt) > 0 { str.concat(vrt, "/lua/vim/_init_packages.lua") } else { "" }
     let has_rt = if str.len(init_pkg) > 0 && pos.stat_kind(init_pkg) == 1 { 1 } else { 0 }
+    if has_rt == 0 && ST.luamod_dev() == 1 {
+        let _ = pos.write_fd_str(2, "E5113: Error while calling lua chunk: module 'vim._core.shared' not found\n")
+        ST.set_exit_code(1)
+        ST.set_running(0)
+        return
+    }
     if has_rt == 1 {
         bootstrap_vim_lua_part1(1)
         bootstrap_c_primitives_and_runtime(1)
@@ -7472,6 +7624,7 @@ vim.mpack = {
   Unpacker = function(...) B.lazy_boot(10); return vim.mpack.Unpacker(...) end,
   Session = function(...) B.lazy_boot(10); return vim.mpack.Session(...) end,
 }
+package.loaded['mpack'] = vim.mpack
 vim.base64 = { encode = B.b64_enc, decode = B.b64_dec }
 vim.diff = B.diff
 vim.deepcopy = B.deepcopy
@@ -7613,7 +7766,8 @@ vim.cmd = setmetatable({}, {
     end
   end
 })
-vim._empty_dict_mt = vim._empty_dict_mt or {}
+vim._empty_dict_mt = vim._empty_dict_mt or { __tostring = function() return 'vim.empty_dict()' end }
+if not vim._empty_dict_mt.__tostring then vim._empty_dict_mt.__tostring = function() return 'vim.empty_dict()' end end
 B.set_edict_mt(vim._empty_dict_mt)
 _G.newproxy = _G.newproxy or function(opt)
   local u = {}
@@ -8109,13 +8263,17 @@ function vim.regex(pat)
   local in_cls, grp, magic, i, n = false, 0, 2, 1, #pat
   while i <= n do
     local ch = pat:sub(i, i)
-    if ch == '\\\\' and i < n then
+    if ch == '\\\\' then
+      if i == n then error('E866: (NFA regexp) Misplaced \\\\', 2) end
       local nx = pat:sub(i + 1, i + 1)
       if not in_cls then
         if nx == 'v' then magic = 3
         elseif nx == 'm' then magic = 2
         elseif nx == 'M' then magic = 1
         elseif nx == 'V' then magic = 0
+        elseif nx == 'z' then
+          local nx2 = i + 2 <= n and pat:sub(i + 2, i + 2) or ''
+          if nx2 ~= 's' and nx2 ~= 'e' then error(\"E867: (NFA) Unknown operator '\\\\z'\", 2) end
         elseif magic < 3 then
           if nx == '(' then grp = grp + 1
           elseif nx == '%' and i + 2 <= n and pat:sub(i + 2, i + 2) == '(' then grp = grp + 1; i = i + 1
@@ -8142,7 +8300,20 @@ function vim.regex(pat)
   end
   if in_cls then error('E69: Missing ] after %[', 2) end
   if grp ~= 0 then error('E54: Unmatched \\\\(', 2) end
-  return { match_str = function(_, s) return B.regex_match(pat, s) end }
+  return {
+    match_str = function(_, s) return B.regex_match(pat, s, false) end,
+    match_line = function(_, buf, lnum, start_i, end_i)
+      local lines = vim.api.nvim_buf_get_lines(buf or 0, lnum, lnum + 1, true)
+      local line = lines[1]
+      if not line then return nil end
+      local s0 = start_i or 0
+      local e0 = end_i or #line
+      if s0 < 0 then s0 = 0 end
+      if e0 > #line then e0 = #line end
+      if s0 > e0 then return nil end
+      return B.regex_match(pat, line:sub(s0 + 1, e0), false)
+    end
+  }
 end
 vim.uv.getuid = B.uv_getuid
 vim.uv.getgid = B.uv_getgid
@@ -12319,7 +12490,8 @@ vim._core = vim._core or {}
 vim._core.keyparse = vim._core.keyparse or function(...) B.lazy_boot(10); return vim._core.keyparse(...) end
 vim.spell = { check = B.spell_check }
 vim.is_thread = vim.is_thread or function() return false end
-vim._empty_dict_mt = vim._empty_dict_mt or {}
+vim._empty_dict_mt = vim._empty_dict_mt or { __tostring = function() return 'vim.empty_dict()' end }
+if not vim._empty_dict_mt.__tostring then vim._empty_dict_mt.__tostring = function() return 'vim.empty_dict()' end end
 B.set_edict_mt(vim._empty_dict_mt)
 vim._tointeger = vim._tointeger or function(x)
   local n = tonumber(x)
@@ -12356,16 +12528,27 @@ vim.str_utf_start = function(s, idx)
 end
 vim.str_utf_end = function(s, idx)
   idx = idx or 1
-  local b = s:byte(idx)
-  if not b then return 0 end
-  if b < 0x80 then return 0 elseif b < 0xe0 then return 1 elseif b < 0xf0 then return 2 else return 3 end
+  local n = #s
+  if idx < 1 or idx > n then return 0 end
+  local off = vim.str_utf_start(s, idx)
+  local lead = s:byte(idx + off)
+  local sl = 1
+  if lead < 0xc0 then sl = 1
+  elseif lead < 0xe0 then sl = 2
+  elseif lead < 0xf0 then sl = 3
+  elseif lead < 0xf8 then sl = 4
+  else sl = 1 end
+  local rem = sl - 1 + off
+  if rem < 0 then return 0 end
+  if idx + rem > n then return n - idx end
+  return rem
 end
-vim.iconv = function(s, from_enc, to_enc) return tostring(s) end
+vim.iconv = B.iconv
 vim.spell = vim.spell or { check = function() return {} end }
 vim._getvar = function(scope, handle, k)
+  if scope == 'g' then return B.getvar('g', 0, k) end
   local ok, v
-  if scope == 'g' then ok, v = pcall(vim.api.nvim_get_var, k)
-  elseif scope == 'v' then ok, v = pcall(vim.api.nvim_get_vvar, k)
+  if scope == 'v' then ok, v = pcall(vim.api.nvim_get_vvar, k)
   elseif scope == 'b' then ok, v = pcall(vim.api.nvim_buf_get_var, handle or 0, k)
   elseif scope == 'w' then ok, v = pcall(vim.api.nvim_win_get_var, handle or 0, k)
   elseif scope == 't' then ok, v = pcall(vim.api.nvim_tabpage_get_var, handle or 0, k)
@@ -12375,6 +12558,7 @@ vim._getvar = function(scope, handle, k)
 end
 vim._setvar = function(scope, handle, k, v)
   if scope == 'g' then
+    if vim.in_fast_event() then B.setvar('g', 0, k, v); return end
     if v == nil then pcall(vim.api.nvim_del_var, k) else vim.api.nvim_set_var(k, v) end
   elseif scope == 'v' then
     vim.api.nvim_set_vvar(k, v)
@@ -12436,6 +12620,9 @@ if vrt ~= '' then
   local ok_boot = pcall(dofile, init_pkg)
   if not ok_boot then
     package.path = orig_pkg_path
+    if B.luamod_dev() then
+      B.luamod_dev(\"E5113: Error while calling lua chunk: module 'vim._core.shared' not found\\n\")
+    end
     B.lazy_boot(4)
   else
     local function _ivim_lazy_system(cmd, opts, on_exit)
@@ -12636,13 +12823,17 @@ function vim.regex(pat)
   local in_cls, grp, magic, i, n = false, 0, 2, 1, #pat
   while i <= n do
     local ch = pat:sub(i, i)
-    if ch == '\\\\' and i < n then
+    if ch == '\\\\' then
+      if i == n then error('E866: (NFA regexp) Misplaced \\\\', 2) end
       local nx = pat:sub(i + 1, i + 1)
       if not in_cls then
         if nx == 'v' then magic = 3
         elseif nx == 'm' then magic = 2
         elseif nx == 'M' then magic = 1
         elseif nx == 'V' then magic = 0
+        elseif nx == 'z' then
+          local nx2 = i + 2 <= n and pat:sub(i + 2, i + 2) or ''
+          if nx2 ~= 's' and nx2 ~= 'e' then error(\"E867: (NFA) Unknown operator '\\\\z'\", 2) end
         elseif magic < 3 then
           if nx == '(' then grp = grp + 1
           elseif nx == '%' and i + 2 <= n and pat:sub(i + 2, i + 2) == '(' then grp = grp + 1; i = i + 1
@@ -12669,7 +12860,20 @@ function vim.regex(pat)
   end
   if in_cls then error('E69: Missing ] after %[', 2) end
   if grp ~= 0 then error('E54: Unmatched \\\\(', 2) end
-  return { match_str = function(_, s) return B.regex_match(pat, s) end }
+  return {
+    match_str = function(_, s) return B.regex_match(pat, s, false) end,
+    match_line = function(_, buf, lnum, start_i, end_i)
+      local lines = vim.api.nvim_buf_get_lines(buf or 0, lnum, lnum + 1, true)
+      local line = lines[1]
+      if not line then return nil end
+      local s0 = start_i or 0
+      local e0 = end_i or #line
+      if s0 < 0 then s0 = 0 end
+      if e0 > #line then e0 = #line end
+      if s0 > e0 then return nil end
+      return B.regex_match(pat, line:sub(s0 + 1, e0), false)
+    end
+  }
 end
 vim._core = vim._core or {}
 vim._core.keyparse = function(enc)

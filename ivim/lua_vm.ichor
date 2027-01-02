@@ -410,6 +410,7 @@ static mut g_brk_flag: i64 = 0
 static mut g_yield_flag: i64 = 0
 static mut g_goto_lbl: str = ""
 static mut g_err_flag: i64 = 0
+static mut g_err_no_loc: i64 = 0
 static mut g_gc_stopped: i64 = 0
 static mut g_err_val: i64 = 0
 static mut g_err_is_syntax: i64 = 0
@@ -715,7 +716,7 @@ fn co_load_regs(slot: i64) {
 pub fn err_with_traceback() -> str {
     if g_err_flag == 0 { return "" }
     var base = V.as_str(g_err_val)
-    if str.starts_with(base, "[string ") == 0 && str.starts_with(base, "/") == 0 && str.starts_with(base, "Vim:") == 0 {
+    if g_err_no_loc == 0 && str.starts_with(base, "[string ") == 0 && str.starts_with(base, "/") == 0 && str.starts_with(base, "Vim:") == 0 {
         var ei: i64 = 0
         while ei < g_err_stack.len() {
             let fr = g_err_stack.get(ei)
@@ -755,9 +756,9 @@ pub fn top_fn_name() -> str {
 pub fn call_depth() -> i64 { if g_vm_init == 0 { return 0 }; g_stack_src.len() }
 pub fn tb_base_get() -> i64 { g_tb_base }
 pub fn tb_base_set(b: i64) { g_tb_base = b }
-pub fn raise_err(msg: str) { g_err_flag = 1; g_err_val = V.mk_str(msg); snap_err_stack() }
-pub fn raise_err_val(v: i64) { g_err_flag = 1; g_err_val = v; snap_err_stack() }
-pub fn clear_err() { g_err_flag = 0; g_err_val = VID_NIL; g_err_is_syntax = 0 }
+pub fn raise_err(msg: str) { g_err_flag = 1; g_err_no_loc = 0; g_err_val = V.mk_str(msg); snap_err_stack() }
+pub fn raise_err_val(v: i64) { g_err_flag = 1; g_err_no_loc = 0; g_err_val = v; snap_err_stack() }
+pub fn clear_err() { g_err_flag = 0; g_err_no_loc = 0; g_err_val = VID_NIL; g_err_is_syntax = 0 }
 pub fn globals() -> i64 { init(); g_G }
 pub fn pkg_loaded() -> i64 { init(); g_pkg_loaded }
 pub fn pkg_preload() -> i64 { init(); g_pkg_preload }
@@ -2374,9 +2375,11 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     }
     if fid == BI_ERROR {
         var ev_e = VID_NIL
+        var no_loc_e: i64 = 0
         if n >= 1 {
             ev_e = a1
             let lvl = if n >= 2 && V.kind(a2) == VK_INT { V.as_int(a2) } else { 1 }
+            if lvl == 0 { no_loc_e = 1 }
             if lvl > 0 && (V.kind(a1) == VK_STR || V.kind(a1) == VK_INT || V.kind(a1) == VK_FLOAT) {
                 var idx = g_stack_src.len() - 1
                 var rem = lvl
@@ -2401,6 +2404,7 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         }
         g_stack_src.push("[C]"); g_stack_line.push(-1); g_stack_fn.push(V.mk_func(BI_ERROR, "error")); g_stack_tail.push(0)
         raise_err_val(ev_e)
+        if no_loc_e == 1 { g_err_no_loc = 1 }
         let _ = g_stack_src.pop(); let _ = g_stack_line.pop(); let _ = g_stack_fn.pop(); let _ = g_stack_tail.pop()
         return VID_NIL
     }

@@ -1249,13 +1249,16 @@ fn ve_atom(s: str, pv: Vec[i64], host: fn(i64, i64) -> i64) -> i64 {
     if c == 39 { // 'literal string' ('' escapes ')
         p += 1
         var sb = StringBuilder.with_capacity(32)
+        var closed: i64 = 0
         while p < n {
             if str.byte_at(s, p) == 39 {
                 if p + 1 < n && str.byte_at(s, p + 1) == 39 { sb.push_byte(39); p += 2 }
-                else { p += 1; break }
+                else { closed = 1; p += 1; break }
             } else { sb.push_byte(str.byte_at(s, p)); p += 1 }
         }
-        pv[0] = p; return V.mk_str(sb.finish())
+        let res_sq = sb.finish()
+        if closed == 0 { ST.set_err(str.concat("E115: Missing quote: '", res_sq)) }
+        pv[0] = p; return V.mk_str(res_sq)
     }
     if c == 34 { // "escaped string"
         p += 1
@@ -2012,6 +2015,15 @@ fn vs_eval_exists(raw_s: str, host: fn(i64, i64) -> i64) -> i64 {
     // Function: *func or *func()
     if b0 == 42 {
         var fnm = str.slice(raw_s, 1, n0)
+        if str.starts_with(fnm, "v:lua.") == 1 {
+            let lexpr = str.slice(fnm, 6, str.len(fnm))
+            if str.len(lexpr) == 0 { return 0 }
+            let ca = V.mk_list(); V.tbl_set_i(ca, 1, V.mk_str(lexpr)); V.tbl_set_argn(ca, 1)
+            LUA.clear_err()
+            let r_vl = LUA.run_code("local ex = ...; local fn = loadstring('return ' .. ex); if not fn then return 0 end; local ok, v = pcall(fn); if not ok then return 0 end; if type(v) == 'function' then return 1 end; local mt = type(v) == 'table' and getmetatable(v); if type(mt) == 'table' and type(mt.__call) == 'function' then return 1 end; return 0", ca, host)
+            if LUA.has_err() == 1 { LUA.clear_err(); return 0 }
+            return V.as_int(r_vl)
+        }
         if str.contains(fnm, "{") == 1 { fnm = expand_curly_name(fnm, host) }
         let fl = str.len(fnm)
         if fl >= 2 && str.byte_at(fnm, fl - 2) == 40 && str.byte_at(fnm, fl - 1) == 41 {
@@ -2610,11 +2622,13 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     if str.eq(name, "substitute") == 1 {
         let subj = V.as_str(V.tbl_get_i(args, 1))
         let pat = V.as_str(V.tbl_get_i(args, 2))
-        let sub = V.as_str(V.tbl_get_i(args, 3))
+        let sub_v = V.tbl_get_i(args, 3)
+        let sub = V.as_str(sub_v)
         let flags = V.as_str(V.tbl_get_i(args, 4))
         let glb = if str.contains(flags, "g") == 1 { 1 } else { 0 }
-        if str.starts_with(sub, "\\=") == 1 {
-            let expr_s = str.slice(sub, 2, str.len(sub))
+        if V.kind(sub_v) == VK_FUNC || str.starts_with(sub, "\\=") == 1 {
+            let is_fn_sub = if V.kind(sub_v) == VK_FUNC { 1 } else { 0 }
+            let expr_s = if is_fn_sub == 0 { str.slice(sub, 2, str.len(sub)) } else { "" }
             let slen = str.len(subj)
             var out = StringBuilder.with_capacity(slen + 16)
             var pos_i: i64 = 0
@@ -2634,7 +2648,19 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
                     continue
                 }
                 if ms > pos_i { out.push_str(str.slice(subj, pos_i, ms)) }
-                let rv = eval_expr(expr_s, host)
+                var rv: i64 = VID_NIL
+                if is_fn_sub == 1 {
+                    let ml = V.mk_list()
+                    var gi: i64 = 0
+                    while gi <= 9 {
+                        V.tbl_set_i(ml, gi + 1, V.mk_str(RX.last_match_str(gi)))
+                        gi += 1
+                    }
+                    let ca_s = V.mk_list(); V.tbl_set_i(ca_s, 1, ml); V.tbl_set_argn(ca_s, 1)
+                    rv = LUA.call_val(sub_v, ca_s, host)
+                } else {
+                    rv = eval_expr(expr_s, host)
+                }
                 out.push_str(V.as_str(rv))
                 prev_empty = if ms == me { 1 } else { 0 }
                 prev_me = me
