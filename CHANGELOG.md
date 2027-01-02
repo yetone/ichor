@@ -4,6 +4,18 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.42.1] - 2027-01-02
+
+### Summary — Fix Raycast Extension Viewport Vertical Stretch Bug & Refine Official `Ichor` Theme Palette
+
+- **Eliminated 107 px Blank Gap in Raycast Extension Views ([`raycast/ext_bridge.ichor`](raycast/ext_bridge.ichor), [`tests/raycast_ext_runtime_test.ichor`](tests/raycast_ext_runtime_test.ichor))**:
+  - `g_ext_pane` (`ui.hstack`) previously inherited `WK_HSTACK`'s default `ALIGN_CENTER` and `gap = 8`, causing extension `List`, `Grid`, `Detail`, and `Form` views to shrink to their `160 px` intrinsic height and float centered inside the `374 px` body with ~`107 px` of empty space above and below.
+  - Set `ui.set_align(g_ext_pane, IUI_ALIGN_STRETCH)`, `padding = 0`, `gap = 0`, enabled GPU Sliding Selection Pills (`set_selection_animated(..., 1)`) on extension lists & grids, and added layout height/origin regression assertions (`rect_y == 0 && rect_h >= 340`) in `tests/raycast_ext_runtime_test.ichor`.
+- **Refined Official `Ichor` & `Ichor Archival` Theme Secondary/Meta Palette ([`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`ui/backend_linux.ichor`](ui/backend_linux.ichor), [`ui/backend_windows.ichor`](ui/backend_windows.ichor), [`ui/web_pack.ichor`](ui/web_pack.ichor), [`raycast/themes.ichor`](raycast/themes.ichor))**:
+  - Replaced muddy mustard-yellow section/meta accents (`#C8A258` / `#9E782E` / `#956D26`) with crisp **Machined Steel Silver (`#8E95A8`)** on dark `Ichor` and **Archival Graphite (`#6B6760`)** on light `Ichor Archival` across all 4 backends (zero background gradients).
+
+---
+
 ## [0.42.0] - 2027-01-02
 
 ### Summary — **IchorUI High-Refresh Motion Engine & IchorCast All-7 1:1 Animations** (120Hz-Ready `CATransform3D` / Cairo / GDI+ / Web GPU, Sliding Selection Pills, OS Reduced Motion, Mixed-Feed Updater Fix & Apple Notarized + Ed25519 Signed Unified Release)
