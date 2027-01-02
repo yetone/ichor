@@ -246,8 +246,7 @@ pub fn main() -> i64 {
     var shada_cli = ""
     var listen_addr = ""
     var server_addr = ""
-    var remote_mode = ""
-    var remote_arg = ""
+    var remote_args = StrVec.with_capacity(8)
     var lua_script = ""
     var scriptin_file = ""
     var startuptime_file = ""
@@ -320,9 +319,11 @@ pub fn main() -> i64 {
             return 1
         }
         if str.eq(a, "--server") == 1 && ai + 1 < argc { server_addr = sys.arg(ai + 1); ai += 2; continue }
-        if str.eq(a, "--remote") == 1 || str.eq(a, "--remote-silent") == 1 { remote_mode = "open"; ai += 1; continue }
-        if str.eq(a, "--remote-send") == 1 && ai + 1 < argc { remote_mode = "send"; remote_arg = sys.arg(ai + 1); ai += 2; continue }
-        if str.eq(a, "--remote-expr") == 1 && ai + 1 < argc { remote_mode = "expr"; remote_arg = sys.arg(ai + 1); ai += 2; continue }
+        if str.starts_with(a, "--remote") == 1 {
+            var ra = ai
+            while ra < argc { remote_args.push(sys.arg(ra)); ra += 1 }
+            break
+        }
         if str.eq(a, "--startuptime") == 1 && ai + 1 < argc { startuptime_file = sys.arg(ai + 1); ai += 2; continue }
         if str.eq(a, "--") == 1 {
             ai += 1
@@ -344,7 +345,7 @@ pub fn main() -> i64 {
     ST.set_headless(headless)
     ST.set_embed(embed)
     ST.set_ex_script(ex_mode)
-    let early_raw_tty = if headless == 0 && embed == 0 && ex_mode == 0 && str.len(server_addr) == 0 && str.len(lua_script) == 0 && pos.isatty(0) == 1 && pos.isatty(1) == 1 { 1 } else { 0 }
+    let early_raw_tty = if headless == 0 && embed == 0 && ex_mode == 0 && str.len(server_addr) == 0 && remote_args.len() == 0 && str.len(lua_script) == 0 && pos.isatty(0) == 1 && pos.isatty(1) == 1 { 1 } else { 0 }
     if early_raw_tty == 1 { let _ = pos.term_enter_raw(0) }
 
     // Initialize full Neovim v0.13.0 engine
@@ -381,9 +382,75 @@ pub fn main() -> i64 {
         UI.tui_refresh_size()
     }
 
-    // Handle --server --remote* client mode immediately
-    if str.len(server_addr) > 0 && str.len(remote_mode) > 0 {
-        return run_remote_client(server_addr, remote_mode, remote_arg, files)
+    // Handle --remote* subcommands via official Neovim vim._cs_remote(...)!
+    let parent_nvim_env = pos.getenv("NVIM")
+    if remote_args.len() > 0 {
+        let rcmd = remote_args.get(0)
+        var rcid: i64 = 0
+        var conn_err = ""
+        if str.len(server_addr) > 0 {
+            let rfd = RPC.remote_connect(server_addr)
+            if rfd >= 0 {
+                ST.set_cloexec(rfd)
+                let _ = pos.set_nonblock(rfd, 1)
+                rcid = ST.chan_create("socket", "rpc", rfd, rfd, -1, 0)
+                ST.chan_set_trust(rcid, 0)
+            } else {
+                conn_err = "connection refused"
+            }
+        }
+        if str.eq(rcmd, "--remote-ui") == 1 {
+            if rcid == 0 {
+                let _ = pos.write_fd_str(2, str.concat("Remote ui failed to start: ", str.concat(if str.len(conn_err) > 0 { conn_err } else { "No server specified" }, "\n")))
+                return 1
+            }
+            if str.len(parent_nvim_env) > 0 && str.eq(server_addr, parent_nvim_env) == 1 {
+                let _ = ST.chan_close(rcid)
+                let _ = pos.write_fd_str(2, "Cannot attach UI of :terminal child to its parent. (Unset $NVIM to skip this check)\n")
+                return 1
+            }
+        } else {
+            let r_list = V.mk_list()
+            var rai: i64 = 0
+            while rai < remote_args.len() { V.tbl_push(r_list, V.mk_str(remote_args.get(rai))); rai += 1 }
+            let cs_args = V.mk_list()
+            V.tbl_set_i(cs_args, 1, V.mk_int(rcid))
+            V.tbl_set_i(cs_args, 2, V.mk_str(server_addr))
+            V.tbl_set_i(cs_args, 3, V.mk_str(conn_err))
+            V.tbl_set_i(cs_args, 4, r_list)
+            V.tbl_set_argn(cs_args, 4)
+            LUA.clear_err()
+            let cs_res = ENG.run_lua_named("require('vim._core.editor'); return vim._cs_remote(...)", "=[remote]", cs_args)
+            if LUA.has_err() == 1 {
+                let _ = pos.write_fd_str(2, str.concat(LUA.err_str(), "\n"))
+                if rcid > 0 { let _ = ST.chan_close(rcid) }
+                return 2
+            }
+            if V.kind(cs_res) != 7 {
+                let _ = pos.write_fd_str(2, "vim._cs_remote returned unexpected value\n")
+                if rcid > 0 { let _ = ST.chan_close(rcid) }
+                return 2
+            }
+            if V.tbl_has_s(cs_res, "errmsg") == 1 {
+                let _ = pos.write_fd_str(2, str.concat(V.as_str(V.tbl_get_s(cs_res, "errmsg")), "\n"))
+                if rcid > 0 { let _ = ST.chan_close(rcid) }
+                return 2
+            }
+            if V.tbl_has_s(cs_res, "result") == 1 {
+                let _ = pos.write_fd_str(1, V.as_str(V.tbl_get_s(cs_res, "result")))
+            }
+            let should_exit = if V.tbl_has_s(cs_res, "should_exit") == 1 && V.as_bool_i64(V.tbl_get_s(cs_res, "should_exit")) == 1 { 1 } else { 0 }
+            let tabbed = if V.tbl_has_s(cs_res, "tabbed") == 1 && V.as_bool_i64(V.tbl_get_s(cs_res, "tabbed")) == 1 { 1 } else { 0 }
+            if rcid > 0 { let _ = ST.chan_close(rcid) }
+            if should_exit == 1 { return 0 }
+            if tabbed == 1 { split_mode = 3 }
+            var rfi: i64 = 1
+            while rfi < remote_args.len() {
+                files.push(remote_args.get(rfi))
+                rfi += 1
+            }
+            ST.set_cli_files(files)
+        }
     }
 
     // Handle -l <script.lua> [args...] mode
@@ -393,7 +460,6 @@ pub fn main() -> i64 {
     }
 
     // Start --listen RPC server if requested (or $NVIM_LISTEN_ADDRESS, or auto-listen)
-    let parent_nvim_env = pos.getenv("NVIM")
     let env_listen = pos.getenv("NVIM_LISTEN_ADDRESS")
     if pos.has_env("NVIM_LISTEN_ADDRESS") == 1 { ST.unsetenv_os("NVIM_LISTEN_ADDRESS") }
     if str.len(listen_addr) > 0 {
@@ -618,11 +684,12 @@ pub fn main() -> i64 {
     }
 
     if headless == 1 {
-        // Headless server mode: if --listen is active and still running, serve RPC until :qa / quit!
-        if RPC.listen_fd() >= 0 {
+        // Headless server mode: if --listen or stdioopen() is active and still running, serve events until :qa / quit!
+        if RPC.listen_fd() >= 0 || ST.stdio_open_cid() > 0 {
             while ST.is_running() == 1 {
-                let _ = RPC.poll_and_service(50, 0)
+                let _ = RPC.poll_and_service(25, 0)
                 let _ = ENG.poll_timers_and_procs()
+                let _ = ENG.flush_scheduled_one_wave()
             }
         }
         ST.set_running(1)

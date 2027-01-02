@@ -44,6 +44,47 @@ extern "C" {
     fn c_chmod(path: str, mode: i64) -> i64 = "chmod"
     fn c_sigprocmask(how: i64, set: i64, oldset: i64) -> i64 = "sigprocmask"
     fn c_waitpid(pid: i64, st_ptr: i64, opts: i64) -> i64 = "waitpid"
+    fn c_socket(domain: i64, stype: i64, proto: i64) -> i64 = "socket"
+    fn c_setsockopt(fd: i64, level: i64, optname: i64, optval: i64, optlen: i64) -> i64 = "setsockopt"
+    fn c_bind(fd: i64, addr: i64, addrlen: i64) -> i64 = "bind"
+    fn c_listen(fd: i64, backlog: i64) -> i64 = "listen"
+}
+
+pub fn tcp6_listen_loopback(port: i64) -> i64 {
+    let is_mac = NDL.is_macos()
+    let af6 = if is_mac == 1 { 30 } else { 10 }
+    let sol_sock = if is_mac == 1 { 65535 } else { 1 }
+    let so_reuse = if is_mac == 1 { 4 } else { 2 }
+    let s = c_sext32(c_socket(af6, 1, 0))
+    if s < 0 { return -1 }
+    let one = NDL.alloc_bytes(8)
+    NDL.mem_store32(one, 0, 1)
+    let _ = c_setsockopt(s, sol_sock, so_reuse, one, 4)
+    NDL.free_ptr(one)
+    let addr = NDL.alloc_bytes(28)
+    var zi: i64 = 0
+    while zi < 28 { NDL.mem_store8(addr, zi, 0); zi += 1 }
+    if is_mac == 1 {
+        NDL.mem_store8(addr, 0, 28)
+        NDL.mem_store8(addr, 1, 30)
+    } else {
+        NDL.mem_store8(addr, 0, 10)
+        NDL.mem_store8(addr, 1, 0)
+    }
+    NDL.mem_store8(addr, 2, (port >> 8) & 255)
+    NDL.mem_store8(addr, 3, port & 255)
+    NDL.mem_store8(addr, 23, 1) // ::1
+    let brc = c_sext32(c_bind(s, addr, 28))
+    NDL.free_ptr(addr)
+    if brc != 0 {
+        let _ = c_close(s)
+        return -1
+    }
+    if c_sext32(c_listen(s, 64)) != 0 {
+        let _ = c_close(s)
+        return -1
+    }
+    s
 }
 
 pub fn waitpid_exit_nohang(pid: i64) -> i64 {
@@ -937,9 +978,13 @@ static mut g_ch_ui: Vec[i64] = 0      // 1 if UI attached
 static mut g_ch_ui_w: Vec[i64] = 0
 static mut g_ch_ui_h: Vec[i64] = 0
 static mut g_ch_ui_opts: Vec[i64] = 0
-static mut g_ch_on_out: Vec[i64] = 0  // Lua callback vid
+static mut g_ch_on_out: Vec[i64] = 0  // Lua/Vim callback vid
 static mut g_stdio_open_cid: i64 = 0
+static mut g_stdio_rpc_cid: i64 = 0
 static mut g_stdio_on_stdin: i64 = 0
+static mut g_stdio_on_print: i64 = 0
+static mut g_stdio_on_print_cb_set: i64 = 0
+static mut g_stdio_on_print_cb: fn(str) -> i64 = 0
 static mut g_stdio_buffered: i64 = 0
 static mut g_stdio_eof: i64 = 0
 static mut g_stdio_buf: str = ""
@@ -948,6 +993,14 @@ static mut g_ch_on_exit: Vec[i64] = 0
 static mut g_ch_argv: Vec[i64] = 0    // optional argv list vid
 static mut g_ch_opts: Vec[i64] = 0    // optional jobstart opts dict vid
 static mut g_ch_exit_rc: Vec[i64] = 0 // -999 while running, >=0 after exit
+static mut g_ch_rx_vid: Vec[i64] = 0  // persistent VK_BLOB rx buffer
+static mut g_ch_out_eof: Vec[i64] = 0
+static mut g_ch_err_eof: Vec[i64] = 0
+static mut g_ch_out_buf: Vec[i64] = 0 // VK_BLOB raw bytes accumulator for buffered stdout/data
+static mut g_ch_err_buf: Vec[i64] = 0 // VK_BLOB raw bytes accumulator for buffered stderr
+static mut g_ch_out_buf_mode: Vec[i64] = 0
+static mut g_ch_err_buf_mode: Vec[i64] = 0
+static mut g_ch_is_srv_cli: Vec[i64] = 0
 
 // Buffer attach callbacks + queued on_lines / on_bytes events
 static mut g_ba_buf: Vec[i64] = 0
@@ -1119,6 +1172,7 @@ pub fn init() {
     }
     V.tbl_set_s(g_vars_v, "progpath", V.mk_str(normalize_path(raw_prog)))
     V.tbl_set_s(g_vars_v, "servername", V.mk_str(""))
+    V.tbl_set_s(g_vars_v, "stderr", V.mk_int(2))
     V.tbl_set_s(g_vars_v, "shell_error", V.mk_int(0))
     V.tbl_set_s(g_vars_v, "errmsg", V.mk_str(""))
     V.tbl_set_s(g_vars_v, "statusmsg", V.mk_str(""))
@@ -1618,6 +1672,18 @@ pub fn init() {
     g_ch_argv = Vec.with_capacity(16)
     g_ch_opts = Vec.with_capacity(16)
     g_ch_exit_rc = Vec.with_capacity(16)
+    g_ch_rx_vid = Vec.with_capacity(16)
+    g_ch_out_eof = Vec.with_capacity(16)
+    g_ch_err_eof = Vec.with_capacity(16)
+    g_ch_out_buf = Vec.with_capacity(16)
+    g_ch_err_buf = Vec.with_capacity(16)
+    g_ch_out_buf_mode = Vec.with_capacity(16)
+    g_ch_err_buf_mode = Vec.with_capacity(16)
+    g_ch_is_srv_cli = Vec.with_capacity(16)
+    // Reserve Neovim fixed channel IDs: 1 = stdio (inactive until --embed / stdioopen), 2 = stderr (v:stderr)
+    let _ = chan_create("stdio", "rpc", 0, 1, -1, 0)
+    g_ch_valid[0] = 0
+    let _ = chan_create("stderr", "bytes", -1, 2, -1, 0)
 
     g_ba_buf = Vec.with_capacity(16)
     g_ba_chan = Vec.with_capacity(16)
@@ -3051,7 +3117,9 @@ pub fn emit_msg(s: str, is_err: i64) {
         }
         let _ = pos.write_fd_str(2, str.concat(s, "\n"))
     }
-        else {
+        if is_err == 0 && g_stdio_on_print > 0 && g_stdio_on_print_cb_set == 1 {
+            let _ = g_stdio_on_print_cb(s)
+        } else {
             if g_headless_out_nl == 1 { let _ = pos.write_fd_str(1, str.concat("\n", s)) }
             else { let _ = pos.write_fd_str(1, s); g_headless_out_nl = 1 }
         }
@@ -19272,7 +19340,138 @@ pub fn chan_create(stream: str, mode: str, fd_in: i64, fd_out: i64, fd_err: i64,
     g_ch_argv.push(VID_NIL)
     g_ch_opts.push(VID_NIL)
     g_ch_exit_rc.push(-999)
+    g_ch_rx_vid.push(V.mk_blob(Bytes.with_capacity(64)))
+    g_ch_out_eof.push(0)
+    g_ch_err_eof.push(0)
+    g_ch_out_buf.push(V.mk_blob(Bytes.with_capacity(64)))
+    g_ch_err_buf.push(V.mk_blob(Bytes.with_capacity(64)))
+    g_ch_out_buf_mode.push(0)
+    g_ch_err_buf_mode.push(0)
+    g_ch_is_srv_cli.push(0)
     slot + 1
+}
+pub fn chan_activate_stdio(mode: str, fd_in: i64, fd_out: i64) -> i64 {
+    g_ch_valid[0] = 1
+    g_ch_stream.set(0, "stdio")
+    g_ch_mode.set(0, mode)
+    g_ch_fd_in[0] = fd_in
+    g_ch_fd_out[0] = fd_out
+    g_ch_fd_err[0] = -1
+    g_ch_pid[0] = 0
+    g_ch_detach[0] = 1
+    g_ch_trust[0] = 1
+    g_ch_addr.set(0, "")
+    g_ch_client[0] = V.mk_empty_dict()
+    g_ch_ui[0] = 0
+    g_ch_on_out[0] = VID_NIL; g_ch_on_err[0] = VID_NIL; g_ch_on_exit[0] = VID_NIL
+    g_ch_opts[0] = VID_NIL
+    g_ch_rx_vid[0] = V.mk_blob(Bytes.with_capacity(64))
+    g_ch_out_eof[0] = 0; g_ch_err_eof[0] = 0
+    g_ch_out_buf[0] = V.mk_blob(Bytes.with_capacity(64))
+    g_ch_err_buf[0] = V.mk_blob(Bytes.with_capacity(64))
+    g_ch_out_buf_mode[0] = 0; g_ch_err_buf_mode[0] = 0
+    g_ch_is_srv_cli[0] = 0
+    1
+}
+pub fn set_stdio_rpc_cid(cid: i64) { g_stdio_rpc_cid = cid }
+pub fn stdio_rpc_cid() -> i64 { g_stdio_rpc_cid }
+pub fn chan_set_trust(cid: i64, v: i64) {
+    if chan_is_valid(cid) == 1 { g_ch_trust[cid - 1] = if v != 0 { 1 } else { 0 } }
+}
+pub fn chan_set_is_srv_cli(cid: i64, v: i64) {
+    if chan_is_valid(cid) == 1 { g_ch_is_srv_cli[cid - 1] = v }
+}
+pub fn chan_is_srv_cli(cid: i64) -> i64 {
+    if chan_is_valid(cid) == 0 { return 0 }
+    g_ch_is_srv_cli[cid - 1]
+}
+pub fn chan_rx_bytes(cid: i64) -> Bytes {
+    if cid < 1 || cid > g_ch_rx_vid.len() { return Bytes.with_capacity(1) }
+    V.blob_bytes(g_ch_rx_vid[cid - 1])
+}
+pub fn chan_set_rx_bytes(cid: i64, b: Bytes) {
+    if cid >= 1 && cid <= g_ch_rx_vid.len() { g_ch_rx_vid[cid - 1] = V.mk_blob(b) }
+}
+pub fn chan_out_eof(cid: i64) -> i64 { if cid < 1 || cid > g_ch_out_eof.len() { return 1 }; g_ch_out_eof[cid - 1] }
+pub fn chan_set_out_eof(cid: i64, v: i64) { if cid >= 1 && cid <= g_ch_out_eof.len() { g_ch_out_eof[cid - 1] = v } }
+pub fn chan_err_eof(cid: i64) -> i64 { if cid < 1 || cid > g_ch_err_eof.len() { return 1 }; g_ch_err_eof[cid - 1] }
+pub fn chan_set_err_eof(cid: i64, v: i64) { if cid >= 1 && cid <= g_ch_err_eof.len() { g_ch_err_eof[cid - 1] = v } }
+pub fn chan_out_buf_mode(cid: i64) -> i64 { if cid < 1 || cid > g_ch_out_buf_mode.len() { return 0 }; g_ch_out_buf_mode[cid - 1] }
+pub fn chan_set_out_buf_mode(cid: i64, v: i64) { if cid >= 1 && cid <= g_ch_out_buf_mode.len() { g_ch_out_buf_mode[cid - 1] = v } }
+pub fn chan_err_buf_mode(cid: i64) -> i64 { if cid < 1 || cid > g_ch_err_buf_mode.len() { return 0 }; g_ch_err_buf_mode[cid - 1] }
+pub fn chan_set_err_buf_mode(cid: i64, v: i64) { if cid >= 1 && cid <= g_ch_err_buf_mode.len() { g_ch_err_buf_mode[cid - 1] = v } }
+pub fn chan_out_buf(cid: i64) -> Bytes { if cid < 1 || cid > g_ch_out_buf.len() { return Bytes.with_capacity(1) }; V.blob_bytes(g_ch_out_buf[cid - 1]) }
+pub fn chan_set_out_buf(cid: i64, b: Bytes) { if cid >= 1 && cid <= g_ch_out_buf.len() { g_ch_out_buf[cid - 1] = V.mk_blob(b) } }
+pub fn chan_err_buf(cid: i64) -> Bytes { if cid < 1 || cid > g_ch_err_buf.len() { return Bytes.with_capacity(1) }; V.blob_bytes(g_ch_err_buf[cid - 1]) }
+pub fn chan_set_err_buf(cid: i64, b: Bytes) { if cid >= 1 && cid <= g_ch_err_buf.len() { g_ch_err_buf[cid - 1] = V.mk_blob(b) } }
+pub fn chan_close_fd_in(cid: i64) {
+    if cid < 1 || cid > g_ch_fd_in.len() { return }
+    let ci = cid - 1
+    if g_ch_fd_in[ci] > 2 && g_ch_fd_in[ci] != g_ch_fd_out[ci] { let _ = pos.close_fd(g_ch_fd_in[ci]) }
+    g_ch_fd_in[ci] = -1
+}
+pub fn chan_close_fd_err(cid: i64) {
+    if cid < 1 || cid > g_ch_fd_err.len() { return }
+    let ci = cid - 1
+    if g_ch_fd_err[ci] > 2 { let _ = pos.close_fd(g_ch_fd_err[ci]) }
+    g_ch_fd_err[ci] = -1
+}
+pub fn server_owns_address(addr: str) -> i64 {
+    if str.len(addr) == 0 { return 0 }
+    let own = call_serverlist_own()
+    if V.kind(own) != VK_TABLE { return 0 }
+    var i: i64 = 1
+    while i <= V.tbl_len(own) {
+        if str.eq(V.as_str(V.tbl_get_i(own, i)), addr) == 1 { return 1 }
+        i += 1
+    }
+    0
+}
+pub fn set_stdio_on_print_cb(cb: fn(str) -> i64) { g_stdio_on_print_cb = cb; g_stdio_on_print_cb_set = 1 }
+pub fn stdio_set_on_print(v: i64) { g_stdio_on_print = v }
+pub fn stdio_on_print() -> i64 { g_stdio_on_print }
+pub fn chan_close_stream(cid: i64, st_nm: str) -> i64 {
+    if chan_is_valid(cid) == 0 { return 0 }
+    let ci = cid - 1
+    let stm = g_ch_stream.get(ci)
+    let md = g_ch_mode.get(ci)
+    if str.eq(st_nm, "rpc") == 1 {
+        if str.eq(md, "rpc") == 0 { return -1 }
+        return chan_close(cid)
+    }
+    if str.eq(st_nm, "stdin") == 1 {
+        if str.eq(md, "rpc") == 1 { return -2 }
+        if str.eq(stm, "job") == 0 && str.eq(stm, "socket") == 0 { return -1 }
+        if g_ch_fd_out[ci] > 2 && g_ch_fd_out[ci] != g_ch_fd_in[ci] {
+            let _ = pos.close_fd(g_ch_fd_out[ci])
+        }
+        g_ch_fd_out[ci] = -1
+        return 1
+    }
+    if str.eq(st_nm, "stdout") == 1 {
+        if str.eq(md, "rpc") == 1 { return -2 }
+        if str.eq(stm, "job") == 0 { return -1 }
+        chan_close_fd_in(cid)
+        return 1
+    }
+    if str.eq(st_nm, "stderr") == 1 {
+        if str.eq(stm, "stderr") == 1 {
+            if g_ch_fd_out[ci] == 2 { let _ = pos.close_fd(2); g_ch_fd_out[ci] = -1 }
+            chan_fire_event("ChanClose", cid)
+            g_ch_valid[ci] = 0
+            return 1
+        }
+        if str.eq(stm, "job") == 1 {
+            chan_close_fd_err(cid)
+            return 1
+        }
+        return -1
+    }
+    if str.eq(st_nm, "data") == 1 {
+        if str.eq(stm, "socket") == 1 && str.eq(md, "bytes") == 1 { return chan_close(cid) }
+        return -1
+    }
+    return -1
 }
 pub fn chan_set_opts(cid: i64, opts_vid: i64) {
     if chan_is_valid(cid) == 1 { g_ch_opts[cid - 1] = opts_vid }
@@ -19288,6 +19487,7 @@ pub fn chan_exit_rc(cid: i64) -> i64 {
 pub fn chan_mark_exited(cid: i64, rc: i64) {
     if cid < 1 || cid > g_ch_exit_rc.len() { return }
     let ci = cid - 1
+    if g_ch_valid[ci] == 1 { chan_fire_event("ChanClose", cid) }
     g_ch_exit_rc[ci] = rc
     g_ch_pid[ci] = 0
     if g_ch_fd_in[ci] > 2 { let _ = pos.close_fd(g_ch_fd_in[ci]); g_ch_fd_in[ci] = -1 }
@@ -19583,10 +19783,12 @@ pub fn set_stdio_buf(s: str) { g_stdio_buf = s }
 pub fn chan_close(cid: i64) -> i64 {
     if chan_is_valid(cid) == 0 { return 0 }
     let ci = cid - 1
+    chan_fire_event("ChanClose", cid)
     if g_ch_pid[ci] > 0 { let _ = pos.kill_pid(g_ch_pid[ci], 15) }
     if g_ch_fd_in[ci] > 2 { let _ = pos.close_fd(g_ch_fd_in[ci]) }
     if g_ch_fd_out[ci] > 2 && g_ch_fd_out[ci] != g_ch_fd_in[ci] { let _ = pos.close_fd(g_ch_fd_out[ci]) }
     if g_ch_fd_err[ci] > 2 { let _ = pos.close_fd(g_ch_fd_err[ci]) }
+    g_ch_fd_in[ci] = -1; g_ch_fd_out[ci] = -1; g_ch_fd_err[ci] = -1
     g_ch_valid[ci] = 0
     if g_term_inited == 1 {
         var ti: i64 = 0

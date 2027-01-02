@@ -11244,12 +11244,36 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         let is_rpc = if V.tbl_has_s(a1, "rpc") == 1 && V.as_bool_i64(V.tbl_get_s(a1, "rpc")) == 1 { 1 } else { 0 }
         let on_stdin = if V.tbl_has_s(a1, "on_stdin") == 1 { V.tbl_get_s(a1, "on_stdin") } else { VID_NIL }
+        let on_print = if V.tbl_has_s(a1, "on_print") == 1 { V.tbl_get_s(a1, "on_print") } else { VID_NIL }
         let is_buf = if V.tbl_has_s(a1, "stdin_buffered") == 1 && V.as_bool_i64(V.tbl_get_s(a1, "stdin_buffered")) == 1 { 1 } else { 0 }
         let _ = pos.set_nonblock(0, 1)
-        let cid = ST.chan_create("stdio", if is_rpc == 1 { "rpc" } else { "bytes" }, 0, 1, -1, 0)
+        let cid = ST.chan_activate_stdio(if is_rpc == 1 { "rpc" } else { "bytes" }, 0, 1)
         ST.chan_set_opts(cid, a1)
         ST.stdio_register(cid, on_stdin, is_buf)
+        if V.kind(on_print) != VK_NIL { ST.stdio_set_on_print(on_print) }
         return V.mk_int(cid)
+    }
+    if str.eq(name, "rpcstart") == 1 {
+        let prog = V.as_str(a1)
+        let av_l = V.mk_list()
+        V.tbl_push(av_l, V.mk_str(prog))
+        if n >= 2 && V.kind(a2) == VK_TABLE {
+            var ai_r: i64 = 1
+            while ai_r <= V.tbl_len(a2) {
+                V.tbl_push(av_l, V.tbl_get_i(a2, ai_r))
+                ai_r += 1
+            }
+        }
+        let ro = V.mk_empty_dict()
+        V.tbl_set_s(ro, "rpc", V.mk_bool(1))
+        let ja = V.mk_list()
+        V.tbl_set_i(ja, 1, av_l)
+        V.tbl_set_i(ja, 2, ro)
+        V.tbl_set_argn(ja, 2)
+        return call_builtin_fn("jobstart", ja)
+    }
+    if str.eq(name, "rpcstop") == 1 {
+        return call_builtin_fn("jobstop", args)
     }
     if str.eq(name, "jobstart") == 1 {
         if V.kind(a2) == VK_TABLE && V.tbl_has_s(a2, "term") == 1 && V.as_bool_i64(V.tbl_get_s(a2, "term")) == 1 {
@@ -11365,11 +11389,15 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         ST.set_cloexec(ch_in_wfd)
         ST.set_cloexec(sp[2])
         ST.set_cloexec(sp[3])
+        if sp[2] > 2 { let _ = pos.set_nonblock(sp[2], 1) }
+        if sp[3] > 2 { let _ = pos.set_nonblock(sp[3], 1) }
         let cid = ST.chan_create("job", if is_rpc == 1 { "rpc" } else { "bytes" }, sp[2], ch_in_wfd, sp[3], pid)
         if V.kind(argv_v) == VK_TABLE { ST.chan_set_argv(cid, argv_v) }
         if V.kind(a2) == VK_TABLE {
             ST.chan_set_opts(cid, a2)
             ST.chan_set_callbacks(cid, V.tbl_get_s(a2, "on_stdout"), V.tbl_get_s(a2, "on_stderr"), V.tbl_get_s(a2, "on_exit"))
+            if V.tbl_has_s(a2, "stdout_buffered") == 1 && V.as_bool_i64(V.tbl_get_s(a2, "stdout_buffered")) == 1 { ST.chan_set_out_buf_mode(cid, 1) }
+            if V.tbl_has_s(a2, "stderr_buffered") == 1 && V.as_bool_i64(V.tbl_get_s(a2, "stderr_buffered")) == 1 { ST.chan_set_err_buf_mode(cid, 1) }
         }
         ST.chan_fire_event("ChanOpen", cid)
         return V.mk_int(cid)
@@ -11482,24 +11510,43 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     }
     if str.eq(name, "chansend") == 1 {
         let cid = V.as_int(a1)
-        var payload = ""
-        if V.kind(a2) == VK_TABLE {
-            var sb = StringBuilder.with_capacity(64)
-            var i: i64 = 1
-            while i <= V.tbl_len(a2) {
-                if i > 1 { sb.push_byte(10) }
-                sb.push_str(V.as_str(V.tbl_get_i(a2, i)))
-                i += 1
-            }
-            payload = sb.finish()
-        } else {
-            payload = V.as_str(a2)
+        if ST.chan_is_valid(cid) == 0 {
+            ST.set_err(str.concat("E900: Invalid channel id: ", str.from_i64(cid)))
+            return V.mk_int(0)
         }
-        if ST.chan_is_valid(cid) == 1 && ST.chan_fd_out(cid) >= 0 {
-            let _ = pos.write_fd_str(ST.chan_fd_out(cid), payload)
+        if str.eq(ST.chan_mode(cid), "rpc") == 1 {
+            ST.set_err("Can't send raw data to rpc channel")
+            return V.mk_int(0)
+        }
+        let fd = ST.chan_fd_out(cid)
+        if fd < 0 { return V.mk_int(0) }
+        if V.kind(a2) == VK_BLOB {
+            let bb = V.blob_bytes(a2)
+            if bb.len() > 0 { let _ = pos.write_fd(fd, bb) }
             return V.mk_int(1)
         }
-        return V.mk_int(0)
+        if V.kind(a2) == VK_TABLE {
+            var bs = Bytes.with_capacity(64)
+            var i: i64 = 1
+            let ln_t = V.tbl_len(a2)
+            while i <= ln_t {
+                if i > 1 { bs.push(10) }
+                let es = V.as_str(V.tbl_get_i(a2, i))
+                var k: i64 = 0
+                let el = str.len(es)
+                while k < el {
+                    let b = str.byte_at(es, k)
+                    bs.push(if b == 10 { 0 } else { b })
+                    k += 1
+                }
+                i += 1
+            }
+            if bs.len() > 0 { let _ = pos.write_fd(fd, bs) }
+            return V.mk_int(1)
+        }
+        let payload = V.as_str(a2)
+        if str.len(payload) > 0 { let _ = pos.write_fd_str(fd, payload) }
+        return V.mk_int(1)
     }
     if str.eq(name, "taglist") == 1 {
         return taglist_search(V.as_str(a1), 0)
@@ -11690,7 +11737,6 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         return V.mk_int(0)
     }
-    if str.eq(name, "chanclose") == 1 { return V.mk_int(ST.chan_close(V.as_int(a1))) }
     if str.eq(name, "search") == 1 || str.eq(name, "searchpos") == 1 {
         let is_pos = if str.eq(name, "searchpos") == 1 { 1 } else { 0 }
         let pat = V.as_str(a1)
@@ -11984,21 +12030,65 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     if str.eq(name, "sockconnect") == 1 {
         let mode = V.as_str(a1)
         let addr = V.as_str(a2)
-        var fd: i64 = -1
-        if str.eq(mode, "pipe") == 1 { fd = pos.unix_connect(addr) }
-        else if str.eq(mode, "tcp") == 1 {
-            let cp = find_byte(addr, 58, 0)
-            if cp > 0 { fd = net.tcp_connect(str.slice(addr, 0, cp), str.to_i64(str.slice(addr, cp + 1, str.len(addr)))) }
-        }
-        if fd < 0 { return V.mk_int(0) }
         let o = opt_dict(args, 3)
         let is_rpc = if V.tbl_has_s(o, "rpc") == 1 && V.as_bool_i64(V.tbl_get_s(o, "rpc")) == 1 { 1 } else { 0 }
+        // Loopback channel when connecting via pipe+rpc to our own server address (matches channel.c:491!)
+        if str.eq(mode, "pipe") == 1 && is_rpc == 1 && ST.server_owns_address(addr) == 1 {
+            let cid = ST.chan_create("internal", "rpc", -1, -1, -1, 0)
+            ST.chan_set_opts(cid, o)
+            if V.tbl_has_s(o, "trust") == 1 { ST.chan_set_props(cid, o) }
+            ST.chan_fire_event("ChanOpen", cid)
+            return V.mk_int(cid)
+        }
+        var fd: i64 = -1
+        if str.eq(mode, "pipe") == 1 {
+            fd = pos.unix_connect(addr)
+        } else if str.eq(mode, "tcp") == 1 {
+            var cp: i64 = str.len(addr) - 1
+            while cp >= 0 && str.byte_at(addr, cp) != 58 { cp -= 1 }
+            if cp > 0 {
+                let port_s = str.slice(addr, cp + 1, str.len(addr))
+                let port_n = str.to_i64(port_s)
+                if port_n > 0 && port_n <= 65535 {
+                    fd = net.tcp_connect(str.slice(addr, 0, cp), port_n)
+                }
+            }
+        }
+        if fd < 0 {
+            ST.set_err("Vim:connection failed: connection refused")
+            return V.mk_int(0)
+        }
+        ST.set_cloexec(fd)
+        let _ = pos.set_nonblock(fd, 1)
         let cid = ST.chan_create("socket", if is_rpc == 1 { "rpc" } else { "bytes" }, fd, fd, -1, 0)
+        ST.chan_set_opts(cid, o)
+        if is_rpc == 0 {
+            ST.chan_set_callbacks(cid, V.tbl_get_s(o, "on_data"), VID_NIL, VID_NIL)
+            if V.tbl_has_s(o, "data_buffered") == 1 && V.as_bool_i64(V.tbl_get_s(o, "data_buffered")) == 1 {
+                ST.chan_set_out_buf_mode(cid, 1)
+            }
+        }
         if V.tbl_has_s(o, "trust") == 1 { ST.chan_set_props(cid, o) }
+        ST.chan_fire_event("ChanOpen", cid)
         return V.mk_int(cid)
     }
     if str.eq(name, "chanclose") == 1 {
         let cid = V.as_int(a1)
+        if ST.chan_is_valid(cid) == 0 {
+            return V.mk_int(0)
+        }
+        if n >= 2 && V.kind(a2) == VK_STR && str.len(V.raw_str(a2)) > 0 {
+            let r_cs = ST.chan_close_stream(cid, V.raw_str(a2))
+            if r_cs == -2 {
+                ST.set_err("E906: invalid stream for rpc channel, use 'rpc'")
+                return V.mk_int(0)
+            }
+            if r_cs < 0 {
+                ST.set_err("E906: invalid stream for channel")
+                return V.mk_int(0)
+            }
+            return V.mk_int(r_cs)
+        }
         let _ = ST.chan_close(cid)
         return V.mk_int(1)
     }

@@ -193,6 +193,7 @@ const HB_SUSPEND: i64          = 1211
 const HB_SERVERLIST: i64       = 1212
 const HB_INPUTDIALOG: i64      = 1213
 const HB_RESTART: i64          = 1214
+const HB_JOBWAIT: i64          = 1215
 
 static mut g_rng_state: i64 = 0
 static mut g_echo_msg_id: i64 = 0
@@ -278,6 +279,11 @@ static mut g_boot_lpeg_done: i64 = 0
 static mut g_boot_sys_done: i64 = 0
 static mut g_boot_cold_done: i64 = 0
 static mut g_rpc_waiting_cid: i64 = 0
+static mut g_rpc_w_cid: Vec[i64] = 0
+static mut g_rpc_w_mid: Vec[i64] = 0
+static mut g_rpc_w_done: Vec[i64] = 0
+static mut g_rpc_w_err: Vec[i64] = 0
+static mut g_rpc_w_val: Vec[i64] = 0
 static mut g_spell_inited: i64 = 0
 static mut g_spell_dict: StrMap = 0
 static mut g_eng_t0_ms: i64 = 0
@@ -787,15 +793,26 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
 }
 
 pub fn flush_pending_autocmds() -> i64 {
-    if g_au_no_nest > 0 { return 0 }
+    let allow_chan_only = if g_au_no_nest > 0 {
+        if ST.in_wait() > 0 { 1 } else { return 0 }
+    } else { 0 }
     var ev_s = StrVec.with_capacity(2)
     var ev_i = Vec.with_capacity(2)
+    var deferred_nm = StrVec.with_capacity(2)
+    var deferred_pat = StrVec.with_capacity(2)
+    var deferred_buf = Vec.with_capacity(2)
+    var deferred_vv = Vec.with_capacity(2)
     var fired: i64 = 0
     while ST.au_ev_pop(ev_s, ev_i) == 1 {
         let ev_nm = ev_s.get(0)
         let ev_pat = ev_s.get(1)
         let ev_buf = ev_i[0]
         let ev_vv = ev_i[1]
+        let is_chan_ev = if str.eq(ev_nm, "ChanOpen") == 1 || str.eq(ev_nm, "ChanInfo") == 1 || str.eq(ev_nm, "ChanClose") == 1 { 1 } else { 0 }
+        if allow_chan_only == 1 && is_chan_ev == 0 {
+            deferred_nm.push(ev_nm); deferred_pat.push(ev_pat); deferred_buf.push(ev_buf); deferred_vv.push(ev_vv)
+            continue
+        }
         if ev_vv > 0 && V.kind(ev_vv) == VK_TABLE {
             var e = V.tbl_first_ent(ev_vv)
             while e >= 0 {
@@ -846,9 +863,17 @@ pub fn flush_pending_autocmds() -> i64 {
         }
         let is_dc = if str.eq(ev_nm, "DirChanged") == 1 || str.eq(ev_nm, "DirChangedPre") == 1 { 1 } else { 0 }
         if is_dc == 1 { ST.set_in_dirchanged(ST.in_dirchanged() + 1) }
+        let saved_nn = g_au_no_nest
+        if allow_chan_only == 1 { g_au_no_nest = 0 }
         exec_autocmds(V.mk_str(ev_nm), ao)
+        if allow_chan_only == 1 { g_au_no_nest = saved_nn }
         if is_dc == 1 { ST.set_in_dirchanged(ST.in_dirchanged() - 1) }
         fired += 1
+    }
+    var di_au: i64 = 0
+    while di_au < deferred_nm.len() {
+        ST.au_ev_push(deferred_nm.get(di_au), deferred_pat.get(di_au), deferred_buf[di_au], deferred_vv[di_au])
+        di_au += 1
     }
     var osc_s = StrVec.with_capacity(2)
     while ST.osc52_pop(osc_s) == 1 {
@@ -1055,6 +1080,18 @@ pub fn flush_buf_attach_events() -> i64 {
     fired
 }
 
+fn handle_sched_lua_err() {
+    let ev = LUA.err_val()
+    let err_body = if V.kind(ev) == VK_STR { LUA.err_with_traceback() } else { LUA.err_str_vim("<nvim>", host_cb()) }
+    LUA.clear_err()
+    if str.len(err_body) > 0 {
+        let full_e = str.concat("vim.schedule callback: ", err_body)
+        ST.set_errmsg_var(full_e)
+        ST.emit_msg(full_e, 1)
+        UI.mark_dirty()
+    }
+}
+
 pub fn flush_scheduled_one_wave() -> i64 {
     let fk = drain_feedkeys()
     let bf = flush_buf_attach_events()
@@ -1067,7 +1104,7 @@ pub fn flush_scheduled_one_wave() -> i64 {
         ST.set_in_ex_lua_cmd(0)
         LUA.clear_err()
         let _ = LUA.call_val(cbs[i], V.mk_list(), host_cb())
-        if LUA.has_err() == 1 { LUA.clear_err() }
+        if LUA.has_err() == 1 { handle_sched_lua_err() }
         ST.set_in_ex_lua_cmd(p_iel)
         ST.undo_set_source(p_us, p_uc)
         i += 1
@@ -1090,7 +1127,7 @@ pub fn flush_scheduled() {
             ST.set_in_ex_lua_cmd(0)
             LUA.clear_err()
             let _ = LUA.call_val(cbs[i], V.mk_list(), host_cb())
-            if LUA.has_err() == 1 { LUA.clear_err() }
+            if LUA.has_err() == 1 { handle_sched_lua_err() }
             ST.set_in_ex_lua_cmd(p_iel)
             ST.undo_set_source(p_us, p_uc)
             i += 1
@@ -1113,7 +1150,7 @@ pub fn flush_scheduled_budget(max_ms: i64) -> i64 {
         ST.set_in_ex_lua_cmd(0)
         LUA.clear_err()
         let _ = LUA.call_val(cb, V.mk_list(), host_cb())
-        if LUA.has_err() == 1 { LUA.clear_err() }
+        if LUA.has_err() == 1 { handle_sched_lua_err() }
         ST.set_in_ex_lua_cmd(p_iel)
         ST.undo_set_source(p_us, p_uc)
         ran += 1
@@ -1186,6 +1223,249 @@ pub fn process_pending_signals() -> i64 {
     ran
 }
 
+fn split_bytes_lines_nl(d: Bytes) -> i64 {
+    let out = V.mk_list()
+    let n = d.len()
+    var sb = StringBuilder.with_capacity(if n > 0 { n } else { 8 })
+    var i: i64 = 0
+    while i < n {
+        let b = d[i] & 255
+        if b == 10 {
+            V.tbl_push(out, V.mk_str(sb.finish()))
+            sb = StringBuilder.with_capacity(16)
+        } else if b == 0 {
+            sb.push_byte(10)
+        } else {
+            sb.push_byte(b)
+        }
+        i += 1
+    }
+    V.tbl_push(out, V.mk_str(sb.finish()))
+    out
+}
+
+fn has_chan_cb(cb: i64) -> i64 {
+    if V.kind(cb) == VK_FUNC || V.kind(cb) == VK_TABLE || (V.kind(cb) == VK_STR && str.len(V.raw_str(cb)) > 0) { return 1 }
+    0
+}
+
+fn call_chan_cb(cid: i64, cb: i64, ca: i64) {
+    if has_chan_cb(cb) == 0 { return }
+    let opts = ST.chan_opts(cid)
+    let _ = VS.invoke_chan_vim_cb(opts, cb, ca, host_cb())
+    if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
+}
+
+fn stdio_on_print_dispatch(s: str) -> i64 {
+    let cb = ST.stdio_on_print()
+    if has_chan_cb(cb) == 0 { return 0 }
+    let ca = V.mk_list()
+    V.tbl_set_i(ca, 1, V.mk_str(s))
+    V.tbl_set_argn(ca, 1)
+    call_chan_cb(ST.stdio_open_cid(), cb, ca)
+    1
+}
+
+fn unwrap_rpc_val(v: i64, depth: i64) -> i64 {
+    if depth > 64 { return v }
+    let k = V.kind(v)
+    if k == VK_VIM_NIL { return VID_NIL }
+    if k == VK_EXT { return V.mk_int(V.ext_handle(v)) }
+    if k == VK_BLOB { return V.mk_str(V.blob_bytes(v).to_str()) }
+    if k == VK_TABLE {
+        if V.tbl_is_list(v) == 1 {
+            let nl = V.mk_list()
+            var i: i64 = 1
+            let ln = V.tbl_len(v)
+            while i <= ln {
+                V.tbl_set_i(nl, i, unwrap_rpc_val(V.tbl_get_i(v, i), depth + 1))
+                i += 1
+            }
+            return nl
+        }
+        var e = V.tbl_first_ent(v)
+        var has_ext: i64 = 0
+        while e >= 0 {
+            let ek = V.kind(V.ent_val(e))
+            if ek == VK_EXT || ek == VK_TABLE || ek == VK_BLOB { has_ext = 1; break }
+            e = V.tbl_next_ent(e)
+        }
+        if has_ext == 1 {
+            let nd = V.mk_empty_dict()
+            var e2 = V.tbl_first_ent(v)
+            while e2 >= 0 {
+                V.tbl_rawset(nd, V.ent_key(e2), unwrap_rpc_val(V.ent_val(e2), depth + 1))
+                e2 = V.tbl_next_ent(e2)
+            }
+            return nd
+        }
+    }
+    v
+}
+
+pub fn deliver_rpc_response(cid: i64, mid: i64, err_v: i64, res_v: i64) {
+    if g_rpc_w_cid.len() == 0 { return }
+    var i: i64 = g_rpc_w_cid.len() - 1
+    while i >= 0 {
+        if g_rpc_w_done[i] == 0 && g_rpc_w_cid[i] == cid && g_rpc_w_mid[i] == mid {
+            g_rpc_w_done[i] = 1
+            g_rpc_w_err[i] = err_v
+            g_rpc_w_val[i] = res_v
+            return
+        }
+        i -= 1
+    }
+}
+
+fn is_waiting_rpc_cid(cid: i64) -> i64 {
+    var i: i64 = 0
+    while i < g_rpc_w_cid.len() {
+        if g_rpc_w_done[i] == 0 && g_rpc_w_cid[i] == cid { return 1 }
+        i += 1
+    }
+    0
+}
+
+fn deliver_chan_stream_eof(cid: i64, is_err: i64, ev_name: str, cb: i64) {
+    let is_buf = if is_err == 1 { ST.chan_err_buf_mode(cid) } else { ST.chan_out_buf_mode(cid) }
+    if is_buf == 1 {
+        let acc = if is_err == 1 { ST.chan_err_buf(cid) } else { ST.chan_out_buf(cid) }
+        let data_v = split_bytes_lines_nl(acc)
+        if has_chan_cb(cb) == 1 {
+            let ca = V.mk_list()
+            V.tbl_set_i(ca, 1, V.mk_int(cid))
+            V.tbl_set_i(ca, 2, data_v)
+            V.tbl_set_i(ca, 3, V.mk_str(ev_name))
+            V.tbl_set_argn(ca, 3)
+            call_chan_cb(cid, cb, ca)
+        } else {
+            let opts = ST.chan_opts(cid)
+            if V.kind(opts) == VK_TABLE {
+                if V.tbl_has_s(opts, ev_name) == 1 {
+                    let em = str.concat("E5210: dict key '", str.concat(ev_name, str.concat("' already set for buffered stream in channel ", str.from_i64(cid))))
+                    ST.set_errmsg_var(em)
+                    ST.emit_msg(em, 1)
+                } else {
+                    V.tbl_set_s(opts, ev_name, data_v)
+                }
+            }
+        }
+    } else if has_chan_cb(cb) == 1 {
+        let eof_l = V.mk_list(); V.tbl_push(eof_l, V.mk_str(""))
+        let ca = V.mk_list()
+        V.tbl_set_i(ca, 1, V.mk_int(cid))
+        V.tbl_set_i(ca, 2, eof_l)
+        V.tbl_set_i(ca, 3, V.mk_str(ev_name))
+        V.tbl_set_argn(ca, 3)
+        call_chan_cb(cid, cb, ca)
+    }
+}
+
+fn poll_chan_bytes_fd(cid: i64, fd: i64, is_err: i64, ev_name: str, cb: i64) -> i64 {
+    if fd < 0 { return 0 }
+    if is_err == 1 && ST.chan_err_eof(cid) == 1 { return 0 }
+    if is_err == 0 && ST.chan_out_eof(cid) == 1 { return 0 }
+    var got_work: i64 = 0
+    var loops: i64 = 0
+    while loops < 16 && ST.chan_is_valid(cid) == 1 {
+        let d = pos.read_fd(fd, 65536)
+        if d.len() > 0 {
+            let is_buf = if is_err == 1 { ST.chan_err_buf_mode(cid) } else { ST.chan_out_buf_mode(cid) }
+            if is_buf == 1 {
+                var acc = if is_err == 1 { ST.chan_err_buf(cid) } else { ST.chan_out_buf(cid) }
+                acc.append(d)
+                if is_err == 1 { ST.chan_set_err_buf(cid, acc) } else { ST.chan_set_out_buf(cid, acc) }
+            } else if has_chan_cb(cb) == 1 {
+                let ca = V.mk_list()
+                V.tbl_set_i(ca, 1, V.mk_int(cid))
+                V.tbl_set_i(ca, 2, split_bytes_lines_nl(d))
+                V.tbl_set_i(ca, 3, V.mk_str(ev_name))
+                V.tbl_set_argn(ca, 3)
+                call_chan_cb(cid, cb, ca)
+            }
+            got_work += 1
+            loops += 1
+        } else if pos.last_read_rc() == 0 {
+            if is_err == 1 {
+                ST.chan_set_err_eof(cid, 1)
+                ST.chan_close_fd_err(cid)
+            } else {
+                ST.chan_set_out_eof(cid, 1)
+                if str.eq(ST.chan_stream(cid), "job") == 1 { ST.chan_close_fd_in(cid) }
+            }
+            deliver_chan_stream_eof(cid, is_err, ev_name, cb)
+            if is_err == 0 && str.eq(ST.chan_stream(cid), "socket") == 1 && ST.chan_is_valid(cid) == 1 {
+                let _ = ST.chan_close(cid)
+            }
+            got_work += 1
+            break
+        } else {
+            break
+        }
+    }
+    got_work
+}
+
+fn process_chan_rpc_rx(rcid: i64) -> i64 {
+    var work: i64 = 0
+    var cur = ST.chan_rx_bytes(rcid)
+    if cur.len() == 0 { return 0 }
+    var meta = Vec.with_capacity(2); meta.push(0); meta.push(1)
+    var off: i64 = 0
+    let wfd = ST.chan_fd_out(rcid)
+    while off < cur.len() && ST.chan_is_valid(rcid) == 1 && ST.is_running() == 1 {
+        let msg = MP.decode_at(cur, off, meta)
+        if meta[1] < 0 {
+            let _ = ST.chan_close(rcid)
+            return work + 1
+        }
+        if meta[1] == 0 { break }
+        off = meta[0]
+        if V.kind(msg) == VK_TABLE {
+            let mtype = V.as_int(V.tbl_get_i(msg, 1))
+            if mtype == 1 {
+                let msgid = V.as_int(V.tbl_get_i(msg, 2))
+                deliver_rpc_response(rcid, msgid, V.tbl_get_i(msg, 3), V.tbl_get_i(msg, 4))
+                work += 1
+            } else if mtype == 2 {
+                let m = V.as_str(V.tbl_get_i(msg, 2))
+                if str.eq(m, "redraw") == 0 {
+                    let p = V.tbl_get_i(msg, 3)
+                    let saved_ae = AC.api_err()
+                    let _ = rpc_dispatch(m, p, rcid)
+                    if str.len(saved_ae) > 0 { AC.set_api_err_quiet(saved_ae) } else { AC.clear_api_err() }
+                }
+                work += 1
+            } else if mtype == 0 {
+                let msgid = V.as_int(V.tbl_get_i(msg, 2))
+                let m = V.as_str(V.tbl_get_i(msg, 3))
+                let p = V.tbl_get_i(msg, 4)
+                let saved_ae = AC.api_err()
+                let res = rpc_dispatch(m, p, rcid)
+                if ST.chan_is_valid(rcid) == 1 && wfd >= 0 {
+                    let es = AC.api_err()
+                    if str.len(es) > 0 {
+                        let ea = V.mk_list(); V.tbl_set_i(ea, 1, V.mk_int(0)); V.tbl_set_i(ea, 2, V.mk_str(es))
+                        let _ = pos.write_fd(wfd, MP.encode_rpc_response(msgid, ea, VID_NIL))
+                    } else {
+                        let _ = pos.write_fd(wfd, MP.encode_rpc_response(msgid, VID_NIL, res))
+                    }
+                }
+                if str.len(saved_ae) > 0 { AC.set_api_err_quiet(saved_ae) } else { AC.clear_api_err() }
+                work += 1
+            }
+        }
+    }
+    if off > 0 && ST.chan_is_valid(rcid) == 1 {
+        let cur2 = ST.chan_rx_bytes(rcid)
+        var rem = Bytes.with_capacity(if cur2.len() - off > 64 { cur2.len() - off } else { 64 })
+        var bi = off
+        while bi < cur2.len() { rem.push(cur2[bi]); bi += 1 }
+        ST.chan_set_rx_bytes(rcid, rem)
+    }
+    work
+}
+
 fn split_chunk_lines_nl(cs: str) -> i64 {
     let out = V.mk_list()
     let n = str.len(cs)
@@ -1233,161 +1513,118 @@ pub fn poll_timers_and_procs() -> i64 {
             }
         }
     }
-    // Poll stdioopen() stdin reader channel if active
+    // Poll stdioopen() stdin reader channel if active (bytes mode; rpc mode handled below!)
     let scid = ST.stdio_open_cid()
-    if scid > 0 && ST.chan_is_valid(scid) == 1 && ST.stdio_eof() == 0 {
-        if pos.poll_fd(0, 0) > 0 {
-            let chunk = pos.read_fd(0, 65536)
-            let cb = ST.stdio_on_stdin()
-            if chunk.len() <= 0 {
-                ST.set_stdio_eof(1)
-                if V.kind(cb) == VK_FUNC || V.kind(cb) == VK_TABLE {
-                    let data_v = if ST.stdio_buffered() == 1 { split_chunk_lines_nl(ST.stdio_buf()) } else {
-                        let ev = V.mk_list(); V.tbl_push(ev, V.mk_str("")); ev
-                    }
-                    let ca = V.mk_list()
-                    V.tbl_set_i(ca, 1, V.mk_int(scid))
-                    V.tbl_set_i(ca, 2, data_v)
-                    V.tbl_set_i(ca, 3, V.mk_str("stdin"))
-                    V.tbl_set_argn(ca, 3)
-                    LUA.clear_err(); let _ = LUA.call_val(cb, ca, host_cb()); if LUA.has_err() == 1 { LUA.clear_err() }
-                }
-                work += 1
-            } else {
-                let cs = chunk.to_str()
-                if ST.stdio_buffered() == 1 {
-                    ST.set_stdio_buf(str.concat(ST.stdio_buf(), cs))
-                } else if V.kind(cb) == VK_FUNC || V.kind(cb) == VK_TABLE {
-                    let data_v = split_chunk_lines_nl(cs)
-                    let ca = V.mk_list()
-                    V.tbl_set_i(ca, 1, V.mk_int(scid))
-                    V.tbl_set_i(ca, 2, data_v)
-                    V.tbl_set_i(ca, 3, V.mk_str("stdin"))
-                    V.tbl_set_argn(ca, 3)
-                    LUA.clear_err(); let _ = LUA.call_val(cb, ca, host_cb()); if LUA.has_err() == 1 { LUA.clear_err() }
-                }
-                work += 1
+    if scid > 0 && ST.is_embed() == 0 && ST.chan_is_valid(scid) == 1 && str.eq(ST.chan_mode(scid), "bytes") == 1 && ST.stdio_eof() == 0 {
+        let chunk = pos.read_fd(0, 65536)
+        let cb = ST.stdio_on_stdin()
+        if chunk.len() > 0 {
+            if ST.stdio_buffered() == 1 {
+                ST.set_stdio_buf(str.concat(ST.stdio_buf(), chunk.to_str()))
+            } else if has_chan_cb(cb) == 1 {
+                let ca = V.mk_list()
+                V.tbl_set_i(ca, 1, V.mk_int(scid))
+                V.tbl_set_i(ca, 2, split_bytes_lines_nl(chunk))
+                V.tbl_set_i(ca, 3, V.mk_str("stdin"))
+                V.tbl_set_argn(ca, 3)
+                call_chan_cb(scid, cb, ca)
             }
+            work += 1
+        } else if pos.last_read_rc() == 0 {
+            ST.set_stdio_eof(1)
+            if has_chan_cb(cb) == 1 {
+                let data_v = if ST.stdio_buffered() == 1 { split_chunk_lines_nl(ST.stdio_buf()) } else {
+                    let ev = V.mk_list(); V.tbl_push(ev, V.mk_str("")); ev
+                }
+                let ca = V.mk_list()
+                V.tbl_set_i(ca, 1, V.mk_int(scid))
+                V.tbl_set_i(ca, 2, data_v)
+                V.tbl_set_i(ca, 3, V.mk_str("stdin"))
+                V.tbl_set_argn(ca, 3)
+                call_chan_cb(scid, cb, ca)
+            }
+            work += 1
         }
     }
-    // Poll incoming msgpack RPC notifications/requests from active job+rpc channels (e.g. jobstart(..., {'rpc': v:true}))
+    // Poll ALL active non-embed, non-server-client RPC channels (job+rpc, socket+rpc, stdioopen+rpc)
     var rcid: i64 = 1
     while rcid <= ST.chan_count() {
-        if rcid != g_rpc_waiting_cid && ST.chan_is_valid(rcid) == 1 && str.eq(ST.chan_stream(rcid), "job") == 1 && str.eq(ST.chan_mode(rcid), "rpc") == 1 {
+        if rcid != ST.stdio_rpc_cid() && is_waiting_rpc_cid(rcid) == 0 && ST.chan_is_valid(rcid) == 1 && ST.chan_is_srv_cli(rcid) == 0 && str.eq(ST.chan_mode(rcid), "rpc") == 1 && str.eq(ST.chan_stream(rcid), "internal") == 0 {
             let rfd = ST.chan_fd_in(rcid)
-            if rfd > 2 && pos.poll_fd(rfd, 0) > 0 {
+            if rfd >= 0 && ST.chan_out_eof(rcid) == 0 {
                 let raw = pos.read_fd(rfd, 65536)
-                if raw.len() == 0 {
-                    let _ = ST.chan_close(rcid)
-                } else {
-                    var meta = Vec.with_capacity(2); meta.push(0); meta.push(1)
-                    var off: i64 = 0
-                    while off < raw.len() && ST.chan_is_valid(rcid) == 1 && ST.is_running() == 1 {
-                        let msg = MP.decode_at(raw, off, meta)
-                        if meta[1] == 0 { break }
-                        off = meta[0]
-                        if V.kind(msg) == VK_TABLE {
-                            let mtype = V.as_int(V.tbl_get_i(msg, 1))
-                            if mtype == 2 {
-                                let m = V.as_str(V.tbl_get_i(msg, 2))
-                                let p = V.tbl_get_i(msg, 3)
-                                let saved_ae = AC.api_err()
-                                let _ = rpc_dispatch(m, p, rcid)
-                                if str.len(saved_ae) > 0 { AC.set_api_err_quiet(saved_ae) } else { AC.clear_api_err() }
-                                work += 1
-                            } else if mtype == 0 {
-                                let msgid = V.as_int(V.tbl_get_i(msg, 2))
-                                let m = V.as_str(V.tbl_get_i(msg, 3))
-                                let p = V.tbl_get_i(msg, 4)
-                                let saved_ae = AC.api_err()
-                                let res = rpc_dispatch(m, p, rcid)
-                                if ST.chan_is_valid(rcid) == 1 {
-                                    let es = AC.api_err()
-                                    if str.len(es) > 0 {
-                                        let ea = V.mk_list(); V.tbl_set_i(ea, 1, V.mk_int(0)); V.tbl_set_i(ea, 2, V.mk_str(es))
-                                        let _ = pos.write_fd(ST.chan_fd_out(rcid), MP.encode_rpc_response(msgid, ea, VID_NIL))
-                                    } else {
-                                        let _ = pos.write_fd(ST.chan_fd_out(rcid), MP.encode_rpc_response(msgid, VID_NIL, res))
-                                    }
-                                }
-                                if str.len(saved_ae) > 0 { AC.set_api_err_quiet(saved_ae) } else { AC.clear_api_err() }
-                                work += 1
-                            }
-                        }
+                if raw.len() > 0 {
+                    var cur_b = ST.chan_rx_bytes(rcid)
+                    cur_b.append(raw)
+                    ST.chan_set_rx_bytes(rcid, cur_b)
+                    work += process_chan_rpc_rx(rcid)
+                } else if pos.last_read_rc() == 0 {
+                    ST.chan_set_out_eof(rcid, 1)
+                    if str.eq(ST.chan_stream(rcid), "job") == 1 {
+                        ST.chan_close_fd_in(rcid)
+                    } else {
+                        let _ = ST.chan_close(rcid)
                     }
+                    work += 1
                 }
             }
         }
         rcid += 1
     }
-    // Poll non-RPC jobstart() channels (mode=="bytes" only — never steal from mode=="terminal" PTYs!)
+    // Poll socket+bytes (sockconnect) and job (bytes + rpc stderr & exit!)
     var jcid: i64 = 1
     while jcid <= ST.chan_count() {
-        if ST.chan_is_valid(jcid) == 1 && str.eq(ST.chan_stream(jcid), "job") == 1 && str.eq(ST.chan_mode(jcid), "bytes") == 1 {
-            let fdi = ST.chan_fd_in(jcid)
-            if fdi > 2 && pos.poll_fd(fdi, 0) > 0 {
-                let d = pos.read_fd(fdi, 65536)
-                if d.len() > 0 {
-                    let cb = ST.chan_on_out(jcid)
-                    if V.kind(cb) == VK_FUNC || V.kind(cb) == VK_TABLE || (V.kind(cb) == VK_STR && str.len(V.raw_str(cb)) > 0) {
-                        let ca = V.mk_list()
-                        V.tbl_set_i(ca, 1, V.mk_int(jcid))
-                        V.tbl_set_i(ca, 2, split_chunk_lines_nl(d.to_str()))
-                        V.tbl_set_i(ca, 3, V.mk_str("stdout"))
-                        V.tbl_set_argn(ca, 3)
-                        if V.kind(cb) == VK_STR {
-                            let _ = VS.invoke_vim_fn(V.raw_str(cb), ca, host_cb())
-                        } else {
-                            LUA.clear_err(); let _ = LUA.call_val(cb, ca, host_cb()); if LUA.has_err() == 1 { LUA.clear_err() }
-                        }
-                    }
-                    work += 1
+        if ST.chan_is_valid(jcid) == 1 && ST.chan_is_srv_cli(jcid) == 0 {
+            let jstm = ST.chan_stream(jcid)
+            let jmd = ST.chan_mode(jcid)
+            if str.eq(jstm, "socket") == 1 && str.eq(jmd, "bytes") == 1 {
+                work += poll_chan_bytes_fd(jcid, ST.chan_fd_in(jcid), 0, "data", ST.chan_on_out(jcid))
+            } else if str.eq(jstm, "job") == 1 && (str.eq(jmd, "bytes") == 1 || str.eq(jmd, "rpc") == 1) {
+                if str.eq(jmd, "bytes") == 1 {
+                    work += poll_chan_bytes_fd(jcid, ST.chan_fd_in(jcid), 0, "stdout", ST.chan_on_out(jcid))
                 }
-            }
-            let fde = ST.chan_fd_err(jcid)
-            if fde > 2 && pos.poll_fd(fde, 0) > 0 {
-                let d = pos.read_fd(fde, 65536)
-                if d.len() > 0 {
-                    let cb = ST.chan_on_err(jcid)
-                    if V.kind(cb) == VK_FUNC || V.kind(cb) == VK_TABLE || (V.kind(cb) == VK_STR && str.len(V.raw_str(cb)) > 0) {
-                        let ca = V.mk_list()
-                        V.tbl_set_i(ca, 1, V.mk_int(jcid))
-                        V.tbl_set_i(ca, 2, split_chunk_lines_nl(d.to_str()))
-                        V.tbl_set_i(ca, 3, V.mk_str("stderr"))
-                        V.tbl_set_argn(ca, 3)
-                        if V.kind(cb) == VK_STR {
-                            let _ = VS.invoke_vim_fn(V.raw_str(cb), ca, host_cb())
-                        } else {
-                            LUA.clear_err(); let _ = LUA.call_val(cb, ca, host_cb()); if LUA.has_err() == 1 { LUA.clear_err() }
+                work += poll_chan_bytes_fd(jcid, ST.chan_fd_err(jcid), 1, "stderr", ST.chan_on_err(jcid))
+                let jpid = ST.chan_pid(jcid)
+                if jpid > 0 {
+                    let jst = pos.waitpid_nohang(jpid)
+                    if jst >= 0 {
+                        // Drain remaining stdout & stderr (including EOF ['']) BEFORE delivering on_exit!
+                        if str.eq(jmd, "bytes") == 1 {
+                            work += poll_chan_bytes_fd(jcid, ST.chan_fd_in(jcid), 0, "stdout", ST.chan_on_out(jcid))
+                            if ST.chan_out_eof(jcid) == 0 {
+                                ST.chan_set_out_eof(jcid, 1)
+                                ST.chan_close_fd_in(jcid)
+                                deliver_chan_stream_eof(jcid, 0, "stdout", ST.chan_on_out(jcid))
+                            }
                         }
-                    }
-                    work += 1
-                }
-            }
-            let jpid = ST.chan_pid(jcid)
-            if jpid > 0 {
-                let jst = pos.waitpid_nohang(jpid)
-                if jst >= 0 {
-                    let ecb = ST.chan_on_exit(jcid)
-                    ST.chan_mark_exited(jcid, jst)
-                    if V.kind(ecb) == VK_FUNC || V.kind(ecb) == VK_TABLE || (V.kind(ecb) == VK_STR && str.len(V.raw_str(ecb)) > 0) {
-                        let ca = V.mk_list()
-                        V.tbl_set_i(ca, 1, V.mk_int(jcid))
-                        V.tbl_set_i(ca, 2, V.mk_int(jst))
-                        V.tbl_set_i(ca, 3, V.mk_str("exit"))
-                        V.tbl_set_argn(ca, 3)
-                        if V.kind(ecb) == VK_STR {
-                            let _ = VS.invoke_vim_fn(V.raw_str(ecb), ca, host_cb())
-                        } else {
-                            LUA.clear_err(); let _ = LUA.call_val(ecb, ca, host_cb()); if LUA.has_err() == 1 { LUA.clear_err() }
+                        work += poll_chan_bytes_fd(jcid, ST.chan_fd_err(jcid), 1, "stderr", ST.chan_on_err(jcid))
+                        if ST.chan_err_eof(jcid) == 0 {
+                            ST.chan_set_err_eof(jcid, 1)
+                            ST.chan_close_fd_err(jcid)
+                            deliver_chan_stream_eof(jcid, 1, "stderr", ST.chan_on_err(jcid))
                         }
-                        if ST.au_ev_count() > 0 { flush_pending_autocmds() }
+                        let ecb = ST.chan_on_exit(jcid)
+                        let eopts = ST.chan_opts(jcid)
+                        ST.chan_mark_exited(jcid, jst)
+                        if has_chan_cb(ecb) == 1 {
+                            let ca = V.mk_list()
+                            V.tbl_set_i(ca, 1, V.mk_int(jcid))
+                            V.tbl_set_i(ca, 2, V.mk_int(jst))
+                            V.tbl_set_i(ca, 3, V.mk_str("exit"))
+                            V.tbl_set_argn(ca, 3)
+                            let _ = VS.invoke_chan_vim_cb(eopts, ecb, ca, host_cb())
+                            if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
+                        }
+                        work += 1
                     }
-                    work += 1
                 }
             }
         }
         jcid += 1
+    }
+    if ST.au_ev_count() > 0 {
+        let af = flush_pending_autocmds()
+        if af > 0 { work += af }
     }
     let tu = ST.term_poll_all()
     if tu > 0 { work += tu }
@@ -1753,11 +1990,60 @@ pub fn rpc_dispatch(method: str, args: i64, chan_id: i64) -> i64 {
     r
 }
 
-fn rpc_dispatch_inner(method: str, args: i64, chan_id: i64) -> i64 {
+fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
     if chan_id > 0 && ST.chan_is_trusted(chan_id) == 0 {
-        AC.set_api_err("Channel is not trusted")
+        AC.set_api_err(str.concat("Rejected API call from untrusted peer: ", method_in))
         return VID_NIL
     }
+    // Legacy Neovim 0.1 API method aliases (still tested by server_requests_spec.lua!)
+    if str.eq(method_in, "buffer_get_line") == 1 {
+        let idx = V.as_int(V.tbl_get_i(args, 2))
+        let na = V.mk_list()
+        V.tbl_set_i(na, 1, V.tbl_get_i(args, 1))
+        V.tbl_set_i(na, 2, V.mk_int(idx))
+        V.tbl_set_i(na, 3, V.mk_int(idx + 1))
+        V.tbl_set_i(na, 4, VID_TRUE)
+        V.tbl_set_argn(na, 4)
+        let ls = rpc_dispatch_inner("nvim_buf_get_lines", na, chan_id)
+        if V.kind(ls) == VK_TABLE && V.tbl_len(ls) >= 1 { return V.tbl_get_i(ls, 1) }
+        return V.mk_str("")
+    }
+    if str.eq(method_in, "buffer_set_line") == 1 {
+        let idx = V.as_int(V.tbl_get_i(args, 2))
+        let rep = V.mk_list(); V.tbl_push(rep, V.tbl_get_i(args, 3))
+        let na = V.mk_list()
+        V.tbl_set_i(na, 1, V.tbl_get_i(args, 1))
+        V.tbl_set_i(na, 2, V.mk_int(idx))
+        V.tbl_set_i(na, 3, V.mk_int(idx + 1))
+        V.tbl_set_i(na, 4, VID_TRUE)
+        V.tbl_set_i(na, 5, rep)
+        V.tbl_set_argn(na, 5)
+        return rpc_dispatch_inner("nvim_buf_set_lines", na, chan_id)
+    }
+    if str.eq(method_in, "buffer_del_line") == 1 {
+        let idx = V.as_int(V.tbl_get_i(args, 2))
+        let na = V.mk_list()
+        V.tbl_set_i(na, 1, V.tbl_get_i(args, 1))
+        V.tbl_set_i(na, 2, V.mk_int(idx))
+        V.tbl_set_i(na, 3, V.mk_int(idx + 1))
+        V.tbl_set_i(na, 4, VID_TRUE)
+        V.tbl_set_i(na, 5, V.mk_list())
+        V.tbl_set_argn(na, 5)
+        return rpc_dispatch_inner("nvim_buf_set_lines", na, chan_id)
+    }
+    var method = method_in
+    if str.eq(method, "vim_set_current_line") == 1 { method = "nvim_set_current_line" }
+    else if str.eq(method, "vim_get_current_line") == 1 { method = "nvim_get_current_line" }
+    else if str.eq(method, "vim_eval") == 1 { method = "nvim_eval" }
+    else if str.eq(method, "vim_command") == 1 { method = "nvim_command" }
+    else if str.eq(method, "vim_call_function") == 1 { method = "nvim_call_function" }
+    else if str.eq(method, "vim_get_current_buffer") == 1 { method = "nvim_get_current_buf" }
+    else if str.eq(method, "vim_get_buffers") == 1 { method = "nvim_list_bufs" }
+    else if str.eq(method, "vim_get_windows") == 1 { method = "nvim_list_wins" }
+    else if str.eq(method, "vim_get_tabpages") == 1 { method = "nvim_list_tabpages" }
+    else if str.eq(method, "buffer_get_lines") == 1 { method = "nvim_buf_get_lines" }
+    else if str.eq(method, "buffer_set_lines") == 1 { method = "nvim_buf_set_lines" }
+    else if str.eq(method, "buffer_line_count") == 1 { method = "nvim_buf_line_count" }
     if str.eq(method, "nvim_paste") == 1 {
         let a1 = V.tbl_get_i(args, 1)
         let a2 = V.tbl_get_i(args, 2)
@@ -3975,6 +4261,16 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
             }
             tcpi += 1
         }
+        var ch_pi: i64 = 1
+        while ch_pi <= ST.chan_count() {
+            if ch_pi != ST.stdio_rpc_cid() && ST.chan_is_valid(ch_pi) == 1 && ST.chan_is_srv_cli(ch_pi) == 0 {
+                let cfi = ST.chan_fd_in(ch_pi)
+                if cfi > 2 { fds.push(cfi) }
+                let cfe = ST.chan_fd_err(ch_pi)
+                if cfe > 2 { fds.push(cfe) }
+            }
+            ch_pi += 1
+        }
         var wait_t = if max_ms < 0 || max_ms > 50 { 50 } else { max_ms }
         let now = pos.epoch_ms()
         var ti: i64 = 0
@@ -4455,6 +4751,47 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         V.tbl_set_s(d, "machine", V.mk_str(if is_mac == 1 { "arm64" } else { "x86_64" }))
         return d
     }
+    if fid == HB_JOBWAIT {
+        let out = V.mk_list()
+        let argc_jw = if V.tbl_get_argn(args) >= 0 { V.tbl_get_argn(args) } else { V.tbl_len(args) }
+        let tmo = if argc_jw >= 2 { V.as_int(a2) } else { -1 }
+        if V.kind(a1) == VK_TABLE {
+            let t0 = pos.epoch_ms()
+            var i: i64 = 1
+            while i <= V.tbl_len(a1) {
+                let cid = V.as_int(V.tbl_get_i(a1, i))
+                let ti = ST.term_find_by_chan(cid)
+                var rc: i64 = 0
+                if ti >= 0 {
+                    while ST.term_is_alive(ti) == 1 {
+                        let _ = ST.term_poll_all()
+                        let _ = poll_timers_and_procs()
+                        if tmo >= 0 && pos.epoch_ms() - t0 >= tmo { rc = -1; break }
+                        sys.sleep_ms(5)
+                    }
+                    if ST.term_is_alive(ti) == 0 { rc = ST.term_exit_code_by_ti(ti) }
+                } else if ST.chan_is_valid(cid) == 1 && ST.chan_pid(cid) > 0 {
+                    while ST.chan_is_valid(cid) == 1 && ST.chan_pid(cid) > 0 && ST.is_running() == 1 {
+                        let _ = ST.call_embed_poll_cb()
+                        let wj = poll_timers_and_procs()
+                        if ST.chan_is_valid(cid) == 0 || ST.chan_pid(cid) <= 0 { break }
+                        if tmo >= 0 && pos.epoch_ms() - t0 >= tmo { rc = -1; break }
+                        if wj == 0 { sys.sleep_ms(2) }
+                    }
+                    if rc != -1 {
+                        let prc = ST.chan_exit_rc(cid)
+                        rc = if prc != -999 { prc } else { 0 }
+                    }
+                } else {
+                    let prev_rc = ST.chan_exit_rc(cid)
+                    rc = if prev_rc != -999 { prev_rc } else { -3 }
+                }
+                V.tbl_set_i(out, i, V.mk_int(rc))
+                i += 1
+            }
+        }
+        return out
+    }
     if fid == HB_RPC_REQ || fid == HB_RPC_NOT {
         let cid = V.as_int(a1)
         if fid == HB_RPC_REQ {
@@ -4494,99 +4831,137 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
             return VID_NIL
         }
         if ST.chan_is_valid(cid) == 0 { LUA.raise_err(str.concat("Invalid channel: ", str.from_i64(cid))); return VID_NIL }
-        let wfd = ST.chan_fd_out(cid); let rfd = ST.chan_fd_in(cid)
-        if fid == HB_RPC_NOT {
-            if wfd == 1 && ST.is_embed() == 1 {
-                ST.rpc_ev_push(cid, m, params)
+        // Loopback internal RPC channel (sockconnect to own server pipe): dispatch directly in-process!
+        if str.eq(ST.chan_stream(cid), "internal") == 1 {
+            let saved_ae = AC.api_err()
+            let r_lb = rpc_dispatch(m, params, cid)
+            let err_lb = AC.api_err()
+            if str.len(saved_ae) > 0 { AC.set_api_err_quiet(saved_ae) } else { AC.clear_api_err() }
+            if fid == HB_RPC_NOT { return VID_NIL }
+            if str.len(err_lb) > 0 {
+                let full_lb = str.concat("Invoking '", str.concat(m, str.concat("' on channel ", str.concat(str.from_i64(cid), str.concat(":\n", err_lb)))))
+                LUA.raise_err(full_lb)
                 return VID_NIL
             }
+            return if V.kind(r_lb) == VK_VIM_NIL { VID_NIL } else { r_lb }
+        }
+        let wfd = ST.chan_fd_out(cid); let rfd = ST.chan_fd_in(cid)
+        if fid == HB_RPC_NOT {
             let pkt = MP.encode_rpc_notify(m, params)
-            let _ = pos.write_fd(wfd, pkt)
+            if wfd >= 0 { let _ = pos.write_fd(wfd, pkt) }
             return VID_NIL
         }
         let mid = g_rpc_next_id; g_rpc_next_id += 1
         let pkt = MP.encode_rpc_request(mid, m, params)
-        let _ = pos.write_fd(wfd, pkt)
-        let prev_wait_cid = g_rpc_waiting_cid
-        g_rpc_waiting_cid = cid
-        var rbuf = Bytes.with_capacity(256)
-        var meta = Vec.with_capacity(2); meta.push(0); meta.push(1)
-        let t_deadline = pos.epoch_ms() + timeout_ms
-        while ST.is_running() == 1 && ST.chan_is_valid(cid) == 1 {
-            let rem_ms = t_deadline - pos.epoch_ms()
-            if rem_ms <= 0 {
-                g_rpc_waiting_cid = prev_wait_cid
-                LUA.raise_err(str.concat("Request timed out after ", str.concat(str.from_i64(timeout_ms), str.concat(" ms: ", m))))
-                return VID_NIL
-            }
-            let wait_ms = if rem_ms < 5 { rem_ms } else { 5 }
-            let _ = ST.call_embed_poll_cb()
-            if pos.poll_fd(rfd, wait_ms) > 0 {
-                let chunk = pos.read_fd(rfd, 65536)
-                if chunk.len() > 0 { rbuf.append(chunk) } else { break }
-                var off: i64 = 0
-                while off < rbuf.len() {
-                    let msg = MP.decode_at(rbuf, off, meta)
-                    if meta[1] == 0 { break }
-                    off = meta[0]
-                    let mt = V.as_int(V.tbl_get_i(msg, 1))
-                    if mt == 1 && V.as_int(V.tbl_get_i(msg, 2)) == mid {
-                        g_rpc_waiting_cid = prev_wait_cid
-                        let ev = V.tbl_get_i(msg, 3)
-                        if V.kind(ev) != VK_NIL && V.kind(ev) != VK_VIM_NIL {
-                            let em = if V.kind(ev) == VK_TABLE && V.tbl_len(ev) >= 2 { V.as_str(V.tbl_get_i(ev, 2)) } else { V.as_str(ev) }
-                            let cinfo = ST.chan_info_dict(cid)
-                            let ccl = V.tbl_get_s(cinfo, "client")
-                            let cname = if V.kind(ccl) == VK_TABLE && V.tbl_has_s(ccl, "name") == 1 { V.as_str(V.tbl_get_s(ccl, "name")) } else { "" }
-                            let who = if str.len(cname) > 0 { str.concat(" (", str.concat(cname, ")")) } else { "" }
-                            let full_e = str.concat("Invoking '", str.concat(m, str.concat("' on channel ", str.concat(str.from_i64(cid), str.concat(who, str.concat(":\n", em))))))
-                            ST.set_err(str.concat("Vim:", full_e))
-                            LUA.raise_err(em)
-                            return VID_NIL
-                        }
-                        let rv = V.tbl_get_i(msg, 4)
-                        return if V.kind(rv) == VK_VIM_NIL { VID_NIL } else { rv }
-                    } else if mt == 0 {
-                        let rmid = V.as_int(V.tbl_get_i(msg, 2))
-                        let rm = V.as_str(V.tbl_get_i(msg, 3))
-                        let rp = V.tbl_get_i(msg, 4)
-                        let saved_ae = AC.api_err()
-                        let rres = rpc_dispatch(rm, rp, cid)
-                        let res_err = AC.api_err()
-                        if str.len(saved_ae) > 0 { AC.set_api_err_quiet(saved_ae) } else { AC.clear_api_err() }
-                        if str.len(res_err) > 0 {
-                            let ea = V.mk_list(); V.tbl_set_i(ea, 1, V.mk_int(0)); V.tbl_set_i(ea, 2, V.mk_str(res_err))
-                            let epkt = MP.encode_rpc_response(rmid, ea, VID_NIL)
-                            let _ = pos.write_fd(wfd, epkt)
-                        } else {
-                            let rpkt = MP.encode_rpc_response(rmid, VID_NIL, rres)
-                            let _ = pos.write_fd(wfd, rpkt)
-                        }
-                    } else if mt == 2 {
-                        let nm = V.as_str(V.tbl_get_i(msg, 2))
-                        if str.eq(nm, "redraw") == 1 {
-                            g_rpc_waiting_cid = prev_wait_cid
-                            let _ = ST.chan_close(cid)
-                            LUA.raise_err("failed to parse redraw event")
-                            return VID_NIL
-                        }
-                        let np = V.tbl_get_i(msg, 3)
-                        let saved_ae = AC.api_err()
-                        let _ = rpc_dispatch(nm, np, cid)
-                        if str.len(saved_ae) > 0 { AC.set_api_err_quiet(saved_ae) } else { AC.clear_api_err() }
+        if wfd >= 0 { let _ = pos.write_fd(wfd, pkt) }
+        // Run any active vim.uv.new_prepare() callbacks before polling I/O (#24214!)
+        let vim_t2 = V.tbl_get_s(LUA.globals(), "vim")
+        if V.kind(vim_t2) == VK_TABLE {
+            let uv_t = V.tbl_get_s(vim_t2, "uv")
+            if V.kind(uv_t) == VK_TABLE {
+                let preps = V.tbl_get_s(uv_t, "_prepares")
+                if V.kind(preps) == VK_TABLE && V.tbl_count(preps) > 0 {
+                    var pe = V.tbl_first_ent(preps)
+                    var pcbs = Vec.with_capacity(4)
+                    while pe >= 0 {
+                        let pcb = V.ent_val(pe)
+                        if V.kind(pcb) == VK_FUNC { pcbs.push(pcb) }
+                        pe = V.tbl_next_ent(pe)
+                    }
+                    var pi_p: i64 = 0
+                    while pi_p < pcbs.len() {
+                        LUA.clear_err()
+                        let _ = LUA.call_val(pcbs[pi_p], V.mk_list(), host_cb())
+                        if LUA.has_err() == 1 { LUA.clear_err() }
+                        pi_p += 1
                     }
                 }
-                if off > 0 {
-                    var rem_b = Bytes.with_capacity(if rbuf.len() - off > 64 { rbuf.len() - off } else { 64 })
-                    var bi = off
-                    while bi < rbuf.len() { rem_b.push(rbuf[bi]); bi += 1 }
-                    rbuf = rem_b
+            }
+        }
+        let widx = g_rpc_w_cid.len()
+        g_rpc_w_cid.push(cid)
+        g_rpc_w_mid.push(mid)
+        g_rpc_w_done.push(0)
+        g_rpc_w_err.push(VID_NIL)
+        g_rpc_w_val.push(VID_NIL)
+        let prev_wait_cid = g_rpc_waiting_cid
+        g_rpc_waiting_cid = cid
+        let is_embed_stdio = if cid == ST.stdio_rpc_cid() && ST.is_embed() == 1 { 1 } else { 0 }
+        let t_deadline = pos.epoch_ms() + timeout_ms
+        var peer_closed: i64 = 0
+        var timed_out: i64 = 0
+        while ST.is_running() == 1 && ST.chan_is_valid(cid) == 1 && g_rpc_w_done[widx] == 0 {
+            let rem_ms = t_deadline - pos.epoch_ms()
+            if rem_ms <= 0 { timed_out = 1; break }
+            let wait_ms = if rem_ms < 5 { rem_ms } else { 5 }
+            if is_embed_stdio == 1 {
+                let _ = ST.call_embed_poll_cb()
+                if g_rpc_w_done[widx] == 1 { break }
+                let _ = poll_timers_and_procs()
+                if g_rpc_w_done[widx] == 1 { break }
+                if ST.is_running() == 1 && ST.chan_is_valid(cid) == 1 {
+                    let _ = pos.poll_fd(rfd, wait_ms)
+                }
+            } else {
+                // First drain any already-buffered frames in persistent per-channel rx buffer
+                let _ = process_chan_rpc_rx(cid)
+                if g_rpc_w_done[widx] == 1 { break }
+                let _ = ST.call_embed_poll_cb()
+                if g_rpc_w_done[widx] == 1 { break }
+                let _ = poll_timers_and_procs()
+                if g_rpc_w_done[widx] == 1 { break }
+                if ST.chan_is_valid(cid) == 0 { peer_closed = 1; break }
+                let chunk = pos.read_fd(rfd, 65536)
+                if chunk.len() > 0 {
+                    var cb_b = ST.chan_rx_bytes(cid)
+                    cb_b.append(chunk)
+                    ST.chan_set_rx_bytes(cid, cb_b)
+                    let _ = process_chan_rpc_rx(cid)
+                    if g_rpc_w_done[widx] == 1 { break }
+                } else if pos.last_read_rc() == 0 {
+                    let _ = process_chan_rpc_rx(cid)
+                    if g_rpc_w_done[widx] == 1 { break }
+                    peer_closed = 1
+                    let _ = ST.chan_close(cid)
+                    break
+                } else {
+                    let _ = pos.poll_fd(rfd, wait_ms)
                 }
             }
-            let _ = ST.call_embed_poll_cb()
-            let _ = poll_timers_and_procs()
         }
+        let got_done = g_rpc_w_done[widx]
+        let ev = g_rpc_w_err[widx]
+        let rv = g_rpc_w_val[widx]
+        let _ = g_rpc_w_cid.pop()
+        let _ = g_rpc_w_mid.pop()
+        let _ = g_rpc_w_done.pop()
+        let _ = g_rpc_w_err.pop()
+        let _ = g_rpc_w_val.pop()
         g_rpc_waiting_cid = prev_wait_cid
+        if got_done == 1 {
+            if V.kind(ev) != VK_NIL && V.kind(ev) != VK_VIM_NIL {
+                let em = if V.kind(ev) == VK_TABLE && V.tbl_len(ev) >= 2 { V.as_str(V.tbl_get_i(ev, 2)) } else { V.as_str(ev) }
+                let cinfo = ST.chan_info_dict(cid)
+                let ccl = V.tbl_get_s(cinfo, "client")
+                let cname = if V.kind(ccl) == VK_TABLE && V.tbl_has_s(ccl, "name") == 1 { V.as_str(V.tbl_get_s(ccl, "name")) } else { "" }
+                let who = if str.len(cname) > 0 { str.concat(" (", str.concat(cname, ")")) } else { "" }
+                let full_e = str.concat("Invoking '", str.concat(m, str.concat("' on channel ", str.concat(str.from_i64(cid), str.concat(who, str.concat(":\n", em))))))
+                LUA.raise_err(full_e)
+                return VID_NIL
+            }
+            if V.kind(rv) == VK_VIM_NIL { return VID_NIL }
+            return unwrap_rpc_val(rv, 0)
+        }
+        if timed_out == 1 {
+            let te = str.concat("Request timed out after ", str.concat(str.from_i64(timeout_ms), str.concat(" ms: ", m)))
+            LUA.raise_err(te)
+            return VID_NIL
+        }
+        if peer_closed == 1 || ST.chan_is_valid(cid) == 0 {
+            let ce = str.concat("ch ", str.concat(str.from_i64(cid), " was closed by the peer"))
+            LUA.raise_err(ce)
+            return VID_NIL
+        }
         return VID_NIL
     }
     if fid == HB_LSP_SPAWN {
@@ -6510,6 +6885,12 @@ pub fn init() {
     ST.set_ba_flush_cb(flush_ba_events_only)
     ST.dict_watcher_set_cb(dw_dispatch_cb)
     ST.set_lua_func_desc_cb(eng_lua_func_desc)
+    ST.set_stdio_on_print_cb(stdio_on_print_dispatch)
+    g_rpc_w_cid = Vec.with_capacity(8)
+    g_rpc_w_mid = Vec.with_capacity(8)
+    g_rpc_w_done = Vec.with_capacity(8)
+    g_rpc_w_err = Vec.with_capacity(8)
+    g_rpc_w_val = Vec.with_capacity(8)
     g_tm_due = Vec.with_capacity(32)
     g_tm_rep = Vec.with_capacity(32)
     g_tm_cb = Vec.with_capacity(32)
@@ -10229,14 +10610,18 @@ uv.spawn = function(cmd, opts, on_exit)
   local out_p = opts.stdio and opts.stdio[2] or nil
   local err_p = opts.stdio and opts.stdio[3] or nil
   local out_cb = function(e, d)
-    if out_p then
+    if type(out_p) == 'number' then
+      if d then uv.fs_write(out_p, d) end
+    elseif out_p then
       if out_p._cb then out_p._cb(e, d)
       elseif d then out_p._data = (out_p._data or '') .. d
       else out_p._eof = true end
     end
   end
   local err_cb = function(e, d)
-    if err_p then
+    if type(err_p) == 'number' then
+      if d then uv.fs_write(err_p, d) end
+    elseif err_p then
       if err_p._cb then err_p._cb(e, d)
       elseif d then err_p._data = (err_p._data or '') .. d
       else err_p._eof = true end
