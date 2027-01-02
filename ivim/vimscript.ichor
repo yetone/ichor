@@ -1459,7 +1459,7 @@ fn ve_atom(s: str, pv: Vec[i64], host: fn(i64, i64) -> i64) -> i64 {
             g_uf_closure_args.push(cap_a)
             return V.mk_func(900000, lname)
         }
-        // Curly-brace variable/function name starting with `{expr}` (e.g. `call {fn}()`, `{a}_bar`)
+        // Curly-brace variable/function name starting with `{expr}` (e.g. `call {fn}()`, `{a}_bar`, `{a:vt}netrw_optionsave`)
         if close_pos > p + 1 && close_pos + 1 < n {
             let nxt_c = str.byte_at(s, close_pos + 1)
             if nxt_c == 40 || is_vid_c(nxt_c) == 1 || nxt_c == 123 {
@@ -1470,7 +1470,17 @@ fn ve_atom(s: str, pv: Vec[i64], host: fn(i64, i64) -> i64) -> i64 {
                     let cc = str.byte_at(s, ci_k)
                     if cc == 123 || cc == 40 || cc == 91 { cd_k += 1 }
                     else if cc == 125 || cc == 41 || cc == 93 { if cd_k > 0 { cd_k -= 1 } }
-                    else if cc == 58 && cd_k == 0 { has_colon = 1; break }
+                    else if cc == 58 && cd_k == 0 {
+                        var is_sc_col: i64 = 0
+                        if ci_k > p + 1 {
+                            let pb = str.byte_at(s, ci_k - 1)
+                            let prev_ok = if ci_k == p + 2 { 1 } else if is_vid_c(str.byte_at(s, ci_k - 2)) == 0 { 1 } else { 0 }
+                            if prev_ok == 1 && (pb == 97 || pb == 98 || pb == 103 || pb == 108 || pb == 115 || pb == 116 || pb == 118 || pb == 119) {
+                                if ci_k + 1 < close_pos && is_vid_s(str.byte_at(s, ci_k + 1)) == 1 { is_sc_col = 1 }
+                            }
+                        }
+                        if is_sc_col == 0 { has_colon = 1; break }
+                    }
                     ci_k += 1
                 }
                 if has_colon == 0 {
@@ -3772,7 +3782,10 @@ fn expand_bar_lines(raw_lines: i64) -> i64 {
            str.eq(w, "he") == 1 || str.eq(w, "he!") == 1 || str.eq(w, "hel") == 1 || str.eq(w, "hel!") == 1 ||
            str.eq(w, "lua") == 1 || str.eq(w, "lu") == 1 || str.eq(w, "s") == 1 || str.eq(w, "substitute") == 1 ||
            str.eq(w, "g") == 1 || str.eq(w, "global") == 1 || str.eq(w, "v") == 1 || str.eq(w, "vglobal") == 1 ||
-           str.eq(w, "normal") == 1 || str.eq(w, "normal!") == 1 || str.eq(w, "norm") == 1 || str.eq(w, "norm!") == 1 || str.eq(w, "command") == 1 || str.eq(w, "command!") == 1 ||
+           str.eq(w, "normal") == 1 || str.eq(w, "normal!") == 1 || str.eq(w, "norm") == 1 || str.eq(w, "norm!") == 1 ||
+           str.eq(w, "command") == 1 || str.eq(w, "command!") == 1 || str.eq(w, "com") == 1 || str.eq(w, "com!") == 1 ||
+           str.eq(w, "comm") == 1 || str.eq(w, "comm!") == 1 || str.eq(w, "comma") == 1 || str.eq(w, "comma!") == 1 ||
+           str.eq(w, "comman") == 1 || str.eq(w, "comman!") == 1 ||
            str.eq(w, "autocmd") == 1 || str.eq(w, "au") == 1 || is_au_body == 1 || is_menu_cmd(w) == 1 || str.eq(w, "syntax") == 1 || str.eq(w, "syn") == 1 || (str.contains(w, "map") == 1 && str.contains(w, "clear") == 0) || str.starts_with(cl, "%s") == 1 {
             V.tbl_push(out, V.mk_str(ln))
             i += 1; continue
@@ -8708,7 +8721,8 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         return 0
     }
-    if str.eq(cname, "qa") == 1 || str.eq(cname, "qall") == 1 {
+    if str.eq(cname, "qa") == 1 || str.eq(cname, "qal") == 1 || str.eq(cname, "qall") == 1 ||
+       str.eq(cname, "quita") == 1 || str.eq(cname, "quital") == 1 || str.eq(cname, "quitall") == 1 {
         V.tbl_set_s(ST.vars_v(), "exitreason", V.mk_str("quit"))
         let use_cf_qa = if mod_confirm == 1 || V.as_bool_i64(ST.get_option_val("confirm", 0, 0)) == 1 { 1 } else { 0 }
         if bang == 0 {
@@ -11218,7 +11232,16 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             ST.emit_msg(msg_r, 0)
             ST.set_more_prompt(1)
         } else {
-            ST.set_err("E305: No swap file found")
+            let r_disp = if str.len(rec_arg) > 0 { rec_arg } else { ST.buf_get_name(b) }
+            let rl = str.len(r_disp)
+            let is_swp_arg = if rl >= 4 && str.byte_at(r_disp, rl - 4) == 46 && str.byte_at(r_disp, rl - 3) == 115 && str.byte_at(r_disp, rl - 2) == 119 { 1 } else { 0 }
+            if is_swp_arg == 1 {
+                ST.set_err(str.concat("Vim(recover):E306: Cannot open ", r_disp))
+            } else if str.len(r_disp) > 0 {
+                ST.set_err(str.concat("Vim(recover):E305: No swap file found for ", r_disp))
+            } else {
+                ST.set_err("Vim(recover):E305: No swap file found")
+            }
         }
         return 0
     }
@@ -11229,34 +11252,14 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             ST.emit_msg("   No swap file", 0)
             return 0
         }
-        let dir_opt = V.as_str(ST.get_option_val("directory", 0, 0))
-        var end_d = str.len(dir_opt)
-        var di: i64 = 0
-        while di < end_d {
-            if str.byte_at(dir_opt, di) == 44 { end_d = di; break }
-            di += 1
+        var swp_p = ST.buf_swap_path(b)
+        if str.len(swp_p) == 0 {
+            ST.buf_swap_ensure(b)
+            swp_p = ST.buf_swap_path(b)
         }
-        let d0 = OPT.expand_env_tilde(str.slice(dir_opt, 0, end_d))
-        let full = if str.byte_at(bnm, 0) == 47 { bnm } else { str.concat(ST.get_cwd(), str.concat("/", bnm)) }
-        let dl = str.len(d0)
-        var swp_p = ""
-        if dl >= 2 && str.byte_at(d0, dl - 1) == 47 && str.byte_at(d0, dl - 2) == 47 {
-            let bdir = str.slice(d0, 0, dl - 2)
-            var sb = StringBuilder.with_capacity(str.len(full) + 16)
-            var fi: i64 = 0
-            while fi < str.len(full) {
-                let ch = str.byte_at(full, fi)
-                if ch == 47 { sb.push_byte(37) }
-                else if ch == 37 { sb.push_byte(37); sb.push_byte(37) }
-                else { sb.push_byte(ch) }
-                fi += 1
-            }
-            swp_p = str.concat(bdir, str.concat("/", str.concat(sb.finish(), ".swp")))
-        } else if dl > 0 && str.eq(d0, ".") == 0 {
-            let sep = if str.byte_at(d0, dl - 1) == 47 { "" } else { "/" }
-            swp_p = str.concat(d0, str.concat(sep, str.concat(AC.path_basename(full), ".swp")))
-        } else {
-            swp_p = str.concat(".", str.concat(AC.path_basename(full), ".swp"))
+        if str.len(swp_p) == 0 {
+            ST.emit_msg("   No swap file", 0)
+            return 0
         }
         ST.emit_msg(swp_p, 0)
         return 0
@@ -11264,7 +11267,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
     if str.eq(cname, "startinsert") == 1 || str.eq(cname, "star") == 1 {
         let _ = host(HB_DRAIN_FK, V.mk_list())
         let si_m = ST.get_mode()
-        if str.eq(si_m, "i") == 1 || str.eq(si_m, "R") == 1 || str.eq(si_m, "Rv") == 1 { return 0 }
+        if str.eq(si_m, "i") == 1 || str.eq(si_m, "R") == 1 || str.eq(si_m, "Rv") == 1 || str.eq(si_m, "t") == 1 { return 0 }
         if str.eq(si_m, "v") == 1 || str.eq(si_m, "V") == 1 || str.eq(si_m, U.utf8_encode(22)) == 1 ||
            str.eq(si_m, "s") == 1 || str.eq(si_m, "S") == 1 || str.eq(si_m, U.utf8_encode(19)) == 1 ||
            str.eq(si_m, "c") == 1 {
@@ -11273,12 +11276,20 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         if ST.op_pending() == 1 { ST.set_op_pending(0) }
         let bt = V.as_str(ST.get_option_val("buftype", 1, b))
-        if str.eq(bt, "terminal") == 1 { ST.set_mode("t") }
-        else {
+        if str.eq(bt, "terminal") == 1 {
+            let old_eff = if str.eq(si_m, "n") == 1 { "nt" } else { si_m }
+            ST.set_mode("t")
+            if ST.is_noautocmd() == 0 && mod_noa == 0 {
+                let _ = exec_ex_line(str.concat("doautocmd <nomodeline> ModeChanged ", str.concat(old_eff, ":t")), host)
+            }
+        } else {
             ST.set_mode("i")
             if bang == 1 || str.eq(bt, "prompt") == 1 {
                 let r = ST.win_get_crow(w)
                 ST.win_set_cursor_insert(w, r, str.len(ST.buf_get_line(b, r - 1)))
+            }
+            if ST.is_noautocmd() == 0 && mod_noa == 0 && str.eq(si_m, "i") == 0 {
+                let _ = exec_ex_line(str.concat("doautocmd <nomodeline> ModeChanged ", str.concat(si_m, ":i")), host)
             }
         }
         return 0
@@ -11292,7 +11303,16 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         return 0
     }
-    if str.eq(cname, "stopinsert") == 1 { ST.set_restart_edit(0); ST.set_ins_visual(0); ST.set_mode("n"); return 0 }
+    if str.eq(cname, "stopinsert") == 1 {
+        let pre_si = ST.get_mode()
+        ST.set_restart_edit(0); ST.set_ins_visual(0); ST.set_mode("n")
+        if ST.is_noautocmd() == 0 && mod_noa == 0 && str.eq(pre_si, "n") == 0 {
+            let bt_si = V.as_str(ST.get_option_val("buftype", 1, b))
+            let new_eff = if str.eq(bt_si, "terminal") == 1 { "nt" } else { "n" }
+            let _ = exec_ex_line(str.concat("doautocmd <nomodeline> ModeChanged ", str.concat(pre_si, str.concat(":", new_eff))), host)
+        }
+        return 0
+    }
     if str.eq(cname, "sleep") == 1 || str.eq(cname, "slee") == 1 || str.eq(cname, "sle") == 1 || str.eq(cname, "sl") == 1 {
         let sa = AC.trim_ws(arg)
         let slen = str.len(sa)

@@ -869,7 +869,9 @@ pub fn run_embed_loop() {
                         sys.sleep_ms(15)
                         let _ = ENG.process_pending_signals()
                     }
-                    // EOF on stdin terminates --embed cleanly!
+                    // EOF on stdin terminates --embed: preserve swapfiles for modified buffers (#22096)
+                    ST.buf_swap_sync_all_modified()
+                    ST.set_preserve_swaps_on_exit(1)
                     ST.set_running(0)
                     break
                 }

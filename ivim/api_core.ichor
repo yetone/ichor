@@ -1419,6 +1419,132 @@ pub fn glob_plugin_files(root_dir: str, out_l: i64) {
     }
 }
 
+fn rt_sort_strvec(v: StrVec) {
+    var si: i64 = 1
+    while si < v.len() {
+        let key = v.get(si)
+        var sj = si - 1
+        while sj >= 0 && str_lex_cmp(v.get(sj), key) > 0 {
+            v.set(sj + 1, v.get(sj))
+            sj -= 1
+        }
+        v.set(sj + 1, key)
+        si += 1
+    }
+}
+
+fn match_rt_segs(cur_dir: str, segs: StrVec, seg_i: i64, want_dir: i64, fic: i64, want_all: i64, seen: StrMap, out_l: i64, depth: i64) -> i64 {
+    if depth > 24 { return 0 }
+    let nsegs = segs.len()
+    if seg_i >= nsegs {
+        let sk = pos.stat_kind(cur_dir)
+        let ok_k = if want_dir == 1 { if sk == 2 { 1 } else { 0 } } else { if sk == 1 || sk == 2 { 1 } else { 0 } }
+        if ok_k == 1 {
+            let res_p = if want_dir == 1 && str.len(cur_dir) > 1 && str.byte_at(cur_dir, str.len(cur_dir) - 1) != 47 {
+                str.concat(cur_dir, "/")
+            } else { cur_dir }
+            if seen.contains(res_p) == 0 {
+                seen.insert(res_p, 1)
+                V.tbl_push(out_l, V.mk_str(res_p))
+                return 1
+            }
+        }
+        return 0
+    }
+    if pos.stat_kind(cur_dir) != 2 { return 0 }
+    let seg = segs.get(seg_i)
+    let is_last = if seg_i + 1 == nsegs { 1 } else { 0 }
+    var found: i64 = 0
+    if str.eq(seg, "**") == 1 {
+        // 0 directory levels
+        if match_rt_segs(cur_dir, segs, seg_i + 1, want_dir, fic, want_all, seen, out_l, depth + 1) == 1 {
+            found = 1
+            if want_all == 0 { return 1 }
+        }
+        // 1+ directory levels
+        let ents = pos.listdir(cur_dir)
+        var subdirs = StrVec.with_capacity(ents.len() + 1)
+        var ei: i64 = 0
+        while ei < ents.len() {
+            let en = ents.get(ei)
+            if str.eq(en, ".") == 0 && str.eq(en, "..") == 0 {
+                let fp = if str.eq(cur_dir, "/") == 1 { str.concat("/", en) } else { str.concat(cur_dir, str.concat("/", en)) }
+                if pos.stat_kind(fp) == 2 { subdirs.push(en) }
+            }
+            ei += 1
+        }
+        rt_sort_strvec(subdirs)
+        var si: i64 = 0
+        while si < subdirs.len() {
+            let en = subdirs.get(si)
+            let fp = if str.eq(cur_dir, "/") == 1 { str.concat("/", en) } else { str.concat(cur_dir, str.concat("/", en)) }
+            if match_rt_segs(fp, segs, seg_i, want_dir, fic, want_all, seen, out_l, depth + 1) == 1 {
+                found = 1
+                if want_all == 0 { return 1 }
+            }
+            si += 1
+        }
+        return found
+    }
+    let has_wild = if str.contains(seg, "*") == 1 || str.contains(seg, "?") == 1 || str.contains(seg, "[") == 1 { 1 } else { 0 }
+    if has_wild == 0 {
+        let cand = if str.eq(cur_dir, "/") == 1 { str.concat("/", seg) } else { str.concat(cur_dir, str.concat("/", seg)) }
+        let sk_c = pos.stat_kind(cand)
+        if sk_c == 2 || (is_last == 1 && want_dir == 0 && sk_c == 1) {
+            if match_rt_segs(cand, segs, seg_i + 1, want_dir, fic, want_all, seen, out_l, depth + 1) == 1 {
+                return 1
+            }
+        }
+        if fic == 1 && sk_c == 0 {
+            let lseg = U.str_lower(seg)
+            let ents = pos.listdir(cur_dir)
+            var matched = StrVec.with_capacity(4)
+            var ei: i64 = 0
+            while ei < ents.len() {
+                let en = ents.get(ei)
+                if str.eq(U.str_lower(en), lseg) == 1 { matched.push(en) }
+                ei += 1
+            }
+            rt_sort_strvec(matched)
+            var mi: i64 = 0
+            while mi < matched.len() {
+                let en = matched.get(mi)
+                let fp = if str.eq(cur_dir, "/") == 1 { str.concat("/", en) } else { str.concat(cur_dir, str.concat("/", en)) }
+                if match_rt_segs(fp, segs, seg_i + 1, want_dir, fic, want_all, seen, out_l, depth + 1) == 1 {
+                    found = 1
+                    if want_all == 0 { return 1 }
+                }
+                mi += 1
+            }
+        }
+        return found
+    }
+    let ents = pos.listdir(cur_dir)
+    var matched = StrVec.with_capacity(ents.len() + 1)
+    let lseg = if fic == 1 { U.str_lower(seg) } else { seg }
+    var ei: i64 = 0
+    while ei < ents.len() {
+        let en = ents.get(ei)
+        if str.eq(en, ".") == 0 && str.eq(en, "..") == 0 {
+            let ok_m = if fic == 1 { RX.glob_match(lseg, U.str_lower(en)) } else { RX.glob_match(seg, en) }
+            if ok_m == 1 { matched.push(en) }
+        }
+        ei += 1
+    }
+    rt_sort_strvec(matched)
+    var mi: i64 = 0
+    while mi < matched.len() {
+        let en = matched.get(mi)
+        let fp = if str.eq(cur_dir, "/") == 1 { str.concat("/", en) } else { str.concat(cur_dir, str.concat("/", en)) }
+        if match_rt_segs(fp, segs, seg_i + 1, want_dir, fic, want_all, seen, out_l, depth + 1) == 1 {
+            found = 1
+            if want_all == 0 { return 1 }
+        }
+        mi += 1
+    }
+    found
+}
+
 fn find_runtime_files_in_dir(d: str, pat: str, fic: i64, want_all: i64, out_l: i64) -> i64 {
     if str.len(d) == 0 { return 0 }
     if str.len(pat) == 0 {
@@ -1428,99 +1554,28 @@ fn find_runtime_files_in_dir(d: str, pat: str, fic: i64, want_all: i64, out_l: i
         }
         return 0
     }
-    var last_sl: i64 = -1
-    var pi: i64 = 0
-    while pi < str.len(pat) { if str.byte_at(pat, pi) == 47 { last_sl = pi }; pi += 1 }
-    let has_wild = if str.contains(pat, "*") == 1 || str.contains(pat, "?") == 1 || str.contains(pat, "[") == 1 { 1 } else { 0 }
-    let subdir = if last_sl >= 0 { str.slice(pat, 0, last_sl) } else { "" }
-    let fglob = if last_sl >= 0 { str.slice(pat, last_sl + 1, str.len(pat)) } else { pat }
-    var found: i64 = 0
-    if has_wild == 0 {
-        let cand = str.concat(d, str.concat("/", pat))
-        let sk_c = pos.stat_kind(cand)
-        if sk_c == 1 || sk_c == 2 {
-            V.tbl_push(out_l, V.mk_str(cand))
-            return 1
+    let plen = str.len(pat)
+    let want_dir = if plen > 0 && str.byte_at(pat, plen - 1) == 47 { 1 } else { 0 }
+    var segs = StrVec.with_capacity(8)
+    var i: i64 = 0
+    while i < plen {
+        while i < plen && str.byte_at(pat, i) == 47 { i += 1 }
+        if i >= plen { break }
+        var j = i
+        while j < plen && str.byte_at(pat, j) != 47 { j += 1 }
+        let s = str.slice(pat, i, j)
+        // Collapse consecutive "**" segments (e.g. "/lua/**/**/health.lua")
+        if !(str.eq(s, "**") == 1 && segs.len() > 0 && str.eq(segs.get(segs.len() - 1), "**") == 1) {
+            segs.push(s)
         }
-        if fic == 1 {
-            if str.eq(subdir, "**") == 1 || (str.len(subdir) >= 3 && str.eq(str.slice(subdir, str.len(subdir) - 3, str.len(subdir)), "/**") == 1) {
-        let sub_base = if str.eq(subdir, "**") == 1 { "" } else { str.slice(subdir, 0, str.len(subdir) - 3) }
-        let tdir_ss = if str.len(sub_base) > 0 { str.concat(d, str.concat("/", sub_base)) } else { d }
-        var ss_out = StrVec.with_capacity(16)
-        collect_glob_starstar(tdir_ss, fglob, fic, ss_out, 0)
-        var mi_ss: i64 = 0
-        while mi_ss < ss_out.len() {
-            V.tbl_push(out_l, V.mk_str(ss_out.get(mi_ss)))
-            found = 1
-            if want_all == 0 { return 1 }
-            mi_ss += 1
-        }
-        return found
+        i = j
     }
-    let tdir = if str.len(subdir) > 0 { str.concat(d, str.concat("/", subdir)) } else { d }
-            if pos.stat_kind(tdir) == 2 {
-                let lf = U.str_lower(fglob)
-                let ents = pos.listdir(tdir)
-                var ei: i64 = 0
-                while ei < ents.len() {
-                    let en = ents.get(ei)
-                    if str.eq(U.str_lower(en), lf) == 1 {
-                        V.tbl_push(out_l, V.mk_str(str.concat(tdir, str.concat("/", en))))
-                        found = 1
-                        if want_all == 0 { return 1 }
-                    }
-                    ei += 1
-                }
-            }
-        }
-        return found
+    var base_d = d
+    while str.len(base_d) > 1 && str.byte_at(base_d, str.len(base_d) - 1) == 47 {
+        base_d = str.slice(base_d, 0, str.len(base_d) - 1)
     }
-    if str.eq(subdir, "**") == 1 || (str.len(subdir) >= 3 && str.eq(str.slice(subdir, str.len(subdir) - 3, str.len(subdir)), "/**") == 1) {
-        let sub_base = if str.eq(subdir, "**") == 1 { "" } else { str.slice(subdir, 0, str.len(subdir) - 3) }
-        let tdir_ss = if str.len(sub_base) > 0 { str.concat(d, str.concat("/", sub_base)) } else { d }
-        var ss_out = StrVec.with_capacity(16)
-        collect_glob_starstar(tdir_ss, fglob, fic, ss_out, 0)
-        var mi_ss: i64 = 0
-        while mi_ss < ss_out.len() {
-            V.tbl_push(out_l, V.mk_str(ss_out.get(mi_ss)))
-            found = 1
-            if want_all == 0 { return 1 }
-            mi_ss += 1
-        }
-        return found
-    }
-    let tdir = if str.len(subdir) > 0 { str.concat(d, str.concat("/", subdir)) } else { d }
-    if pos.stat_kind(tdir) == 2 {
-        let ents = pos.listdir(tdir)
-        var matched = StrVec.with_capacity(ents.len() + 1)
-        let lf = if fic == 1 { U.str_lower(fglob) } else { fglob }
-        var ei: i64 = 0
-        while ei < ents.len() {
-            let en = ents.get(ei)
-            let ok_m = if fic == 1 { RX.glob_match(lf, U.str_lower(en)) } else { RX.glob_match(fglob, en) }
-            if ok_m == 1 { matched.push(en) }
-            ei += 1
-        }
-        var si: i64 = 1
-        while si < matched.len() {
-            let key = matched.get(si)
-            var sj = si - 1
-            while sj >= 0 && str_lex_cmp(matched.get(sj), key) > 0 {
-                matched.set(sj + 1, matched.get(sj))
-                sj -= 1
-            }
-            matched.set(sj + 1, key)
-            si += 1
-        }
-        var mi: i64 = 0
-        while mi < matched.len() {
-            V.tbl_push(out_l, V.mk_str(str.concat(tdir, str.concat("/", matched.get(mi)))))
-            found = 1
-            if want_all == 0 { return 1 }
-            mi += 1
-        }
-    }
-    found
+    let seen = StrMap.with_capacity(16)
+    match_rt_segs(base_d, segs, 0, want_dir, fic, want_all, seen, out_l, 0)
 }
 
 fn expand_dir_wildcards(dir: str, out_l: StrVec) {
@@ -9329,6 +9384,72 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     }
     if str.eq(name, "pumvisible") == 1 {
         return V.mk_int(ST.pum_visible())
+    }
+    if str.eq(name, "complete_info") == 1 {
+        let d = V.mk_empty_dict()
+        let vis = ST.pum_visible()
+        let sel = if vis == 1 { ST.pum_sel() } else { -1 }
+        let raw_items = if vis == 1 && ST.pum_items() > 0 { ST.pum_items() } else { V.mk_list() }
+        let cm = ST.pum_compl_mode()
+        let mode_str = if vis == 0 { "" }
+                       else if cm == 1 { "keyword" }
+                       else if cm == 2 { "whole_line" }
+                       else if cm == 3 { "files" }
+                       else if cm == 4 { "omni" }
+                       else if cm == 5 { "function" }
+                       else { "eval" }
+        var want_mode: i64 = 1; var want_pum: i64 = 1; var want_items: i64 = 1
+        var want_sel: i64 = 1; var want_pre: i64 = 1
+        var want_matches: i64 = 0; var want_completed: i64 = 0
+        if n >= 1 && V.kind(a1) == VK_TABLE {
+            want_mode = 0; want_pum = 0; want_items = 0; want_sel = 0; want_pre = 0
+            var wi: i64 = 1
+            while wi <= V.tbl_len(a1) {
+                let wk = V.as_str(V.tbl_get_i(a1, wi))
+                if str.eq(wk, "mode") == 1 { want_mode = 1 }
+                else if str.eq(wk, "pum_visible") == 1 { want_pum = 1 }
+                else if str.eq(wk, "items") == 1 { want_items = 1 }
+                else if str.eq(wk, "selected") == 1 { want_sel = 1 }
+                else if str.eq(wk, "preinserted_text") == 1 { want_pre = 1 }
+                else if str.eq(wk, "matches") == 1 { want_matches = 1; want_items = 1 }
+                else if str.eq(wk, "completed") == 1 { want_completed = 1 }
+                wi += 1
+            }
+        }
+        if want_mode == 1 { V.tbl_set_s(d, "mode", V.mk_str(mode_str)) }
+        if want_pum == 1 { V.tbl_set_s(d, "pum_visible", V.mk_int(vis)) }
+        if want_sel == 1 { V.tbl_set_s(d, "selected", V.mk_int(sel)) }
+        if want_pre == 1 { V.tbl_set_s(d, "preinserted_text", V.mk_str("")) }
+        if want_items == 1 {
+            let ilist = V.mk_list()
+            var ii: i64 = 1
+            while ii <= V.tbl_len(raw_items) {
+                let it = V.tbl_get_i(raw_items, ii)
+                let nd = if V.kind(it) == VK_TABLE { V.deepcopy(it) } else {
+                    let t = V.mk_empty_dict(); V.tbl_set_s(t, "word", V.mk_str(V.as_str(it))); t
+                }
+                if V.tbl_has_s(nd, "word") == 0 { V.tbl_set_s(nd, "word", V.mk_str("")) }
+                if V.tbl_has_s(nd, "abbr") == 0 { V.tbl_set_s(nd, "abbr", V.mk_str("")) }
+                if V.tbl_has_s(nd, "menu") == 0 { V.tbl_set_s(nd, "menu", V.mk_str("")) }
+                if V.tbl_has_s(nd, "info") == 0 { V.tbl_set_s(nd, "info", V.mk_str("")) }
+                if V.tbl_has_s(nd, "kind") == 0 { V.tbl_set_s(nd, "kind", V.mk_str("")) }
+                if V.tbl_has_s(nd, "user_data") == 0 { V.tbl_set_s(nd, "user_data", V.mk_str("")) }
+                if want_matches == 1 && V.tbl_has_s(nd, "match") == 0 { V.tbl_set_s(nd, "match", V.mk_int(1)) }
+                V.tbl_push(ilist, nd)
+                ii += 1
+            }
+            V.tbl_set_s(d, "items", ilist)
+        }
+        if want_completed == 1 {
+            let comp = if vis == 1 && sel >= 0 && sel < V.tbl_len(raw_items) {
+                let it = V.tbl_get_i(raw_items, sel + 1)
+                if V.kind(it) == VK_TABLE { V.deepcopy(it) } else {
+                    let t = V.mk_empty_dict(); V.tbl_set_s(t, "word", V.mk_str(V.as_str(it))); t
+                }
+            } else { V.mk_empty_dict() }
+            V.tbl_set_s(d, "completed", comp)
+        }
+        return d
     }
     if str.eq(name, "reg_recorded") == 1 {
         return V.mk_str(if ST.last_exec_reg() > 0 { U.utf8_encode(ST.last_exec_reg()) } else { "" })

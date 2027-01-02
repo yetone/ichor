@@ -3421,8 +3421,9 @@ pub fn emit_echo(s: str, add_hist: i64, is_err: i64) {
 
 pub fn emit_msg(s: str, is_err: i64) {
     let cap_m = echo_cap_top_mode()
-    if is_err == 0 && g_mod_silent > 0 && g_mod_unsilent == 0 && cap_m < 0 { return }
-    if is_err == 0 && g_lua_dbg_active == 1 && cap_m <= 0 {
+    let is_sil = if is_err == 0 && g_mod_silent > 0 && g_mod_unsilent == 0 { 1 } else { 0 }
+    if is_sil == 1 && cap_m < 0 && g_redir_mode == 0 { return }
+    if is_err == 0 && g_lua_dbg_active == 1 && cap_m <= 0 && is_sil == 0 {
         // Split on newlines and push into active lua_debug> screen log!
         let sn_d = str.len(s)
         var di_d: i64 = 0
@@ -3439,7 +3440,7 @@ pub fn emit_msg(s: str, is_err: i64) {
     if is_err == 1 {
         if cap_m == 2 { return }
         set_err(s)
-    } else if cap_m <= 0 {
+    } else if cap_m <= 0 && is_sil == 0 {
         set_status_msg(s)
         g_msg_col = str.len(s)
         if str.len(s) > 0 { g_messages.push(s) }
@@ -3448,10 +3449,10 @@ pub fn emit_msg(s: str, is_err: i64) {
         g_redir_buf = str.concat(g_redir_buf, str.concat("\n", s))
         redir_sync_var()
     }
-    if g_echo_cap_stack.len() > 0 {
+    if g_echo_cap_stack.len() > 0 && (is_sil == 0 || cap_m >= 0) {
         let top = g_echo_cap_stack.len() - 1
         g_echo_cap_stack.set(top, str.concat(g_echo_cap_stack.get(top), str.concat("\n", s)))
-    } else if g_headless == 1 && g_embed == 0 && g_redir_mode == 0 {
+    } else if is_sil == 0 && g_headless == 1 && g_embed == 0 && g_redir_mode == 0 {
         if is_err == 1 {
             if g_in_cmdline_arg == 1 && g_cmdline_err_printed == 0 {
                 g_cmdline_err_printed = 1
@@ -5582,6 +5583,15 @@ fn mk_tmpdir_at_base(base_in: str, user_s: str) -> str {
     sub
 }
 
+pub fn check_tmpdir_env_log() {
+    if pos.has_env("TMPDIR") == 1 {
+        let tmp_env = pos.getenv("TMPDIR")
+        if str.len(tmp_env) > 0 && pos.stat_kind(tmp_env) != 2 {
+            log_append(str.concat("$TMPDIR tempdir not a directory: ", tmp_env))
+        }
+    }
+}
+
 fn ensure_vim_tempdir() -> str {
     if str.len(g_tempdir_path) > 0 {
         if pos.stat_kind(g_tempdir_path) == 2 { return g_tempdir_path }
@@ -5595,8 +5605,13 @@ fn ensure_vim_tempdir() -> str {
     }
     let user_raw = if pos.has_env("USER") == 1 && str.len(pos.getenv("USER")) > 0 { pos.getenv("USER") } else { "user" }
     if pos.has_env("TMPDIR") == 1 && str.len(pos.getenv("TMPDIR")) > 0 {
-        let cand = mk_tmpdir_at_base(pos.getenv("TMPDIR"), user_raw)
-        if str.len(cand) > 0 { g_tempdir_path = cand; return cand }
+        let tmp_env = pos.getenv("TMPDIR")
+        if pos.stat_kind(tmp_env) != 2 {
+            log_append(str.concat("$TMPDIR tempdir not a directory: ", tmp_env))
+        } else {
+            let cand = mk_tmpdir_at_base(tmp_env, user_raw)
+            if str.len(cand) > 0 { g_tempdir_path = cand; return cand }
+        }
     }
     let cand2 = mk_tmpdir_at_base("/tmp", user_raw)
     if str.len(cand2) > 0 { g_tempdir_path = cand2; return cand2 }
@@ -8707,6 +8722,12 @@ pub fn detect_filetype(path: str) -> str {
     ""
 }
 
+pub fn buf_swap_path(b_raw: i64) -> str {
+    let b = resolve_buf(b_raw)
+    if b < 1 || b > g_buf_swap_path.len() { return "" }
+    g_buf_swap_path.get(b - 1)
+}
+
 pub fn buf_swap_delete(b_raw: i64) {
     let b = resolve_buf(b_raw)
     if b < 1 || b > g_buf_swap_path.len() { return }
@@ -8883,12 +8904,27 @@ pub fn buf_swap_ensure(b_raw: i64) {
         }
         return
     }
-    if str.len(old_sp) > 0 { let _ = pos.unlink(old_sp) }
-    if str.len(chosen) > 0 && pos.stat_kind(chosen) == 1 {
-        // Do not clobber or claim ownership of a pre-existing swapfile
-        g_buf_swap_path.set(bi, "")
+    // If chosen .swp already exists and isn't ours, pick .swo, .swn, ..., .swa (Neovim memline.c:findswapname)
+    if str.len(chosen) >= 4 && pos.stat_kind(chosen) == 1 && str.eq(chosen, old_sp) == 0 {
+        let stem = str.slice(chosen, 0, str.len(chosen) - 1)
+        var ch_c: i64 = 111 // 'o' down to 'a' (97)
+        var picked = ""
+        while ch_c >= 97 {
+            let alt = str.concat(stem, U.utf8_encode(ch_c))
+            if pos.stat_kind(alt) == 0 || str.eq(alt, old_sp) == 1 {
+                picked = alt; break
+            }
+            ch_c -= 1
+        }
+        chosen = picked
+    }
+    if str.eq(old_sp, chosen) == 1 {
+        if str.len(chosen) > 0 && pos.stat_kind(chosen) == 0 {
+            let _ = fs.write_text(chosen, "b0VIM 9.0")
+        }
         return
     }
+    if str.len(old_sp) > 0 { let _ = pos.unlink(old_sp) }
     g_buf_swap_path.set(bi, chosen)
     if str.len(chosen) > 0 {
         let _ = fs.write_text(chosen, "b0VIM 9.0")

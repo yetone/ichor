@@ -6089,6 +6089,7 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                 let st_k = pos.stat_kind(full)
                 ST.buf_set_name(target_b, if str.starts_with(path, "./") == 1 { path } else { full })
                 let ex_swp = ST.buf_swap_find_existing(target_b, full)
+                var sw_choice = ""
                 if str.len(ex_swp) > 0 {
                     V.tbl_set_s(ST.vars_v(), "swapname", V.mk_str(ex_swp))
                     V.tbl_set_s(ST.vars_v(), "swapchoice", V.mk_str(""))
@@ -6096,8 +6097,17 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                     V.tbl_set_s(swo, "buffer", V.mk_int(target_b))
                     V.tbl_set_s(swo, "pattern", V.mk_str(full))
                     exec_autocmds(V.mk_str("SwapExists"), swo)
+                    sw_choice = U.str_lower(V.as_str(V.tbl_get_s(ST.vars_v(), "swapchoice")))
+                    if str.eq(sw_choice, "d") == 1 {
+                        let _ = pos.unlink(ex_swp)
+                    }
                 }
-                if st_k == 0 {
+                if str.eq(sw_choice, "r") == 1 && str.len(ex_swp) > 0 {
+                    let _ = ST.buf_swap_recover(target_b, full)
+                    ST.buf_swap_ensure(target_b)
+                    exec_autocmds(V.mk_str("BufRead"), ao)
+                    if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
+                } else if st_k == 0 {
                     let _ = ST.buf_load_file(target_b, path)
                     let det_ft = V.as_str(ST.get_option_val("filetype", 1, target_b))
                     if str.len(det_ft) > 0 && has_matching_autocmd("BufNewFile", full, target_b) == 0 {
