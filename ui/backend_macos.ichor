@@ -2,16 +2,16 @@
 //
 // Zero Objective-C files, zero C files, zero Xcode, zero Clang, zero Electron!
 // Dynamically loads Apple's native `libobjc.A.dylib`, `AppKit.framework`, `Foundation.framework`,
-// and `QuartzCore.framework`, registers real Objective-C subclasses (`IchorNuiFlippedView` &
-// `IchorNuiTarget`) with native ARM64 Ichor C-ABI IMPs, and instantiates 100% real Cocoa controls:
+// and `QuartzCore.framework`, registers real Objective-C subclasses (`IchorUiFlippedView` &
+// `IchorUiTarget`) with native ARM64 Ichor C-ABI IMPs, and instantiates 100% real Cocoa controls:
 //   NSWindow, NSView, NSBox, NSScrollView, NSTabView, NSTextField, NSSecureTextField, NSTextView,
 //   NSButton, NSSwitch, NSSlider, NSProgressIndicator, NSPopUpButton, NSMenu, NSAlert,
 //   NSOpenPanel, NSSavePanel, NSPasteboard, NSTimer, NSAppearance (Dark/Light Aqua).
 
 use ui.layout as L
-use std.nui as NuiCore
+use std.ichorui as IchorUiCore
 
-// Event kind constants (shared with std.nui)
+// Event kind constants (shared with std.ichorui)
 const MAC_EV_CLICK: i64  = 1
 const MAC_EV_CHANGE: i64 = 2
 const MAC_EV_SUBMIT: i64 = 3
@@ -125,7 +125,7 @@ const MAC_DROP_SLOT: i64 = 7
 const MAC_CLIP_SLOTS: i64 = 8
 const MAC_ROW_STRIDE: i64 = 65536
 
-// Callback dispatch hook registered by std.nui (wid, ev_kind, ev_id, val)
+// Callback dispatch hook registered by std.ichorui (wid, ev_kind, ev_id, val)
 static mut g_dispatch_fn: fn(i64, i64, i64, i64) = 0
 static mut g_has_dispatch: i64 = 0
 
@@ -944,7 +944,7 @@ fn objc_on_timer(self_p: i64, cmd_p: i64, timer_p: i64) -> i64 {
         let now = time.now_ns() / 1000000
         let dt = now - g_anim_ms
         g_anim_ms = now
-        if NuiCore.anim_step(dt) == 0 && g_anim_timer == timer_p { set_anim_running(0) }
+        if IchorUiCore.anim_step(dt) == 0 && g_anim_timer == timer_p { set_anim_running(0) }
         return 0
     }
     if timer_p != 0 && timer_p == g_clip_paste_timer { finish_clip_paste(); return 0 }
@@ -982,7 +982,7 @@ fn objc_do_command(self_p: i64, cmd_p: i64, ctl_p: i64, tv_p: i64, sel_p: i64) -
     let wid = if L.valid(tag) == 1 { tag } else { L.find_by_native_h(ctl_p) }
     if L.valid(wid) == 0 { return 0 }
     if L.kind(wid) == WK_TABLE {
-        if sel_p == sel("cancelOperation:") { NuiCore.table_cancel_edit(wid); return 1 }
+        if sel_p == sel("cancelOperation:") { IchorUiCore.table_cancel_edit(wid); return 1 }
         if sel_p == sel("insertNewline:") || sel_p == sel("insertNewlineIgnoringFieldEditor:") {
             commit_editor(wid, msg0(tv_p, "string"))
             return 1
@@ -1023,8 +1023,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     if g_mac_ready == 1 { return 1 }
     if __raw.target_os() != 1 { return 0 }
 
-    let hl = os.getenv("ICHOR_NUI_HEADLESS")
-    if str.eq(hl, "1") == 1 { g_headless = 1 } else { g_headless = 0 }
+    g_headless = IchorUiCore.is_headless()
 
     let h_objc = __libc.dlopen("/usr/lib/libobjc.A.dylib", 1)
     let h_app = __libc.dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", 1)
@@ -1232,9 +1231,9 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     }
 
     // Register flipped NSView subclass for exact top-down Flexbox coordinates
-    var fc = cls("IchorNuiFlippedView")
+    var fc = cls("IchorUiFlippedView")
     if fc == 0 {
-        let cs_f = cstr_alloc("IchorNuiFlippedView")
+        let cs_f = cstr_alloc("IchorUiFlippedView")
         fc = __raw.call_c3_i64(g_objc_alloc_cls, cls("NSView"), cs_f, 0)
         cstr_free(cs_f)
         if fc != 0 {
@@ -1251,10 +1250,10 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     register_interactive_views(h_app)
     g_common_modes = proc_attribute_key(h_fnd, "NSRunLoopCommonModes")
 
-    // Register borderless key-capable HUD NSWindow subclass (`IchorNuiHudWindow`)
-    var hc = cls("IchorNuiHudWindow")
+    // Register borderless key-capable HUD NSWindow subclass (`IchorUiHudWindow`)
+    var hc = cls("IchorUiHudWindow")
     if hc == 0 {
-        let cs_h = cstr_alloc("IchorNuiHudWindow")
+        let cs_h = cstr_alloc("IchorUiHudWindow")
         hc = __raw.call_c3_i64(g_objc_alloc_cls, cls("NSWindow"), cs_h, 0)
         cstr_free(cs_h)
         if hc != 0 {
@@ -1267,9 +1266,9 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_cls_hudwin = if hc != 0 { hc } else { cls("NSWindow") }
 
     // Register NSObject target/delegate subclass with native ARM64 Ichor callbacks
-    var tc = cls("IchorNuiTarget")
+    var tc = cls("IchorUiTarget")
     if tc == 0 {
-        let cs_t = cstr_alloc("IchorNuiTarget")
+        let cs_t = cstr_alloc("IchorUiTarget")
         tc = __raw.call_c3_i64(g_objc_alloc_cls, cls("NSObject"), cs_t, 0)
         cstr_free(cs_t)
         if tc != 0 {
@@ -3432,7 +3431,7 @@ pub fn set_enabled(wid: i64, en: i64) {
                   k == WK_PASSWORD || k == WK_CHECKBOX || k == WK_TOGGLE || k == WK_SLIDER || k == WK_SELECT) {
         let _ = msg1(h, "setEnabled:", if en != 0 { 1 } else { 0 })
     } else if k == WK_TABLE && en == 0 {
-        NuiCore.table_cancel_edit(wid)
+        IchorUiCore.table_cancel_edit(wid)
     } else if L.split_is_resizable(wid) == 1 {
         let _ = msg1(msg0(h, "window"), "invalidateCursorRectsForView:", L.get_aux_h(wid))
     }
@@ -5162,7 +5161,7 @@ fn objc_table_header(self_p: i64, cmd_p: i64, sender: i64) -> i64 {
     let col = tag & 0xFFFFFFFF
     if L.kind(wid) != WK_TABLE || L.get_enabled(wid) == 0 || col >= L.table_col_count(wid) { return 0 }
     let asc = if L.table_sort_col(wid) == col { 1 - L.table_sort_asc(wid) } else { 1 }
-    NuiCore.table_sort(wid, col, asc)
+    IchorUiCore.table_sort(wid, col, asc)
     emit_event(wid, MAC_EV_TABLE_SORT, L.get_ev2_id(wid), col)
     0
 }
@@ -5392,7 +5391,7 @@ fn refresh_data_view(wid: i64, force: i64) with sys.Ffi {
     }
     // A persistent, non-overlay scroller occupies part of the viewport.
     // Keep headers, hit testing and the editor aligned with the clipped rows.
-    if L.scrollbar_style(wid) == NUI_SCROLL_ALWAYS {
+    if L.scrollbar_style(wid) == IUI_SCROLL_ALWAYS {
         let clip_width = ffi_objc_frame_wh(fmsg0(sv, g_s_content_view)) >> 32
         if clip_width > 0 { width = clip_width }
     }
@@ -5486,7 +5485,7 @@ fn select_table_row(id: i64, row: i64, event: i64) {
     if double == 0 || root == 0 || L.get_native_h(id) != root { return }
     if L.get_enabled(id) == 0 || row >= L.table_row_count(id) || L.table_editing_row(id) >= 0 { return }
     if L.table_is_col_editable(id, col) == 1 {
-        let _ = NuiCore.table_begin_edit(id, row, col)
+        let _ = IchorUiCore.table_begin_edit(id, row, col)
     } else { emit_event(id, MAC_EV_ACTIVATE, ev, row) }
 }
 
@@ -5503,7 +5502,7 @@ fn objc_table_key(view: i64, cmd: i64, event: i64) -> i64 {
 fn objc_table_all(view: i64, cmd: i64, sender: i64) {
     let id = L.find_by_native_h(view)
     if L.table_is_multi_select(id) == 0 || L.get_enabled(id) == 0 { return }
-    NuiCore.table_select_all(id)
+    IchorUiCore.table_select_all(id)
     emit_event(id, MAC_EV_SELECT, L.get_ev_id(id), L.get_selected(id))
 }
 
@@ -5587,7 +5586,7 @@ pub fn begin_table_edit(id: i64, row: i64, col: i64) with sys.Ffi {
 fn commit_editor(id: i64, value: i64) {
     let size = msg1(value, "lengthOfBytesUsingEncoding:", 4)
     let text = read_utf8_slot(MAC_CLIP_SLOTS + id, msg0(value, "UTF8String"), size)
-    let _ = NuiCore.table_commit_edit(id, text)
+    let _ = IchorUiCore.table_commit_edit(id, text)
 }
 
 fn objc_table_edit_end(target: i64, cmd: i64, note: i64) {
@@ -5597,7 +5596,7 @@ fn objc_table_edit_end(target: i64, cmd: i64, note: i64) {
     let movement = msg1(msg0(note, "userInfo"), "objectForKey:", nsstr("NSTextMovement"))
     if msg0(movement, "integerValue") == 16 {
         commit_editor(id, msg0(field, "stringValue"))
-    } else { NuiCore.table_cancel_edit(id) }
+    } else { IchorUiCore.table_cancel_edit(id) }
 }
 
 pub fn end_table_edit(id: i64, committed: i64) with sys.Ffi {
@@ -5639,9 +5638,9 @@ static mut g_canvas_color_key: i64 = 0
 fn register_canvas_class(appkit: Ptr) with sys.Ffi {
     g_canvas_font_key = proc_attribute_key(appkit, "NSFontAttributeName")
     g_canvas_color_key = proc_attribute_key(appkit, "NSForegroundColorAttributeName")
-    g_cls_canvas = cls("IchorNuiCanvasView")
+    g_cls_canvas = cls("IchorUiCanvasView")
     if g_cls_canvas != 0 { return }
-    let name = cstr_alloc("IchorNuiCanvasView")
+    let name = cstr_alloc("IchorUiCanvasView")
     g_cls_canvas = __raw.call_c3_i64(g_objc_alloc_cls, g_cls_flipped, name, 0)
     cstr_free(name)
     if g_cls_canvas != 0 {
@@ -5773,15 +5772,15 @@ static mut g_rt_strike_key: i64 = 0
 static mut g_rt_link_key: i64 = 0
 
 fn rich_font(size: i64, flags: i64) -> i64 with sys.Ffi {
-    let bold = flags & NUI_RT_BOLD
+    let bold = flags & IUI_RT_BOLD
     var font: i64 = 0
-    if (flags & (NUI_RT_MONO | NUI_RT_CODE)) != 0 {
+    if (flags & (IUI_RT_MONO | IUI_RT_CODE)) != 0 {
         let weight = if bold != 0 { 0.4 } else { 0.0 }
         font = __raw.call_objc_f64_f64(g_objc_msg, g_c_font, sel("monospacedSystemFontOfSize:weight:"), size as f64, weight)
     } else {
         font = cached_font(size * 10, bold)
     }
-    if (flags & NUI_RT_ITALIC) != 0 {
+    if (flags & IUI_RT_ITALIC) != 0 {
         let manager = msg0(cls("NSFontManager"), "sharedFontManager")
         font = msg2(manager, "convertFont:toHaveTrait:", font, 1)
     }
@@ -5806,17 +5805,17 @@ pub fn commit_richtext(id: i64) with sys.Ffi {
         let link = L.richtext_span_link(id, i)
         let fg = L.richtext_span_fg(id, i)
         let bg = L.richtext_span_bg(id, i)
-        let ink = if fg >= 0 { fg } else if (flags & NUI_RT_LINK) != 0 { mt_accent(theme) } else { mt_fg(theme) }
+        let ink = if fg >= 0 { fg } else if (flags & IUI_RT_LINK) != 0 { mt_accent(theme) } else { mt_fg(theme) }
         let _ = msg0(attrs, "removeAllObjects")
         let _ = fmsg2(attrs, put, rich_font(L.get_font_sz(id), flags), g_canvas_font_key)
         let _ = fmsg2(attrs, put, nscolor_rgb(ink, 1.0), g_canvas_color_key)
         if bg >= 0 {
             let _ = fmsg2(attrs, put, nscolor_rgb(bg, 1.0), g_rt_bg_key)
-        } else if (flags & NUI_RT_CODE) != 0 {
+        } else if (flags & IUI_RT_CODE) != 0 {
             let _ = fmsg2(attrs, put, nscolor_rgb(mt_pill_bg(theme), 1.0), g_rt_bg_key)
         }
-        if (flags & (NUI_RT_UNDERLINE | NUI_RT_LINK)) != 0 { let _ = fmsg2(attrs, put, single, g_rt_under_key) }
-        if (flags & NUI_RT_STRIKE) != 0 { let _ = fmsg2(attrs, put, single, g_rt_strike_key) }
+        if (flags & (IUI_RT_UNDERLINE | IUI_RT_LINK)) != 0 { let _ = fmsg2(attrs, put, single, g_rt_under_key) }
+        if (flags & IUI_RT_STRIKE) != 0 { let _ = fmsg2(attrs, put, single, g_rt_strike_key) }
         if link > 0 {
             let key = msg0(msg1(number, "numberWithLongLong:", link), "stringValue")
             let _ = fmsg2(attrs, put, key, g_rt_link_key)
@@ -5835,7 +5834,7 @@ fn objc_rich_link(target: i64, cmd: i64, view: i64, link: i64, index: i64) -> i6
     let id = L.find_by_native_h(view)
     if L.kind(id) != WK_RICHTEXT { return 0 }
     let value = msg0(link, "longLongValue")
-    if value > 0 && L.get_enabled(id) == 1 { NuiCore.richtext_click_link(id, value) }
+    if value > 0 && L.get_enabled(id) == 1 { IchorUiCore.richtext_click_link(id, value) }
     1
 }
 
@@ -5860,7 +5859,7 @@ fn register_interactive_views(appkit: Ptr) with sys.Ffi {
     g_rt_under_key = proc_attribute_key(appkit, "NSUnderlineStyleAttributeName")
     g_rt_strike_key = proc_attribute_key(appkit, "NSStrikethroughStyleAttributeName")
     g_rt_link_key = proc_attribute_key(appkit, "NSLinkAttributeName")
-    let div = view_subclass(g_cls_flipped, "IchorNuiDivider")
+    let div = view_subclass(g_cls_flipped, "IchorUiDivider")
     add_objc_method(div, "resetCursorRects", __raw.fn_ptr(objc_split_cursor), "v@:")
     add_objc_method(div, "mouseDownCanMoveWindow", __raw.fn_ptr(objc_no_move), "B@:")
     add_objc_method(div, "mouseDown:", __raw.fn_ptr(objc_split_down), "v@:@")
@@ -5869,13 +5868,13 @@ fn register_interactive_views(appkit: Ptr) with sys.Ffi {
     let _ = __raw.call_c1_i64(g_objc_reg_cls, div)
     g_cls_divider = div
 
-    let table = view_subclass(g_cls_flipped, "IchorNuiTable")
+    let table = view_subclass(g_cls_flipped, "IchorUiTable")
     add_objc_method(table, "acceptsFirstResponder", __raw.fn_ptr(objc_can_key), "B@:")
     add_objc_method(table, "performKeyEquivalent:", __raw.fn_ptr(objc_table_key), "B@:@")
     add_objc_method(table, "selectAll:", __raw.fn_ptr(objc_table_all), "v@:@")
     let _ = __raw.call_c1_i64(g_objc_reg_cls, table)
     g_cls_table = table
-    let hit = view_subclass(g_c_btn, "IchorNuiRowButton")
+    let hit = view_subclass(g_c_btn, "IchorUiRowButton")
     add_objc_method(hit, "mouseDown:", __raw.fn_ptr(objc_row_down), "v@:@")
     let _ = __raw.call_c1_i64(g_objc_reg_cls, hit)
     g_cls_row_hit = hit
@@ -5895,7 +5894,7 @@ fn objc_split_down(view: i64, cmd: i64, event: i64) {
     let id = L.find_by_native_h(view)
     g_drag_view = 0
     if L.split_is_resizable(id) == 0 || L.get_enabled(id) == 0 { return }
-    if msg0(event, "clickCount") == 2 { NuiCore.split_drag_to(id, 5000) }
+    if msg0(event, "clickCount") == 2 { IchorUiCore.split_drag_to(id, 5000) }
     else { g_drag_view = view }
 }
 
@@ -5907,7 +5906,7 @@ fn objc_split_drag(view: i64, cmd: i64, event: i64) {
     let horizontal = if L.kind(id) == WK_HSPLIT { 1 } else { 0 }
     let pos = if horizontal == 1 { point >> 32 } else { (point << 32) >> 32 }
     let span = if horizontal == 1 { L.rect_w(id) } else { L.rect_h(id) }
-    if span > 0 { NuiCore.split_drag_to(id, pos * 10000 / span) }
+    if span > 0 { IchorUiCore.split_drag_to(id, pos * 10000 / span) }
 }
 
 fn objc_split_up(view: i64, cmd: i64, event: i64) {
@@ -5959,12 +5958,12 @@ pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {
     if k == WK_TABLE || k == WK_TREE { sv = L.get_aux_h(id) }
     else if k != WK_SCROLL && k != WK_LIST && k != WK_TEXTAREA && k != WK_RICHTEXT && k != WK_GRID { return }
     let _ = msg1(sv, "setHasHorizontalScroller:", 0)
-    let _ = msg1(sv, "setHasVerticalScroller:", if style == NUI_SCROLL_HIDDEN { 0 } else { 1 })
+    let _ = msg1(sv, "setHasVerticalScroller:", if style == IUI_SCROLL_HIDDEN { 0 } else { 1 })
     // Overlay scrollers fade even with autohide disabled. Use legacy style
     // for an always-visible track, and restore overlay for the other modes.
-    let _ = msg1(sv, "setScrollerStyle:", if style == NUI_SCROLL_ALWAYS { 0 } else { 1 })
-    let _ = msg1(sv, "setAutohidesScrollers:", if style == NUI_SCROLL_ALWAYS { 0 } else { 1 })
-    let _ = msg1(msg0(sv, "verticalScroller"), "setControlSize:", if style == NUI_SCROLL_THIN { 1 } else { 0 })
+    let _ = msg1(sv, "setScrollerStyle:", if style == IUI_SCROLL_ALWAYS { 0 } else { 1 })
+    let _ = msg1(sv, "setAutohidesScrollers:", if style == IUI_SCROLL_ALWAYS { 0 } else { 1 })
+    let _ = msg1(msg0(sv, "verticalScroller"), "setControlSize:", if style == IUI_SCROLL_THIN { 1 } else { 0 })
     if k == WK_TABLE || k == WK_TREE { layout_data_view(id) }
 }
 

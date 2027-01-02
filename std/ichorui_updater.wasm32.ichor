@@ -1,10 +1,10 @@
-//! Release feed and install state for one NUI application. Configure once,
+//! Release feed and install state for one IchorUI application. Configure once,
 //! pass the response to handle_response and check status() before installing.
-//! Native apps poll poll_check() from their UI timer. Web uses NUI_EV_HTTP.
+//! Native apps poll poll_check() from their UI timer. Web uses IUI_EV_HTTP.
 //! Pin a trusted Ed25519 key after configure() for authenticated updates.
 //! An empty pin is for development feeds that only check SHA-256.
 
-use std.nui as ui
+use std.ichorui as ui
 use std.ed25519 as ed
 
 pub const UPD_IDLE: i64 = 0
@@ -54,7 +54,7 @@ pub fn status_text() -> str {
     if st == UPD_VERIFYING { return "Verifying SHA-256…" }
     if st == UPD_READY {
         if str.len(signing_public_key()) > 0 { return "Release manifest verified · Reload page to update" }
-        if ui.platform() == NUI_PLAT_WEB { return "Reload page to load latest WebAssembly build" }
+        if ui.platform() == IUI_PLAT_WEB { return "Reload page to load latest WebAssembly build" }
         return "Update ready"
     }
     if st == UPD_ERROR { return last_error() }
@@ -484,9 +484,9 @@ fn versioned(prefix: str, suffix: str) -> str {
     ui.str_concat(ui.str_concat(prefix, "-"), ui.str_concat(latest_version(), suffix))
 }
 fn raw_name() -> str {
-    if ui.platform() == NUI_PLAT_WEB { return ui.str_concat(get(PREFIX), ".wasm") }
-    if ui.platform() == NUI_PLAT_MACOS { return versioned(get(PREFIX), "-darwin-arm64") }
-    if ui.platform() == NUI_PLAT_WINDOWS { return versioned(get(PREFIX), "-windows-x64.exe") }
+    if ui.platform() == IUI_PLAT_WEB { return ui.str_concat(get(PREFIX), ".wasm") }
+    if ui.platform() == IUI_PLAT_MACOS { return versioned(get(PREFIX), "-darwin-arm64") }
+    if ui.platform() == IUI_PLAT_WINDOWS { return versioned(get(PREFIX), "-windows-x64.exe") }
     if target_arch() == 1 { return versioned(get(PREFIX), "-linux-arm64") }
     versioned(get(PREFIX), "-linux-x64")
 }
@@ -504,7 +504,7 @@ fn select_assets(s: str, start: i64) {
                 if ui.str_eq(name, "SHA256SUMS.txt") == 1 { put(SUMS, url) }
                 else if ui.str_eq(name, "SHA256SUMS.txt.sig") == 1 { put(SIGNATURE, url) }
                 else if ui.str_eq(name, raw) == 1 { put(RAW_URL, url) }
-                else if ui.platform() == NUI_PLAT_MACOS && ui.str_eq(name, dmg) == 1 {
+                else if ui.platform() == IUI_PLAT_MACOS && ui.str_eq(name, dmg) == 1 {
                     put(NAME, name); put(URL, url)
                 }
             }
@@ -516,7 +516,7 @@ fn select_assets(s: str, start: i64) {
     if str.len(asset_url()) == 0 && str.len(get(RAW_URL)) > 0 {
         put(NAME, raw); put(URL, get(RAW_URL))
     }
-    if ui.platform() == NUI_PLAT_WEB && str.len(asset_url()) == 0 { put(URL, release_url()) }
+    if ui.platform() == IUI_PLAT_WEB && str.len(asset_url()) == 0 { put(URL, release_url()) }
 }
 
 // Returns the new UPD_* state, including UPD_ERROR on malformed input.
@@ -583,9 +583,9 @@ fn begin_check(ev_id: i64, force: i64) {
     request_feed(get(FEED), ev_id)
 }
 
-// NUI reserves the first 2 KiB for registers and formatting scratch.
+// IchorUI reserves the first 2 KiB for registers and formatting scratch.
 // The updater uses [1024,1272), between REG_AUX_PAR and arena_i64.
-// Keep the pin independent of NUI's recyclable string arenas.
+// Keep the pin independent of IchorUI's recyclable string arenas.
 const REG_FIELDS: i64 = 1024
 const REG_STATUS: i64 = 1032
 const REG_FORCE: i64 = 1040

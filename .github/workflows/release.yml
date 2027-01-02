@@ -36,7 +36,7 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           ICHORCAST_DB: ':memory:'
-          ICHOR_NUI_HEADLESS: '1'
+          ICHORUI_HEADLESS: '1'
         run: |
           set -euo pipefail
           version=$(sed -nE 's/^[[:space:]]*updater\.configure\("yetone\/ichor", "([0-9.]+)", .*/\1/p' raycast/app.ichor)
@@ -52,7 +52,7 @@ jobs:
           PATH=/nonexistent ./build/stage0.exe build compiler/ichorc.ichor -o build/ichor.exe
           PATH=/nonexistent ./build/ichor.exe build compiler/ichorc.ichor -o build/stage2.exe
           cmp build/ichor.exe build/stage2.exe
-          for test in ed25519_test nui_updater_test; do
+          for test in ed25519_test ichorui_updater_test; do
             PATH=/nonexistent ./build/ichor.exe build "tests/$test.ichor" -o "build/$test.exe"
             "./build/$test.exe"
           done
@@ -131,7 +131,7 @@ jobs:
           ORIGINAL: ${{ needs.windows.outputs.original }}
           SIGNED: ${{ needs.windows.outputs.signed }}
           ICHORCAST_DB: ':memory:'
-          ICHOR_NUI_HEADLESS: '1'
+          ICHORUI_HEADLESS: '1'
         run: |
           set -euo pipefail
           mkdir build dist
@@ -140,7 +140,7 @@ jobs:
           PATH=/nonexistent ./build/ichor_stage0 build bootstrap/bootstrap.ichor -o build/bootstrap
           PATH=/nonexistent ./build/bootstrap --verify
           PATH=/nonexistent ./build/ichor build tools/ed25519_sign.ichor -o build/ed25519_sign
-          for test in ed25519_test nui_updater_test; do
+          for test in ed25519_test ichorui_updater_test; do
             PATH=/nonexistent ./build/ichor build "tests/$test.ichor" -o "build/$test"
             "./build/$test"
             PATH=/nonexistent ./build/ichor build --target wasm32 "tests/$test.ichor" -o "build/$test.wasm"

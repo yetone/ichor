@@ -1,4 +1,4 @@
-// tests/nui_test.ichor — End-to-End Cross-Platform Pure-Native & Wasm32 UI Test Suite
+// tests/ichorui_test.ichor — End-to-End Cross-Platform Pure-Native & Wasm32 UI Test Suite
 //
 // Compiles & verifies 100% identically across:
 //   - macOS ARM64 (AppKit / Cocoa real controls)
@@ -6,7 +6,7 @@
 //   - Windows x86-64 (Win32 / ComCtl32 real HWNDs + real WndProc dispatch)
 //   - Web Wasm32 (Native Browser DOM binary protocol + call_indirect dispatch)
 
-use std.nui as ui
+use std.ichorui as ui
 
 const T_EV_BTN: i64    = 10
 const T_EV_INP: i64    = 11
@@ -73,8 +73,8 @@ pub fn test_handler(ev: i64, wid: i64, val: i64) {
     }
 }
 
-pub fn run_nui_checks() -> i64 {
-    let win = ui.window("NUI E2E Verification", 960, 640)
+pub fn run_ichorui_checks() -> i64 {
+    let win = ui.window("IchorUI E2E Verification", 960, 640)
     let _ = ui.state_new(0)  // 0: S_CLICKS
     let _ = ui.state_new(0)  // 1: S_CHK_EVS
     let _ = ui.state_new(25) // 2: S_SL_VAL
@@ -96,7 +96,7 @@ pub fn run_nui_checks() -> i64 {
 
     let top = ui.hstack(root)
     ui.set_gap(top, 10)
-    let h = ui.heading(top, "NUI Verification")
+    let h = ui.heading(top, "IchorUI Verification")
     let _ = ui.badge(top, ui.platform_name())
     let _ = ui.spacer(top)
     let lbl_c = ui.label(top, "Count: 0")
@@ -132,7 +132,7 @@ pub fn run_nui_checks() -> i64 {
     ui.list_add(lst, "Row 1")
     ui.list_add(lst, "Row 2")
     let tp2 = ui.tab_page(right, "Editor")
-    let ta = ui.textarea(tp2, "Hello NUI", 0)
+    let ta = ui.textarea(tp2, "Hello IchorUI", 0)
     ui.set_mono(ta, 1)
     let _ = ui.separator(tp2)
 
@@ -141,13 +141,13 @@ pub fn run_nui_checks() -> i64 {
     ui.menu_item(mf, "Ping", "p", T_EV_BTN)
     ui.set_fg(h, 0x60A5FA)
     ui.set_bold(lbl_c, 1)
-    ui.set_theme(win, NUI_THEME_DARK)
-    ui.set_theme(win, NUI_THEME_LIGHT)
-    ui.set_theme(win, NUI_THEME_DARK)
+    ui.set_theme(win, IUI_THEME_DARK)
+    ui.set_theme(win, IUI_THEME_LIGHT)
+    ui.set_theme(win, IUI_THEME_DARK)
 
     // 2. Verify Flexbox Layout Geometry on Native targets (platform 1..3)
     ui.relayout(win)
-    if ui.platform() != NUI_PLAT_WEB {
+    if ui.platform() != IUI_PLAT_WEB {
         assert ui.rect_w(root) == 960 && ui.rect_h(root) == 640
         assert ui.rect_x(top) == 20 && ui.rect_y(top) == 20 && ui.rect_w(top) == 920
         assert ui.rect_w(sp) == 920 && ui.rect_h(sp) > 400
@@ -222,7 +222,7 @@ pub fn run_nui_checks() -> i64 {
     ui.set_visible(pwd, 1)
 
     // One event is one layout pass, however much its handler changes
-    if ui.platform() != NUI_PLAT_WEB {
+    if ui.platform() != IUI_PLAT_WEB {
         ui.state_set(S_WIN, win)
         ui.state_set(S_PWD, pwd)
         ui.state_set(S_CHK, chk)
@@ -247,7 +247,7 @@ pub fn run_nui_checks() -> i64 {
         ui.simulate_click(btn_height)
         assert ui.state_get(S_IN_EVENT) == 0
         assert ui.layout_passes() > p0 + 3 && ui.layout_passes() <= p0 + 5
-        if ui.platform() == NUI_PLAT_MACOS { assert ui.rect_h(root) == 700 }
+        if ui.platform() == IUI_PLAT_MACOS { assert ui.rect_h(root) == 700 }
         assert ui.rect_y(chk) == y0
 
         // Batched item clear/add across 300 rows triggers in-place compaction cleanly with 0 extra layout passes
@@ -289,7 +289,7 @@ pub fn run_nui_checks() -> i64 {
 }
 
 pub fn main() -> i64 {
-    let sum = run_nui_checks()
+    let sum = run_ichorui_checks()
     if sum != 38421 { return 1 }
     0
 }

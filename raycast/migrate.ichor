@@ -1,8 +1,8 @@
 //! Raycast migration is opt-in. Startup only probes file metadata. Neither
 //! preferences nor extension manifests pass through the Ichor process until
 //! the migration view is opened.
-use std.nui as ui
-use std.nui_updater as updater
+use std.ichorui as ui
+use std.ichorui_updater as updater
 use raycast.store as store
 use raycast.clipboard as clip
 use raycast.calc as calc
@@ -27,7 +27,7 @@ fn result(message: str, success: i64) -> i64 {
 }
 
 pub fn environment(name: str) -> str {
-    if ui.platform() == NUI_PLAT_WEB { return "" }
+    if ui.platform() == IUI_PLAT_WEB { return "" }
     os.getenv(name)
 }
 
@@ -36,14 +36,14 @@ fn exists(home: str, suffix: str) -> i64 {
 }
 
 pub fn detect_raycast() -> i64 {
-    if ui.platform() == NUI_PLAT_WEB { return 0 }
+    if ui.platform() == IUI_PLAT_WEB { return 0 }
     let root = environment("ICHORCAST_RAYCAST_HOME")
     let app = environment("ICHORCAST_RAYCAST_APP")
     let home = if str.len(root) > 0 { root } else { ui.home_dir() }
     if str.len(app) > 0 {
         if ui.file_size_bytes(app) >= 0 { return 1 }
     } else {
-        if str.len(root) == 0 && ui.platform() == NUI_PLAT_MACOS && ui.file_size_bytes("/Applications/Raycast.app") >= 0 { return 1 }
+        if str.len(root) == 0 && ui.platform() == IUI_PLAT_MACOS && ui.file_size_bytes("/Applications/Raycast.app") >= 0 { return 1 }
         if exists(home, "/Applications/Raycast.app") == 1 { return 1 }
     }
     if exists(home, "/.config/raycast") == 1 || exists(home, "/Library/Application Support/com.raycast.macos") == 1 { return 1 }
@@ -493,7 +493,7 @@ pub fn import_rayconfig_json(source: str) -> i64 {
 // Desktop helper. Build the command only from fixed operations, validated
 // Store identifiers and single-quoted paths. Never display raw worker output.
 fn desktop() -> i64 {
-    if ui.platform() == NUI_PLAT_MACOS || ui.platform() == NUI_PLAT_LINUX { 1 } else { 0 }
+    if ui.platform() == IUI_PLAT_MACOS || ui.platform() == IUI_PLAT_LINUX { 1 } else { 0 }
 }
 
 fn quoted(path: str) {

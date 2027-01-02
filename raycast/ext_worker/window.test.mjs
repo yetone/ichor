@@ -3,14 +3,18 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { system } from "./system.mjs";
-import { createWindowManagement, windowAccess, x11Windows } from "./window.cjs";
+import { createWindowManagement, headless, windowAccess, x11Windows } from "./window.cjs";
 
 test("headless WindowManagement fails closed without querying the desktop", async t => {
-  const before = process.env.ICHOR_NUI_HEADLESS;
-  process.env.ICHOR_NUI_HEADLESS = "1";
+  const legacy = { ICHOR_NUI_HEADLESS: "1" };
+  assert.equal(headless(legacy), true);
+  assert.equal(headless({ ...legacy, ICHORUI_HEADLESS: "0" }), false);
+  assert.equal(headless({ ...legacy, ICHORUI_HEADLESS: "" }), false);
+  const before = process.env.ICHORUI_HEADLESS;
+  process.env.ICHORUI_HEADLESS = "1";
   t.after(() => {
-    if (before === undefined) delete process.env.ICHOR_NUI_HEADLESS;
-    else process.env.ICHOR_NUI_HEADLESS = before;
+    if (before === undefined) delete process.env.ICHORUI_HEADLESS;
+    else process.env.ICHORUI_HEADLESS = before;
   });
   const wm = createWindowManagement(system);
   assert.equal(windowAccess(), false);

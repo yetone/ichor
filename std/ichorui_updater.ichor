@@ -1,10 +1,10 @@
-//! Release feed and install state for one NUI application. Configure once,
+//! Release feed and install state for one IchorUI application. Configure once,
 //! pass the response to handle_response and check status() before installing.
-//! Native apps poll poll_check() from their UI timer. Web uses NUI_EV_HTTP.
+//! Native apps poll poll_check() from their UI timer. Web uses IUI_EV_HTTP.
 //! Pin a trusted Ed25519 key after configure() for authenticated updates.
 //! An empty pin is for development feeds that only check SHA-256.
 
-use std.nui as ui
+use std.ichorui as ui
 use std.ed25519 as ed
 
 pub const UPD_IDLE: i64 = 0
@@ -52,7 +52,7 @@ pub fn status_text() -> str {
     if st == UPD_DOWNLOADING { return "Downloading update…" }
     if st == UPD_VERIFYING { return "Verifying SHA-256…" }
     if st == UPD_READY {
-        if ui.platform() == NUI_PLAT_WEB { return "Reload page to load latest WebAssembly build" }
+        if ui.platform() == IUI_PLAT_WEB { return "Reload page to load latest WebAssembly build" }
         return "Update ready"
     }
     if st == UPD_ERROR { return last_error() }
@@ -480,9 +480,9 @@ fn versioned(prefix: str, suffix: str) -> str {
     ui.str_concat(ui.str_concat(prefix, "-"), ui.str_concat(latest_version(), suffix))
 }
 fn raw_name() -> str {
-    if ui.platform() == NUI_PLAT_WEB { return ui.str_concat(get(PREFIX), ".wasm") }
-    if ui.platform() == NUI_PLAT_MACOS { return versioned(get(PREFIX), "-darwin-arm64") }
-    if ui.platform() == NUI_PLAT_WINDOWS { return versioned(get(PREFIX), "-windows-x64.exe") }
+    if ui.platform() == IUI_PLAT_WEB { return ui.str_concat(get(PREFIX), ".wasm") }
+    if ui.platform() == IUI_PLAT_MACOS { return versioned(get(PREFIX), "-darwin-arm64") }
+    if ui.platform() == IUI_PLAT_WINDOWS { return versioned(get(PREFIX), "-windows-x64.exe") }
     if target_arch() == 1 { return versioned(get(PREFIX), "-linux-arm64") }
     versioned(get(PREFIX), "-linux-x64")
 }
@@ -500,7 +500,7 @@ fn select_assets(s: str, start: i64) {
                 if ui.str_eq(name, "SHA256SUMS.txt") == 1 { put(SUMS, url) }
                 else if ui.str_eq(name, "SHA256SUMS.txt.sig") == 1 { put(SIGNATURE, url) }
                 else if ui.str_eq(name, raw) == 1 { put(RAW_URL, url) }
-                else if ui.platform() == NUI_PLAT_MACOS && ui.str_eq(name, dmg) == 1 {
+                else if ui.platform() == IUI_PLAT_MACOS && ui.str_eq(name, dmg) == 1 {
                     put(NAME, name); put(URL, url)
                 }
             }
@@ -512,7 +512,7 @@ fn select_assets(s: str, start: i64) {
     if str.len(asset_url()) == 0 && str.len(get(RAW_URL)) > 0 {
         put(NAME, raw); put(URL, get(RAW_URL))
     }
-    if ui.platform() == NUI_PLAT_WEB && str.len(asset_url()) == 0 { put(URL, release_url()) }
+    if ui.platform() == IUI_PLAT_WEB && str.len(asset_url()) == 0 { put(URL, release_url()) }
 }
 
 // Returns the new UPD_* state, including UPD_ERROR on malformed input.
@@ -643,7 +643,7 @@ pub fn file_sha256(path: str) -> str {
 }
 
 fn safe_path(path: str) -> i64 {
-    let win = ui.platform() == NUI_PLAT_WINDOWS
+    let win = ui.platform() == IUI_PLAT_WINDOWS
     if win {
         if alpha(at(path, 0)) == 0 || at(path, 1) != 58 || (at(path, 2) != 92 && at(path, 2) != 47) { return 0 }
     } else if at(path, 0) != 47 { return 0 }
@@ -670,7 +670,7 @@ fn ensure_dir(path: str) -> i64 {
 
 // Never reuse a known download path. Each transfer owns a new 0700 directory.
 pub fn create_temp_dir() -> str {
-    let home = os.getenv(if ui.platform() == NUI_PLAT_WINDOWS { "USERPROFILE" } else { "HOME" })
+    let home = os.getenv(if ui.platform() == IUI_PLAT_WINDOWS { "USERPROFILE" } else { "HOME" })
     if safe_path(home) == 0 { return "" }
     let base = str.concat(home, "/.ichorcast")
     let updates = str.concat(base, "/updates")
@@ -711,7 +711,7 @@ pub fn atomic_replace_binary(target_exe: str, staged_new: str, expected_sha256: 
     let old = str.concat(target_exe, ".old")
     let next = str.concat(target_exe, ".new")
     if kind(old) != 0 || kind(next) != 0 { return 0 }
-    if ui.platform() == NUI_PLAT_WINDOWS && at(target_exe, 0) == at(staged_new, 0) {
+    if ui.platform() == IUI_PLAT_WINDOWS && at(target_exe, 0) == at(staged_new, 0) {
         if os.rename(target_exe, old) != 0 { return 0 }
         if os.rename(staged_new, target_exe) == 0 { return 1 }
         let _ = os.rename(old, target_exe)
@@ -725,7 +725,7 @@ pub fn atomic_replace_binary(target_exe: str, staged_new: str, expected_sha256: 
         remove_temp_file(next)
         return 0
     }
-    if ui.platform() != NUI_PLAT_WINDOWS && (os.stat_mode(next) & 511) != 493 {
+    if ui.platform() != IUI_PLAT_WINDOWS && (os.stat_mode(next) & 511) != 493 {
         remove_temp_file(next)
         return 0
     }
@@ -734,7 +734,7 @@ pub fn atomic_replace_binary(target_exe: str, staged_new: str, expected_sha256: 
         return 0
     }
     if os.rename(next, target_exe) != 0 {
-        if ui.platform() == NUI_PLAT_WINDOWS { let _ = os.rename(old, target_exe) }
+        if ui.platform() == IUI_PLAT_WINDOWS { let _ = os.rename(old, target_exe) }
         else { remove_temp_file(old) }
         remove_temp_file(next)
         return 0
@@ -744,7 +744,7 @@ pub fn atomic_replace_binary(target_exe: str, staged_new: str, expected_sha256: 
 
 fn fetch(url: str, dest: str, limit: str) -> i64 {
     if safe_url(url) == 0 || safe_path(dest) == 0 || kind(dest) != 0 { return 0 }
-    let curl = if ui.platform() == NUI_PLAT_WINDOWS { "curl.exe" } else { "curl" }
+    let curl = if ui.platform() == IUI_PLAT_WINDOWS { "curl.exe" } else { "curl" }
     var cmd = StringBuilder.with_capacity(256)
     cmd.push_str(curl)
     cmd.push_str(" -q -fsSL --proto =https --proto-redir =https --connect-timeout 8 --max-time ")
@@ -803,7 +803,7 @@ pub fn poll_check() -> i64 {
 pub fn response_body() -> str { g_body }
 
 fn bundle_path(exe: str) -> str {
-    if ui.platform() != NUI_PLAT_MACOS { return "" }
+    if ui.platform() != IUI_PLAT_MACOS { return "" }
     let marker = ".app/Contents/MacOS/"
     var i = str.len(exe) - str.len(marker) - 1
     while i > 0 {
@@ -880,7 +880,7 @@ pub fn can_install() -> i64 {
     installable(self_executable())
 }
 pub fn install_asset_name() -> str {
-    if ui.platform() == NUI_PLAT_MACOS && str.len(bundle_path(self_executable())) == 0 { return raw_name() }
+    if ui.platform() == IUI_PLAT_MACOS && str.len(bundle_path(self_executable())) == 0 { return raw_name() }
     asset_name()
 }
 

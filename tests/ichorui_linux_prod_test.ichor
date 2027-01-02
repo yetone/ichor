@@ -1,10 +1,10 @@
-// build/ichor build tests/nui_linux_prod_test.ichor -o build/nui_linux_prod_test
-// ICHOR_NUI_HEADLESS=1 build/nui_linux_prod_test
-// ICHOR_NUI_HEADLESS=0 xvfb-run -a build/nui_linux_prod_test
+// build/ichor build tests/ichorui_linux_prod_test.ichor -o build/ichorui_linux_prod_test
+// ICHORUI_HEADLESS=1 build/ichorui_linux_prod_test
+// ICHORUI_HEADLESS=0 xvfb-run -a build/ichorui_linux_prod_test
 //
 // The live run must have GTK. Probe native state and send signals through GTK
 // so a working retained model cannot mask missing native controls or callbacks.
-use std.nui as ui
+use std.ichorui as ui
 use ui.layout as L
 
 extern "libgtk-3.so.0" {
@@ -226,7 +226,7 @@ fn check_rich_lifetime(root: i64) {
     var n: i64 = 0
     while n < 500 {
         let id = ui.richtext(root, EV_LINK)
-        ui.richtext_span(id, "旧", -1, -1, NUI_RT_LINK, 41)
+        ui.richtext_span(id, "旧", -1, -1, IUI_RT_LINK, 41)
         ui.richtext_commit(id)
         if native == 1 {
             let tv = ui.native_handle(id)
@@ -236,7 +236,7 @@ fn check_rich_lifetime(root: i64) {
             watch(tag_at(buf, 0))
         }
         ui.richtext_clear(id)
-        ui.richtext_span(id, "new", -1, -1, NUI_RT_MONO, 0)
+        ui.richtext_span(id, "new", -1, -1, IUI_RT_MONO, 0)
         ui.richtext_commit(id)
         if native == 1 {
             let buf = gtk_text_view_get_buffer(ui.native_handle(id))
@@ -306,16 +306,16 @@ fn check_rich_native() {
     assert tag_property(link, "underline") == 1
     assert tag_color(link, "foreground-rgba") == 0xFE8019
     assert tag_color(code, "background-rgba") == 0x32302F
-    ui.set_theme(main_win, NUI_THEME_ICHOR)
+    ui.set_theme(main_win, IUI_THEME_ICHOR)
     assert tag_color(link, "foreground-rgba") == 0xC42B22
     assert tag_color(code, "background-rgba") == 0x131624
     assert tag_color(styled, "foreground-rgba") == 0x123456 && tag_color(styled, "background-rgba") == 0xFEDCBA
     click_char(tv, 6)
-    expect(NUI_EV_LINK, EV_LINK, rich_id, 713)
+    expect(IUI_EV_LINK, EV_LINK, rich_id, 713)
     click_char(tv, 7)
-    expect(NUI_EV_LINK, EV_LINK, rich_id, 714)
+    expect(IUI_EV_LINK, EV_LINK, rich_id, 714)
     click_char(tv, 4)
-    expect(NUI_EV_LINK, EV_LINK, rich_id, 714)
+    expect(IUI_EV_LINK, EV_LINK, rich_id, 714)
     println("  PASS  GtkTextTags, theme colors and UTF-8 link hit testing")
 }
 
@@ -355,7 +355,7 @@ fn check_lifecycle(root: i64) {
     assert ui.native_handle(modal) == 0 && ui.native_handle(ok) == 0
     if ui.backend_active() == 1 {
         assert closes == 1
-        expect(NUI_EV_CLOSE, EV_CLOSE, modal, 0)
+        expect(IUI_EV_CLOSE, EV_CLOSE, modal, 0)
     }
     ui.destroy_widget(modal)
     println("  PASS  1000 recursive destroy/reuse cycles and modal lifecycle")
@@ -367,21 +367,21 @@ fn check_policy(sw: i64, policy: i64, overlay: i64, thin: i64) with sys.Ffi {
     gtk_scrolled_window_get_policy(sw, p, p + 4)
     assert __raw.load32(axes, 0) == policy && __raw.load32(axes, 4) == policy
     assert gtk_scrolled_window_get_overlay_scrolling(sw) == overlay
-    assert gtk_style_context_has_class(gtk_widget_get_style_context(sw), "nui-thin") == thin
+    assert gtk_style_context_has_class(gtk_widget_get_style_context(sw), "iui-thin") == thin
 }
 
 fn check_scrollbars(id: i64) {
     let k = L.kind(id)
     let sw = if k == WK_TABLE || k == WK_TREE { L.get_aux_h(id) } else { ui.native_handle(id) }
-    ui.set_scrollbar_style(id, NUI_SCROLL_ALWAYS)
+    ui.set_scrollbar_style(id, IUI_SCROLL_ALWAYS)
     if ui.backend_active() == 1 { check_policy(sw, 0, 0, 0) }
-    ui.set_scrollbar_style(id, NUI_SCROLL_HIDDEN)
+    ui.set_scrollbar_style(id, IUI_SCROLL_HIDDEN)
     if ui.backend_active() == 1 { check_policy(sw, 2, 1, 0) }
-    ui.set_scrollbar_style(id, NUI_SCROLL_THIN)
+    ui.set_scrollbar_style(id, IUI_SCROLL_THIN)
     if ui.backend_active() == 1 { check_policy(sw, 1, 1, 1) }
-    ui.set_scrollbar_style(id, NUI_SCROLL_AUTO)
+    ui.set_scrollbar_style(id, IUI_SCROLL_AUTO)
     if ui.backend_active() == 1 { check_policy(sw, 1, 1, 0) }
-    assert ui.scrollbar_style(id) == NUI_SCROLL_AUTO
+    assert ui.scrollbar_style(id) == IUI_SCROLL_AUTO
 }
 
 fn check_editors(root: i64) {
@@ -430,14 +430,14 @@ fn check_editors(root: i64) {
         assert ui.is_ime_composing(area) == 0
     }
     ui.simulate_text(entry, "拼音")
-    expect(NUI_EV_CHANGE, EV_EDIT, entry, str.len("拼音"))
+    expect(IUI_EV_CHANGE, EV_EDIT, entry, str.len("拼音"))
     if ui.backend_active() == 1 {
         let _ = gtk_widget_activate(ui.native_handle(entry))
-        expect(NUI_EV_SUBMIT, EV_EDIT, entry, str.len("拼音"))
+        expect(IUI_EV_SUBMIT, EV_EDIT, entry, str.len("拼音"))
     }
     let paths = "/tmp/a b\n/tmp/案"
     ui.simulate_drop(entry, paths)
-    expect(NUI_EV_DROP, EV_DROP, entry, str.len(paths))
+    expect(IUI_EV_DROP, EV_DROP, entry, str.len(paths))
     println("  PASS  wrapping, max size, focus, accessibility, IME and drop")
 }
 
@@ -458,7 +458,7 @@ fn build_views(root: i64) {
     assert ui.table_row_count(table_id) == 10000
     assert str.eq(ui.table_cell(table_id, 9999, 1), "10000") == 1
     ui.simulate_table_sort(table_id, 1)
-    expect(NUI_EV_TABLE_SORT, EV_SORT, table_id, 1)
+    expect(IUI_EV_TABLE_SORT, EV_SORT, table_id, 1)
     assert ui.table_sort_col(table_id) == 1 && ui.table_sort_asc(table_id) == 1
     assert str.eq(ui.table_cell(table_id, 0, 1), "10000") == 1
 
@@ -470,7 +470,7 @@ fn build_views(root: i64) {
     ui.tree_commit(tree_id)
     assert ui.tree_vis_count(tree_id) == 1
     ui.simulate_tree_toggle(tree_id, parent)
-    expect(NUI_EV_TREE_TOGGLE, EV_TOGGLE, tree_id, parent)
+    expect(IUI_EV_TREE_TOGGLE, EV_TOGGLE, tree_id, parent)
     assert ui.tree_vis_count(tree_id) == 2 && ui.tree_is_expanded(tree_id, parent) == 1
     ui.tree_set_expanded(tree_id, branch, 1)
     assert ui.tree_vis_count(tree_id) == 3 && L.tree_vis_node(tree_id, 2) == leaf
@@ -487,7 +487,7 @@ fn build_views(root: i64) {
     ui.list_clear(list_id)
     i = 0
     while i < 80 {
-        let _ = ui.add_rich_item(list_id, NUI_RITEM_ROW, "●", "Result", "Details", str.from_i64(i), "", 0x3366FF)
+        let _ = ui.add_rich_item(list_id, IUI_RITEM_ROW, "●", "Result", "Details", str.from_i64(i), "", 0x3366FF)
         i += 1
     }
     ui.end_update()
@@ -506,19 +506,19 @@ fn build_views(root: i64) {
     ui.canvas_commit(canvas_id)
     assert L.canvas_cmd_count(canvas_id) == 6
     ui.simulate_canvas_click(canvas_id, 120, 33)
-    expect(NUI_EV_CANVAS_CLICK, EV_CANVAS, canvas_id, (120 << 16) | 33)
-    ui.set_theme(hud, NUI_THEME_ICHOR)
+    expect(IUI_EV_CANVAS_CLICK, EV_CANVAS, canvas_id, (120 << 16) | 33)
+    ui.set_theme(hud, IUI_THEME_ICHOR)
     var theme: i64 = 0
-    while theme < NUI_THEME_COUNT {
+    while theme < IUI_THEME_COUNT {
         ui.set_theme(main_win, theme)
         assert ui.get_theme(main_win) == theme
         if ui.backend_active() == 1 {
-            if theme == NUI_THEME_ICHOR { assert has_class(main_win, "nui-ichor") == 1 }
-            if theme == NUI_THEME_ICHOR_LIGHT {
-                assert has_class(main_win, "nui-archival") == 1
-                assert has_class(main_win, "nui-ichor") == 0
+            if theme == IUI_THEME_ICHOR { assert has_class(main_win, "iui-ichor") == 1 }
+            if theme == IUI_THEME_ICHOR_LIGHT {
+                assert has_class(main_win, "iui-archival") == 1
+                assert has_class(main_win, "iui-ichor") == 0
             }
-            assert has_class(hud, "nui-ichor") == 1
+            assert has_class(hud, "iui-ichor") == 1
         }
         theme += 1
     }
@@ -529,11 +529,11 @@ fn build_views(root: i64) {
     horiz = ui.hsplit(root, 40)
     ui.set_height(horiz, 112)
     rich_id = ui.richtext(horiz, EV_LINK)
-    ui.richtext_span(rich_id, "你好", 0x123456, 0xFEDCBA, NUI_RT_BOLD | NUI_RT_ITALIC | NUI_RT_STRIKE, 0)
-    ui.richtext_span(rich_id, "fn", -1, -1, NUI_RT_CODE, 0)
+    ui.richtext_span(rich_id, "你好", 0x123456, 0xFEDCBA, IUI_RT_BOLD | IUI_RT_ITALIC | IUI_RT_STRIKE, 0)
+    ui.richtext_span(rich_id, "fn", -1, -1, IUI_RT_CODE, 0)
     ui.richtext_span(rich_id, " ", -1, -1, 0, 0)
-    ui.richtext_span(rich_id, "Go", -1, -1, NUI_RT_LINK, 713)
-    ui.richtext_span(rich_id, "To", -1, -1, NUI_RT_UNDERLINE, 714)
+    ui.richtext_span(rich_id, "Go", -1, -1, IUI_RT_LINK, 713)
+    ui.richtext_span(rich_id, "To", -1, -1, IUI_RT_UNDERLINE, 714)
     ui.richtext_commit(rich_id)
     vert = ui.vsplit(horiz, 40)
     check_scrollbars(ui.scroll(vert))
@@ -562,19 +562,19 @@ fn check_drag(id: i64) {
     pointer_event(box, 3, 16, 16, 256)
     let moved = ui.split_ratio_bp(id)
     assert moved > 4000 && moved < 7500
-    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, moved)
+    expect(IUI_EV_SPLIT_RESIZE, EV_SPLIT, id, moved)
     pointer_event(box, 3, 2000, 2000, 256)
-    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 7500)
+    expect(IUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 7500)
     pointer_event(box, 3, -2000, -2000, 256)
-    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 2500)
+    expect(IUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 2500)
     pointer_event(box, 7, 2, 2, 0)
     pointer_event(box, 3, 32, 32, 0)
     assert ui.split_ratio_bp(id) == 2500
     pointer_event(box, 5, 2, 2, 0)
-    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 5000)
+    expect(IUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 5000)
     ui.set_split_limits(id, 5500, 7500)
     pointer_event(box, 5, 2, 2, 0)
-    expect(NUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 5500)
+    expect(IUI_EV_SPLIT_RESIZE, EV_SPLIT, id, 5500)
     let before = finalized
     watch(box)
     ui.set_split_resizable(id, 0)
@@ -617,7 +617,7 @@ fn check_canvas() {
     cairo_destroy(cr)
     cairo_surface_destroy(surface)
     press(da, 4)
-    expect(NUI_EV_CANVAS_CLICK, EV_CANVAS, canvas_id, (13 << 16) | 7)
+    expect(IUI_EV_CANVAS_CLICK, EV_CANVAS, canvas_id, (13 << 16) | 7)
     println("  PASS  GTK draw signal, Cairo pixels for every primitive and pointer coordinates")
 }
 
@@ -625,18 +625,18 @@ fn check_native_views() {
     let rows = L.get_aux2_h(table_id)
     let n = child_count(rows)
     assert n > 1 && n <= 40
-    assert has_class(table_id, "nui-table") == 1
-    assert has_class(tree_id, "nui-tree") == 1
-    assert has_class(canvas_id, "nui-canvas") == 1
+    assert has_class(table_id, "iui-table") == 1
+    assert has_class(tree_id, "iui-tree") == 1
+    assert has_class(canvas_id, "iui-canvas") == 1
     let header = child(ui.native_handle(table_id), 0)
     gtk_button_clicked(child(header, 1))
-    expect(NUI_EV_TABLE_SORT, EV_SORT, table_id, 1)
+    expect(IUI_EV_TABLE_SORT, EV_SORT, table_id, 1)
     assert ui.table_sort_asc(table_id) == 0
     assert str.eq(ui.table_cell(table_id, 0, 1), "19999") == 1
     press(child(rows, 1), 4)
-    expect(NUI_EV_SELECT, EV_ROW, table_id, 1)
+    expect(IUI_EV_SELECT, EV_ROW, table_id, 1)
     press(child(rows, 1), 5)
-    expect(NUI_EV_ACTIVATE, EV_ROW, table_id, 1)
+    expect(IUI_EV_ACTIVATE, EV_ROW, table_id, 1)
     ui.set_selected(table_id, 9999)
     ui.scroll_to_selected(table_id)
     let adj = gtk_scrolled_window_get_vadjustment(L.get_aux_h(table_id))
@@ -654,21 +654,21 @@ fn check_native_views() {
     }
     assert bottom != 0
     press(bottom, 4)
-    expect(NUI_EV_SELECT, EV_ROW, table_id, 9999)
+    expect(IUI_EV_SELECT, EV_ROW, table_id, 9999)
     key(ui.native_handle(table_id), 0xFF52)
-    expect(NUI_EV_SELECT, EV_ROW, table_id, 9998)
+    expect(IUI_EV_SELECT, EV_ROW, table_id, 9998)
     key(ui.native_handle(table_id), 0xFF50)
-    expect(NUI_EV_SELECT, EV_ROW, table_id, 0)
+    expect(IUI_EV_SELECT, EV_ROW, table_id, 0)
     assert gtk_adjustment_get_value(adj) == 0.0
 
     let tree_rows = L.get_aux2_h(tree_id)
     let top = L.tree_vis_node(tree_id, 0)
     gtk_button_clicked(child(child(child(tree_rows, 0), 0), 0))
-    expect(NUI_EV_TREE_TOGGLE, EV_TOGGLE, tree_id, top)
+    expect(IUI_EV_TREE_TOGGLE, EV_TOGGLE, tree_id, top)
     assert ui.tree_vis_count(tree_id) == 3
     let node = L.tree_vis_node(tree_id, 2)
     press(child(tree_rows, 2), 4)
-    expect(NUI_EV_SELECT, EV_NODE, tree_id, node)
+    expect(IUI_EV_SELECT, EV_NODE, tree_id, node)
     assert ui.tree_selected_node(tree_id) == node
     ui.set_selected(list_id, 79)
     ui.scroll_to_selected(list_id)
@@ -678,10 +678,10 @@ fn check_native_views() {
 }
 
 fn selected_class(row: i64) -> i64 {
-    gtk_style_context_has_class(gtk_widget_get_style_context(row), "nui-selected")
+    gtk_style_context_has_class(gtk_widget_get_style_context(row), "iui-selected")
 }
 
-fn table_editor() -> i64 { g_object_get_data(L.get_aux2_h(table_id), "nui-editor") }
+fn table_editor() -> i64 { g_object_get_data(L.get_aux2_h(table_id), "iui-editor") }
 
 fn check_table_input() {
     let id = table_id
@@ -707,7 +707,7 @@ fn check_table_input() {
     var i: i64 = 0
     while i < n {
         let row = child(rows, i)
-        assert g_object_get_data(row, "nui-index") >= 10000 - n
+        assert g_object_get_data(row, "iui-index") >= 10000 - n
         assert selected_class(row) == 1
         i += 1
     }
@@ -728,7 +728,7 @@ fn check_table_input() {
     watch(entry)
     gtk_entry_set_text(entry, "新值")
     assert gtk_widget_activate(entry) != 0
-    expect(NUI_EV_CELL_EDIT, EV_CELL, id, 257)
+    expect(IUI_EV_CELL_EDIT, EV_CELL, id, 257)
     assert finalized == before + 1 && table_editor() == 0 && child_count(rows) == n
     assert str.eq(ui.table_cell(id, 1, 1), "新值") == 1
     assert str.eq(gtk_label_get_text(child(child(second, 0), 1)), "新值") == 1
@@ -767,9 +767,9 @@ fn start_fade() {
     let actual = gtk_widget_get_opacity(widget)
     assert actual > 0.372 && actual < 0.378
     watch_opacity(widget)
-    fade_id = ui.anim_tween(canvas_id, NUI_ANIM_OPACITY, 375, 1000, 144, NUI_EASE_LINEAR, EV_FADE)
+    fade_id = ui.anim_tween(canvas_id, IUI_ANIM_OPACITY, 375, 1000, 144, IUI_EASE_LINEAR, EV_FADE)
     assert fade_id > 0 && ui.anim_active_count() == 1
-    let other = ui.anim_tween(0, NUI_ANIM_CUSTOM, 0, 1000, 2000, NUI_EASE_LINEAR, 0)
+    let other = ui.anim_tween(0, IUI_ANIM_CUSTOM, 0, 1000, 2000, IUI_EASE_LINEAR, 0)
     assert other > 0 && ui.anim_active_count() == 2
     ui.anim_cancel(other)
     assert ui.anim_active_count() == 1
@@ -792,7 +792,7 @@ fn prepare_close() {
     assert ui.table_begin_edit(table_id, 9999, 1) == 1
     frames = 0
     fade_source = 0
-    fade_id = ui.anim_tween(canvas_id, NUI_ANIM_OPACITY, 1000, 0, 2000, NUI_EASE_LINEAR, 0)
+    fade_id = ui.anim_tween(canvas_id, IUI_ANIM_OPACITY, 1000, 0, 2000, IUI_EASE_LINEAR, 0)
     assert fade_id > 0
 }
 
@@ -811,7 +811,7 @@ fn check_close() {
     let entry = table_editor()
     assert gtk_widget_get_mapped(entry) == 1 && str.eq(gtk_entry_get_text(entry), "10000") == 1
     let row = child(rows, 9999 % (child_count(rows) - 1))
-    assert g_object_get_data(row, "nui-index") == 9999
+    assert g_object_get_data(row, "iui-index") == 9999
     check_editor_position(entry, row)
     let before = finalized
     watch(entry)
@@ -834,7 +834,7 @@ fn check_menu() {
         assert menu != 0
         assert gtk_widget_get_mapped(menu) == 1
         gtk_menu_shell_activate_item(menu, child(menu, 0), 1)
-        expect(NUI_EV_CTX_MENU, EV_MENU, main_win, 1)
+        expect(IUI_EV_CTX_MENU, EV_MENU, main_win, 1)
     }
 }
 
@@ -850,7 +850,7 @@ fn check_native_drop() with sys.Ffi, fs.Read {
     ui.enable_drop(canvas_id, EV_DROP)
     let target = ui.native_handle(canvas_id)
     let targets = gtk_drag_dest_get_target_list(target)
-    let board = gtk_clipboard_get(gdk_atom_intern("ICHOR_NUI_DROP_TEST", 0))
+    let board = gtk_clipboard_get(gdk_atom_intern("ICHORUI_DROP_TEST", 0))
     let size = __raw.alloc(4)
     let entries = gtk_target_table_new_from_list(targets, __raw.ptr_to_i64(size))
     let count = __raw.load32(size, 0)
@@ -864,7 +864,7 @@ fn check_native_drop() with sys.Ffi, fs.Read {
     emit_drop(target, "drag-data-received", 0, 0, 0, selection, 0, 0)
     gtk_selection_data_free(selection)
     gtk_clipboard_clear(board)
-    assert last_kind == NUI_EV_DROP && last_id == EV_DROP && last_wid == canvas_id
+    assert last_kind == IUI_EV_DROP && last_id == EV_DROP && last_wid == canvas_id
     assert str.eq(ui.drop_paths(), "/tmp/a b\n/tmp/案") == 1
     println("  PASS  GTK URI list decoding and drag-data-received")
 }
@@ -923,17 +923,17 @@ fn on_event(ev: i64, wid: i64, value: i64) {
     last_id = ev
     last_wid = wid
     last_value = value
-    if kind == NUI_EV_CLOSE {
+    if kind == IUI_EV_CLOSE {
         assert ev == EV_CLOSE
         closes += 1
-    } else if kind == NUI_EV_CELL_EDIT {
+    } else if kind == IUI_EV_CELL_EDIT {
         assert wid == table_id && ev == EV_CELL && table_editor() == 0
         assert ui.table_editing_row(wid) == -1 && str.eq(ui.table_cell(wid, 1, 1), "新值") == 1
         cell_edits += 1
-    } else if kind == NUI_EV_ANIM {
+    } else if kind == IUI_EV_ANIM {
         assert ev == EV_FADE && wid == canvas_id && value == 1000
         fade_done += 1
-    } else if kind == NUI_EV_POST {
+    } else if kind == IUI_EV_POST {
         assert wid == main_win
         if ev == EV_FIRST {
             assert value == first_count
@@ -949,18 +949,18 @@ fn on_event(ev: i64, wid: i64, value: i64) {
             assert ev == EV_SECOND && value == second_count
             second_count += 1
         }
-    } else if kind == NUI_EV_TIMER {
+    } else if kind == IUI_EV_TIMER {
         assert ev == EV_TICK
         tick(value)
-    } else if kind == NUI_EV_DROP {
+    } else if kind == IUI_EV_DROP {
         assert str.eq(ui.drop_paths(), "/tmp/a b\n/tmp/案") == 1
-    } else if ev == EV_EDIT && (kind == NUI_EV_CHANGE || kind == NUI_EV_SUBMIT) {
+    } else if ev == EV_EDIT && (kind == IUI_EV_CHANGE || kind == IUI_EV_SUBMIT) {
         edits += 1
     }
 }
 
 pub fn main() -> i64 {
-    assert ui.platform() == NUI_PLAT_LINUX
+    assert ui.platform() == IUI_PLAT_LINUX
     main_thread = thread.current_id()
     if ui.is_headless() == 0 { assert ui.backend_active() == 1 }
     if ui.backend_active() == 0 { println("  Running without a display, layout only") }

@@ -1,6 +1,6 @@
-// Run natively with ICHOR_NUI_HEADLESS=1 or call main() in Wasm32.
+// Run natively with ICHORUI_HEADLESS=1 or call main() in Wasm32.
 // Only geometry needs a native layout pass. The DOM host owns Web rectangles.
-use std.nui as ui
+use std.ichorui as ui
 
 const CALLS: i64 = 0
 const EVENT_KIND: i64 = 1
@@ -14,12 +14,12 @@ pub fn core_event(ev: i64, wid: i64, val: i64) {
     ui.state_set(ACTION, ev)
     ui.state_set(WIDGET, wid)
     ui.state_set(PAYLOAD, val)
-    if ev == 110 && ui.last_event_kind() == NUI_EV_ANIM {
+    if ev == 110 && ui.last_event_kind() == IUI_EV_ANIM {
         // Starting another animation inside completion may reuse the slot.
-        let _ = ui.anim_tween(wid, NUI_ANIM_VALUE, 1000, 9000, 16, NUI_EASE_LINEAR, 111)
+        let _ = ui.anim_tween(wid, IUI_ANIM_VALUE, 1000, 9000, 16, IUI_EASE_LINEAR, 111)
     }
     // Committed data must already be visible inside the callback.
-    if ui.last_event_kind() == NUI_EV_CELL_EDIT {
+    if ui.last_event_kind() == IUI_EV_CELL_EDIT {
         assert ui.table_editing_row(wid) == -1 && ui.table_editing_col(wid) == -1
         assert ui.table_last_edit_row(wid) == val / 256
         assert ui.table_last_edit_col(wid) == val % 256
@@ -37,22 +37,22 @@ fn expect_event(kind: i64, ev: i64, wid: i64, val: i64) {
 
 fn check_constants() {
     assert WK_RICHTEXT == 34
-    assert NUI_EV_LINK == 23 && NUI_EV_SPLIT_RESIZE == 24
-    assert NUI_EV_CELL_EDIT == 25 && NUI_EV_ANIM == 26
-    assert NUI_RT_BOLD == 1 && NUI_RT_ITALIC == 2 && NUI_RT_MONO == 4
-    assert NUI_RT_UNDERLINE == 8 && NUI_RT_STRIKE == 16 && NUI_RT_CODE == 32 && NUI_RT_LINK == 64
-    assert NUI_EASE_LINEAR == 0 && NUI_EASE_IN == 1 && NUI_EASE_OUT == 2
-    assert NUI_EASE_IN_OUT == 3 && NUI_EASE_CUBIC_OUT == 4 && NUI_EASE_SPRING == 5
-    assert NUI_ANIM_CUSTOM == 0 && NUI_ANIM_OPACITY == 1 && NUI_ANIM_VALUE == 2
-    assert NUI_ANIM_WIDTH == 3 && NUI_ANIM_HEIGHT == 4 && NUI_ANIM_SPLIT == 5
-    assert NUI_SCROLL_AUTO == 0 && NUI_SCROLL_ALWAYS == 1 && NUI_SCROLL_HIDDEN == 2 && NUI_SCROLL_THIN == 3
+    assert IUI_EV_LINK == 23 && IUI_EV_SPLIT_RESIZE == 24
+    assert IUI_EV_CELL_EDIT == 25 && IUI_EV_ANIM == 26
+    assert IUI_RT_BOLD == 1 && IUI_RT_ITALIC == 2 && IUI_RT_MONO == 4
+    assert IUI_RT_UNDERLINE == 8 && IUI_RT_STRIKE == 16 && IUI_RT_CODE == 32 && IUI_RT_LINK == 64
+    assert IUI_EASE_LINEAR == 0 && IUI_EASE_IN == 1 && IUI_EASE_OUT == 2
+    assert IUI_EASE_IN_OUT == 3 && IUI_EASE_CUBIC_OUT == 4 && IUI_EASE_SPRING == 5
+    assert IUI_ANIM_CUSTOM == 0 && IUI_ANIM_OPACITY == 1 && IUI_ANIM_VALUE == 2
+    assert IUI_ANIM_WIDTH == 3 && IUI_ANIM_HEIGHT == 4 && IUI_ANIM_SPLIT == 5
+    assert IUI_SCROLL_AUTO == 0 && IUI_SCROLL_ALWAYS == 1 && IUI_SCROLL_HIDDEN == 2 && IUI_SCROLL_THIN == 3
 }
 
 fn check_richtext(win: i64, root: i64) {
     let id = ui.richtext(root, 101)
     assert ui.richtext_span_count(id) == 0
-    let flags = NUI_RT_BOLD | NUI_RT_ITALIC | NUI_RT_STRIKE
-    let link = NUI_RT_MONO | NUI_RT_CODE | NUI_RT_UNDERLINE | NUI_RT_LINK
+    let flags = IUI_RT_BOLD | IUI_RT_ITALIC | IUI_RT_STRIKE
+    let link = IUI_RT_MONO | IUI_RT_CODE | IUI_RT_UNDERLINE | IUI_RT_LINK
     ui.richtext_span(id, ui.slot_concat3(1, "Hello", ", ", "世界"), 0x123456, 0xFEDCBA, flags, 0)
     let _ = ui.slot_concat3(1, "Other", ", ", "世界")
     ui.richtext_commit(id)
@@ -69,9 +69,9 @@ fn check_richtext(win: i64, root: i64) {
     assert ui.richtext_span_flags(id, 1) == 0 && ui.richtext_span_link(id, 1) == 0
     assert ui.richtext_span_flags(id, 2) == link && ui.richtext_span_link(id, 2) == 7123
     assert ui.str_eq(ui.richtext_plain_text(id), "Hello, 世界\nOpen") == 1
-    if ui.platform() != NUI_PLAT_WEB { assert line > 0 && ui.rect_h(id) > line }
+    if ui.platform() != IUI_PLAT_WEB { assert line > 0 && ui.rect_h(id) > line }
     ui.richtext_click_link(id, 7123)
-    expect_event(NUI_EV_LINK, 101, id, 7123)
+    expect_event(IUI_EV_LINK, 101, id, 7123)
 
     ui.richtext_clear(id)
     assert ui.richtext_span_count(id) == 0 && ui.str_len(ui.richtext_plain_text(id)) == 0
@@ -80,17 +80,17 @@ fn check_richtext(win: i64, root: i64) {
     let wide = ui.rect_h(id)
     ui.set_width(id, 80)
     ui.relayout(win)
-    if ui.platform() != NUI_PLAT_WEB { assert ui.rect_h(id) > wide }
+    if ui.platform() != IUI_PLAT_WEB { assert ui.rect_h(id) > wide }
     ui.set_max_size(id, 0, 32)
-    if ui.platform() != NUI_PLAT_WEB { assert ui.rect_h(id) == 32 }
+    if ui.platform() != IUI_PLAT_WEB { assert ui.rect_h(id) == 32 }
     ui.set_max_size(id, 0, 0)
     ui.set_min_size(id, 0, 80)
     ui.set_width(id, 600)
     ui.relayout(win)
-    if ui.platform() != NUI_PLAT_WEB { assert ui.rect_h(id) == 80 }
+    if ui.platform() != IUI_PLAT_WEB { assert ui.rect_h(id) == 80 }
     ui.set_flex(id, 1)
     ui.relayout(win)
-    if ui.platform() != NUI_PLAT_WEB { assert ui.rect_h(id) == ui.rect_h(root) }
+    if ui.platform() != IUI_PLAT_WEB { assert ui.rect_h(id) == ui.rect_h(root) }
 
     let other = ui.richtext(root, 0)
     ui.richtext_span(other, "Retained", -1, -1, 0, 0)
@@ -120,7 +120,7 @@ fn check_splits(win: i64, root: i64) {
     ui.split_drag_to(id, 2000)
     assert ui.split_ratio_bp(id) == 3700 && ui.state_get(CALLS) == 0
     ui.relayout(win)
-    if ui.platform() != NUI_PLAT_WEB {
+    if ui.platform() != IUI_PLAT_WEB {
         assert ui.rect_w(left) == (ui.rect_w(id) - 1) * 37 / 100
         assert ui.rect_x(right) == ui.rect_w(left) + 1
     }
@@ -136,17 +136,17 @@ fn check_splits(win: i64, root: i64) {
     ui.set_split_ratio_bp(id, 9400)
     assert ui.split_ratio_bp(id) == 8123 && ui.state_get(CALLS) == 0
     ui.split_drag_to(id, -1)
-    expect_event(NUI_EV_SPLIT_RESIZE, 102, id, 1500)
+    expect_event(IUI_EV_SPLIT_RESIZE, 102, id, 1500)
     ui.split_drag_to(id, 3333)
-    expect_event(NUI_EV_SPLIT_RESIZE, 102, id, 3333)
+    expect_event(IUI_EV_SPLIT_RESIZE, 102, id, 3333)
     assert ui.split_ratio_bp(id) == 3333
-    if ui.platform() != NUI_PLAT_WEB {
+    if ui.platform() != IUI_PLAT_WEB {
         assert ui.rect_w(left) == (ui.rect_w(id) - 6) * 3333 / 10000
         assert ui.rect_x(right) == ui.rect_w(left) + 6
         assert ui.rect_x(right) + ui.rect_w(right) == ui.rect_w(id)
     }
     ui.split_drag_to(id, 10000)
-    expect_event(NUI_EV_SPLIT_RESIZE, 102, id, 8123)
+    expect_event(IUI_EV_SPLIT_RESIZE, 102, id, 8123)
     ui.destroy_widget(id)
     let v = ui.vsplit(root, 60)
     let top = ui.vstack(v)
@@ -154,7 +154,7 @@ fn check_splits(win: i64, root: i64) {
     assert ui.split_is_resizable(v) == 0 && ui.split_ratio_bp(v) == 6000
     ui.set_split_resizable(v, 1)
     ui.split_drag_to(v, 4285)
-    if ui.platform() != NUI_PLAT_WEB {
+    if ui.platform() != IUI_PLAT_WEB {
         assert ui.rect_h(top) == (ui.rect_h(v) - 6) * 4285 / 10000
         assert ui.rect_y(bottom) == ui.rect_h(top) + 6
         assert ui.rect_y(bottom) + ui.rect_h(bottom) == ui.rect_h(v)
@@ -239,7 +239,7 @@ fn check_table(root: i64) {
     assert ui.str_eq(ui.table_cell(grid, 9999, 1), "Running") == 1
     assert ui.table_begin_edit(grid, 9999, 1) == 1
     assert ui.table_commit_edit(grid, ui.slot_concat3(2, "完成", " ", "✓")) == 1
-    expect_event(NUI_EV_CELL_EDIT, 103, grid, 9999 * 256 + 1)
+    expect_event(IUI_EV_CELL_EDIT, 103, grid, 9999 * 256 + 1)
     let _ = ui.slot_concat3(2, "取消", " ", "✗")
     assert ui.str_eq(ui.table_last_edit_text(grid), "完成 ✓") == 1
     assert ui.str_eq(ui.table_cell(grid, 9999, 0), "Job") == 1
@@ -249,11 +249,11 @@ fn check_table(root: i64) {
     assert ui.table_is_col_editable(grid, 2) == 1
     assert ui.table_begin_edit(grid, 0, -1) == 0 && ui.table_begin_edit(grid, 0, 3) == 0
     assert ui.table_begin_edit(grid, 0, 0) == 1 && ui.table_commit_edit(grid, "") == 1
-    expect_event(NUI_EV_CELL_EDIT, 103, grid, 0)
+    expect_event(IUI_EV_CELL_EDIT, 103, grid, 0)
     assert ui.str_len(ui.table_cell(grid, 0, 0)) == 0
     assert ui.table_begin_edit(grid, 1, 1) == 1
     assert ui.table_commit_edit(grid, "Ready\tNow") == 1
-    expect_event(NUI_EV_CELL_EDIT, 103, grid, 257)
+    expect_event(IUI_EV_CELL_EDIT, 103, grid, 257)
     assert ui.str_eq(ui.table_cell(grid, 1, 1), "Ready Now") == 1
     assert ui.str_eq(ui.table_cell(grid, 1, 2), "42") == 1
     assert ui.table_begin_edit(grid, 2, 1) == 1
@@ -282,38 +282,38 @@ fn check_table(root: i64) {
 }
 
 fn check_easing() {
-    var curve: i64 = NUI_EASE_LINEAR
-    while curve <= NUI_EASE_CUBIC_OUT {
-        let a = ui.anim_tween(0, NUI_ANIM_CUSTOM, 0, 1000, 64, curve, 0)
+    var curve: i64 = IUI_EASE_LINEAR
+    while curve <= IUI_EASE_CUBIC_OUT {
+        let a = ui.anim_tween(0, IUI_ANIM_CUSTOM, 0, 1000, 64, curve, 0)
         assert a > 0 && ui.anim_is_running(a) == 1 && ui.anim_value(a) == 0
         assert ui.anim_step(16) == 1
         let quarter = ui.anim_value(a)
-        if curve == NUI_EASE_LINEAR { assert quarter == 250 }
-        if curve == NUI_EASE_IN || curve == NUI_EASE_IN_OUT { assert quarter > 0 && quarter < 250 }
-        if curve == NUI_EASE_OUT || curve == NUI_EASE_CUBIC_OUT { assert quarter > 250 && quarter < 1000 }
+        if curve == IUI_EASE_LINEAR { assert quarter == 250 }
+        if curve == IUI_EASE_IN || curve == IUI_EASE_IN_OUT { assert quarter > 0 && quarter < 250 }
+        if curve == IUI_EASE_OUT || curve == IUI_EASE_CUBIC_OUT { assert quarter > 250 && quarter < 1000 }
         assert ui.anim_step(16) == 1
         let half = ui.anim_value(a)
-        if curve == NUI_EASE_IN { assert half < 500 }
-        if curve == NUI_EASE_IN_OUT { assert half == 500 }
-        if curve == NUI_EASE_OUT { assert half > 500 }
-        if curve == NUI_EASE_CUBIC_OUT { assert half == 875 }
+        if curve == IUI_EASE_IN { assert half < 500 }
+        if curve == IUI_EASE_IN_OUT { assert half == 500 }
+        if curve == IUI_EASE_OUT { assert half > 500 }
+        if curve == IUI_EASE_CUBIC_OUT { assert half == 875 }
         assert ui.anim_step(16) == 1 && ui.anim_value(a) > half
         assert ui.anim_step(16) == 0 && ui.anim_value(a) == 1000 && ui.anim_is_running(a) == 0
         curve += 1
     }
     // Both dt limits and a descending interval crossing zero.
-    let t = ui.anim_tween(0, NUI_ANIM_CUSTOM, 1000, -1000, 200, NUI_EASE_LINEAR, 0)
+    let t = ui.anim_tween(0, IUI_ANIM_CUSTOM, 1000, -1000, 200, IUI_EASE_LINEAR, 0)
     assert ui.anim_step(0) == 1 && ui.anim_value(t) == 990
     assert ui.anim_step(5000) == 1 && ui.anim_value(t) == -10
     assert ui.anim_step(99) == 0 && ui.anim_value(t) == -1000
 }
 
 fn check_spring(target: i64) {
-    let batch = ui.anim_spring(target, NUI_ANIM_CUSTOM, -1000, 1000, 180, 22, 0)
+    let batch = ui.anim_spring(target, IUI_ANIM_CUSTOM, -1000, 1000, 180, 22, 0)
     assert ui.anim_step(64) == 1
     let after64 = ui.anim_value(batch)
     ui.anim_cancel(batch)
-    let s = ui.anim_spring(target, NUI_ANIM_CUSTOM, -1000, 1000, 180, 22, 104)
+    let s = ui.anim_spring(target, IUI_ANIM_CUSTOM, -1000, 1000, 180, 22, 104)
     assert s > 0 && ui.anim_step(16) == 1
     assert ui.anim_value(s) > -1000 && ui.anim_value(s) < 1000
     var frames: i64 = 1
@@ -324,9 +324,9 @@ fn check_spring(target: i64) {
         if frames == 4 { assert ui.anim_value(s) == after64 }
     }
     assert ui.anim_active_count() == 0 && ui.anim_value(s) == 1000
-    expect_event(NUI_EV_ANIM, 104, target, 1000)
+    expect_event(IUI_EV_ANIM, 104, target, 1000)
     // Even a slow, undamped spring must finish by the 5000ms deadline.
-    let slow = ui.anim_spring(target, NUI_ANIM_CUSTOM, 0, 100000, 1, 0, 0)
+    let slow = ui.anim_spring(target, IUI_ANIM_CUSTOM, 0, 100000, 1, 0, 0)
     var i: i64 = 0
     while i < 50 {
         let _ = ui.anim_step(100)
@@ -339,17 +339,17 @@ fn check_animation_slots(target: i64) {
     var i: i64 = 0
     var middle: i64 = 0
     while i < 64 {
-        let a = ui.anim_tween(target, NUI_ANIM_CUSTOM, i, 1000, 64, NUI_EASE_LINEAR, 0)
+        let a = ui.anim_tween(target, IUI_ANIM_CUSTOM, i, 1000, 64, IUI_EASE_LINEAR, 0)
         assert a > 0
         if i == 32 { middle = a }
         i += 1
     }
     assert ui.anim_active_count() == 64
-    assert ui.anim_tween(target, NUI_ANIM_CUSTOM, 0, 1, 16, NUI_EASE_LINEAR, 0) == 0
+    assert ui.anim_tween(target, IUI_ANIM_CUSTOM, 0, 1, 16, IUI_EASE_LINEAR, 0) == 0
     ui.anim_cancel(middle)
     ui.anim_cancel(middle)
     assert ui.anim_active_count() == 63 && ui.anim_is_running(middle) == 0
-    let replacement = ui.anim_tween(target, NUI_ANIM_CUSTOM, 0, 1000, 16, NUI_EASE_IN, 0)
+    let replacement = ui.anim_tween(target, IUI_ANIM_CUSTOM, 0, 1000, 16, IUI_EASE_IN, 0)
     ui.anim_cancel(middle)
     assert ui.anim_is_running(middle) == 0 && ui.anim_is_running(replacement) == 1
     assert replacement > 0 && ui.anim_active_count() == 64
@@ -365,33 +365,33 @@ fn check_animations(root: i64) {
     check_easing()
     check_spring(meter)
     check_animation_slots(meter)
-    let _ = ui.anim_tween(meter, NUI_ANIM_VALUE, 0, 1000, 16, NUI_EASE_LINEAR, 110)
+    let _ = ui.anim_tween(meter, IUI_ANIM_VALUE, 0, 1000, 16, IUI_EASE_LINEAR, 110)
     assert ui.anim_step(16) == 1 && ui.get_value(meter) == 1
-    expect_event(NUI_EV_ANIM, 110, meter, 1000)
+    expect_event(IUI_EV_ANIM, 110, meter, 1000)
     assert ui.anim_step(16) == 0 && ui.get_value(meter) == 9
-    expect_event(NUI_EV_ANIM, 111, meter, 9000)
+    expect_event(IUI_EV_ANIM, 111, meter, 9000)
     assert ui.get_opacity(meter) == 1000
     ui.set_opacity(meter, -1)
     assert ui.get_opacity(meter) == 0
     ui.set_opacity(meter, 1001)
     assert ui.get_opacity(meter) == 1000
-    let old = ui.anim_tween(meter, NUI_ANIM_OPACITY, 1000, 50, 100, NUI_EASE_IN, 105)
-    let fade = ui.anim_tween(meter, NUI_ANIM_OPACITY, 1000, 400, 32, NUI_EASE_LINEAR, 106)
+    let old = ui.anim_tween(meter, IUI_ANIM_OPACITY, 1000, 50, 100, IUI_EASE_IN, 105)
+    let fade = ui.anim_tween(meter, IUI_ANIM_OPACITY, 1000, 400, 32, IUI_EASE_LINEAR, 106)
     assert ui.anim_active_count() == 1 && ui.anim_is_running(old) == 0 && ui.anim_is_running(fade) == 1
-    let _ = ui.anim_tween(meter, NUI_ANIM_VALUE, 0, 77000, 32, NUI_EASE_LINEAR, 0)
-    let _ = ui.anim_tween(meter, NUI_ANIM_WIDTH, 20000, 80000, 32, NUI_EASE_LINEAR, 0)
-    let _ = ui.anim_tween(meter, NUI_ANIM_HEIGHT, 10000, 20000, 32, NUI_EASE_LINEAR, 0)
-    let _ = ui.anim_tween(split, NUI_ANIM_SPLIT, 5000, 7300, 32, NUI_EASE_LINEAR, 0)
+    let _ = ui.anim_tween(meter, IUI_ANIM_VALUE, 0, 77000, 32, IUI_EASE_LINEAR, 0)
+    let _ = ui.anim_tween(meter, IUI_ANIM_WIDTH, 20000, 80000, 32, IUI_EASE_LINEAR, 0)
+    let _ = ui.anim_tween(meter, IUI_ANIM_HEIGHT, 10000, 20000, 32, IUI_EASE_LINEAR, 0)
+    let _ = ui.anim_tween(split, IUI_ANIM_SPLIT, 5000, 7300, 32, IUI_EASE_LINEAR, 0)
     assert ui.anim_step(16) == 5
     assert ui.get_opacity(meter) == 700 && ui.get_value(meter) == 38 && ui.split_ratio_bp(split) == 6150
     assert ui.anim_step(16) == 0
-    expect_event(NUI_EV_ANIM, 106, meter, 400)
+    expect_event(IUI_EV_ANIM, 106, meter, 400)
     assert ui.get_opacity(meter) == 400 && ui.get_value(meter) == 77 && ui.split_ratio_bp(split) == 7300
     assert ui.rect_w(meter) == 80 && ui.rect_h(meter) == 20
-    let a = ui.anim_spring(meter, NUI_ANIM_OPACITY, 400, 1000, 150, 20, 107)
-    let b = ui.anim_tween(split, NUI_ANIM_SPLIT, 7300, 5000, 200, NUI_EASE_OUT, 108)
+    let a = ui.anim_spring(meter, IUI_ANIM_OPACITY, 400, 1000, 150, 20, 107)
+    let b = ui.anim_tween(split, IUI_ANIM_SPLIT, 7300, 5000, 200, IUI_EASE_OUT, 108)
     let child = ui.label(split, "Transient")
-    let c = ui.anim_tween(child, NUI_ANIM_OPACITY, 1000, 0, 32, NUI_EASE_IN, 109)
+    let c = ui.anim_tween(child, IUI_ANIM_OPACITY, 1000, 0, 32, IUI_EASE_IN, 109)
     ui.destroy_widget(meter)
     assert ui.anim_is_running(a) == 0 && ui.anim_is_running(b) == 1
     assert ui.anim_is_running(c) == 1
@@ -402,9 +402,9 @@ fn check_animations(root: i64) {
 
 fn check_scroll(root: i64) {
     let id = ui.scroll(root)
-    assert ui.scrollbar_style(id) == NUI_SCROLL_AUTO
-    var style: i64 = NUI_SCROLL_ALWAYS
-    while style <= NUI_SCROLL_THIN {
+    assert ui.scrollbar_style(id) == IUI_SCROLL_AUTO
+    var style: i64 = IUI_SCROLL_ALWAYS
+    while style <= IUI_SCROLL_THIN {
         ui.set_scrollbar_style(id, style)
         assert ui.scrollbar_style(id) == style
         style += 1
@@ -412,13 +412,13 @@ fn check_scroll(root: i64) {
     ui.set_opacity(id, 123)
     ui.destroy_widget(id)
     let next = ui.scroll(root)
-    assert ui.scrollbar_style(next) == NUI_SCROLL_AUTO && ui.get_opacity(next) == 1000
+    assert ui.scrollbar_style(next) == IUI_SCROLL_AUTO && ui.get_opacity(next) == 1000
     ui.destroy_widget(next)
 }
 
 pub fn main() -> i64 {
     check_constants()
-    let win = ui.window("NUI v1 core", 1024, 640)
+    let win = ui.window("IchorUI v1 core", 1024, 640)
     let root = ui.vstack(win)
     var slot: i64 = 0
     while slot <= PAYLOAD {

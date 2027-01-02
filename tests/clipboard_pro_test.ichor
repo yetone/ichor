@@ -1,7 +1,7 @@
-// Run from the repository root with HOME=$(mktemp -d) ICHOR_NUI_HEADLESS=1.
+// Run from the repository root with HOME=$(mktemp -d) ICHORUI_HEADLESS=1.
 // The AppKit path uses a real, uniquely named NSPasteboard and SQLite.
 // Regression codes are kept below 256 so failures survive POSIX exit status.
-use std.nui as ui
+use std.ichorui as ui
 use raycast.clipboard as clip
 use raycast.app as app
 
@@ -21,7 +21,7 @@ fn legacy_record() -> str {
 }
 
 fn action_named(s: str) {
-    ui.simulate_key(app.state_slot(ST_SEARCH), NUI_KEY_CMD_K)
+    ui.simulate_key(app.state_slot(ST_SEARCH), IUI_KEY_CMD_K)
     ui.simulate_text(app.state_slot(ST_ACT_INP), s)
     app.on_event(RC_EV_ACT_SEL, 0, 0)
 }
@@ -52,7 +52,7 @@ fn text_checks() -> i64 {
     ui.simulate_select(filter, 4)
     if app.state_slot(ST_ROW_CNT) != 2 || ui.str_eq(ui.get_text(app.state_slot(ST_DET_TITLE)), "Link") == 0 { return 21 }
     ui.simulate_select(filter, 5)
-    ui.simulate_key(search, NUI_KEY_CMD_P)
+    ui.simulate_key(search, IUI_KEY_CMD_P)
     ui.simulate_select(filter, 6)
     if app.state_slot(ST_ROW_CNT) != 2 || clip.pinned(c) != 1 { return 22 }
     ui.simulate_select(filter, 0)
@@ -101,7 +101,7 @@ fn privacy_checks() -> i64 {
     if str.len(clip.exclusions()) != 0 || clip.excluded("1Password", "") != 0 { return 45 }
     ui.simulate_text(input, "1Password, Bitwarden, Keychain Access, KeePassXC, Secrets, Enpass")
     app.on_event(RC_EV_BACK, 0, 0)
-    if ui.platform() == NUI_PLAT_MACOS {
+    if ui.platform() == IUI_PLAT_MACOS {
         app.push_view(VIEW_DEV_TOOLS)
         ui.simulate_text(app.state_slot(ST_SEARCH), "password")
         app.on_event(RC_EV_PRI_ACT, 0, 0)
@@ -153,7 +153,7 @@ fn media_checks() -> i64 {
     ui.clipboard_set("replace again")
     app.on_event(RC_EV_PRI_ACT, 0, 0)
     if ui.clipboard_image_bytes_match(png) == 0 { return 58 }
-    ui.simulate_key(search, NUI_KEY_CTRL_X)
+    ui.simulate_key(search, IUI_KEY_CTRL_X)
     if ui.file_size_bytes(saved) >= 0 || clip.count() != 0 || ui.image_loaded(image) != 0 { return 59 }
     ui.clipboard_dispose(saved)
     if ui.clipboard_set_tiff_path(png) == 0 { return 60 }
@@ -195,7 +195,7 @@ fn file_checks() -> i64 {
     let multi = clip.at(0)
     if clip.file_count(multi) != 2 || ui.str_eq(clip.value(multi), paths) == 0 || clip.size(multi) != str.len(text) + 5 { return 78 }
     ui.clipboard_set("replace")
-    ui.simulate_key(app.state_slot(ST_SEARCH), NUI_KEY_CMD_C)
+    ui.simulate_key(app.state_slot(ST_SEARCH), IUI_KEY_CMD_C)
     if ui.str_eq(ui.clipboard_get_file_paths(), paths) == 0 { return 79 }
     app.on_event(RC_EV_BACK, 0, 0)
     clip.clear(0)
@@ -209,7 +209,7 @@ fn stress_checks() -> i64 {
     let base = ui.clipboard_owned_bytes()
     let pinned = add_text("pinned sentinel")
     clip.toggle_pin(pinned)
-    if ui.platform() == NUI_PLAT_MACOS {
+    if ui.platform() == IUI_PLAT_MACOS {
         if ui.clipboard_set_image_path("assets/ichor-logo.png") == 0 || clip.poll() < 0 { return 90 }
     }
     let orphan = ui.str_dup(clip.value(clip.at(0)))
@@ -222,7 +222,7 @@ fn stress_checks() -> i64 {
         if i < 0 { return 91 }
         j += 1
     }
-    if ui.platform() == NUI_PLAT_MACOS && ui.file_size_bytes(orphan) >= 0 { return 92 }
+    if ui.platform() == IUI_PLAT_MACOS && ui.file_size_bytes(orphan) >= 0 { return 92 }
     ui.clipboard_dispose(orphan)
     clip.reload()
     if clip.count() != 1000 || clip.at(999) != pinned || clip.pinned(pinned) != 1 { return 93 }
@@ -260,7 +260,7 @@ fn stress_checks() -> i64 {
     // Warm the AppKit text system and layer transaction caches before
     // sampling the live allocation count across 100 more UI edits.
     j = 0
-    let warmup = if ui.platform() == NUI_PLAT_MACOS { 400 } else { 50 }
+    let warmup = if ui.platform() == IUI_PLAT_MACOS { 400 } else { 50 }
     while j < warmup {
         ui.simulate_text(search, if j % 2 == 0 { "Safari 1008" } else { "Safari 1009" })
         j += 1
@@ -301,9 +301,9 @@ fn stress_checks() -> i64 {
 
 pub fn main() -> i64 {
     // Never seed or clear an existing installation.
-    if ui.platform() != NUI_PLAT_WEB && ui.is_headless() == 0 { return 1 }
+    if ui.platform() != IUI_PLAT_WEB && ui.is_headless() == 0 { return 1 }
     if str.len(ui.kv_get("clip:cnt")) > 0 || str.len(ui.kv_get("clip2:limit")) > 0 { return 2 }
-    if ui.platform() == NUI_PLAT_MACOS && ui.clipboard_private_board(1) == 0 { return 3 }
+    if ui.platform() == IUI_PLAT_MACOS && ui.clipboard_private_board(1) == 0 { return 3 }
     ui.kv_set("clip:cnt", "1")
     ui.kv_set("clip:0", legacy_record())
     if app.build_app() <= 0 { return 4 }
@@ -311,13 +311,13 @@ pub fn main() -> i64 {
     if text != 0 { return text }
     let privacy = privacy_checks()
     if privacy != 0 { return privacy }
-    if ui.platform() == NUI_PLAT_MACOS {
+    if ui.platform() == IUI_PLAT_MACOS {
         let images = media_checks()
         if images != 0 { return images }
         let files = file_checks()
         if files != 0 { return files }
     }
     let result = stress_checks()
-    if ui.platform() == NUI_PLAT_MACOS { let _ = ui.clipboard_private_board(0) }
+    if ui.platform() == IUI_PLAT_MACOS { let _ = ui.clipboard_private_board(0) }
     result
 }

@@ -1,4 +1,4 @@
-// Reactive components for std.nui. Forward the application's three event
+// Reactive components for std.ichorui. Forward the application's three event
 // arguments to handle(). The returned 1 means the control handled the event.
 //
 //     let clicks = rx.sig_i64(0)
@@ -11,7 +11,7 @@
 // List rows and scope() own bindings, subscriptions and computed signals
 // created by their builders. Destroy them via rx rather than raw ui methods.
 
-use std.nui as ui
+use std.ichorui as ui
 
 // ui.arr_* stores i64 handles. Use the same three-argument callback ABI as
 // ui.set_handler for the subscription table. Native lowers __raw directly,
@@ -62,8 +62,8 @@ impl __raw {
 
 // Wasm32 has no mutable globals. One auto-allocated, tagged state cell points
 // to our private tables. It may follow arbitrary application state cells.
-// Capacities match std.nui's portable widget and signal spaces.
-const RX_TAG: i64 = 0x4E55495F55490000
+// Capacities match std.ichorui's portable widget and signal spaces.
+const RX_TAG: i64 = 0x4955495F52580000 // IUI_RX followed by the 16-bit handle
 const RX_WIDGETS: i64 = 512
 const RX_SLOTS: i64 = 1024
 const RX_SIGNATURE: i64 = 0
@@ -503,7 +503,7 @@ fn route(ev_id: i64, wid: i64, val: i64, kind: i64) -> i64 {
     if ev_id <= 0 { return 0 }
     let r = registry()
     let handled = notify(r, -ev_id, wid, val, kind)
-    if kind == NUI_EV_KEY || wid <= 0 || wid >= RX_WIDGETS { return handled }
+    if kind == IUI_EV_KEY || wid <= 0 || wid >= RX_WIDGETS { return handled }
     let a = ui.arr_get(r, RX_ACTIONS)
     if match_ev(ev_id, ui.arr_get(a, wid * 4)) == 0 { return handled }
     let op = ui.arr_get(a, wid * 4 + 1)
@@ -543,11 +543,11 @@ pub fn on_event_fn(ev_id: i64, cb: fn(i64, i64)) {
 }
 
 pub fn on_click(ev_id: i64, cb: fn(i64, i64)) {
-    if ev_id > 0 { let _ = watch_event(ev_id, 0, NUI_EV_CLICK, cb) }
+    if ev_id > 0 { let _ = watch_event(ev_id, 0, IUI_EV_CLICK, cb) }
 }
 
 pub fn on_change_str(inp_ev: i64, cb: fn(str)) {
-    if inp_ev > 0 { let _ = watch_text(-inp_ev, 0, NUI_EV_CHANGE, cb) }
+    if inp_ev > 0 { let _ = watch_text(-inp_ev, 0, IUI_EV_CHANGE, cb) }
 }
 
 fn managed(parent: i64, wid: i64, ok: i64) -> i64 {
@@ -560,7 +560,7 @@ fn managed(parent: i64, wid: i64, ok: i64) -> i64 {
 
 fn listen(parent: i64, wid: i64, ev: i64, cb: fn(i64, i64)) -> i64 {
     if wid <= 0 || wid >= RX_WIDGETS { return wid }
-    managed(parent, wid, watch_event(ev, wid, NUI_EV_CLICK, cb))
+    managed(parent, wid, watch_event(ev, wid, IUI_EV_CLICK, cb))
 }
 
 pub fn button(parent: i64, label: str, cb: fn(i64, i64)) -> i64 {
@@ -582,7 +582,7 @@ pub fn input(parent: i64, placeholder: str, cb: fn(str)) -> i64 {
     let ev = action_id()
     let wid = ui.input(parent, placeholder, ev)
     if wid <= 0 || wid >= RX_WIDGETS { return wid }
-    managed(parent, wid, watch_text(-ev, wid, NUI_EV_CHANGE, cb))
+    managed(parent, wid, watch_text(-ev, wid, IUI_EV_CHANGE, cb))
 }
 
 pub fn btn_inc(parent: i64, label: str, sig: i64, delta: i64) -> i64 {
@@ -609,7 +609,7 @@ pub fn slider_sig(parent: i64, min_v: i64, max_v: i64, sig: i64) -> i64 {
     wire(wid, ev, RX_CHANGE, sig, 0)
 }
 
-// Order follows NUI_THEME_* so the selection is directly usable by bind_theme.
+// Order follows IUI_THEME_* so the selection is directly usable by bind_theme.
 pub fn select_sig(parent: i64, sig: i64) -> i64 {
     let ev = action_id()
     let wid = ui.select(parent, ev)

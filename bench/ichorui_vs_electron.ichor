@@ -1,8 +1,8 @@
-// bench/nui_vs_electron.ichor — Honest, Reproducible Benchmark: Ichor NUI vs Electron Baseline
+// bench/ichorui_vs_electron.ichor — Honest, Reproducible Benchmark: IchorUI vs Electron Baseline
 //
 // Measures real numbers on the current host:
-//   1. Standalone native executable size (`examples/nui_studio.ichor`) vs Electron (~150-250 MiB)
-//   2. Wasm32 web bundle size (`nui_studio.wasm`)
+//   1. Standalone native executable size (`examples/ichorui_studio.ichor`) vs Electron (~150-250 MiB)
+//   2. Wasm32 web bundle size (`ichorui_studio.wasm`)
 //   3. Zero-LLVM cold build latency (`PATH=/nonexistent ./build/ichor build ...`)
 //   4. 1,000-widget Flexbox layout solver throughput (100 full measure+arrange passes)
 //   5. Cold startup + full multi-tab native window construction latency
@@ -10,7 +10,7 @@
 use ui.layout as L
 
 pub fn main() -> i64 {
-    println("=== Ichor NUI — Honest Reproducible Native & Wasm32 Benchmark ===")
+    println("=== IchorUI — Honest Reproducible Native & Wasm32 Benchmark ===")
 
     // 1. 1,000-widget Flexbox Layout Solver Throughput (100 full 2-pass measure + arrange runs)
     L.reset()
@@ -43,23 +43,23 @@ pub fn main() -> i64 {
     println(str.concat("  Layout Tree Widgets:      ", str.from_i64(total_w)))
     println(str.concat("  Flexbox 1000-Widget Pass: ", str.concat(str.from_i64(layout_us), " us / pass (100 passes)")))
 
-    // 2. Measure Native & Wasm32 Build Times + Artifact Sizes of examples/nui_studio.ichor
+    // 2. Measure Native & Wasm32 Build Times + Artifact Sizes of examples/ichorui_studio.ichor
     var compiler = "./build/ichor"
     if sys.exec("test -x ./build/ichor") != 0 { compiler = "./build/ichor_stage0" }
 
     let tb0 = time.now_ns()
-    assert sys.exec(str.concat("PATH=/nonexistent ", str.concat(compiler, " build examples/nui_studio.ichor -o build/nui_studio_bench"))) == 0
+    assert sys.exec(str.concat("PATH=/nonexistent ", str.concat(compiler, " build examples/ichorui_studio.ichor -o build/ichorui_studio_bench"))) == 0
     let tb1 = time.now_ns()
-    let native_bytes = fs.read_bytes("build/nui_studio_bench").len()
+    let native_bytes = fs.read_bytes("build/ichorui_studio_bench").len()
 
     let tw0 = time.now_ns()
-    assert sys.exec(str.concat("PATH=/nonexistent ", str.concat(compiler, " build --target wasm32 examples/nui_studio.ichor -o build/nui_studio_bench.wasm"))) == 0
+    assert sys.exec(str.concat("PATH=/nonexistent ", str.concat(compiler, " build --target wasm32 examples/ichorui_studio.ichor -o build/ichorui_studio_bench.wasm"))) == 0
     let tw1 = time.now_ns()
-    let wasm_bytes = fs.read_bytes("build/nui_studio_bench.wasm").len()
+    let wasm_bytes = fs.read_bytes("build/ichorui_studio_bench.wasm").len()
 
     // 3. Measure Cold Headless Native Launch Latency (process spawn -> OS GUI init -> build full UI -> layout -> exit)
     let ts0 = time.now_ns()
-    assert sys.exec("ICHOR_NUI_HEADLESS=1 ./build/nui_studio_bench") == 0
+    assert sys.exec("ICHORUI_HEADLESS=1 ./build/ichorui_studio_bench") == 0
     let ts1 = time.now_ns()
 
     println(str.concat("  Native Cold Compile:      ", str.concat(str.from_i64((tb1 - tb0) / 1000000), " ms (zero LLVM/Clang/MSVC)")))

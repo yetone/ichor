@@ -60,7 +60,7 @@ async function fixture(t, runtime, major) {
   const session = {};
   function start(name, native = false) {
     const child = spawn(runtime, [join(here, "worker.mjs"), "fixture", name, "light", ...(native ? ["--native"] : [])], {
-      env: { ...process.env, ...session, ICHOR_NUI_HEADLESS: "1", ICHORCAST_HOME: home,
+      env: { ...process.env, ...session, ICHORUI_HEADLESS: "1", ICHORCAST_HOME: home,
         FIXTURE_SQLITE: sqlite, FIXTURE_URL: "http://127.0.0.1:" + server.address().port },
     });
     const exited = once(child, "exit");

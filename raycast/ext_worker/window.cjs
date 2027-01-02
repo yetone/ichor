@@ -2,12 +2,16 @@
 const { execFileSync } = require("node:child_process");
 const { join } = require("node:path");
 
+function headless(env = process.env) {
+  return (env.ICHORUI_HEADLESS ?? env.ICHOR_NUI_HEADLESS) === "1";
+}
+
 // canAccess is synchronous. Only probe on demand, once per command. Neither
 // the AX trust check nor the EWMH queries request permission or change focus.
 let available;
 function windowAccess() {
   const env = process.env;
-  if (env.ICHOR_NUI_HEADLESS === "1") return false;
+  if (headless(env)) return false;
   if (available !== undefined) return available;
   const read = (file, args) => execFileSync(file, args, {
     encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
@@ -111,4 +115,4 @@ async function x11Windows(method, p, cli) {
   return method === "getWindowsOnActiveDesktop" ? windows : null;
 }
 
-module.exports = { createWindowManagement, windowAccess, x11Windows };
+module.exports = { createWindowManagement, headless, windowAccess, x11Windows };

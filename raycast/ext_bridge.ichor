@@ -1,6 +1,6 @@
 //! Desktop adapter. Each commit is one escaped TSV line from native.mjs.
 //! React nodes, callback IDs, filtering, picker values and navigation live in JS.
-use std.nui as ui
+use std.ichorui as ui
 use ui.layout as layout
 use ui.backend_macos as mac
 use raycast.tools as tools
@@ -131,8 +131,8 @@ pub fn root_rows(list: i64,q: str) {
     var count: i64 = 0
     while i < command_count() && count < 40 {
         if str.len(q) == 0 || tools.fuzzy_score(q,command(i,2),command(i,6)) > 0 || tools.fuzzy_match(q,command(i,3)) > 0 {
-            if count == 0 { host.row_push(list,NUI_RITEM_SECTION,IK_SECTION,0,"","Raycast Extensions","","","",-1) }
-            host.row_push(list,NUI_RITEM_ROW,CMD_RAYCAST_EXTENSION,i,"@store",command(i,2),command(i,3),command(i,5),command(i,4),-1)
+            if count == 0 { host.row_push(list,IUI_RITEM_SECTION,IK_SECTION,0,"","Raycast Extensions","","","",-1) }
+            host.row_push(list,IUI_RITEM_ROW,CMD_RAYCAST_EXTENSION,i,"@store",command(i,2),command(i,3),command(i,5),command(i,4),-1)
             count += 1
         }
         i += 1
@@ -191,7 +191,7 @@ pub fn launch(i: i64,prefs: i64) {
 }
 pub fn back() -> i64 {
     if g_ext_depth <= 1 { return 0 }
-    send("K",NUI_KEY_ESC,"")
+    send("K",IUI_KEY_ESC,"")
     1
 }
 
@@ -222,7 +222,7 @@ fn field() {
     let label = read(); let value = read(); let hint = read(); let error = number()
     if k < 1 || k > 10 { return }
     if pos == g_ext_controls.len() {
-        let row = ui.hstack(g_ext_field_box); ui.set_gap(row,12); ui.set_align(row,NUI_ALIGN_CENTER)
+        let row = ui.hstack(g_ext_field_box); ui.set_gap(row,12); ui.set_align(row,IUI_ALIGN_CENTER)
         let title = ui.label(row,""); ui.set_width(title,168); ui.set_bold(title,1)
         g_ext_controls.push(title)
         while g_ext_controls.len() < pos+12 { g_ext_controls.push(0) }
@@ -389,7 +389,7 @@ pub fn panel(w: i64,q: str) -> i64 {
     while i < g_ext_actions.len() {
         let title = g_ext_actions.get(i)
         if tools.fuzzy_match(q,title) > 0 {
-            let _ = ui.add_rich_item(w,NUI_RITEM_ROW,g_ext_actions.get(i+1),title,"",g_ext_actions.get(i+2),"",str.to_i64(g_ext_actions.get(i+3)))
+            let _ = ui.add_rich_item(w,IUI_RITEM_ROW,g_ext_actions.get(i+1),title,"",g_ext_actions.get(i+2),"",str.to_i64(g_ext_actions.get(i+3)))
             g_ext_matches.push(i/5)
         }
         i += 5
@@ -495,32 +495,32 @@ fn poll() {
 pub fn handle(ev: i64,w: i64,v: i64,kind: i64) -> i64 {
     if ev == RC_EV_EXT_TICK { if g_ext_rendering == 0 { poll() }; return 1 }
     if host.external(st(ST_CUR_VIEW)) == 0 { return 0 }
-    if g_ext_rendering != 0 || (kind == NUI_EV_BLUR && g_ext_dialog == 1) { return 1 }
-    if kind == NUI_EV_CLOSE || ev == RC_EV_MNU_QUIT { close(); return 0 }
+    if g_ext_rendering != 0 || (kind == IUI_EV_BLUR && g_ext_dialog == 1) { return 1 }
+    if kind == IUI_EV_CLOSE || ev == RC_EV_MNU_QUIT { close(); return 0 }
     if ev == RC_EV_EXT_MENU { send("M",v,""); return 1 }
     if ev == RC_EV_FILTER { send("O",v,""); return 1 }
-    if ev == RC_EV_ACT_FILTER && kind == NUI_EV_KEY && v == NUI_KEY_ESC && panel_back() == 1 { return 1 }
+    if ev == RC_EV_ACT_FILTER && kind == IUI_EV_KEY && v == IUI_KEY_ESC && panel_back() == 1 { return 1 }
     if ev != RC_EV_SEARCH && ev != RC_EV_EXT_ROW && ev != RC_EV_EXT_FIELD && ev != RC_EV_EXT_LINK { return 0 }
     if st(ST_IN_SUPPRESS) == 1 { return 1 }
-    if kind == NUI_EV_SUBMIT { execute(0,0) }
-    else if kind == NUI_EV_KEY {
-        if v == NUI_KEY_CMD_K { if st(ST_POP_OPEN) == 1 { host.close_popover() } else { host.open_popover() } }
-        else if v == NUI_KEY_ESC || v == NUI_KEY_BKSP_EMPTY {
+    if kind == IUI_EV_SUBMIT { execute(0,0) }
+    else if kind == IUI_EV_KEY {
+        if v == IUI_KEY_CMD_K { if st(ST_POP_OPEN) == 1 { host.close_popover() } else { host.open_popover() } }
+        else if v == IUI_KEY_ESC || v == IUI_KEY_BKSP_EMPTY {
             if st(ST_POP_OPEN) == 0 { host.pop_view() } else if panel_back() == 0 { host.close_popover() }
-        } else if v == NUI_KEY_ENTER { execute(0,0) }
+        } else if v == IUI_KEY_ENTER { execute(0,0) }
         else if g_ext_catalog != 0 {
             let n = row_count()
-            if n > 0 && (v == NUI_KEY_DOWN || v == NUI_KEY_UP) {
-                g_ext_selected = (g_ext_selected+n+(if v == NUI_KEY_DOWN { 1 } else { -1 }))%n
+            if n > 0 && (v == IUI_KEY_DOWN || v == IUI_KEY_UP) {
+                g_ext_selected = (g_ext_selected+n+(if v == IUI_KEY_DOWN { 1 } else { -1 }))%n
                 ui.set_selected(g_ext_list,g_ext_selected); ui.scroll_to_selected(g_ext_list)
             }
         } else { send("K",v,"") }
-    } else if ev == RC_EV_SEARCH && kind == NUI_EV_CHANGE {
+    } else if ev == RC_EV_SEARCH && kind == IUI_EV_CHANGE {
         if g_ext_catalog == 1 { stop_child(); g_ext_pending = os.epoch_ms()+240; schedule() }
         else if g_ext_catalog == 0 { send("Q",0,ui.get_text(w)) }
     } else if ev == RC_EV_EXT_ROW {
         if g_ext_catalog == 1 { g_ext_selected = v } else { send("S",v,"") }
-        if kind == NUI_EV_ACTIVATE { execute(0,0) }
+        if kind == IUI_EV_ACTIVATE { execute(0,0) }
     } else if ev == RC_EV_EXT_LINK { send("L",v,"") }
     else if ev == RC_EV_EXT_FIELD { edit(w) }
     1

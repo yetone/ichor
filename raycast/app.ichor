@@ -1,4 +1,4 @@
-// raycast/app.ichor — 100% Pure-Ichor Production Raycast Floating HUD Application (`std.nui`)
+// raycast/app.ichor — 100% Pure-Ichor Production Raycast Floating HUD Application (`std.ichorui`)
 //
 // 1:1 Pixel-Aligned Raycast Architecture:
 //   - 750 x 475 Borderless Translucent Floating Glass HUD (NSVisualEffectView / DWM Acrylic / GTK3 / CSS Glass)
@@ -14,8 +14,8 @@
 //
 // Compiles UNCHANGED to macOS ARM64, Linux x64, Linux ARM64, Windows x64, AND Web Wasm32!
 
-use std.nui as ui
-use std.nui_updater as updater
+use std.ichorui as ui
+use std.ichorui_updater as updater
 use raycast.calc as calc
 use raycast.tools as tools
 use raycast.emoji as emoji
@@ -498,7 +498,7 @@ fn configure_header_for_view(v: i64) {
     let qai_k = ui.state_get(ST_QAI_KC)
     ui.set_visible(back, 1)
     ui.set_text(back, if v == VIEW_ROOT { "@search" } else { "@back" })
-    ui.set_surface(back, if v == VIEW_ROOT { NUI_SURF_GHOST_BTN } else { NUI_SURF_BACK_PILL })
+    ui.set_surface(back, if v == VIEW_ROOT { IUI_SURF_GHOST_BTN } else { IUI_SURF_BACK_PILL })
     ui.set_visible(qai_b, if v == VIEW_ROOT { 1 } else { 0 })
     ui.set_visible(qai_k, if v == VIEW_ROOT { 1 } else { 0 })
     ui.state_set(ST_FILTER_IDX, 0)
@@ -912,7 +912,7 @@ fn rebuild_root(q: str) {
             let val = calc.eval_value(cctx, q, now_s)
             let klbl = if ck == CALC_KIND_CURRENCY { calc.fx_status_pill(cctx) } else { calc.eval_kind_label(ck) }
             let rgb = calc.eval_color_rgb(cctx, q)
-            row_push(lw, NUI_RITEM_CALC, IK_CALC, ck, "", val, q, klbl, "", rgb)
+            row_push(lw, IUI_RITEM_CALC, IK_CALC, ck, "", val, q, klbl, "", rgb)
         }
     }
 
@@ -926,8 +926,8 @@ fn rebuild_root(q: str) {
         while ai < cmd_cnt {
             let al = ui.sarr_get(c_al, ai)
             if str.len(al) > 0 && ui.str_eq(alias_q, al) == 1 {
-                row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Alias Match", "", "", "", -1)
-                row_push(lw, NUI_RITEM_ROW, IK_CMD, ai, ui.sarr_get(ui.state_get(ST_CMD_ICONS), ai), ui.sarr_get(ui.state_get(ST_CMD_NAMES), ai), ui.sarr_get(ui.state_get(ST_CMD_SUBS), ai), ui.sarr_get(c_acc, ai), "", ui.arr_get(ui.state_get(ST_CMD_COLS), ai))
+                row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Alias Match", "", "", "", -1)
+                row_push(lw, IUI_RITEM_ROW, IK_CMD, ai, ui.sarr_get(ui.state_get(ST_CMD_ICONS), ai), ui.sarr_get(ui.state_get(ST_CMD_NAMES), ai), ui.sarr_get(ui.state_get(ST_CMD_SUBS), ai), ui.sarr_get(c_acc, ai), "", ui.arr_get(ui.state_get(ST_CMD_COLS), ai))
                 break
             }
             ai += 1
@@ -940,8 +940,8 @@ fn rebuild_root(q: str) {
         while i < ui.state_get(ST_QL_CNT) {
             if quicklink_prefix(i, ql) > 0 {
                 matched_link = i
-                row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Quicklink", "", "", "", -1)
-                row_push(lw, NUI_RITEM_ROW, IK_QLINK, i, "@link", ui.sarr_get(ui.state_get(ST_QL_NAME), i), ui.sarr_get(ui.state_get(ST_QL_URL), i), "Open", "", 0x38BDF8)
+                row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Quicklink", "", "", "", -1)
+                row_push(lw, IUI_RITEM_ROW, IK_QLINK, i, "@link", ui.sarr_get(ui.state_get(ST_QL_NAME), i), ui.sarr_get(ui.state_get(ST_QL_URL), i), "Open", "", 0x38BDF8)
                 break
             }
             i += 1
@@ -981,10 +981,10 @@ fn rebuild_root(q: str) {
             }
             if ok == 1 {
                 if added_hdr == 0 {
-                    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", if has_q == 1 { "Commands" } else { "Suggestions" }, "", "", "", -1)
+                    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", if has_q == 1 { "Commands" } else { "Suggestions" }, "", "", "", -1)
                     added_hdr = 1
                 }
-                row_push(lw, NUI_RITEM_ROW, IK_CMD, i, ui.sarr_get(c_ico, i), nm, sub, ui.sarr_get(c_acc, i), "", ui.arr_get(c_col, i))
+                row_push(lw, IUI_RITEM_ROW, IK_CMD, i, ui.sarr_get(c_ico, i), nm, sub, ui.sarr_get(c_acc, i), "", ui.arr_get(c_col, i))
                 shown += 1
             }
             i += 1
@@ -1005,11 +1005,11 @@ fn rebuild_root(q: str) {
             let nm = ui.sarr_get(a_nm, i)
             if has_q == 0 || tools.fuzzy_match(ql, nm) > 0 {
                 if added_hdr == 0 {
-                    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Applications", "", "", "", -1)
+                    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Applications", "", "", "", -1)
                     added_hdr = 1
                 }
                 let ip = ui.sarr_get(a_ic, i)
-                row_push(lw, NUI_RITEM_ROW, IK_APP, i, ui.sarr_get(a_bdg, i), nm, "", "Application", ip, if str.len(ip) == 0 { 0x3B82F6 } else { -1 })
+                row_push(lw, IUI_RITEM_ROW, IK_APP, i, ui.sarr_get(a_bdg, i), nm, "", "Application", ip, if str.len(ip) == 0 { 0x3B82F6 } else { -1 })
                 shown += 1
             }
             i += 1
@@ -1030,10 +1030,10 @@ fn rebuild_root(q: str) {
                 let cat = plugins.ext_get_cat(ph, i)
                 if has_q == 0 || tools.fuzzy_match(ql, ttl) > 0 || tools.fuzzy_match(ql, cat) > 0 {
                     if added_hdr == 0 {
-                        row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Extensions", "", "", "", -1)
+                        row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Extensions", "", "", "", -1)
                         added_hdr = 1
                     }
-                    row_push(lw, NUI_RITEM_ROW, IK_EXT, i, plugins.ext_get_icon(ph, i), ttl, cat, "Extension", "", plugins.ext_get_color(ph, i))
+                    row_push(lw, IUI_RITEM_ROW, IK_EXT, i, plugins.ext_get_icon(ph, i), ttl, cat, "Extension", "", plugins.ext_get_color(ph, i))
                 }
             }
             i += 1
@@ -1051,10 +1051,10 @@ fn rebuild_root(q: str) {
             let pkg = plugins.script_pkg(ph, i)
             if (flt == 6 && has_q == 0) || (has_q == 1 && (tools.fuzzy_match(ql, ttl) > 0 || tools.fuzzy_match(ql, pkg) > 0)) {
                 if added_hdr == 0 {
-                    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Script Commands", "", "", "", -1)
+                    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Script Commands", "", "", "", -1)
                     added_hdr = 1
                 }
-                row_push(lw, NUI_RITEM_ROW, IK_SCRIPT, i, plugins.script_icon(ph, i), ttl, pkg, "Script", "", 0x14B8A6)
+                row_push(lw, IUI_RITEM_ROW, IK_SCRIPT, i, plugins.script_icon(ph, i), ttl, pkg, "Script", "", 0x14B8A6)
             }
             i += 1
         }
@@ -1071,10 +1071,10 @@ fn rebuild_root(q: str) {
             let nm = ui.sarr_get(qn, i)
             if i != matched_link && ((flt == 4 && has_q == 0) || (has_q == 1 && tools.fuzzy_match(ql, nm) > 0)) {
                 if added_hdr == 0 {
-                    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Quicklinks", "", "", "", -1)
+                    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Quicklinks", "", "", "", -1)
                     added_hdr = 1
                 }
-                row_push(lw, NUI_RITEM_ROW, IK_QLINK, i, "@link", nm, ui.sarr_get(qu, i), "Quicklink", "", 0x38BDF8)
+                row_push(lw, IUI_RITEM_ROW, IK_QLINK, i, "@link", nm, ui.sarr_get(qu, i), "Quicklink", "", 0x38BDF8)
             }
             i += 1
         }
@@ -1092,10 +1092,10 @@ fn rebuild_root(q: str) {
             let ttl = ui.sarr_get(st, i)
             if (flt == 5 && has_q == 0) || (has_q == 1 && (tools.fuzzy_match(ql, kw) > 0 || tools.fuzzy_match(ql, ttl) > 0)) {
                 if added_hdr == 0 {
-                    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Snippets", "", "", "", -1)
+                    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Snippets", "", "", "", -1)
                     added_hdr = 1
                 }
-                row_push(lw, NUI_RITEM_ROW, IK_SNIP, i, "@scissors", ttl, kw, "Snippet", "", 0xA78BFA)
+                row_push(lw, IUI_RITEM_ROW, IK_SNIP, i, "@scissors", ttl, kw, "Snippet", "", 0xA78BFA)
             }
             i += 1
         }
@@ -1103,9 +1103,9 @@ fn rebuild_root(q: str) {
 
     // 8. Fallback Web Search Commands (exact Raycast bottom section when query non-empty!)
     if has_q == 1 {
-        row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Use Query With...", "", "", "", -1)
-        row_push(lw, NUI_RITEM_ROW, IK_FALLBACK, 0, "@google", ui.slot_concat3(1, "Search Google for \"", q, "\""), "", "Fallback", "", 0x3B82F6)
-        row_push(lw, NUI_RITEM_ROW, IK_FALLBACK, 1, "@github", ui.slot_concat3(2, "Search GitHub for \"", q, "\""), "", "Fallback", "", 0x464B58)
+        row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Use Query With...", "", "", "", -1)
+        row_push(lw, IUI_RITEM_ROW, IK_FALLBACK, 0, "@google", ui.slot_concat3(1, "Search Google for \"", q, "\""), "", "Fallback", "", 0x3B82F6)
+        row_push(lw, IUI_RITEM_ROW, IK_FALLBACK, 1, "@github", ui.slot_concat3(2, "Search GitHub for \"", q, "\""), "", "Fallback", "", 0x464B58)
     }
 
     ui.set_text(ui.state_get(ST_FOOT_CTX), "IchorCast")
@@ -1123,13 +1123,13 @@ fn rebuild_clipboard(q: str) {
             let i = clip.at(pos)
             if clip.pinned(i) == group && clip.matches(i, filter, q) == 1 {
                 if hdr == 0 {
-                    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", if group == 1 { "Pinned" } else { "History" }, "", "", "", -1)
+                    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", if group == 1 { "Pinned" } else { "History" }, "", "", "", -1)
                     hdr = 1
                 }
                 let ty = clip.kind(i)
                 let col = if ty == CLIP_COLOR { clip.color(i) } else if ty == CLIP_LINK || ty == CLIP_FILE { 0x3B82F6 } else if ty == CLIP_IMAGE { 0x8567D7 } else if ty == CLIP_JSON { 0x1D9A7C } else { 0x64748B }
                 let ic = if ty == CLIP_IMAGE { "@image" } else if ty == CLIP_FILE { "@folder" } else if ty == CLIP_LINK { "@link" } else if ty == CLIP_COLOR { "" } else if ty == CLIP_JSON { "@json" } else { "@file" }
-                row_push(lw, NUI_RITEM_ROW, IK_CMD, i, ic, clip.title(i), clip.subtitle(i), clip.badge(i), "", col)
+                row_push(lw, IUI_RITEM_ROW, IK_CMD, i, ic, clip.title(i), clip.subtitle(i), clip.badge(i), "", col)
             }
             pos += 1
         }
@@ -1147,7 +1147,7 @@ fn clipboard_detail(idx: i64) {
     let ty = clip.kind(idx)
     let png = clip.preview_image(idx)
     ui.image_set_path(pic, png)
-    let image = if str.len(png) > 0 && (ui.image_loaded(pic) == 1 || ui.platform() == NUI_PLAT_WEB) { 1 } else { 0 }
+    let image = if str.len(png) > 0 && (ui.image_loaded(pic) == 1 || ui.platform() == IUI_PLAT_WEB) { 1 } else { 0 }
     ui.clipboard_visibility(pic, image)
     ui.clipboard_visibility(body, 1 - image)
     ui.clipboard_visibility(sw, if ty == CLIP_COLOR { 1 } else { 0 })
@@ -1202,13 +1202,13 @@ fn rebuild_snippets(q: str) {
     let cnt = ui.state_get(ST_SNIP_CNT)
     let sk = ui.state_get(ST_SNIP_KW)
     let st = ui.state_get(ST_SNIP_TTL)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Snippets", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Snippets", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
         let kw = ui.sarr_get(sk, i)
         let ttl = ui.sarr_get(st, i)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, kw) > 0 || tools.fuzzy_match(ql, ttl) > 0 {
-            row_push(lw, NUI_RITEM_ROW, IK_SNIP, i, "@scissors", ttl, kw, "", "", 0xA78BFA)
+            row_push(lw, IUI_RITEM_ROW, IK_SNIP, i, "@scissors", ttl, kw, "", "", 0xA78BFA)
         }
         i += 1
     }
@@ -1224,7 +1224,7 @@ fn rebuild_emoji(q: str) {
     var i: i64 = 0
     while i < n {
         let ei = ui.arr_get(out, i)
-        row_push(gw, NUI_RITEM_GRID, IK_CMD, ei, emoji.glyph(eh, ei), emoji.name(eh, ei), emoji.codepoint(eh, ei), "", "", -1)
+        row_push(gw, IUI_RITEM_GRID, IK_CMD, ei, emoji.glyph(eh, ei), emoji.name(eh, ei), emoji.codepoint(eh, ei), "", "", -1)
         i += 1
     }
     set_footer("Emoji & Symbols", "Copy Emoji")
@@ -1236,13 +1236,13 @@ fn rebuild_quicklinks(q: str) {
     let cnt = ui.state_get(ST_QL_CNT)
     let qn = ui.state_get(ST_QL_NAME)
     let qu = ui.state_get(ST_QL_URL)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Quicklinks (Type query & press ↵)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Quicklinks (Type query & press ↵)", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
         let nm = ui.sarr_get(qn, i)
         let u = ui.sarr_get(qu, i)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, nm) > 0 || tools.fuzzy_match(ql, u) > 0 {
-            row_push(lw, NUI_RITEM_ROW, IK_QLINK, i, "@link", nm, u, "Open", "", 0x38BDF8)
+            row_push(lw, IUI_RITEM_ROW, IK_QLINK, i, "@link", nm, u, "Open", "", 0x38BDF8)
         }
         i += 1
     }
@@ -1250,7 +1250,7 @@ fn rebuild_quicklinks(q: str) {
     if ui.state_get(ST_ROW_CNT) <= 1 && cnt > 0 {
         var j: i64 = 0
         while j < cnt {
-            row_push(lw, NUI_RITEM_ROW, IK_QLINK, j, "@link", ui.str_concat(ui.sarr_get(qn, j), ui.str_concat(": ", q)), ui.sarr_get(qu, j), "Query", "", 0x38BDF8)
+            row_push(lw, IUI_RITEM_ROW, IK_QLINK, j, "@link", ui.str_concat(ui.sarr_get(qn, j), ui.str_concat(": ", q)), ui.sarr_get(qu, j), "Query", "", 0x38BDF8)
             j += 1
         }
     }
@@ -1295,13 +1295,13 @@ fn win_layout_hint(lid: i64) -> str {
 fn rebuild_window_mgmt(q: str) {
     let lw = ui.state_get(ST_MAIN_LIST)
     let ql = ui.str_lower_slot(0, q)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Window Management (16 Native OS Layouts)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Window Management (16 Native OS Layouts)", "", "", "", -1)
     var lid: i64 = 1
     while lid <= 16 {
         let nm = win_layout_name(lid)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, nm) > 0 {
             let wico = if lid == 1 { "@win-left" } else if lid == 2 { "@win-right" } else if lid == 5 || lid == 6 { "@win-max" } else if lid == 7 { "@win-center" } else { "@layout" }
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, lid, wico, nm, "Window Management", win_layout_hint(lid), "", 0x6366F1)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, lid, wico, nm, "Window Management", win_layout_hint(lid), "", 0x6366F1)
         }
         lid += 1
     }
@@ -1324,10 +1324,10 @@ fn rebuild_file_search(q: str) {
         ui.state_set(ST_FILE_CNT, n)
     }
     let cnt = ui.state_get(ST_FILE_CNT)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Files & Folders", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Files & Folders", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
-        row_push(lw, NUI_RITEM_ROW, IK_CMD, i, "@file", ui.sarr_get(fnm, i), "", ui.sarr_get(fm, i), "", 0x38BDF8)
+        row_push(lw, IUI_RITEM_ROW, IK_CMD, i, "@file", ui.sarr_get(fnm, i), "", ui.sarr_get(fm, i), "", 0x38BDF8)
         i += 1
     }
     set_footer("File Search", "Open File")
@@ -1351,14 +1351,14 @@ fn sys_cmd_name(id: i64) -> str {
 fn rebuild_system(q: str) {
     let lw = ui.state_get(ST_MAIN_LIST)
     let ql = ui.str_lower_slot(0, q)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "System Commands", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "System Commands", "", "", "", -1)
     var id: i64 = 1
     while id <= 12 {
         let nm = sys_cmd_name(id)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, nm) > 0 {
             let col = if id == 11 { 0xFB7185 } else if id == 12 { 0xEF4444 } else { 0x9CA3AF }
             let sico = if id == 1 { "@lock" } else if id == 10 { "@theme" } else if id == 11 { "@party" } else if id == 12 { "@kill" } else { "@sliders" }
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, id, sico, nm, "System", "Execute", "", col)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, id, sico, nm, "System", "Execute", "", col)
         }
         id += 1
     }
@@ -1376,13 +1376,13 @@ fn rebuild_kill_proc(q: str) {
     let cnt = ui.state_get(ST_PROC_CNT)
     let pnm = ui.state_get(ST_PROC_NM)
     let pinf = ui.state_get(ST_PROC_INFO)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Running Processes (↵ to Terminate)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Running Processes (↵ to Terminate)", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
         let nm = ui.sarr_get(pnm, i)
         let inf = ui.sarr_get(pinf, i)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, nm) > 0 || tools.fuzzy_match(ql, inf) > 0 {
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, "@kill", nm, inf, "Kill", "", 0xEF4444)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, i, "@kill", nm, inf, "Kill", "", 0xEF4444)
         }
         i += 1
     }
@@ -1406,12 +1406,12 @@ fn dev_tool_name(i: i64) -> str {
 fn rebuild_dev_tools(q: str) {
     let lw = ui.state_get(ST_SPLIT_LIST)
     let ql = ui.str_lower_slot(0, q)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Developer Utilities", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Developer Utilities", "", "", "", -1)
     var i: i64 = 0
     while i < 11 {
         let nm = dev_tool_name(i)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, nm) > 0 {
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, "@code", nm, "", "", "", 0x34D399)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, i, "@code", nm, "", "", "", 0x34D399)
         }
         i += 1
     }
@@ -1424,13 +1424,13 @@ fn rebuild_calc_hist(q: str) {
     let cnt = ui.state_get(ST_CH_CNT)
     let exs = ui.state_get(ST_CH_EXPR)
     let ans = ui.state_get(ST_CH_ANS)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Calculator History (Persisted)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Calculator History (Persisted)", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
         let e = ui.sarr_get(exs, i)
         let a = ui.sarr_get(ans, i)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, e) > 0 || tools.fuzzy_match(ql, a) > 0 {
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, "@calc", a, e, "Copy", "", 0xFF5C5C)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, i, "@calc", a, e, "Copy", "", 0xFF5C5C)
         }
         i += 1
     }
@@ -1443,13 +1443,13 @@ fn rebuild_notes(q: str) {
     let cnt = ui.state_get(ST_NOTE_CNT)
     let ntl = ui.state_get(ST_NOTE_TTL)
     let nbd = ui.state_get(ST_NOTE_BODY)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Floating Notes (Auto-Saved)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Floating Notes (Auto-Saved)", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
         let t = ui.sarr_get(ntl, i)
         let b = ui.sarr_get(nbd, i)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, t) > 0 || tools.fuzzy_match(ql, b) > 0 {
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, "@note", t, "", "", "", 0xF59E0B)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, i, "@note", t, "", "", "", 0xF59E0B)
         }
         i += 1
     }
@@ -1458,11 +1458,11 @@ fn rebuild_notes(q: str) {
 
 fn rebuild_focus() {
     let lw = ui.state_get(ST_SPLIT_LIST)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Focus Sessions", "", "", "", -1)
-    row_push(lw, NUI_RITEM_ROW, IK_CMD, 1500, "25", "Deep Focus", "25 minutes", "Start", "", 0xFF6363)
-    row_push(lw, NUI_RITEM_ROW, IK_CMD, 300, "05", "Short Break", "5 minutes", "Start", "", 0x10B981)
-    row_push(lw, NUI_RITEM_ROW, IK_CMD, 900, "15", "Long Break", "15 minutes", "Start", "", 0x3B82F6)
-    row_push(lw, NUI_RITEM_ROW, IK_CMD, 2700, "45", "Deep Work Sprint", "45 minutes", "Start", "", 0x8B5CF6)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Focus Sessions", "", "", "", -1)
+    row_push(lw, IUI_RITEM_ROW, IK_CMD, 1500, "25", "Deep Focus", "25 minutes", "Start", "", 0xFF6363)
+    row_push(lw, IUI_RITEM_ROW, IK_CMD, 300, "05", "Short Break", "5 minutes", "Start", "", 0x10B981)
+    row_push(lw, IUI_RITEM_ROW, IK_CMD, 900, "15", "Long Break", "15 minutes", "Start", "", 0x3B82F6)
+    row_push(lw, IUI_RITEM_ROW, IK_CMD, 2700, "45", "Deep Work Sprint", "45 minutes", "Start", "", 0x8B5CF6)
     set_footer("Focus Timer", "Start Session")
 }
 
@@ -1471,14 +1471,14 @@ fn rebuild_scripts(q: str) {
     let ql = ui.str_lower_slot(0, q)
     let ph = ui.state_get(ST_PLUG_H)
     let cnt = plugins.script_count(ph)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Script Commands (~/.ichorcast/scripts)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Script Commands (~/.ichorcast/scripts)", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
         let ttl = plugins.script_title(ph, i)
         let pkg = plugins.script_pkg(ph, i)
         let md = plugins.script_mode(ph, i)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, ttl) > 0 || tools.fuzzy_match(ql, pkg) > 0 {
-            row_push(lw, NUI_RITEM_ROW, IK_SCRIPT, i, plugins.script_icon(ph, i), ttl, pkg, md, "", 0x14B8A6)
+            row_push(lw, IUI_RITEM_ROW, IK_SCRIPT, i, plugins.script_icon(ph, i), ttl, pkg, md, "", 0x14B8A6)
         }
         i += 1
     }
@@ -1491,7 +1491,7 @@ fn rebuild_store(q: str) {
     let flt = ui.state_get(ST_FILTER_IDX) // 0=All, 1=Installed, 2=Available
     let ph = ui.state_get(ST_PLUG_H)
     let cnt = plugins.ext_count(ph)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "IchorCast Extension Store (@raycast/api)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "IchorCast Extension Store (@raycast/api)", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
         let inst = plugins.ext_get_installed(ph, i)
@@ -1502,7 +1502,7 @@ fn rebuild_store(q: str) {
         let desc = plugins.ext_get_desc(ph, i)
         if ok == 1 && str.len(ql) > 0 && tools.fuzzy_match(ql, ttl) <= 0 && tools.fuzzy_match(ql, desc) <= 0 { ok = 0 }
         if ok == 1 {
-            row_push(lw, NUI_RITEM_ROW, IK_EXT, i, plugins.ext_get_icon(ph, i), ttl, "", if inst == 1 { "Installed" } else { "Install" }, "", plugins.ext_get_color(ph, i))
+            row_push(lw, IUI_RITEM_ROW, IK_EXT, i, plugins.ext_get_icon(ph, i), ttl, "", if inst == 1 { "Installed" } else { "Install" }, "", plugins.ext_get_color(ph, i))
         }
         i += 1
     }
@@ -1518,7 +1518,7 @@ fn rebuild_ext_run(q: str) {
     var i: i64 = 0
     while i < cnt {
         let rk = plugins.out_rkind(ph, i)
-        let ik = if rk == NUI_RITEM_SECTION { IK_SECTION } else { IK_CMD }
+        let ik = if rk == IUI_RITEM_SECTION { IK_SECTION } else { IK_CMD }
         row_push(lw, rk, ik, i, plugins.out_icon(ph, i), plugins.out_title(ph, i), plugins.out_sub(ph, i), plugins.out_acc(ph, i), "", plugins.out_color(ph, i))
         i += 1
     }
@@ -1527,8 +1527,8 @@ fn rebuild_ext_run(q: str) {
 
 fn rebuild_output() {
     let lw = ui.state_get(ST_SPLIT_LIST)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Script Output", "", "", "", -1)
-    row_push(lw, NUI_RITEM_ROW, IK_CMD, 0, "@terminal", ui.str_state_get(SSTR_OUT_TTL), "", "fullOutput", "", 0x2DD4BF)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Script Output", "", "", "", -1)
+    row_push(lw, IUI_RITEM_ROW, IK_CMD, 0, "@terminal", ui.str_state_get(SSTR_OUT_TTL), "", "fullOutput", "", 0x2DD4BF)
     set_footer("Script Output", "Copy Output")
 }
 
@@ -1629,7 +1629,7 @@ fn ai_send_prompt(prompt: str) {
         ui.fmt_begin()
         ui.fmt_str("No live AI server responded at:\n  "); ui.fmt_str(url)
         ui.fmt_str("\nModel: "); ui.fmt_str(model)
-        if ui.platform() == NUI_PLAT_WEB {
+        if ui.platform() == IUI_PLAT_WEB {
             ui.fmt_str("\n\nWeb Wasm32 sandbox runs offline without direct CORS/localhost sockets.\nRun the native macOS / Linux / Windows binary to connect directly to local Ollama or any OpenAI-compatible API.")
         } else {
             ui.fmt_str("\n\nTo enable live Quick AI replies:\n1. Run local Ollama (`ollama serve && ollama pull llama3.2`), OR\n2. Click 'Configure AI' (or press ⌘K) to set an OpenAI-compatible endpoint URL + Bearer API Key.\n\n(IchorCast never fabricates simulated AI responses.)")
@@ -1650,9 +1650,9 @@ fn rebuild_ai_chat() {
     let cnt = ui.state_get(ST_AI_CNT)
     let rs = ui.state_get(ST_AI_ROLE)
     let ms = ui.state_get(ST_AI_MSG)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "AI Chat History (Real Ollama / OpenAI)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "AI Chat History (Real Ollama / OpenAI)", "", "", "", -1)
     if cnt == 0 {
-        row_push(lw, NUI_RITEM_ROW, IK_CMD, -1, "@sparkles", "Ready for Quick AI", "Type prompt above", "Setup", "", 0xA78BFA)
+        row_push(lw, IUI_RITEM_ROW, IK_CMD, -1, "@sparkles", "Ready for Quick AI", "Type prompt above", "Setup", "", 0xA78BFA)
     } else {
         var i: i64 = 0
         while i < cnt {
@@ -1662,7 +1662,7 @@ fn rebuild_ai_chat() {
             let is_sys = ui.str_eq(r, "System")
             let ico = if is_u == 1 { "@user" } else if is_sys == 1 { "@info" } else { "@sparkles" }
             let col = if is_u == 1 { 0x60A5FA } else if is_sys == 1 { 0x9CA3AF } else { 0xA78BFA }
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, ico, clip_preview_line(m), "", r, "", col)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, i, ico, clip_preview_line(m), "", r, "", col)
             i += 1
         }
     }
@@ -1676,7 +1676,7 @@ fn rebuild_schedule(q: str) {
     let st = ui.state_get(ST_SCHED_TIME)
     let sl = ui.state_get(ST_SCHED_TTL)
     let su = ui.state_get(ST_SCHED_URL)
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "My Schedule (↵ Join Meeting · ⌘N Add Event)", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "My Schedule (↵ Join Meeting · ⌘N Add Event)", "", "", "", -1)
     var i: i64 = 0
     while i < cnt {
         let tm = ui.sarr_get(st, i)
@@ -1684,7 +1684,7 @@ fn rebuild_schedule(q: str) {
         let u = ui.sarr_get(su, i)
         if str.len(ql) == 0 || tools.fuzzy_match(ql, tl) > 0 || tools.fuzzy_match(ql, tm) > 0 {
             let acc = if str.len(u) > 0 { "Join ↵" } else { "Event" }
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, "@calendar", tl, tm, acc, "", 0xFB7185)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, i, "@calendar", tl, tm, acc, "", 0xFB7185)
         }
         i += 1
     }
@@ -1710,7 +1710,7 @@ fn rebuild_fx_rates(q: str) {
     } else {
         ui.str_concat("Offline Reference Rates · Base ", base_c)
     }
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", hdr, "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", hdr, "", "", "", -1)
     let cnt = calc.fx_count()
     var i: i64 = 0
     while i < cnt {
@@ -1723,7 +1723,7 @@ fn rebuild_fx_rates(q: str) {
             let conv = if r_cur > 0.0 { r_tgt / r_cur } else { 0.0 }
             let acc = ui.str_concat(calc.fmt_fx_num(conv, tgt_i), ui.str_concat(" ", calc.fx_code(tgt_i)))
             let col = if i == 0 { 0x3B82F6 } else if i == 1 { 0xD94E5C } else if i == 2 { 0x5E6AD2 } else if i == 4 { 0xD9822B } else if i == 5 { 0x1D9A7C } else { 0x464B58 }
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, code, nm, "", acc, "", col)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, i, code, nm, "", acc, "", col)
         }
         i += 1
     }
@@ -1735,7 +1735,7 @@ fn rebuild_themes(q: str) {
     let lw = ui.state_get(ST_SPLIT_LIST)
     let ql = ui.str_lower_slot(0, q)
     let saved_tid = if ui.state_get(ST_THEME_PREV) >= 0 { ui.state_get(ST_THEME_PREV) } else { ui.state_get(ST_THEME_ID) }
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Studio Themes", "", "", "", -1)
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Studio Themes", "", "", "", -1)
     var active_row: i64 = -1
     var pos: i64 = 0
     while pos < THEME_COUNT {
@@ -1745,7 +1745,7 @@ fn rebuild_themes(q: str) {
         if str.len(ql) == 0 || tools.fuzzy_match(ql, nm) > 0 || tools.fuzzy_match(ql, kw) > 0 {
             let row_idx = ui.state_get(ST_ROW_CNT)
             let acc = if tid == saved_tid { "Active" } else { themes.mode_label(tid) }
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, tid, "@palette", nm, "", acc, "", themes.accent(tid))
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, tid, "@palette", nm, "", acc, "", themes.accent(tid))
             if str.len(ql) == 0 && tid == saved_tid { active_row = row_idx }
         }
         pos += 1
@@ -1757,13 +1757,13 @@ fn rebuild_themes(q: str) {
 fn rebuild_update() {
     let lw = ui.state_get(ST_SPLIT_LIST)
     ui.state_set(ST_UPD_STATUS, updater.status())
-    row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "IchorCast", "", "", "", -1)
-    row_push(lw, NUI_RITEM_ROW, IK_CMD, 0, "@download", "Latest Release", "", updater.latest_version(), "", 0x1D9A7C)
-    row_push(lw, NUI_RITEM_ROW, IK_CMD, 1, "@copy", "Installed", "", updater.current_version(), "", 0x3B82F6)
-    if ui.platform() != NUI_PLAT_WEB {
+    row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "IchorCast", "", "", "", -1)
+    row_push(lw, IUI_RITEM_ROW, IK_CMD, 0, "@download", "Latest Release", "", updater.latest_version(), "", 0x1D9A7C)
+    row_push(lw, IUI_RITEM_ROW, IK_CMD, 1, "@copy", "Installed", "", updater.current_version(), "", 0x3B82F6)
+    if ui.platform() != IUI_PLAT_WEB {
         let auto = if updater.auto_check_enabled() == 1 { "On" } else { "Off" }
-        row_push(lw, NUI_RITEM_SECTION, IK_SECTION, 0, "", "Preferences", "", "", "", -1)
-        row_push(lw, NUI_RITEM_ROW, IK_CMD, 2, "@settings", "Check on Launch", "", auto, "", 0x5E6AD2)
+        row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Preferences", "", "", "", -1)
+        row_push(lw, IUI_RITEM_ROW, IK_CMD, 2, "@settings", "Check on Launch", "", auto, "", 0x5E6AD2)
     }
 }
 
@@ -1774,7 +1774,7 @@ fn update_release_detail(idx: i64) {
     let available = if st == UPD_AVAILABLE { 1 } else { 0 }
     let install = updater.can_install()
     let busy = if st == UPD_CHECKING || st == UPD_DOWNLOADING || st == UPD_VERIFYING { 1 } else { 0 }
-    let web = ui.platform() == NUI_PLAT_WEB
+    let web = ui.platform() == IUI_PLAT_WEB
     set_tool_labels("Check Now", if web { "Verify Release" } else { "Download & Install" }, "Skip Version")
     ui.set_enabled(ui.state_get(ST_TOOL_B1), 1 - busy)
     let web_manifest = web && str.len(updater.asset_name()) > 0 && str.len(updater.checksums_url()) > 0 && str.len(updater.signature_url()) > 0
@@ -1804,7 +1804,7 @@ fn update_release_detail(idx: i64) {
     let meta = if idx == 2 { "Check GitHub Releases at startup. Installation always requires approval." }
         else if available == 1 && install == 1 { ui.str_concat("Verify SHA-256 and restart  ·  ", updater.install_asset_name()) }
         else if available == 1 && has_action == 0 { "No signed update is available for this installation." }
-        else if ui.platform() == NUI_PLAT_WEB { "Reload the page to use the latest WebAssembly build." }
+        else if ui.platform() == IUI_PLAT_WEB { "Reload the page to use the latest WebAssembly build." }
         else { ui.str_concat("GitHub Releases  ·  ", ui.platform_name()) }
     ui.set_text(ui.state_get(ST_DET_META), meta)
     ui.str_state_set(SSTR_CUR_VAL, if idx == 1 { installed } else { latest })
@@ -1838,7 +1838,7 @@ fn rebuild_migration(q: str) {
     while i < 6 {
         let title = migration_title(i)
         if tools.fuzzy_match(q, title) > 0 {
-            row_push(lw, NUI_RITEM_ROW, IK_CMD, i, migration_icon(i), title, "", "", "", accent)
+            row_push(lw, IUI_RITEM_ROW, IK_CMD, i, migration_icon(i), title, "", "", "", accent)
         }
         i += 1
     }
@@ -1846,7 +1846,7 @@ fn rebuild_migration(q: str) {
 }
 
 fn migration_detail(i: i64) {
-    let paste = i == 4 && ui.platform() == NUI_PLAT_WEB
+    let paste = i == 4 && ui.platform() == IUI_PLAT_WEB
     ui.set_text(ui.state_get(ST_DET_TITLE), if paste { "Paste .rayconfig JSON below" } else { migration_title(i) })
     ui.set_text(ui.state_get(ST_DET_BADGE), if i == 3 { "Online" } else if i == 0 { "Read only" } else { "Optional" })
     let help = if i == 0 { "Raycast encrypts local SQLite databases. Export an unencrypted .rayconfig file in Raycast (Export Settings & Data) and click Import .rayconfig to migrate Snippets, Quicklinks, Notes & Aliases." }
@@ -1888,7 +1888,7 @@ fn run_migration(i: i64) {
     let win = ui.state_get(ST_WIN)
     var file = ""
     if i == 4 {
-        if ui.platform() == NUI_PLAT_WEB {
+        if ui.platform() == IUI_PLAT_WEB {
             if migration_selected() != 4 {
                 ui.set_text(ui.state_get(ST_SEARCH), "")
                 rebuild_active_view()
@@ -1910,11 +1910,11 @@ fn run_migration(i: i64) {
         else if i == 1 { migrate.migrate_config() }
         else if i == 2 { migrate.migrate_extensions("local") }
         else if i == 3 { migrate.migrate_extensions("store") }
-        else if i == 4 && ui.platform() == NUI_PLAT_WEB { migrate.import_rayconfig_json(file) }
+        else if i == 4 && ui.platform() == IUI_PLAT_WEB { migrate.import_rayconfig_json(file) }
         else if i == 4 { migrate.import_rayconfig_file(file) }
         else { migrate.migrate_all() }
     ui.set_loading(win, 0)
-    if i >= 2 && ui.platform() != NUI_PLAT_WEB { ext.register_store() }
+    if i >= 2 && ui.platform() != IUI_PLAT_WEB { ext.register_store() }
     ui.state_set(ST_MIG_DONE, store.pref_get_i64("raycast_migrated", 0))
     ui.set_text(ui.state_get(ST_SEARCH), "")
     rebuild_active_view()
@@ -2637,7 +2637,7 @@ fn submit_active_form() {
 }
 
 fn apply_theme(tid: i64, persist: i64, toast: i64) {
-    let t = if tid < 0 || tid >= THEME_COUNT { NUI_THEME_DARK } else { tid }
+    let t = if tid < 0 || tid >= THEME_COUNT { IUI_THEME_DARK } else { tid }
     let dk = ui.theme_is_dark(t)
     ui.state_set(ST_THEME_ID, t)
     ui.state_set(ST_DARK, dk)
@@ -2670,7 +2670,7 @@ fn pop_push(al: i64, act_id: i64, ico: str, title: str, sc: str, col: i64, fq: s
     if n >= 24 { return }
     ui.arr_set(ui.state_get(ST_ACT_IDS), n, act_id)
     ui.state_set(ST_ACT_CNT, n + 1)
-    let _ = ui.add_rich_item(al, NUI_RITEM_ROW, ico, title, "", sc, "", col)
+    let _ = ui.add_rich_item(al, IUI_RITEM_ROW, ico, title, "", sc, "", col)
 }
 
 fn selected_context_title() -> str {
@@ -2894,7 +2894,7 @@ fn update_action(action: i64) {
         updater.skip_latest()
     } else if action == RC_EV_UPD_INSTALL && st == UPD_AVAILABLE && ui.is_headless() == 0 {
         let installed = updater.download_and_install(updater.self_executable(), 0)
-        if installed == 1 && updater.status() == UPD_READY && ui.platform() != NUI_PLAT_WEB {
+        if installed == 1 && updater.status() == UPD_READY && ui.platform() != IUI_PLAT_WEB {
             ui.quit(ui.state_get(ST_WIN))
             return
         }
@@ -2922,13 +2922,13 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     // The desktop bridge already uses 150 for a timer and 151 for row
     // selection. Keep those events on the bridge, including late timer ticks.
     let view = ui.state_get(ST_CUR_VIEW)
-    if ev_id == RC_EV_MNU_MIGRATE && (evk == NUI_EV_MENU || external(view) == 0) {
+    if ev_id == RC_EV_MNU_MIGRATE && (evk == IUI_EV_MENU || external(view) == 0) {
         let win = ui.state_get(ST_WIN)
         if ui.is_window_visible(win) == 0 { ui.show_window(win) }
         push_view(VIEW_MIGRATE)
         return
     }
-    if view == VIEW_MIGRATE && evk != NUI_EV_TIMER {
+    if view == VIEW_MIGRATE && evk != IUI_EV_TIMER {
         if ev_id == RC_EV_TOOL_BTN1 || ev_id == RC_EV_MIG_ALL { run_migration(6); return }
         if ev_id == RC_EV_TOOL_BTN2 || ev_id == RC_EV_MIG_FILE { run_migration(4); return }
         if ev_id == RC_EV_TOOL_BTN3 || ev_id == RC_EV_MIG_SCAN { run_migration(0); return }
@@ -2939,7 +2939,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     if ext.handle(ev_id,wid,val,evk) == 1 { return }
 
     // Global Hotkey or Menu Bar Tray Click: toggle HUD smoothly!
-    if ev_id == RC_EV_HOTKEY || ev_id == RC_EV_TRAY || evk == NUI_EV_HOTKEY || evk == NUI_EV_TRAY {
+    if ev_id == RC_EV_HOTKEY || ev_id == RC_EV_TRAY || evk == IUI_EV_HOTKEY || evk == IUI_EV_TRAY {
         let win = ui.state_get(ST_WIN)
         if ui.is_window_visible(win) == 1 {
             ext.leave()
@@ -2953,7 +2953,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     }
 
     // Hide-on-Blur (when enabled in Preferences)
-    if evk == NUI_EV_BLUR {
+    if evk == IUI_EV_BLUR {
         if ui.state_get(ST_HIDE_BLUR) == 1 && ui.state_get(ST_POP_OPEN) == 0 {
             ext.leave()
             ui.hide_window(ui.state_get(ST_WIN))
@@ -3038,15 +3038,15 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
 
     // Floating Action Panel Popover Keyboard & Selection
     if ev_id == RC_EV_ACT_FILTER {
-        if evk == NUI_EV_SUBMIT {
+        if evk == IUI_EV_SUBMIT {
             run_popover_action(ui.state_get(ST_ACT_SEL))
-        } else if evk == NUI_EV_KEY {
+        } else if evk == IUI_EV_KEY {
             let ac = ui.state_get(ST_ACT_CNT)
-            if val == NUI_KEY_ESC || val == NUI_KEY_CMD_K { close_popover() }
-            else if val == NUI_KEY_UP && ac > 0 {
+            if val == IUI_KEY_ESC || val == IUI_KEY_CMD_K { close_popover() }
+            else if val == IUI_KEY_UP && ac > 0 {
                 let ns = (ui.state_get(ST_ACT_SEL) + ac - 1) % ac
                 ui.state_set(ST_ACT_SEL, ns); ui.set_selected(ui.state_get(ST_ACT_LIST), ns)
-            } else if val == NUI_KEY_DOWN && ac > 0 {
+            } else if val == IUI_KEY_DOWN && ac > 0 {
                 let ns = (ui.state_get(ST_ACT_SEL) + 1) % ac
                 ui.state_set(ST_ACT_SEL, ns); ui.set_selected(ui.state_get(ST_ACT_LIST), ns)
             }
@@ -3076,27 +3076,27 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
 
     // Primary Search Input Events & Full Raycast Keyboard Shortcuts
     if ev_id == RC_EV_SEARCH {
-        if evk == NUI_EV_SUBMIT {
+        if evk == IUI_EV_SUBMIT {
             if ui.state_get(ST_POP_OPEN) == 1 { run_popover_action(ui.state_get(ST_ACT_SEL)) }
             else { execute_selected(0) }
             return
         }
-        if evk == NUI_EV_KEY {
-            if val == NUI_KEY_CMD_K {
+        if evk == IUI_EV_KEY {
+            if val == IUI_KEY_CMD_K {
                 if ui.state_get(ST_POP_OPEN) == 1 { close_popover() } else { open_popover() }
                 return
             }
-            if val == NUI_KEY_CMD_COMMA { push_view(VIEW_PREFS); return }
-            if val == NUI_KEY_CMD_ENTER { execute_selected(1); return }
-            if val == NUI_KEY_CTRL_X { delete_selected_item(); return }
-            if val == NUI_KEY_CMD_C {
+            if val == IUI_KEY_CMD_COMMA { push_view(VIEW_PREFS); return }
+            if val == IUI_KEY_CMD_ENTER { execute_selected(1); return }
+            if val == IUI_KEY_CTRL_X { delete_selected_item(); return }
+            if val == IUI_KEY_CMD_C {
                 if is_password_tool() == 1 { copy_password(ui.get_text(ui.state_get(ST_DET_BODY))); return }
                 if ui.state_get(ST_CUR_VIEW) == VIEW_CLIPBOARD { restore_clip(selected_clip(), 0); return }
                 let cv = ui.str_state_get(SSTR_CUR_VAL)
                 if str.len(cv) > 0 { copy_and_notify(cv, "Copied to clipboard") }
                 return
             }
-            if val == NUI_KEY_CMD_P {
+            if val == IUI_KEY_CMD_P {
                 if ui.state_get(ST_CUR_VIEW) == VIEW_CLIPBOARD {
                     let sel = ui.state_get(ST_ROW_SEL)
                     if sel >= 0 { toggle_clip_pin(ui.arr_get(ui.state_get(ST_ROW_IDX), sel)) }
@@ -3114,7 +3114,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
                 }
                 return
             }
-            if val == NUI_KEY_ESC {
+            if val == IUI_KEY_ESC {
                 if ui.state_get(ST_POP_OPEN) == 1 { close_popover(); return }
                 let cur_q = ui.get_text(ui.state_get(ST_SEARCH))
                 if str.len(cur_q) > 0 {
@@ -3125,20 +3125,20 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
                 }
                 return
             }
-            if val == NUI_KEY_BKSP_EMPTY {
+            if val == IUI_KEY_BKSP_EMPTY {
                 if ui.state_get(ST_CUR_VIEW) != VIEW_ROOT { pop_view() }
                 return
             }
             // Raycast Signature `Tab` -> Quick AI Chat (carries current search query!)
-            if val == NUI_KEY_TAB && ui.state_get(ST_CUR_VIEW) == VIEW_ROOT {
+            if val == IUI_KEY_TAB && ui.state_get(ST_CUR_VIEW) == VIEW_ROOT {
                 let q0 = ui.get_text(ui.state_get(ST_SEARCH))
                 push_view(VIEW_AI_CHAT)
                 if str.len(q0) > 0 { ai_send_prompt(q0) }
                 return
             }
             // Cmd+1..9 Instant Quick-Select & Run!
-            if val >= NUI_KEY_CMD_1 && val <= NUI_KEY_CMD_9 {
-                let want = val - NUI_KEY_CMD_1
+            if val >= IUI_KEY_CMD_1 && val <= IUI_KEY_CMD_9 {
+                let want = val - IUI_KEY_CMD_1
                 let rcnt = ui.state_get(ST_ROW_CNT)
                 let rks = ui.state_get(ST_ROW_KIND)
                 var seen: i64 = 0
@@ -3157,10 +3157,10 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
                 return
             }
             let is_grid = if view_uses_layout(ui.state_get(ST_CUR_VIEW)) == 2 { 1 } else { 0 }
-            if val == NUI_KEY_UP { move_selection(if is_grid == 1 { -8 } else { -1 }) }
-            else if val == NUI_KEY_DOWN { move_selection(if is_grid == 1 { 8 } else { 1 }) }
-            else if val == NUI_KEY_LEFT && is_grid == 1 { move_selection(-1) }
-            else if val == NUI_KEY_RIGHT && is_grid == 1 { move_selection(1) }
+            if val == IUI_KEY_UP { move_selection(if is_grid == 1 { -8 } else { -1 }) }
+            else if val == IUI_KEY_DOWN { move_selection(if is_grid == 1 { 8 } else { 1 }) }
+            else if val == IUI_KEY_LEFT && is_grid == 1 { move_selection(-1) }
+            else if val == IUI_KEY_RIGHT && is_grid == 1 { move_selection(1) }
             return
         }
         if ui.state_get(ST_IN_SUPPRESS) == 0 {
@@ -3182,7 +3182,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     if ev_id == RC_EV_LIST_SEL || ev_id == RC_EV_SPLIT_SEL || ev_id == RC_EV_GRID_SEL {
         if ui.state_get(ST_POP_OPEN) == 1 { close_popover() }
         select_row_at(val)
-        if evk == NUI_EV_ACTIVATE { execute_selected(0) }
+        if evk == IUI_EV_ACTIVATE { execute_selected(0) }
         return
     }
 
@@ -3311,7 +3311,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     }
     if ev_id == RC_EV_CLIP_EXCLUDE { clip.set_exclusions_enabled(val); return }
     if ev_id == RC_EV_CLIP_APPS {
-        if evk == NUI_EV_CHANGE { clip.set_exclusions(ui.get_text(ui.state_get(ST_CLIP_APPS))) }
+        if evk == IUI_EV_CHANGE { clip.set_exclusions(ui.get_text(ui.state_get(ST_CLIP_APPS))) }
         return
     }
     if ev_id == RC_EV_PREF_CLR {
@@ -3353,7 +3353,7 @@ pub fn build_app() -> i64 {
     ui.state_set(ST_WIN, win)
     ui.state_set(ST_THEME_ID, init_theme)
     ui.state_set(ST_THEME_PREV, -1)
-    updater.configure("yetone/ichor", "0.38.0", "ichorcast", "IchorCast")
+    updater.configure("yetone/ichor", "0.40.0", "ichorcast", "IchorCast")
     updater.set_signing_public_key("8651f2bd3adb270c419b077d42348129b3af87eee335deb4f96ce6cfca4367ad")
     if ui.is_headless() == 0 { updater.cleanup_old_binary(updater.self_executable()) }
     let cctx = calc.new_ctx()
@@ -3547,7 +3547,7 @@ pub fn build_app() -> i64 {
         ui.state_set(ST_SCHED_CNT, sch_loaded)
     } else {
         ui.sarr_set(sch_tm, 0, "Today 10:00 - 10:30"); ui.sarr_set(sch_tl, 0, "Engineering Standup"); ui.sarr_set(sch_ur, 0, "https://meet.google.com")
-        ui.sarr_set(sch_tm, 1, "Today 14:00 - 15:00"); ui.sarr_set(sch_tl, 1, "Ichor std.nui Architecture Review"); ui.sarr_set(sch_ur, 1, "https://github.com/yetone/ichor")
+        ui.sarr_set(sch_tm, 1, "Today 14:00 - 15:00"); ui.sarr_set(sch_tl, 1, "Ichor std.ichorui Architecture Review"); ui.sarr_set(sch_ur, 1, "https://github.com/yetone/ichor")
         ui.sarr_set(sch_tm, 2, "Tomorrow 11:00 - 11:30"); ui.sarr_set(sch_tl, 2, "IchorCast v0.16.0 Design Sync"); ui.sarr_set(sch_ur, 2, "https://ichorlang.org/ichorcast.html")
         ui.state_set(ST_SCHED_CNT, 3)
     }
@@ -3566,15 +3566,15 @@ pub fn build_app() -> i64 {
     // ---- ZONE 1: 56px Transparent Borderless Header Search Bar ----
     let hdr = ui.hstack(root)
     ui.set_height(hdr, 56)
-    ui.set_align(hdr, NUI_ALIGN_CENTER)
+    ui.set_align(hdr, IUI_ALIGN_CENTER)
     ui.set_padding_xy(hdr, 16, 0)
     ui.set_gap(hdr, 10)
-    ui.set_surface(hdr, NUI_SURF_HEADER)
+    ui.set_surface(hdr, IUI_SURF_HEADER)
 
     let back_btn = ui.button(hdr, "@search", RC_EV_BACK)
     ui.set_size(back_btn, 26, 26)
     ui.set_borderless(back_btn, 1)
-    ui.set_surface(back_btn, NUI_SURF_GHOST_BTN)
+    ui.set_surface(back_btn, IUI_SURF_GHOST_BTN)
     ui.state_set(ST_BACK_BTN, back_btn)
 
     let search = ui.input(hdr, "Search for apps and commands...", RC_EV_SEARCH)
@@ -3587,12 +3587,12 @@ pub fn build_app() -> i64 {
     let qai_btn = ui.button(hdr, "Quick AI", RC_EV_QUICK_AI)
     ui.set_height(qai_btn, 24)
     ui.set_borderless(qai_btn, 1)
-    ui.set_surface(qai_btn, NUI_SURF_GHOST_BTN)
+    ui.set_surface(qai_btn, IUI_SURF_GHOST_BTN)
     ui.state_set(ST_QAI_BTN, qai_btn)
 
     let qai_kc = ui.badge(hdr, "⇥")
     ui.set_size(qai_kc, 22, 20)
-    ui.set_surface(qai_kc, NUI_SURF_KEYCAP)
+    ui.set_surface(qai_kc, IUI_SURF_KEYCAP)
     ui.state_set(ST_QAI_KC, qai_kc)
 
     let flt = ui.select(hdr, RC_EV_FILTER)
@@ -3631,7 +3631,7 @@ pub fn build_app() -> i64 {
     ui.set_padding_xy(det_col, 18, 14)
     ui.set_gap(det_col, 10)
     let det_top = ui.hstack(det_col)
-    ui.set_align(det_top, NUI_ALIGN_CENTER)
+    ui.set_align(det_top, IUI_ALIGN_CENTER)
     ui.set_gap(det_top, 10)
     let det_sw = ui.swatch(det_top, 0xFF5C5C, 20, 20)
     ui.set_visible(det_sw, 0)
@@ -3641,7 +3641,7 @@ pub fn build_app() -> i64 {
     ui.set_flex(det_ttl, 1)
     let det_bdg = ui.badge(det_top, "Info")
     ui.set_size(det_bdg, 80, 22)
-    ui.set_surface(det_bdg, NUI_SURF_KEYCAP)
+    ui.set_surface(det_bdg, IUI_SURF_KEYCAP)
 
     let det_body = ui.textarea(det_col, "", RC_EV_DETAIL_CHG)
     ui.set_flex(det_body, 1)
@@ -3655,7 +3655,7 @@ pub fn build_app() -> i64 {
     ui.state_set(ST_CLIP_IMAGE, picture)
 
     let det_tools = ui.hstack(det_col)
-    ui.set_align(det_tools, NUI_ALIGN_CENTER)
+    ui.set_align(det_tools, IUI_ALIGN_CENTER)
     ui.set_gap(det_tools, 8)
     ui.set_visible(det_tools, 0)
     let tb1 = ui.primary_button(det_tools, "Run", RC_EV_TOOL_BTN1)
@@ -3679,7 +3679,7 @@ pub fn build_app() -> i64 {
     let det_meta = ui.label(det_col, "")
     ui.set_height(det_meta, 20)
     ui.set_font_size(det_meta, 11)
-    ui.set_surface(det_meta, NUI_SURF_DETAIL_META)
+    ui.set_surface(det_meta, IUI_SURF_DETAIL_META)
 
     ui.state_set(ST_PANE_SPLIT, p_split)
     ui.state_set(ST_SPLIT_LIST, s_list)
@@ -3724,7 +3724,7 @@ pub fn build_app() -> i64 {
     let f_ta = ui.textarea(p_form, "", 0)
     ui.set_flex(f_ta, 1)
     let f_btns = ui.hstack(p_form)
-    ui.set_align(f_btns, NUI_ALIGN_CENTER)
+    ui.set_align(f_btns, IUI_ALIGN_CENTER)
     ui.set_gap(f_btns, 8)
     let _ = ui.spacer(f_btns)
     let f_can = ui.button(f_btns, "Cancel", RC_EV_FORM_CANCEL)
@@ -3737,7 +3737,7 @@ pub fn build_app() -> i64 {
     ui.set_gap(pref_box, 4)
     ui.set_visible(pref_box, 0)
     let p_th_row = ui.hstack(pref_box)
-    ui.set_align(p_th_row, NUI_ALIGN_CENTER)
+    ui.set_align(p_th_row, IUI_ALIGN_CENTER)
     ui.set_gap(p_th_row, 10)
     let p_th_lbl = ui.label(p_th_row, "Studio Theme")
     ui.set_min_size(p_th_lbl, 110, 24)
@@ -3765,7 +3765,7 @@ pub fn build_app() -> i64 {
     let _ = ui.label(pref_box, "Hotkey: Option/Alt+Space  ·  Actions: Cmd/Ctrl+K  ·  Themes: ~th  ·  Quick AI: Tab")
     let _ = ui.label(pref_box, ui.str_concat("Persistence: SQLite WAL / localStorage  ·  ", ui.host_info()))
     let p_row = ui.hstack(pref_box)
-    ui.set_align(p_row, NUI_ALIGN_CENTER)
+    ui.set_align(p_row, IUI_ALIGN_CENTER)
     ui.set_gap(p_row, 8)
     let p_clr = ui.danger_button(p_row, "Clear History", RC_EV_PREF_CLR)
     ui.set_size(p_clr, 124, 30)
@@ -3796,14 +3796,14 @@ pub fn build_app() -> i64 {
     let _ = ui.separator(root)
     let foot = ui.hstack(root)
     ui.set_height(foot, 44)
-    ui.set_align(foot, NUI_ALIGN_CENTER)
+    ui.set_align(foot, IUI_ALIGN_CENTER)
     ui.set_padding_xy(foot, 14, 0)
     ui.set_gap(foot, 8)
-    ui.set_surface(foot, NUI_SURF_FOOTER)
+    ui.set_surface(foot, IUI_SURF_FOOTER)
 
     let brand = ui.badge(foot, "@brand")
     ui.set_size(brand, 20, 20)
-    ui.set_surface(brand, NUI_SURF_BRAND)
+    ui.set_surface(brand, IUI_SURF_BRAND)
     let fctx = ui.label(foot, "IchorCast")
     ui.set_min_size(fctx, 160, 18)
     ui.set_height(fctx, 18)
@@ -3822,40 +3822,40 @@ pub fn build_app() -> i64 {
 
     let fpill = ui.hstack(foot)
     ui.set_height(fpill, 30)
-    ui.set_align(fpill, NUI_ALIGN_CENTER)
+    ui.set_align(fpill, IUI_ALIGN_CENTER)
     ui.set_padding_xy(fpill, 12, 0)
     ui.set_gap(fpill, 12)
-    ui.set_surface(fpill, NUI_SURF_FOOT_PILL)
+    ui.set_surface(fpill, IUI_SURF_FOOT_PILL)
 
     let pri_grp = ui.hstack(fpill)
-    ui.set_align(pri_grp, NUI_ALIGN_CENTER)
+    ui.set_align(pri_grp, IUI_ALIGN_CENTER)
     ui.set_gap(pri_grp, 6)
     let pri_btn = ui.button(pri_grp, "Open Command", RC_EV_PRI_ACT)
     ui.set_height(pri_btn, 24)
     ui.set_bold(pri_btn, 1)
     ui.set_borderless(pri_btn, 1)
-    ui.set_surface(pri_btn, NUI_SURF_GHOST_BTN)
+    ui.set_surface(pri_btn, IUI_SURF_GHOST_BTN)
     let kc_ret = ui.badge(pri_grp, "↵")
     ui.set_size(kc_ret, 20, 20)
-    ui.set_surface(kc_ret, NUI_SURF_KEYCAP)
+    ui.set_surface(kc_ret, IUI_SURF_KEYCAP)
 
     let act_grp = ui.hstack(fpill)
-    ui.set_align(act_grp, NUI_ALIGN_CENTER)
+    ui.set_align(act_grp, IUI_ALIGN_CENTER)
     ui.set_gap(act_grp, 6)
     let act_btn = ui.button(act_grp, "Actions", RC_EV_ACT_TOGGLE)
     ui.set_height(act_btn, 24)
     ui.set_borderless(act_btn, 1)
-    ui.set_surface(act_btn, NUI_SURF_GHOST_BTN)
+    ui.set_surface(act_btn, IUI_SURF_GHOST_BTN)
 
     let kc_pair = ui.hstack(act_grp)
-    ui.set_align(kc_pair, NUI_ALIGN_CENTER)
+    ui.set_align(kc_pair, IUI_ALIGN_CENTER)
     ui.set_gap(kc_pair, 3)
     let kc_cmd = ui.badge(kc_pair, "⌘")
     ui.set_size(kc_cmd, 20, 20)
-    ui.set_surface(kc_cmd, NUI_SURF_KEYCAP)
+    ui.set_surface(kc_cmd, IUI_SURF_KEYCAP)
     let kc_k = ui.badge(kc_pair, "K")
     ui.set_size(kc_k, 20, 20)
-    ui.set_surface(kc_k, NUI_SURF_KEYCAP)
+    ui.set_surface(kc_k, IUI_SURF_KEYCAP)
 
     ui.state_set(ST_BRAND, brand)
     ui.state_set(ST_FOOT_CTX, fctx)
@@ -3870,7 +3870,7 @@ pub fn build_app() -> i64 {
     ui.set_gap(pop, 2)
     let pop_hdr = ui.label(pop, "IchorCast")
     ui.set_height(pop_hdr, 22)
-    ui.set_surface(pop_hdr, NUI_SURF_POP_HDR)
+    ui.set_surface(pop_hdr, IUI_SURF_POP_HDR)
     let act_lst = ui.list(pop, RC_EV_ACT_SEL)
     ui.set_flex(act_lst, 1)
     let _ = ui.separator(pop)
@@ -3904,10 +3904,10 @@ pub fn build_app() -> i64 {
     ui.end_update()
 
     let _ = ui.set_timer(win, 1000, RC_EV_TICK)
-    if ui.platform() == NUI_PLAT_MACOS { let _ = ui.set_timer(win, 250, RC_EV_CLIP_POLL) }
+    if ui.platform() == IUI_PLAT_MACOS { let _ = ui.set_timer(win, 250, RC_EV_CLIP_POLL) }
     ui.set_handler(on_event)
     ui.focus(search)
-    if ui.platform() != NUI_PLAT_WEB && ui.is_headless() == 0 && updater.auto_check_enabled() == 1 {
+    if ui.platform() != IUI_PLAT_WEB && ui.is_headless() == 0 && updater.auto_check_enabled() == 1 {
         updater.check_async(RC_EV_UPD_RESP)
         ui.state_set(ST_UPD_STATUS, updater.status())
     }

@@ -204,7 +204,7 @@ async function desktop(row) {
   const home = join(lab, label, row.slug);
   const env = {
     PATH: process.env.PATH, HOME: home, DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY,
-    ICHORCAST_DB: ":memory:", ICHOR_NUI_HEADLESS: "1", ICHORCAST_RUNTIME: "node",
+    ICHORCAST_DB: ":memory:", ICHORUI_HEADLESS: "1", ICHORCAST_RUNTIME: "node",
     ICHORCAST_PROBE: row.name, ICHORCAST_COMMAND: row.command, ICHORCAST_EXPECT: kind,
   };
   for (const [k, v] of Object.entries(options || {})) env["ICHORCAST_" + k] = String(v);

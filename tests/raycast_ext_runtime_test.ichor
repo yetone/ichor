@@ -1,7 +1,7 @@
 //! Native transport and real IchorCast integration checks.
 //! Use an isolated HOME. Opt into the official extension cases with
 //! ICHORCAST_OFFICIAL_TEST=1 after installing the fixtures in the README.
-use std.nui as ui
+use std.ichorui as ui
 use ui.layout as layout
 use raycast.app as app
 use raycast.ext_bridge as ext
@@ -99,14 +99,14 @@ fn start(name: str,cmd: str) -> i64 {
 }
 
 fn stop(child: i64) {
-    ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_ESC)
+    ui.simulate_key(ui.state_get(ST_SEARCH),IUI_KEY_ESC)
     assert ui.state_get(ST_CUR_VIEW) == VIEW_ROOT
     assert ext.process() == 0
     reaped(child)
 }
 
 fn run_action(title: str) {
-    ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_CMD_K)
+    ui.simulate_key(ui.state_get(ST_SEARCH),IUI_KEY_CMD_K)
     assert ui.state_get(ST_POP_OPEN) == 1
     let w = ui.state_get(ST_ACT_LIST)
     var i: i64 = 0
@@ -138,7 +138,7 @@ fn checklist() {
     run_action("Create Checklist")
     wait_for("Form",0)
     assert ui.state_get(ST_CUR_VIEW) == VIEW_EXT_FORM && ext.navigation_depth() == 2
-    ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_ESC)
+    ui.simulate_key(ui.state_get(ST_SEARCH),IUI_KEY_ESC)
     wait_for("List",0)
     assert ext.navigation_depth() == 1
     run_action("Create Checklist")
@@ -190,7 +190,7 @@ fn grid() {
     // changing the generated palette. Confirm persistence on the next launch.
     ui.simulate_select(ui.state_get(ST_FILTER),1)
     assert ui.get_selected(ui.state_get(ST_FILTER)) == 1
-    ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_RIGHT)
+    ui.simulate_key(ui.state_get(ST_SEARCH),IUI_KEY_RIGHT)
     let moved = os.epoch_ms()+3000
     while ext.selection() != 1 && os.epoch_ms() < moved { tick() }
     assert ext.selection() == 1
@@ -279,12 +279,12 @@ fn local_bridge() {
     app.on_event(RC_EV_ACT_SEL,panel,0)
     wait_for("Detail",0)
     assert str.eq(ui.get_text(ext.body_widget()),"Nested") == 1
-    ui.simulate_key(search,NUI_KEY_ESC)
+    ui.simulate_key(search,IUI_KEY_ESC)
     wait_for("List",1)
-    ui.simulate_key(search,NUI_KEY_CMD_D)
+    ui.simulate_key(search,IUI_KEY_CMD_D)
     wait_for("Detail",0)
     assert str.eq(ui.get_text(ext.body_widget()),"Direct") == 1
-    ui.simulate_key(search,NUI_KEY_ESC)
+    ui.simulate_key(search,IUI_KEY_ESC)
     wait_for("List",1)
     run_action("Gallery")
     wait_for("Grid",1)
@@ -301,7 +301,7 @@ fn local_bridge() {
     wait_for("Grid",1)
     println(ext.message())
     assert str.eq(ext.message(),"blue+red / 2026-02-01 / /tmp/a,b / Hello bridge\n\t\\🚀") == 1
-    ui.simulate_key(search,NUI_KEY_ESC)
+    ui.simulate_key(search,IUI_KEY_ESC)
     wait_for("List",1)
     stop(a)
     let b = start("bridge-probe","status")
@@ -399,10 +399,10 @@ fn probe(name: str) {
         assert str.eq(layout.get_text(ui.state_get(ST_TOAST_LBL)),ext.message()) == 1
     } else if ready >= 12 && ui.proc_is_alive(child) == 1 {
         println(str.concat("rows ",str.from_i64(ext.row_count())))
-        ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_CMD_K)
+        ui.simulate_key(ui.state_get(ST_SEARCH),IUI_KEY_CMD_K)
         let opened = ui.state_get(ST_POP_OPEN)
         let actions = layout.item_count(ui.state_get(ST_ACT_LIST))
-        ui.simulate_key(ui.state_get(ST_SEARCH),NUI_KEY_ESC)
+        ui.simulate_key(ui.state_get(ST_SEARCH),IUI_KEY_ESC)
         let closed = ui.state_get(ST_POP_OPEN)
         ext.leave()
         reaped(child)

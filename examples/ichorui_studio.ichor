@@ -1,6 +1,6 @@
-// Ichor NUI Studio v1.0 · one component tree for desktop and Wasm32.
-use std.nui as ui
-use std.nui_ui as rx
+// IchorUI Studio v1.0 · one component tree for desktop and Wasm32.
+use std.ichorui as ui
+use std.ichorui_rx as rx
 
 // Share signals by name across tabs. Local controls capture their own handles.
 fn signal(name: str) -> i64 { rx.named_i64(name, 0) }
@@ -18,7 +18,7 @@ fn status(parent: i64, name: str) {
 fn toolbar(parent: i64) -> i64 {
     let row = ui.hstack(parent)
     ui.set_gap(row, 12)
-    ui.set_align(row, NUI_ALIGN_CENTER)
+    ui.set_align(row, IUI_ALIGN_CENTER)
     row
 }
 
@@ -216,25 +216,25 @@ fn inspect_node(tree: i64, id: i64) {
     let label = ui.tree_node_label(tree, id)
     let inspector = value("inspector")
     ui.richtext_clear(inspector)
-    ui.richtext_span(inspector, label, -1, -1, NUI_RT_BOLD, 0)
+    ui.richtext_span(inspector, label, -1, -1, IUI_RT_BOLD, 0)
     ui.richtext_span(inspector, "    ", -1, -1, 0, 0)
     if folder == 1 {
         let state = if ui.tree_is_expanded(tree, id) == 1 { "Open folder" } else { "Closed folder" }
-        ui.richtext_span(inspector, state, 0xe2b965, 0x362b20, NUI_RT_CODE, 0)
+        ui.richtext_span(inspector, state, 0xe2b965, 0x362b20, IUI_RT_CODE, 0)
     } else {
         let language = if ui.str_eq(label, "worker.mjs") == 1 { "JavaScript module" } else { "Ichor source" }
-        ui.richtext_span(inspector, language, 0xffb7a7, 0x462322, NUI_RT_CODE, 0)
+        ui.richtext_span(inspector, language, 0xffb7a7, 0x462322, IUI_RT_CODE, 0)
     }
     ui.richtext_span(inspector, "\n\n", -1, -1, 0, 0)
     ui.richtext_span(inspector, ui.sarr_get(value("descriptions"), id), -1, -1, 0, 0)
-    ui.richtext_span(inspector, "\n\nSelection\n", -1, -1, NUI_RT_BOLD, 0)
-    ui.richtext_span(inspector, "let ", 0xffa294, 0x0b0c14, NUI_RT_MONO, 0)
-    ui.richtext_span(inspector, "node = ", 0xeae0cc, 0x0b0c14, NUI_RT_MONO, 0)
-    ui.richtext_span(inspector, "ui.get_selected(tree)", 0xe2b965, 0x0b0c14, NUI_RT_MONO, 0)
-    ui.richtext_span(inspector, "\n\nBenchmarks\n", -1, -1, NUI_RT_BOLD, 0)
-    ui.richtext_span(inspector, "Open DataGrid", -1, -1, NUI_RT_LINK | NUI_RT_UNDERLINE, 1)
+    ui.richtext_span(inspector, "\n\nSelection\n", -1, -1, IUI_RT_BOLD, 0)
+    ui.richtext_span(inspector, "let ", 0xffa294, 0x0b0c14, IUI_RT_MONO, 0)
+    ui.richtext_span(inspector, "node = ", 0xeae0cc, 0x0b0c14, IUI_RT_MONO, 0)
+    ui.richtext_span(inspector, "ui.get_selected(tree)", 0xe2b965, 0x0b0c14, IUI_RT_MONO, 0)
+    ui.richtext_span(inspector, "\n\nBenchmarks\n", -1, -1, IUI_RT_BOLD, 0)
+    ui.richtext_span(inspector, "Open DataGrid", -1, -1, IUI_RT_LINK | IUI_RT_UNDERLINE, 1)
     ui.richtext_span(inspector, "    ·    ", -1, -1, 0, 0)
-    ui.richtext_span(inspector, "View motion", -1, -1, NUI_RT_LINK | NUI_RT_UNDERLINE, 2)
+    ui.richtext_span(inspector, "View motion", -1, -1, IUI_RT_LINK | IUI_RT_UNDERLINE, 2)
     ui.richtext_commit(inspector)
     remember("visible nodes", ui.tree_vis_count(tree))
 }
@@ -273,9 +273,9 @@ fn explorer(tabs: i64) {
     remember("folders", ui.arr_new(32))
     ui.begin_update()
     let lib = node(tree, -1, "std/", 1, "Portable libraries and target-specific overlays.")
-    let _ = node(tree, lib, "nui.ichor", 0, "Desktop widgets, event dispatch and bindings.")
-    let _ = node(tree, lib, "nui.wasm32.ichor", 0, "Wasm command stream and browser state bridge.")
-    let _ = node(tree, lib, "nui_ui.ichor", 0, "Signals, actions and dynamic component lists.")
+    let _ = node(tree, lib, "ichorui.ichor", 0, "Desktop widgets, event dispatch and bindings.")
+    let _ = node(tree, lib, "ichorui.wasm32.ichor", 0, "Wasm command stream and browser state bridge.")
+    let _ = node(tree, lib, "ichorui_rx.ichor", 0, "Signals, actions and dynamic component lists.")
     let views = node(tree, -1, "ui/", 1, "Layout, platform adapters and browser packaging.")
     let _ = node(tree, views, "layout.ichor", 0, "Measures widgets and arranges the retained tree.")
     let _ = node(tree, views, "web_pack.ichor", 0, "Builds the HTML host for a Wasm application.")
@@ -349,7 +349,7 @@ fn draw_chart() {
     ui.canvas_commit(canvas)
 }
 
-// NUI advances the spring on its frame clock. The custom chart samples the
+// IchorUI advances the spring on its frame clock. The custom chart samples the
 // slider at 60 Hz only during a spring. The live bar series needs just 10 Hz.
 fn chart_timer() {
     var ms: i64 = 0
@@ -398,7 +398,7 @@ fn vector_canvas(tabs: i64) {
     remember("slider", slider)
     rx.bind_text_i64(ui.label(bar, ""), load, "Load  ", "%")
     let panel = ui.card(page)
-    ui.set_align(panel, NUI_ALIGN_CENTER)
+    ui.set_align(panel, IUI_ALIGN_CENTER)
     let chart = ui.canvas(panel, 860, 310, action("point"))
     ui.set_a11y_label(chart, "Benchmark chart")
     ui.set_radius(chart, 10)
@@ -406,12 +406,12 @@ fn vector_canvas(tabs: i64) {
     let _ = rx.primary_button(bar, "Animate Spring", |w: i64, v: i64| {
         let start = ui.get_value(slider)
         let goal = if start > 50 { 24 } else { 84 }
-        let spring = ui.anim_spring(slider, NUI_ANIM_VALUE, start * 1000, goal * 1000, 140, 15, action("settle"))
+        let spring = ui.anim_spring(slider, IUI_ANIM_VALUE, start * 1000, goal * 1000, 140, 15, action("settle"))
         remember("spring", spring)
         chart_timer()
     })
     let _ = rx.button(bar, "Fade Pulse", |w: i64, v: i64| {
-        let _ = ui.anim_tween(chart, NUI_ANIM_OPACITY, ui.get_opacity(chart), 240, 380, NUI_EASE_IN_OUT, action("fade in"))
+        let _ = ui.anim_tween(chart, IUI_ANIM_OPACITY, ui.get_opacity(chart), 240, 380, IUI_EASE_IN_OUT, action("fade in"))
     })
     // The timer reuses the labels instead of allocating a string every frame.
     let labels = ui.sarr_new(101)
@@ -515,7 +515,7 @@ fn close_inspector() {
     remember("dialog", 0)
     // On Wasm, destroying a window closes it and decrements the open count.
     // Sending an additional close before destruction would count it twice.
-    if ui.platform() != NUI_PLAT_WEB { ui.close_window(dialog) }
+    if ui.platform() != IUI_PLAT_WEB { ui.close_window(dialog) }
     ui.destroy_widget(dialog)
     remember("widgets", ui.live_widget_count())
 }
@@ -571,7 +571,7 @@ fn lifecycle(tabs: i64) {
     ui.set_max_size(scroll, 0, 280)
     let _ = ui.spacer(buttons)
     let _ = ui.label(buttons, "Scrollbars")
-    let policy = rx.sig_i64(NUI_SCROLL_THIN)
+    let policy = rx.sig_i64(IUI_SCROLL_THIN)
     let change = rx.action_id()
     let picker = ui.select(buttons, change)
     ui.set_a11y_label(picker, "Scrollbars")
@@ -634,7 +634,7 @@ fn controls(tabs: i64) {
     let find = rx.input(tools, "Find in scratchpad…", |query: str| { search_notes() })
     ui.set_a11y_label(find, "Find in scratchpad")
     remember("find", find)
-    let editor = ui.textarea(scratch, "Ichor NUI Studio\n\nUse the load slider to change the chart in Vector Canvas.\nTry a search in any language.  世界  ·  世界へようこそ", action("notes"))
+    let editor = ui.textarea(scratch, "IchorUI Studio\n\nUse the load slider to change the chart in Vector Canvas.\nTry a search in any language.  世界  ·  世界へようこそ", action("notes"))
     let _ = rx.primary_button(tools, "Copy to Clipboard", |w: i64, v: i64| {
         ui.clipboard_set(ui.get_text(editor))
         rx.set_str(text("result"), "Copied to clipboard")
@@ -655,44 +655,44 @@ fn controls(tabs: i64) {
 
 pub fn on_event(ev: i64, wid: i64, val: i64) {
     let kind = ui.last_event_kind()
-    if kind == NUI_EV_CLOSE {
+    if kind == IUI_EV_CLOSE {
         if wid == value("dialog") { close_inspector() }
         return
     }
-    if kind == NUI_EV_CHANGE && wid == value("slider") {
+    if kind == IUI_EV_CHANGE && wid == value("slider") {
         ui.anim_cancel(value("spring"))
         chart_timer()
     }
     if rx.handle(ev, wid, val) != 0 { return }
-    if kind == NUI_EV_TAB {
+    if kind == IUI_EV_TAB {
         show_tab(val)
-    } else if kind == NUI_EV_LINK {
+    } else if kind == IUI_EV_LINK {
         let page = if val == 1 { 0 } else { 2 }
         ui.set_selected(value("tabs"), page)
         show_tab(page)
-    } else if kind == NUI_EV_TIMER && value("canvas active") == 1 {
+    } else if kind == IUI_EV_TIMER && value("canvas active") == 1 {
         if ui.anim_is_running(value("spring")) == 1 {
             remember("load", ui.get_value(value("slider")))
         } else {
             let _ = rx.inc_i64(signal("tick"), 1)
             draw_chart()
         }
-    } else if kind == NUI_EV_ANIM {
+    } else if kind == IUI_EV_ANIM {
         if ev == action("settle") {
             remember("load", val / 1000)
             chart_timer()
         } else if ev == action("fade in") {
-            let _ = ui.anim_tween(wid, NUI_ANIM_OPACITY, val, 1000, 540, NUI_EASE_CUBIC_OUT, 0)
+            let _ = ui.anim_tween(wid, IUI_ANIM_OPACITY, val, 1000, 540, IUI_EASE_CUBIC_OUT, 0)
         }
-    } else if kind == NUI_EV_CANVAS_CLICK {
+    } else if kind == IUI_EV_CANVAS_CLICK {
         inspect_point(val)
-    } else if kind == NUI_EV_TABLE_SORT {
+    } else if kind == IUI_EV_TABLE_SORT {
         select_first(wid)
-    } else if kind == NUI_EV_CELL_EDIT {
+    } else if kind == IUI_EV_CELL_EDIT {
         save_edit(wid)
     } else if ev == action("select row") {
-        inspect_row(wid, val, if kind == NUI_EV_ACTIVATE { "Opened  " } else { "Selected  " })
-    } else if ev == action("select node") || kind == NUI_EV_TREE_TOGGLE {
+        inspect_row(wid, val, if kind == IUI_EV_ACTIVATE { "Opened  " } else { "Selected  " })
+    } else if ev == action("select node") || kind == IUI_EV_TREE_TOGGLE {
         inspect_node(wid, val)
     } else if ev == action("add") {
         resize_cards(value("card count") + 1)
@@ -706,19 +706,19 @@ pub fn on_event(ev: i64, wid: i64, val: i64) {
         show_menu()
     } else if ev == action("post") {
         ui.post_event(value("window"), action("delivered"), 1)
-    } else if kind == NUI_EV_POST {
+    } else if kind == IUI_EV_POST {
         let _ = rx.inc_i64(signal("posts"), val)
-    } else if kind == NUI_EV_DROP {
+    } else if kind == IUI_EV_DROP {
         rx.set_str(text("files"), ui.str_concat("Dropped    ", ui.drop_paths()))
     } else if ev == action("notes") {
-        if kind == NUI_EV_CHANGE || kind == NUI_EV_SUBMIT { search_notes() }
+        if kind == IUI_EV_CHANGE || kind == IUI_EV_SUBMIT { search_notes() }
     }
 }
 
 pub fn main() -> i64 {
-    let win = ui.window("Ichor NUI Studio", 1120, 760)
+    let win = ui.window("IchorUI Studio", 1120, 760)
     remember("window", win)
-    let theme = rx.sig_i64(NUI_THEME_ICHOR)
+    let theme = rx.sig_i64(IUI_THEME_ICHOR)
     rx.bind_theme(win, theme)
     let root = ui.vstack(win)
     ui.set_flex(root, 1)
@@ -726,7 +726,7 @@ pub fn main() -> i64 {
     ui.set_gap(root, 16)
     let header = toolbar(root)
     ui.set_a11y_role(header, "banner")
-    let title = ui.heading(header, "Ichor NUI Studio")
+    let title = ui.heading(header, "IchorUI Studio")
     ui.set_font_size(title, 25)
     let _ = ui.badge(header, "v1.0")
     let _ = ui.badge(header, ui.platform_name())

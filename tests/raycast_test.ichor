@@ -5,7 +5,7 @@
 // Embedded @raycast/api JS VM + Store), Navigation Stack, Hero Calculator, 8-Column Emoji Grid,
 // 16-Layout Window Management, Floating Cmd+K Action Panel, Focus Pomodoro, and Preferences!
 
-use std.nui as ui
+use std.ichorui as ui
 use raycast.calc as calc
 use raycast.tools as tools
 use raycast.emoji as emoji
@@ -113,15 +113,15 @@ pub fn run_raycast_checks() -> i64 {
     // Inline Hero Calculator Card on Root Search + Enter Copy + Calculator History persistence
     ui.simulate_text(search, "20% of 450")
     if app.state_slot(ST_ROW_CNT) < 2 { return 9001 }
-    ui.simulate_key(search, NUI_KEY_DOWN)
-    ui.simulate_key(search, NUI_KEY_UP)
+    ui.simulate_key(search, IUI_KEY_DOWN)
+    ui.simulate_key(search, IUI_KEY_UP)
     app.on_event(RC_EV_PRI_ACT, 0, 0)
     if has_substr(ui.get_text(app.state_slot(ST_TOAST_LBL)), "90") == 0 { return 9002 }
 
     // Floating Cmd+K Action Panel Popover open & Esc dismiss
-    ui.simulate_key(search, NUI_KEY_CMD_K)
+    ui.simulate_key(search, IUI_KEY_CMD_K)
     if app.state_slot(ST_POP_OPEN) != 1 || app.state_slot(ST_ACT_CNT) < 4 { return 9003 }
-    ui.simulate_key(search, NUI_KEY_ESC)
+    ui.simulate_key(search, IUI_KEY_ESC)
     if app.state_slot(ST_POP_OPEN) != 0 { return 9004 }
 
     // Navigation Stack: Push Emoji 8-Column Grid -> Filter -> Copy -> Back to Root
@@ -171,13 +171,13 @@ pub fn run_raycast_checks() -> i64 {
 
     // Command Alias ("cb" -> Clipboard History) + Cmd+1 Quick-Select
     ui.simulate_text(search, "cb")
-    ui.simulate_key(search, NUI_KEY_CMD_1)
+    ui.simulate_key(search, IUI_KEY_CMD_1)
     if app.state_slot(ST_CUR_VIEW) != VIEW_CLIPBOARD { return 9017 }
     app.on_event(RC_EV_BACK, 0, 0)
 
     // Signature Tab -> Quick AI Chat (honest offline/unconfigured check, zero fake replies)
     ui.simulate_text(search, "")
-    ui.simulate_key(search, NUI_KEY_TAB)
+    ui.simulate_key(search, IUI_KEY_TAB)
     if app.state_slot(ST_CUR_VIEW) != VIEW_AI_CHAT { return 9018 }
     app.on_event(RC_EV_BACK, 0, 0)
 
@@ -187,20 +187,20 @@ pub fn run_raycast_checks() -> i64 {
     app.on_event(RC_EV_BACK, 0, 0)
 
     // Opening, leaving and covering a page: each key press is one layout pass
-    if ui.platform() != NUI_PLAT_WEB {
+    if ui.platform() != IUI_PLAT_WEB {
         ui.simulate_text(search, "")
         var p0 = ui.layout_passes()
-        ui.simulate_key(search, NUI_KEY_CMD_COMMA)
+        ui.simulate_key(search, IUI_KEY_CMD_COMMA)
         if app.state_slot(ST_CUR_VIEW) != VIEW_PREFS { return 9020 }
         if ui.layout_passes() != p0 + 1 { return 9021 }
         p0 = ui.layout_passes()
-        ui.simulate_key(search, NUI_KEY_ESC)
+        ui.simulate_key(search, IUI_KEY_ESC)
         if app.state_slot(ST_CUR_VIEW) != VIEW_ROOT { return 9022 }
         if ui.layout_passes() != p0 + 1 { return 9023 }
         p0 = ui.layout_passes()
-        ui.simulate_key(search, NUI_KEY_CMD_K)
+        ui.simulate_key(search, IUI_KEY_CMD_K)
         if app.state_slot(ST_POP_OPEN) != 1 || ui.rect_h(app.state_slot(ST_POPOVER)) <= 0 { return 9024 }
-        ui.simulate_key(search, NUI_KEY_ESC)
+        ui.simulate_key(search, IUI_KEY_ESC)
         if app.state_slot(ST_POP_OPEN) != 0 { return 9025 }
         if ui.layout_passes() != p0 + 2 { return 9026 }
 
@@ -248,7 +248,7 @@ pub fn run_raycast_checks() -> i64 {
     // Scroll down past the initial viewport to exercise virtualized row recycling
     var sk: i64 = 0
     while sk < 16 {
-        ui.simulate_key(search, NUI_KEY_DOWN)
+        ui.simulate_key(search, IUI_KEY_DOWN)
         sk += 1
     }
     if app.state_slot(ST_ROW_SEL) < 15 { return 9045 }

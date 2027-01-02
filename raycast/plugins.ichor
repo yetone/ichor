@@ -6,7 +6,7 @@
 //
 // Zero static mut, zero Vec — compiles identically to macOS, Linux x64/ARM64, Windows x64 & Web Wasm32!
 
-use std.nui as ui
+use std.ichorui as ui
 use raycast.calc as calc
 use raycast.tools as tools
 use raycast.store as store
@@ -91,7 +91,7 @@ fn add_ext(h: i64, id: str, title: str, author: str, cat: str, desc: str, icon: 
 
 fn seed_builtin_extensions(h: i64) {
     // 1. GitHub Search Extension (REAL JS executed by embedded @raycast/api VM!)
-    let gh_js = "Raycast.addSection('GitHub Quick Actions');\nRaycast.addItem('@search', 'Search GitHub Repositories', 'query: ' + query, 'Open Browser', 'https://github.com/search?q=' + query, 'https://github.com/search?q=' + query, 6316128);\nRaycast.addItem('@git', 'My Open Pull Requests', 'github.com/pulls', 'Shortcut', 'https://github.com/pulls', 'https://github.com/pulls', 3461993);\nRaycast.addItem('@info', 'My Assigned Issues', 'github.com/issues', 'Shortcut', 'https://github.com/issues', 'https://github.com/issues', 10980346);\nRaycast.addItem('@sparkles', 'Trending Repositories Today', 'github.com/trending', 'Explore', 'https://github.com/trending', 'https://github.com/trending', 16735324);\nRaycast.addItem('@code', 'yetone/ichor', '100% Pure-Ichor Language & std.nui', 'Starred', 'https://github.com/yetone/ichor', 'https://github.com/yetone/ichor', 6514417);\nRaycast.setDetail('# GitHub Extension (@raycast/api)\\n\\nExecuted live inside IchorCast JS Extension VM.\\nType any repository or issue query in the search bar and press Enter to search GitHub.');"
+    let gh_js = "Raycast.addSection('GitHub Quick Actions');\nRaycast.addItem('@search', 'Search GitHub Repositories', 'query: ' + query, 'Open Browser', 'https://github.com/search?q=' + query, 'https://github.com/search?q=' + query, 6316128);\nRaycast.addItem('@git', 'My Open Pull Requests', 'github.com/pulls', 'Shortcut', 'https://github.com/pulls', 'https://github.com/pulls', 3461993);\nRaycast.addItem('@info', 'My Assigned Issues', 'github.com/issues', 'Shortcut', 'https://github.com/issues', 'https://github.com/issues', 10980346);\nRaycast.addItem('@sparkles', 'Trending Repositories Today', 'github.com/trending', 'Explore', 'https://github.com/trending', 'https://github.com/trending', 16735324);\nRaycast.addItem('@code', 'yetone/ichor', '100% Pure-Ichor Language & std.ichorui', 'Starred', 'https://github.com/yetone/ichor', 'https://github.com/yetone/ichor', 6514417);\nRaycast.setDetail('# GitHub Extension (@raycast/api)\\n\\nExecuted live inside IchorCast JS Extension VM.\\nType any repository or issue query in the search bar and press Enter to search GitHub.');"
     add_ext(h, "github", "GitHub", "IchorCast Core", "Developer Tools", "Search repositories, pull requests, issues, trending repos, and open GitHub directly from IchorCast.", "@github", 0x464B58, gh_js, 1)
 
     // 2. World Clock Extension (Dynamic real-time cities using ctx.now)
@@ -554,7 +554,7 @@ fn eval_jsx_source(h: i64, cctx: i64, code: str, query: str, now_s: i64) -> i64 
                     if ilen >= 12 && ui.str_eq(ui.str_slice(inner, 0, 12), "List.Section") == 1 {
                         let ttl = jsx_interp(cctx, jsx_attr(inner, "title"), query, now_s)
                         if str.len(ql) == 0 && str.len(ttl) > 0 {
-                            out_push(h, NUI_RITEM_SECTION, "", ttl, "", "", "", "", -1)
+                            out_push(h, IUI_RITEM_SECTION, "", ttl, "", "", "", "", -1)
                         }
                     } else if ilen >= 9 && ui.str_eq(ui.str_slice(inner, 0, 9), "List.Item") == 1 {
                         let ico = jsx_interp(cctx, jsx_attr(inner, "icon"), query, now_s)
@@ -566,7 +566,7 @@ fn eval_jsx_source(h: i64, cctx: i64, code: str, query: str, now_s: i64) -> i64 
                         let cs = jsx_attr(inner, "color")
                         let col = if str.len(cs) > 0 { ui.str_to_i64(cs) } else { 0x3B82F6 }
                         if str.len(ql) == 0 || tools.fuzzy_match(ql, ttl) > 0 || tools.fuzzy_match(ql, sub) > 0 || tools.fuzzy_match(ql, acc) > 0 {
-                            out_push(h, NUI_RITEM_ROW, if str.len(ico) > 0 { ico } else { "@layers" }, ttl, sub, acc, if str.len(cp) > 0 { cp } else { ttl }, u, col)
+                            out_push(h, IUI_RITEM_ROW, if str.len(ico) > 0 { ico } else { "@layers" }, ttl, sub, acc, if str.len(cp) > 0 { cp } else { ttl }, u, col)
                         }
                     }
                 } else if ilen >= 4 && ui.str_eq(ui.str_slice(inner, 0, 4), "Grid") == 1 {
@@ -580,7 +580,7 @@ fn eval_jsx_source(h: i64, cctx: i64, code: str, query: str, now_s: i64) -> i64 
                         let cs = jsx_attr(inner, "color")
                         let col = if str.len(cs) > 0 { ui.str_to_i64(cs) } else { -1 }
                         if str.len(ql) == 0 || tools.fuzzy_match(ql, ttl) > 0 || tools.fuzzy_match(ql, sub) > 0 {
-                            out_push(h, NUI_RITEM_GRID, ico, ttl, sub, if str.len(cp) > 0 { cp } else { ttl }, if str.len(cp) > 0 { cp } else { ttl }, "", col)
+                            out_push(h, IUI_RITEM_GRID, ico, ttl, sub, if str.len(cp) > 0 { cp } else { ttl }, if str.len(cp) > 0 { cp } else { ttl }, "", col)
                         }
                     }
                 } else if ilen >= 6 && ui.str_eq(ui.str_slice(inner, 0, 6), "Detail") == 1 {
@@ -670,7 +670,7 @@ fn exec_js_stmt(h: i64, cctx: i64, ext_id: str, raw_line: str, ql: str, args: i6
             let ac = parse_call_args(h, cctx, ext_id, a_raw, args, now_s)
             if ui.str_eq(method, "addSection") == 1 && ac >= 1 {
                 if str.len(ql) == 0 {
-                    out_push(h, NUI_RITEM_SECTION, "", ui.sarr_get(args, 0), "", "", "", "", -1)
+                    out_push(h, IUI_RITEM_SECTION, "", ui.sarr_get(args, 0), "", "", "", "", -1)
                 }
             } else if ui.str_eq(method, "addItem") == 1 && ac >= 4 {
                 let ico = ui.sarr_get(args, 0)
@@ -681,7 +681,7 @@ fn exec_js_stmt(h: i64, cctx: i64, ext_id: str, raw_line: str, ql: str, args: i6
                 let u = if ac >= 6 { ui.sarr_get(args, 5) } else { "" }
                 let col = if ac >= 7 { ui.str_to_i64(ui.sarr_get(args, 6)) } else { -1 }
                 if str.len(ql) == 0 || tools.fuzzy_match(ql, ttl) > 0 || tools.fuzzy_match(ql, sub) > 0 || tools.fuzzy_match(ql, acc) > 0 {
-                    out_push(h, NUI_RITEM_ROW, ico, ttl, sub, acc, cp, u, col)
+                    out_push(h, IUI_RITEM_ROW, ico, ttl, sub, acc, cp, u, col)
                 }
             } else if ui.str_eq(method, "addGridItem") == 1 && ac >= 4 {
                 ui.arr_set(h, 18, EXT_VIEW_GRID)
@@ -691,7 +691,7 @@ fn exec_js_stmt(h: i64, cctx: i64, ext_id: str, raw_line: str, ql: str, args: i6
                 let cp = ui.sarr_get(args, 3)
                 let col = if ac >= 5 { ui.str_to_i64(ui.sarr_get(args, 4)) } else { -1 }
                 if str.len(ql) == 0 || tools.fuzzy_match(ql, ttl) > 0 || tools.fuzzy_match(ql, sub) > 0 {
-                    out_push(h, NUI_RITEM_GRID, ico, ttl, sub, cp, cp, "", col)
+                    out_push(h, IUI_RITEM_GRID, ico, ttl, sub, cp, cp, "", col)
                 }
             } else if ui.str_eq(method, "setDetail") == 1 && ac >= 1 {
                 ui.sarr_set(ui.arr_get(h, 28), 0, ui.sarr_get(args, 0))

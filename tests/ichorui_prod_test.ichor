@@ -1,9 +1,9 @@
-// Production NUI integration checks, shared by the four native targets and Wasm32.
-// Use ICHOR_NUI_HEADLESS=1 on native (under Xvfb for GTK). This keeps post_event
+// Production IchorUI integration checks, shared by the four native targets and Wasm32.
+// Use ICHORUI_HEADLESS=1 on native (under Xvfb for GTK). This keeps post_event
 // synchronous without running the platform event loop.
 
-use std.nui as ui
-use std.nui_ui as rx
+use std.ichorui as ui
+use std.ichorui_rx as rx
 
 // Capture the complete callback payload. In particular, native simulated drop
 // paths are only valid until the callback returns.
@@ -14,7 +14,7 @@ pub fn production_event(ev: i64, wid: i64, val: i64) {
     rx.set_i64(rx.named_i64("action", 0), ev)
     rx.set_i64(rx.named_i64("widget", 0), wid)
     rx.set_i64(rx.named_i64("value", 0), val)
-    if kind == NUI_EV_DROP {
+    if kind == IUI_EV_DROP {
         rx.set_str(rx.named_str("paths", ""), ui.drop_paths())
     }
 }
@@ -33,7 +33,7 @@ fn check_signals(win: i64, root: i64) {
     let level = rx.sig_i64(12)
     let active = rx.sig_i64(0)
     let title = rx.sig_str("Ready")
-    let theme = rx.sig_i64(NUI_THEME_ICHOR)
+    let theme = rx.sig_i64(IUI_THEME_ICHOR)
     let meter = ui.label(root, "")
     let status = ui.label(root, "")
     let progress = ui.progress(root, 0, 100)
@@ -44,7 +44,7 @@ fn check_signals(win: i64, root: i64) {
     assert ui.str_eq(ui.get_text(meter), "Level 12%") == 1
     assert ui.str_eq(ui.get_text(status), "[Ready]") == 1
     assert ui.get_value(progress) == 12
-    assert ui.get_theme(win) == NUI_THEME_ICHOR
+    assert ui.get_theme(win) == IUI_THEME_ICHOR
     rx.set_str(title, "完成")
     assert ui.str_eq(rx.get_str(title), "完成") == 1
     assert ui.str_eq(ui.get_text(status), "[完成]") == 1
@@ -67,11 +67,11 @@ fn check_signals(win: i64, root: i64) {
     assert ui.focus_prev(win) == first
     // Native focus traversal exposes the actual visible, enabled controls.
     // On Web these steps are applied by the DOM host.
-    if ui.platform() != NUI_PLAT_WEB { assert first == toggle && second == mirror }
+    if ui.platform() != IUI_PLAT_WEB { assert first == toggle && second == mirror }
     ui.simulate_click(toggle)
     assert rx.get_i64(active) == 1 && ui.get_checked(mirror) == 1
     assert rx.is_visible(plus) == 1 && rx.is_enabled(reset) == 1
-    if ui.platform() != NUI_PLAT_WEB {
+    if ui.platform() != IUI_PLAT_WEB {
         assert ui.focus_prev(win) == reset
         assert ui.focus_prev(win) == plus
     }
@@ -89,14 +89,14 @@ fn check_signals(win: i64, root: i64) {
     assert ui.get_checked(toggle) == 0 && ui.get_checked(mirror) == 0
     assert rx.is_visible(plus) == 0 && rx.is_enabled(reset) == 0
     var p: i64 = 0
-    while p < NUI_THEME_COUNT {
+    while p < IUI_THEME_COUNT {
         ui.simulate_select(picker, p)
         assert rx.get_i64(theme) == p && ui.get_theme(win) == p
         p += 1
     }
-    rx.set_i64(theme, NUI_THEME_ICHOR)
-    assert ui.get_selected(picker) == NUI_THEME_ICHOR
-    assert ui.get_theme(win) == NUI_THEME_ICHOR
+    rx.set_i64(theme, IUI_THEME_ICHOR)
+    assert ui.get_selected(picker) == IUI_THEME_ICHOR
+    assert ui.get_theme(win) == IUI_THEME_ICHOR
 
     // A replacement binding must stop receiving updates from the old signal.
     let replacement = rx.sig_i64(8)
@@ -328,7 +328,7 @@ fn check_table(root: i64) {
     var asc: i64 = 1
     while asc >= 0 {
         ui.simulate_table_sort(grid, 1)
-        expect_event(NUI_EV_TABLE_SORT, sort_ev, grid, 1)
+        expect_event(IUI_EV_TABLE_SORT, sort_ev, grid, 1)
         assert ui.table_sort_col(grid) == 1 && ui.table_sort_asc(grid) == asc
         i = 0
         while i < 200 {
@@ -372,7 +372,7 @@ fn check_table(root: i64) {
     assert ui.table_begin_edit(grid, 9999, 2) == 1
     assert ui.table_editing_row(grid) == 9999 && ui.table_editing_col(grid) == 2
     assert ui.table_commit_edit(grid, "已完成") == 1
-    expect_event(NUI_EV_CELL_EDIT, edit, grid, 9999 * 256 + 2)
+    expect_event(IUI_EV_CELL_EDIT, edit, grid, 9999 * 256 + 2)
     assert ui.table_editing_row(grid) == -1 && ui.table_last_edit_col(grid) == 2
     assert ui.str_eq(ui.table_last_edit_text(grid), "已完成") == 1
     assert ui.table_begin_edit(grid, 9999, 2) == 1
@@ -397,21 +397,21 @@ fn check_inspector(root: i64) {
     ui.set_split_resizable(split, 1)
     ui.set_split_limits(split, 2000, 8000)
     ui.split_drag_to(split, 4723)
-    expect_event(NUI_EV_SPLIT_RESIZE, resize, split, 4723)
+    expect_event(IUI_EV_SPLIT_RESIZE, resize, split, 4723)
     assert ui.split_ratio_bp(split) == 4723
     ui.split_drag_to(split, 9999)
-    expect_event(NUI_EV_SPLIT_RESIZE, resize, split, 8000)
-    ui.richtext_span(info, "Run ", -1, -1, NUI_RT_BOLD, 0)
-    ui.richtext_span(info, "<build>", 0xFFFFFF, 0x334455, NUI_RT_CODE | NUI_RT_MONO, 0)
+    expect_event(IUI_EV_SPLIT_RESIZE, resize, split, 8000)
+    ui.richtext_span(info, "Run ", -1, -1, IUI_RT_BOLD, 0)
+    ui.richtext_span(info, "<build>", 0xFFFFFF, 0x334455, IUI_RT_CODE | IUI_RT_MONO, 0)
     ui.richtext_newline(info)
-    ui.richtext_span(info, "Inspect", -1, -1, NUI_RT_LINK | NUI_RT_UNDERLINE, 17)
+    ui.richtext_span(info, "Inspect", -1, -1, IUI_RT_LINK | IUI_RT_UNDERLINE, 17)
     ui.richtext_commit(info)
-    assert ui.richtext_span_count(info) == 4 && ui.richtext_span_flags(info, 0) == NUI_RT_BOLD
+    assert ui.richtext_span_count(info) == 4 && ui.richtext_span_flags(info, 0) == IUI_RT_BOLD
     assert ui.richtext_span_bg(info, 1) == 0x334455 && ui.richtext_span_link(info, 3) == 17
     assert ui.str_eq(ui.richtext_plain_text(info), "Run <build>\nInspect") == 1
     let selected = rx.sig_i64(0)
     rx.on_event_fn(link, |w: i64, v: i64| {
-        assert w == info && ui.last_event_kind() == NUI_EV_LINK
+        assert w == info && ui.last_event_kind() == IUI_EV_LINK
         rx.set_i64(selected, v)
     })
     ui.richtext_click_link(info, 17)
@@ -419,22 +419,22 @@ fn check_inspector(root: i64) {
     ui.richtext_clear(info)
     assert ui.richtext_span_count(info) == 0
 
-    let style = rx.sig_i64(NUI_SCROLL_THIN)
+    let style = rx.sig_i64(IUI_SCROLL_THIN)
     rx.effect_i64(style, |mode: i64| { ui.set_scrollbar_style(pane, mode) })
-    assert ui.scrollbar_style(pane) == NUI_SCROLL_THIN
-    rx.set_i64(style, NUI_SCROLL_HIDDEN)
-    assert ui.scrollbar_style(pane) == NUI_SCROLL_HIDDEN
-    rx.set_i64(style, NUI_SCROLL_ALWAYS)
-    assert ui.scrollbar_style(pane) == NUI_SCROLL_ALWAYS
-    rx.set_i64(style, NUI_SCROLL_AUTO)
-    assert ui.scrollbar_style(pane) == NUI_SCROLL_AUTO
+    assert ui.scrollbar_style(pane) == IUI_SCROLL_THIN
+    rx.set_i64(style, IUI_SCROLL_HIDDEN)
+    assert ui.scrollbar_style(pane) == IUI_SCROLL_HIDDEN
+    rx.set_i64(style, IUI_SCROLL_ALWAYS)
+    assert ui.scrollbar_style(pane) == IUI_SCROLL_ALWAYS
+    rx.set_i64(style, IUI_SCROLL_AUTO)
+    assert ui.scrollbar_style(pane) == IUI_SCROLL_AUTO
 }
 
 fn check_motion(root: i64) {
     let meter = ui.progress(root, 0, 100)
     let done = rx.action_id()
-    let spring = ui.anim_spring(meter, NUI_ANIM_VALUE, 0, 80000, 180, 22, done)
-    let fade = ui.anim_tween(meter, NUI_ANIM_OPACITY, 1000, 200, 32, NUI_EASE_IN_OUT, 0)
+    let spring = ui.anim_spring(meter, IUI_ANIM_VALUE, 0, 80000, 180, 22, done)
+    let fade = ui.anim_tween(meter, IUI_ANIM_OPACITY, 1000, 200, 32, IUI_EASE_IN_OUT, 0)
     assert spring > 0 && fade > 0 && ui.anim_step(16) == 2
     assert ui.get_value(meter) > 0 && ui.get_value(meter) < 80
     assert ui.get_opacity(meter) == 600
@@ -446,7 +446,7 @@ fn check_motion(root: i64) {
         frames += 1
     }
     assert ui.anim_active_count() == 0 && ui.get_value(meter) == 80
-    expect_event(NUI_EV_ANIM, done, meter, 80000)
+    expect_event(IUI_EV_ANIM, done, meter, 80000)
 }
 
 fn check_tree(root: i64) {
@@ -454,20 +454,20 @@ fn check_tree(root: i64) {
     let tree = ui.tree(root, rx.action_id(), toggle_ev)
     let src = ui.tree_add_node(tree, -1, "D", "src", 1)
     let lib = ui.tree_add_node(tree, src, "D", "lib", 1)
-    let file = ui.tree_add_node(tree, lib, "F", "nui.ichor", 0)
+    let file = ui.tree_add_node(tree, lib, "F", "ichorui.ichor", 0)
     let _ = ui.tree_add_node(tree, src, "F", "main.ichor", 0)
     let _ = ui.tree_add_node(tree, -1, "F", "README", 0)
     ui.tree_commit(tree)
     assert ui.tree_vis_count(tree) == 2 && ui.tree_is_expanded(tree, src) == 0
-    assert ui.str_eq(ui.tree_node_label(tree, file), "nui.ichor") == 1
+    assert ui.str_eq(ui.tree_node_label(tree, file), "ichorui.ichor") == 1
     ui.simulate_tree_toggle(tree, src)
-    expect_event(NUI_EV_TREE_TOGGLE, toggle_ev, tree, src)
+    expect_event(IUI_EV_TREE_TOGGLE, toggle_ev, tree, src)
     assert ui.tree_vis_count(tree) == 4 && ui.tree_is_expanded(tree, src) == 1
     ui.simulate_tree_toggle(tree, lib)
-    expect_event(NUI_EV_TREE_TOGGLE, toggle_ev, tree, lib)
+    expect_event(IUI_EV_TREE_TOGGLE, toggle_ev, tree, lib)
     assert ui.tree_vis_count(tree) == 5 && ui.tree_selected_node(tree) == lib
     ui.simulate_tree_toggle(tree, src)
-    expect_event(NUI_EV_TREE_TOGGLE, toggle_ev, tree, src)
+    expect_event(IUI_EV_TREE_TOGGLE, toggle_ev, tree, src)
     assert ui.tree_vis_count(tree) == 2 && ui.tree_is_expanded(tree, src) == 0
     ui.tree_set_expanded(tree, src, 1)
     assert ui.tree_vis_count(tree) == 5
@@ -486,7 +486,7 @@ fn check_canvas(root: i64) {
     ui.canvas_text(canvas, 10, 125, "Latency", 14, 0xFFFFFF)
     ui.canvas_commit(canvas)
     ui.simulate_canvas_click(canvas, 287, 119)
-    expect_event(NUI_EV_CANVAS_CLICK, click_ev, canvas, (287 << 16) | 119)
+    expect_event(IUI_EV_CANVAS_CLICK, click_ev, canvas, (287 << 16) | 119)
 }
 
 fn check_interactions(win: i64, root: i64) {
@@ -499,7 +499,7 @@ fn check_interactions(win: i64, root: i64) {
     ui.set_max_size(a, 100, 30)
     ui.set_size(b, 100, 30)
     ui.relayout(win)
-    if ui.platform() != NUI_PLAT_WEB {
+    if ui.platform() != IUI_PLAT_WEB {
         assert ui.rect_w(a) == 100 && ui.rect_h(a) == 30
         assert ui.rect_x(b) == ui.rect_x(a) && ui.rect_y(b) > ui.rect_y(a)
     }
@@ -513,7 +513,7 @@ fn check_interactions(win: i64, root: i64) {
     ui.enable_drop(input, drop_ev)
     let paths = "src/main.ichor\n测试/second file.txt"
     ui.simulate_drop(input, paths)
-    expect_event(NUI_EV_DROP, drop_ev, input, str.len(paths))
+    expect_event(IUI_EV_DROP, drop_ev, input, str.len(paths))
     assert ui.str_eq(rx.get_str(rx.named_str("paths", "")), paths) == 1
     ui.context_menu_begin(win)
     ui.context_menu_add("Inspect", "I", rx.action_id())
@@ -534,7 +534,7 @@ pub fn main() -> i64 {
     assert inspect != post_ev && inspect == rx.named_action("inspect")
     ui.set_handler(production_event)
     ui.post_event(win, post_ev, 123456)
-    expect_event(NUI_EV_POST, post_ev, win, 123456)
+    expect_event(IUI_EV_POST, post_ev, win, 123456)
     let root = ui.vstack(win)
     check_signals(win, root)
     check_closures(root)

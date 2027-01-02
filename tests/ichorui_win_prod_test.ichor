@@ -1,6 +1,6 @@
-// Windows 11 x64. Run with a temporary USERPROFILE and ICHOR_NUI_HEADLESS=0.
+// Windows 11 x64. Run with a temporary USERPROFILE and ICHORUI_HEADLESS=0.
 // Use hidden HWNDs and memory DCs. Headless mode would bypass native post_event.
-use std.nui as ui
+use std.ichorui as ui
 
 extern "user32.dll" {
     fn IsWindow(hwnd: i64) -> i64
@@ -73,9 +73,9 @@ fn on_event(ev: i64, wid: i64, val: i64) {
     last_id = ev
     last_wid = wid
     last_val = val
-    if ui.last_event_kind() == NUI_EV_CHANGE { edits += 1 }
-    if ui.last_event_kind() == NUI_EV_CELL_EDIT { cell_edits += 1 }
-    if ui.last_event_kind() == NUI_EV_POST {
+    if ui.last_event_kind() == IUI_EV_CHANGE { edits += 1 }
+    if ui.last_event_kind() == IUI_EV_CELL_EDIT { cell_edits += 1 }
+    if ui.last_event_kind() == IUI_EV_POST {
         assert ev == POST_ID && val == 0x200000000 + posts
         posts += 1
         if posts == 1 {
@@ -85,7 +85,7 @@ fn on_event(ev: i64, wid: i64, val: i64) {
             pump(0)
         }
     }
-    if ui.last_event_kind() == NUI_EV_DROP {
+    if ui.last_event_kind() == IUI_EV_DROP {
         let paths = ui.drop_paths()
         if drops == 0 { assert str.eq(paths, "C:\\文\nD:\\🐱") == 1 }
         else { assert str.eq(paths, "one.txt\ntwo.txt") == 1 }
@@ -176,7 +176,7 @@ fn test_posts(win: i64) {
     assert tid != 0 && tid != main_tid && posts == 0
     pump(0)
     expect_num("posted event count", posts, 65)
-    expect_event(NUI_EV_POST, POST_ID, win, 0x200000040)
+    expect_event(IUI_EV_POST, POST_ID, win, 0x200000040)
     println("PASS  64 worker posts, nested pump FIFO, 64-bit payloads, UI thread dispatch")
 }
 
@@ -249,7 +249,7 @@ fn test_edit(win: i64, root: i64) {
     let _ = SendMessageW(ui.native_handle(edit), 0x010E, 0, 0)
     expect_num("WM_IME_ENDCOMPOSITION", ui.is_ime_composing(edit), 0)
     expect_num("committed changes", edits, 1)
-    expect_event(NUI_EV_CHANGE, 11, edit, str.len("中文"))
+    expect_event(IUI_EV_CHANGE, 11, edit, str.len("中文"))
     assert str.eq(ui.get_text(edit), "中文") == 1
     println("PASS  DPI v2, 96/192 DPI layout and ClearType, wrap/max, focus, a11y, IME")
 }
@@ -307,18 +307,18 @@ fn test_shell(win: i64) {
     assert str.eq(ui.drop_paths(), "C:\\文\nD:\\🐱") == 1
     ui.simulate_drop(win, "one.txt\ntwo.txt")
     assert drops == 2
-    ui.set_tray(win, "NUI verification", 22)
+    ui.set_tray(win, "IchorUI verification", 22)
     ui.set_tray(win, "Updated", 23)
     if tray_present(hwnd) == 1 {
         ui.set_tray(win, "", 0)
         assert tray_present(hwnd) == 0
-        ui.set_tray(win, "NUI verification", 23)
+        ui.set_tray(win, "IchorUI verification", 23)
         println("PASS  Shell tray icon registered, removed and restored")
     } else {
         println("INFO  Explorer tray rectangle unavailable in this Windows session")
     }
     let _ = SendMessageW(hwnd, 0x8066, 1, 0x0202) // WM_LBUTTONUP
-    assert ui.last_event_kind() == NUI_EV_TRAY && last_id == 23 && last_wid == win
+    assert ui.last_event_kind() == IUI_EV_TRAY && last_id == 23 && last_wid == win
     ui.context_menu_begin(win)
     ui.context_menu_add("Inspect", "I", 24)
     ui.context_menu_add("Open", "O", 25)
@@ -329,7 +329,7 @@ fn test_shell(win: i64) {
     let _ = PostMessageW(hwnd, 0x0100, 0x0D, 1)
     ui.context_menu_show(win, 10, 10)
     let _ = KillTimer(hwnd, 999)
-    expect_event(NUI_EV_CTX_MENU, 24, win, 1)
+    expect_event(IUI_EV_CTX_MENU, 24, win, 1)
     println("PASS  context menu keyboard selection")
     println("PASS  native UTF-16 HDROP, simulate_drop, tray callback")
 }
@@ -405,7 +405,7 @@ fn test_image(win: i64, root: i64) {
     // A 2 x 1 RGB PNG, both pixels #3366CC. Letterboxing in a square
     // preview must leave the top and bottom margins free of image data.
     let png = enc.base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEklEQVR4AQEHAPj/ADNmzDNmzAiYAss1mDEIAAAAAElFTkSuQmCC")
-    let name = str.concat("nui-win-", str.concat(str.from_i64(os.getpid()), ".png"))
+    let name = str.concat("iui-win-", str.concat(str.from_i64(os.getpid()), ".png"))
     let path = str.concat(ui.home_dir(), str.concat("\\", name))
     assert fs.write_bytes(path, png) == 1
     let image = ui.image(root, path)
@@ -437,13 +437,13 @@ fn check_scrollbars(wid: i64, overflow: i64) {
     let hwnd = ui.native_handle(wid)
     assert IsWindow(hwnd) != 0
     let vertical = 0x00200000 // WS_VSCROLL
-    ui.set_scrollbar_style(wid, NUI_SCROLL_ALWAYS)
+    ui.set_scrollbar_style(wid, IUI_SCROLL_ALWAYS)
     expect_num("ALWAYS vertical", GetWindowLongW(hwnd, -16) & vertical, vertical)
-    ui.set_scrollbar_style(wid, NUI_SCROLL_HIDDEN)
+    ui.set_scrollbar_style(wid, IUI_SCROLL_HIDDEN)
     expect_num("HIDDEN both axes", GetWindowLongW(hwnd, -16) & 0x00300000, 0)
-    ui.set_scrollbar_style(wid, NUI_SCROLL_THIN)
+    ui.set_scrollbar_style(wid, IUI_SCROLL_THIN)
     expect_num("THIN native vertical", GetWindowLongW(hwnd, -16) & vertical, overflow * vertical)
-    ui.set_scrollbar_style(wid, NUI_SCROLL_AUTO)
+    ui.set_scrollbar_style(wid, IUI_SCROLL_AUTO)
     expect_num("AUTO vertical", GetWindowLongW(hwnd, -16) & vertical, overflow * vertical)
 }
 
@@ -486,18 +486,18 @@ fn styled_text(root: i64) -> i64 {
     let rt = ui.richtext(root, 41)
     ui.set_size(rt, 180, 150)
     // Full blocks give us solid interior foreground pixels under ClearType.
-    ui.richtext_span(rt, "█Bold ", 0x00FF00, 0x443322, NUI_RT_BOLD, 0)
-    ui.richtext_span(rt, "italic ", -1, -1, NUI_RT_ITALIC, 0)
-    ui.richtext_span(rt, "code", -1, -1, NUI_RT_MONO | NUI_RT_CODE, 0)
+    ui.richtext_span(rt, "█Bold ", 0x00FF00, 0x443322, IUI_RT_BOLD, 0)
+    ui.richtext_span(rt, "italic ", -1, -1, IUI_RT_ITALIC, 0)
+    ui.richtext_span(rt, "code", -1, -1, IUI_RT_MONO | IUI_RT_CODE, 0)
     ui.richtext_newline(rt)
-    ui.richtext_span(rt, "█Open a wrapped link with several words and a 🐱", -1, 0x1256AB, NUI_RT_LINK | NUI_RT_UNDERLINE, 72)
-    ui.richtext_span(rt, "\n文", -1, 0xBB2277, NUI_RT_BOLD | NUI_RT_ITALIC | NUI_RT_STRIKE | NUI_RT_LINK, 73)
+    ui.richtext_span(rt, "█Open a wrapped link with several words and a 🐱", -1, 0x1256AB, IUI_RT_LINK | IUI_RT_UNDERLINE, 72)
+    ui.richtext_span(rt, "\n文", -1, 0xBB2277, IUI_RT_BOLD | IUI_RT_ITALIC | IUI_RT_STRIKE | IUI_RT_LINK, 73)
     ui.richtext_commit(rt)
     rt
 }
 
 fn test_richtext(win: i64, root: i64) {
-    ui.set_theme(win, NUI_THEME_ICHOR)
+    ui.set_theme(win, IUI_THEME_ICHOR)
     let rt = styled_text(root)
     let hwnd = ui.native_handle(rt)
     assert IsWindow(hwnd) != 0
@@ -507,15 +507,15 @@ fn test_richtext(win: i64, root: i64) {
     let link = sample_client(rt, 0, 0, 0xAB5612)
     assert (link >> 16) > (first >> 16)
     let _ = SendMessageW(hwnd, 0x0202, 0, link)
-    expect_event(NUI_EV_LINK, 41, rt, 72)
+    expect_event(IUI_EV_LINK, 41, rt, 72)
     // A second hit well beyond the height of a single line must still
     // resolve to the same span. The next span has a different payload.
     let continuation = sample_client(rt, 0, (link >> 16) + 32 * GetDpiForWindow(hwnd) / 96, 0xAB5612)
     let _ = SendMessageW(hwnd, 0x0202, 0, continuation)
-    expect_event(NUI_EV_LINK, 41, rt, 72)
+    expect_event(IUI_EV_LINK, 41, rt, 72)
     let next = sample_client(rt, 0, 0, 0x7722BB)
     let _ = SendMessageW(hwnd, 0x0202, 0, next)
-    expect_event(NUI_EV_LINK, 41, rt, 73)
+    expect_event(IUI_EV_LINK, 41, rt, 73)
     let _ = SendMessageW(hwnd, 0x0202, 0, first)
     assert last_id == 0
     ui.set_height(rt, 48)
@@ -524,7 +524,7 @@ fn test_richtext(win: i64, root: i64) {
     let _ = SendMessageW(hwnd, 0x0115, 7, 0)
     let scrolled = sample_client(rt, 0, 0, 0x7722BB)
     let _ = SendMessageW(hwnd, 0x0202, 0, scrolled)
-    expect_event(NUI_EV_LINK, 41, rt, 73)
+    expect_event(IUI_EV_LINK, 41, rt, 73)
     ui.richtext_clear(rt)
     ui.richtext_commit(rt)
     let _ = pixel(rt, 1, 1)
@@ -579,20 +579,20 @@ fn test_split(root: i64, vertical: i64) {
     let _ = SendMessageW(h, 0x0200, 1, moved)
     let ratio = ui.split_ratio_bp(split)
     assert ratio >= 5900 && ratio <= 6100
-    expect_event(NUI_EV_SPLIT_RESIZE, 42, split, ratio)
+    expect_event(IUI_EV_SPLIT_RESIZE, 42, split, ratio)
     if vertical == 1 { expect_num("live height", ui.rect_h(first), 200 * ratio / 10000) }
     else { expect_num("live width", ui.rect_w(first), 400 * ratio / 10000) }
     let _ = SendMessageW(h, 0x0200, 1, (3000 << 16) | 3000)
     expect_num("maximum split", ui.split_ratio_bp(split), 8000)
-    expect_event(NUI_EV_SPLIT_RESIZE, 42, split, 8000)
+    expect_event(IUI_EV_SPLIT_RESIZE, 42, split, 8000)
     let _ = SendMessageW(h, 0x0200, 1, 0xF000F000) // signed client coordinates
     expect_num("minimum split", ui.split_ratio_bp(split), 2000)
-    expect_event(NUI_EV_SPLIT_RESIZE, 42, split, 2000)
+    expect_event(IUI_EV_SPLIT_RESIZE, 42, split, 2000)
     let _ = SendMessageW(h, 0x0202, 0, start)
     assert GetCapture() != h
     let _ = SendMessageW(h, 0x0203, 1, start)
     expect_num("double-click reset", ui.split_ratio_bp(split), 5000)
-    expect_event(NUI_EV_SPLIT_RESIZE, 42, split, 5000)
+    expect_event(IUI_EV_SPLIT_RESIZE, 42, split, 5000)
     let _ = SendMessageW(h, 0x0201, 1, start)
     assert ReleaseCapture() != 0 // WM_CAPTURECHANGED ends the drag.
     let _ = SendMessageW(h, 0x0200, 1, moved)
@@ -620,12 +620,12 @@ fn check_alpha(win: i64, alpha: i64) with sys.Ffi {
 fn test_animation(win: i64) {
     ui.set_opacity(win, 400)
     check_alpha(win, 102)
-    let anim = ui.anim_tween(win, NUI_ANIM_OPACITY, 400, 800, 160, NUI_EASE_LINEAR, 43)
+    let anim = ui.anim_tween(win, IUI_ANIM_OPACITY, 400, 800, 160, IUI_EASE_LINEAR, 43)
     assert ui.anim_is_running(anim) == 1
     check_animation_timer(win)
     let other = ui.window("Animation owner", 200, 120)
-    let a = ui.anim_tween(other, NUI_ANIM_OPACITY, 0, 1000, 300, NUI_EASE_LINEAR, 0)
-    let b = ui.anim_tween(win, NUI_ANIM_OPACITY, 1000, 800, 160, NUI_EASE_LINEAR, 43)
+    let a = ui.anim_tween(other, IUI_ANIM_OPACITY, 0, 1000, 300, IUI_EASE_LINEAR, 0)
+    let b = ui.anim_tween(win, IUI_ANIM_OPACITY, 1000, 800, 160, IUI_EASE_LINEAR, 43)
     ui.close_window(other)
     assert ui.anim_is_running(a) == 0 && ui.anim_is_running(b) == 1
     ui.destroy_widget(other)
@@ -640,7 +640,7 @@ fn check_animation_timer(win: i64) with sys.Ffi, sys.Thread {
     var waits: i64 = 0
     while ui.anim_active_count() > 0 && waits < 1000 {
         if PeekMessageW(addr, h, 0x0113, 0x0113, 1) != 0 {
-            expect_num("animation timer ID", __raw.load64(msg, 16), 0x4E554941)
+            expect_num("animation timer ID", __raw.load64(msg, 16), 0x49554941)
             let _ = DispatchMessageW(addr)
             frames += 1
         }
@@ -648,7 +648,7 @@ fn check_animation_timer(win: i64) with sys.Ffi, sys.Thread {
         waits += 1
     }
     assert frames >= 2 && ui.anim_active_count() == 0
-    expect_event(NUI_EV_ANIM, 43, win, 800)
+    expect_event(IUI_EV_ANIM, 43, win, 800)
     expect_num("completed opacity", ui.get_opacity(win), 800)
     check_alpha(win, 204)
     thread.sleep_ms(64)
@@ -658,7 +658,7 @@ fn check_animation_timer(win: i64) with sys.Ffi, sys.Thread {
 }
 
 fn populate_list(wid: i64, kind: i64) {
-    let _ = ui.add_rich_item(wid, NUI_RITEM_SECTION, "", "Section", "", "", "", 0)
+    let _ = ui.add_rich_item(wid, IUI_RITEM_SECTION, "", "Section", "", "", "", 0)
     var i: i64 = 1
     while i < 60 {
         let _ = ui.add_rich_item(wid, kind, "检", "Find", "Search files", "Ctrl+F", "", 0xC8A258)
@@ -727,7 +727,7 @@ fn test_table_input(table: i64) with sys.Ffi {
     __raw.store32(text, 4, 0xDC31)
     assert SetWindowTextW(edit, addr) != 0
     let _ = SendMessageW(edit, 0x0100, 0x0D, 1)
-    expect_event(NUI_EV_CELL_EDIT, 44, table, 257)
+    expect_event(IUI_EV_CELL_EDIT, 44, table, 257)
     assert IsWindow(edit) == 0 && ui.table_editing_row(table) == -1
     assert str.eq(ui.table_cell(table, 1, 1), "文🐱") == 1
     assert str.eq(ui.table_cell(table, 1, 0), "10001") == 1
@@ -760,12 +760,12 @@ fn test_views(win: i64, root: i64) {
     let tree = ui.tree(root, 35, 36)
     let canvas = ui.canvas(root, 320, 120, 37)
     ui.relayout(win)
-    populate_list(list, NUI_RITEM_ROW)
-    populate_list(grid, NUI_RITEM_GRID)
+    populate_list(list, IUI_RITEM_ROW)
+    populate_list(grid, IUI_RITEM_GRID)
     ui.simulate_select(grid, 2)
-    expect_event(NUI_EV_SELECT, 32, grid, 2)
+    expect_event(IUI_EV_SELECT, 32, grid, 2)
     ui.scroll_to_selected(grid)
-    ui.set_theme(win, NUI_THEME_ICHOR)
+    ui.set_theme(win, IUI_THEME_ICHOR)
     expect_num("list selected row", pixel(list, 5, 5), 0x171438)
     expect_num("list badge", pixel(list, 12, 12), 0x58A2C8)
     expect_num("grid selected row", pixel(grid, 5, 5), 0x171438)
@@ -785,16 +785,16 @@ fn test_views(win: i64, root: i64) {
     assert ui.table_row_count(table) == 10000
     // A point 40% across is in column 1 only if the 1:3 weights are honored.
     click(table, ui.rect_w(table) * 2 / 5, 15)
-    expect_event(NUI_EV_TABLE_SORT, 34, table, 1)
+    expect_event(IUI_EV_TABLE_SORT, 34, table, 1)
     click(table, 10, 15)
-    expect_event(NUI_EV_TABLE_SORT, 34, table, 0)
+    expect_event(IUI_EV_TABLE_SORT, 34, table, 0)
     assert ui.table_sort_col(table) == 0 && ui.table_sort_asc(table) == 1
     assert str.eq(ui.table_cell(table, 0, 0), "10000") == 1
     assert str.eq(ui.table_cell(table, 9999, 0), "19999") == 1
     let _ = SendMessageW(ui.native_handle(table), 0x0115, 7, 0) // WM_VSCROLL, SB_BOTTOM
     click(table, 10, 45)
     assert ui.get_selected(table) > 9800 && ui.get_selected(table) < 10000
-    expect_event(NUI_EV_SELECT, 33, table, ui.get_selected(table))
+    expect_event(IUI_EV_SELECT, 33, table, ui.get_selected(table))
     println("PASS  10000 rows, header sort, bottom scroll and selection")
 
     let folder = ui.tree_add_node(tree, -1, "D", "Directory", 1)
@@ -802,13 +802,13 @@ fn test_views(win: i64, root: i64) {
     ui.tree_commit(tree)
     assert ui.tree_vis_count(tree) == 1
     click(tree, 14, 15)
-    expect_event(NUI_EV_TREE_TOGGLE, 36, tree, folder)
+    expect_event(IUI_EV_TREE_TOGGLE, 36, tree, folder)
     assert ui.tree_vis_count(tree) == 2 && ui.tree_is_expanded(tree, folder) == 1
     click(tree, 65, 45)
-    expect_event(NUI_EV_SELECT, 35, tree, file)
+    expect_event(IUI_EV_SELECT, 35, tree, file)
     assert ui.tree_selected_node(tree) == file
     click(tree, 14, 15)
-    expect_event(NUI_EV_TREE_TOGGLE, 36, tree, folder)
+    expect_event(IUI_EV_TREE_TOGGLE, 36, tree, folder)
     assert ui.tree_vis_count(tree) == 1 && ui.tree_is_expanded(tree, folder) == 0
     println("PASS  tree disclosure, selection, collapse")
 
@@ -831,7 +831,7 @@ fn test_views(win: i64, root: i64) {
     let line_red = pixel(canvas, 150, 19)
     if line_red != 127 { expect_num("red line at 50%", line_red, 128) }
     click(canvas, 24, 32)
-    expect_event(NUI_EV_CANVAS_CLICK, 37, canvas, (24 << 16) | 32)
+    expect_event(IUI_EV_CANVAS_CLICK, 37, canvas, (24 << 16) | 32)
     println("PASS  canvas primitives, alpha pixels, packed click coordinates")
 
     // GetPixel returns Windows COLORREF (BGR).
@@ -845,12 +845,12 @@ fn test_views(win: i64, root: i64) {
     var pass: i64 = 0
     while pass < 2 {
         var theme: i64 = 0
-        while theme < NUI_THEME_COUNT {
+        while theme < IUI_THEME_COUNT {
             ui.set_theme(win, theme)
             assert ui.get_theme(win) == theme
             expect_num("tree background", pixel(tree, 4, 66), colors[theme])
-            if theme == NUI_THEME_ICHOR { expect_num("table accent", pixel(table, 1, 45), 0x222BC4) }
-            if theme == NUI_THEME_ICHOR_LIGHT { expect_num("table accent", pixel(table, 1, 45), 0x1A21A6) }
+            if theme == IUI_THEME_ICHOR { expect_num("table accent", pixel(table, 1, 45), 0x222BC4) }
+            if theme == IUI_THEME_ICHOR_LIGHT { expect_num("table accent", pixel(table, 1, 45), 0x1A21A6) }
             let _ = pixel(list, 2, 4)
             let _ = pixel(grid, 2, 4)
             let _ = pixel(canvas, 15, 15)
@@ -864,7 +864,7 @@ fn test_views(win: i64, root: i64) {
         pass += 1
     }
     println("PASS  eight themes, Ichor/Archival pixels, no GDI handle growth on repaint")
-    ui.set_theme(win, NUI_THEME_ICHOR)
+    ui.set_theme(win, IUI_THEME_ICHOR)
     check_scrollbars(list, 1)
     check_scrollbars(tree, 0)
     check_scrollbars(table, 1)
@@ -874,7 +874,7 @@ fn test_views(win: i64, root: i64) {
 
 fn on_wake(ev: i64, wid: i64, val: i64) {
     assert thread.current_id() == main_tid
-    assert ui.last_event_kind() == NUI_EV_POST && ev == POST_ID && val == -7
+    assert ui.last_event_kind() == IUI_EV_POST && ev == POST_ID && val == -7
     last_id = ev
     ui.close_window(wid)
 }
@@ -901,11 +901,11 @@ fn test_message_loop() {
 }
 
 pub fn main() -> i64 {
-    assert ui.platform() == NUI_PLAT_WINDOWS && ui.backend_active() == 1
+    assert ui.platform() == IUI_PLAT_WINDOWS && ui.backend_active() == 1
     assert ui.is_headless() == 0
     main_tid = thread.current_id()
     ui.set_handler(on_event)
-    let win = ui.window("NUI Windows production", 640, 880)
+    let win = ui.window("IchorUI Windows production", 640, 880)
     let root = ui.vstack(win)
     test_windows(win, root)
     test_posts(win)
@@ -924,5 +924,11 @@ pub fn main() -> i64 {
     pump(1)
     println("PASS  final close posts WM_QUIT, 0 live widgets, 0 windows")
     test_message_loop()
+    // These overrides are local to the test process, after UI teardown.
+    assert os.setenv("ICHOR_NUI_HEADLESS", "1") == 0
+    assert os.setenv("ICHORUI_HEADLESS", "0") == 0 && ui.is_headless() == 0
+    assert os.setenv("ICHORUI_HEADLESS", "") == 0 && ui.is_headless() == 0
+    assert os.unsetenv("ICHORUI_HEADLESS") == 0 && ui.is_headless() == 1
+    println("PASS  headless flag precedence and legacy fallback")
     0
 }

@@ -1,7 +1,7 @@
-// Run with a fresh HOME and ICHOR_NUI_HEADLESS=1. For the native helper
+// Run with a fresh HOME and ICHORUI_HEADLESS=1. For the native helper
 // integration, pass this binary as ICHORCAST_MIGRATION_TEST_BIN to the
 // migrate.test.mjs suite. It supplies isolated source and destination trees.
-use std.nui as ui
+use std.ichorui as ui
 use raycast.app as app
 use raycast.migrate as migrate
 use raycast.store as store
@@ -38,18 +38,19 @@ fn navigation() -> i64 {
     if state(ST_MIG_DETECTED) != migrate.detect_raycast() { return 10 }
     if state(ST_MIG_DETECTED) == 0 {
         if suggestion() != -1 { return 11 }
-        // The browser cannot probe the host. Exercise the same UI with a
-        // simulated detection, then verify that explicit search always works.
+        // Simulate detection on a clean host or in the browser. GTK only
+        // emits "changed" when the entry's text actually changes.
         ui.state_set(ST_MIG_DETECTED, 1)
+        ui.simulate_text(search, "migrate")
         ui.simulate_text(search, "")
     }
     if suggestion() < 1 || suggestion() > 3 { return 12 }
     ui.simulate_text(search, "~mg")
-    ui.simulate_key(search, NUI_KEY_CMD_1)
+    ui.simulate_key(search, IUI_KEY_CMD_1)
     if state(ST_CUR_VIEW) != VIEW_MIGRATE || state(ST_ROW_CNT) != 6 { return 13 }
     if contains(ui.get_text(state(ST_DET_BODY)), "Raycast encrypts local SQLite databases") == 0 { return 14 }
     if ui.str_eq(ui.get_text(state(ST_TOOL_B2)), "Import .rayconfig") == 0 { return 15 }
-    ui.simulate_key(search, NUI_KEY_CMD_6)
+    ui.simulate_key(search, IUI_KEY_CMD_6)
     if store.pref_get_i64("raycast_migrate_dismissed", 0) != 1 || state(ST_MIG_DISMISSED) != 1 { return 16 }
     app.on_event(RC_EV_BACK, 0, 0)
     if state(ST_CUR_VIEW) != VIEW_ROOT || suggestion() != -1 { return 17 }
@@ -59,7 +60,7 @@ fn navigation() -> i64 {
     app.on_event(RC_EV_PRI_ACT, 0, 0)
     if state(ST_CUR_VIEW) != VIEW_MIGRATE { return 19 }
     app.on_event(RC_EV_BACK, 0, 0)
-    ui.simulate_key(search, NUI_KEY_CMD_K)
+    ui.simulate_key(search, IUI_KEY_CMD_K)
     ui.simulate_text(state(ST_ACT_INP), "migrate from raycast")
     if state(ST_POP_OPEN) != 1 || state(ST_ACT_CNT) != 1 { return 20 }
     app.on_event(RC_EV_ACT_SEL, 0, 0)
@@ -70,7 +71,7 @@ fn navigation() -> i64 {
     app.on_event(RC_EV_MIG_DISMISS, 0, 0)
     if store.pref_get_i64("raycast_migrate_dismissed", 1) != 0 { return 23 }
     app.on_event(RC_EV_BACK, 0, 0)
-    ui.simulate_key(search, NUI_KEY_CMD_COMMA)
+    ui.simulate_key(search, IUI_KEY_CMD_COMMA)
     if state(ST_CUR_VIEW) != VIEW_PREFS { return 24 }
     app.on_event(RC_EV_MNU_MIGRATE, 0, 0)
     if state(ST_CUR_VIEW) != VIEW_MIGRATE { return 25 }
@@ -94,7 +95,7 @@ fn import_checks() -> i64 {
     if ui.str_eq(store.alias_get("Window Management", ""), "zzwm") == 0 { return 36 }
     if ui.str_eq(store.alias_get("Floating Notes", ""), "zznt") == 0 { return 37 }
     if store.pref_get_i64("compact", 0) != 1 || state(ST_COMPACT) != 1 { return 38 }
-    if store.pref_get_i64("theme", -1) != NUI_THEME_LIGHT || ui.get_theme(state(ST_WIN)) != NUI_THEME_LIGHT { return 39 }
+    if store.pref_get_i64("theme", -1) != IUI_THEME_LIGHT || ui.get_theme(state(ST_WIN)) != IUI_THEME_LIGHT { return 39 }
     if clip.excluded("Migration Test", "") != 1 || clip.excluded("", "org.test.Exclude") != 1 { return 40 }
     if ui.str_eq(calc.fx_code(calc.fx_base_idx(state(ST_CCTX))), "USD") == 0 { return 41 }
     let csv_len = str.len(clip.exclusions())
@@ -114,7 +115,7 @@ fn import_checks() -> i64 {
     ui.simulate_text(search, "~mg")
     app.on_event(RC_EV_PRI_ACT, 0, 0)
     if state(ST_CUR_VIEW) != VIEW_MIGRATE { return 50 }
-    if ui.platform() == NUI_PLAT_WEB {
+    if ui.platform() == IUI_PLAT_WEB {
         app.on_event(RC_EV_TOOL_BTN2, 0, 0)
         ui.simulate_text(state(ST_DET_BODY), "{\"preferences\":{\"compact\":false,\"theme\":\"Tokyo Night\"}}")
         app.on_event(RC_EV_TOOL_BTN2, 0, 0)
@@ -124,7 +125,7 @@ fn import_checks() -> i64 {
 }
 
 fn native_fixture(source: str) -> i64 {
-    if ui.platform() != NUI_PLAT_MACOS && ui.platform() != NUI_PLAT_LINUX { return 0 }
+    if ui.platform() != IUI_PLAT_MACOS && ui.platform() != IUI_PLAT_LINUX { return 0 }
     if ui.str_eq(migrate.environment("ICHORCAST_OFFLINE"), "1") == 0 || str.len(source) == 0 { return 60 }
     app.on_event(RC_EV_TOOL_BTN3, 0, 0)
     if contains(migrate.overview(), "1 local extension") == 0 || contains(migrate.overview(), "1 encrypted database") == 0 { return 61 }
@@ -132,7 +133,7 @@ fn native_fixture(source: str) -> i64 {
     app.on_event(RC_EV_TOOL_BTN1, 0, 0)
     if state(ST_MIG_DONE) != 1 || store.pref_get_i64("raycast_migrated", 0) != 1 { return 62 }
     if contains(migrate.report(), "1 installed") == 0 || contains(migrate.report(), "1 copied") == 0 { return 63 }
-    if state(ST_COMPACT) != 0 || state(ST_THEME_ID) != NUI_THEME_DARK { return 64 }
+    if state(ST_COMPACT) != 0 || state(ST_THEME_ID) != IUI_THEME_DARK { return 64 }
     if plugins.script_count(state(ST_PLUG_H)) != scripts + 1 { return 65 }
     let commands = state(ST_CMD_CNT)
     app.on_event(RC_EV_TOOL_BTN1, 0, 0)
@@ -147,7 +148,7 @@ fn native_fixture(source: str) -> i64 {
 }
 
 pub fn main() -> i64 {
-    if ui.platform() != NUI_PLAT_WEB && ui.is_headless() != 1 { return 1 }
+    if ui.platform() != IUI_PLAT_WEB && ui.is_headless() != 1 { return 1 }
     if str.len(ui.kv_get("snip:cnt")) > 0 { return 2 }
     if app.build_app() <= 0 { return 3 }
     let source = migrate.environment("ICHORCAST_RAYCAST_HOME")

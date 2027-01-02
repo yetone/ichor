@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { windowAccess, x11Windows } from "./window.cjs";
+import { headless, windowAccess, x11Windows } from "./window.cjs";
 
 const execute = promisify(execFile);
 const macScript = fileURLToPath(new URL("./system-macos.js", import.meta.url));
@@ -19,7 +19,6 @@ const defaults = {
 };
 export const systemMethods = new Set(Object.keys(defaults));
 const isDialog = method => ["confirmAlert", "pickDate", "pickFiles"].includes(method);
-const headless = () => process.env.ICHOR_NUI_HEADLESS === "1";
 const scheme = /^[a-z][\w+.-]*:/i;
 
 async function cli(command, args, dialog = false) {

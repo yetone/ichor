@@ -1,7 +1,7 @@
 // Offline, same source on all five targets. Native checks swap only disposable files.
-use std.nui as ui
+use std.ichorui as ui
 use std.ed25519 as ed
-use std.nui_updater as updater
+use std.ichorui_updater as updater
 use raycast.app as app
 
 fn check_versions() -> i64 {
@@ -32,15 +32,15 @@ fn append_asset(name: str) {
 fn release_json(signed: i64) -> str {
     ui.fmt_begin()
     ui.fmt_str("{\"id\":1234,\"author\":{\"html_url\":\"https://github.com/yetone\"},")
-    ui.fmt_str("\"html_url\": \"https://github.com/yetone/ichor/releases/tag/v0.39.0\",")
-    ui.fmt_str("\"tag_name\":\"v0.39.0\",\"draft\":false,\"prerelease\":false,\"assets\":[\n")
-    append_asset("ichorcast-0.39.0-linux-x64.sig")
-    append_asset("ichorcast-0.39.0-darwin-arm64")
-    append_asset("ichorcast-0.39.0-linux-x64")
-    append_asset("ichorcast-0.39.0-linux-arm64")
-    append_asset("ichorcast-0.39.0-windows-x64.exe")
+    ui.fmt_str("\"html_url\": \"https://github.com/yetone/ichor/releases/tag/v0.41.0\",")
+    ui.fmt_str("\"tag_name\":\"v0.41.0\",\"draft\":false,\"prerelease\":false,\"assets\":[\n")
+    append_asset("ichorcast-0.41.0-linux-x64.sig")
+    append_asset("ichorcast-0.41.0-darwin-arm64")
+    append_asset("ichorcast-0.41.0-linux-x64")
+    append_asset("ichorcast-0.41.0-linux-arm64")
+    append_asset("ichorcast-0.41.0-windows-x64.exe")
     append_asset("ichorcast.wasm")
-    append_asset("IchorCast-0.39.0-arm64.dmg")
+    append_asset("IchorCast-0.41.0-arm64.dmg")
     append_asset("SHA256SUMS.txt.asc")
     if signed == 1 { append_asset("SHA256SUMS.txt.sig") }
     ui.fmt_str("{\"browser_download_url\":\"https://cdn.example.org/sums\",\"name\":\"SHA256SUMS.txt\"}],")
@@ -49,18 +49,18 @@ fn release_json(signed: i64) -> str {
 }
 
 fn expected_asset() -> str {
-    if ui.platform() == NUI_PLAT_MACOS { return "IchorCast-0.39.0-arm64.dmg" }
-    if ui.platform() == NUI_PLAT_WINDOWS { return "ichorcast-0.39.0-windows-x64.exe" }
-    if ui.platform() == NUI_PLAT_WEB { return "ichorcast.wasm" }
-    if updater.target_arch() == 1 { return "ichorcast-0.39.0-linux-arm64" }
-    "ichorcast-0.39.0-linux-x64"
+    if ui.platform() == IUI_PLAT_MACOS { return "IchorCast-0.41.0-arm64.dmg" }
+    if ui.platform() == IUI_PLAT_WINDOWS { return "ichorcast-0.41.0-windows-x64.exe" }
+    if ui.platform() == IUI_PLAT_WEB { return "ichorcast.wasm" }
+    if updater.target_arch() == 1 { return "ichorcast-0.41.0-linux-arm64" }
+    "ichorcast-0.41.0-linux-x64"
 }
 
 fn check_release(body: str) -> i64 {
     if updater.handle_response(body) != UPD_AVAILABLE || updater.status() != UPD_AVAILABLE { return 31 }
-    if ui.str_eq(updater.latest_version(), "0.39.0") == 0 { return 32 }
+    if ui.str_eq(updater.latest_version(), "0.41.0") == 0 { return 32 }
     if ui.str_eq(updater.release_notes(), "Faster search\nFixed \"Escape\" key 修复 🚀") == 0 { return 33 }
-    if ui.str_eq(updater.release_url(), "https://github.com/yetone/ichor/releases/tag/v0.39.0") == 0 { return 34 }
+    if ui.str_eq(updater.release_url(), "https://github.com/yetone/ichor/releases/tag/v0.41.0") == 0 { return 34 }
     let name = expected_asset()
     if ui.str_eq(updater.asset_name(), name) == 0 { return 35 }
     if ui.str_eq(updater.asset_url(), ui.str_concat("https://cdn.example.org/", name)) == 0 { return 36 }
@@ -72,11 +72,11 @@ fn check_release(body: str) -> i64 {
 
 fn check_preferences(body: str) -> i64 {
     updater.skip_latest()
-    if ui.str_eq(ui.kv_get("updater:skip_ver"), "0.39.0") == 0 { return 41 }
-    if ui.str_eq(updater.skipped_version(), "0.39.0") == 0 { return 42 }
+    if ui.str_eq(ui.kv_get("updater:skip_ver"), "0.41.0") == 0 { return 41 }
+    if ui.str_eq(updater.skipped_version(), "0.41.0") == 0 { return 42 }
     if updater.handle_response(body) != UPD_SKIPPED || updater.status() != UPD_SKIPPED { return 43 }
     // Headless native and the Node test host do not perform HTTP requests.
-    if ui.is_headless() == 1 || ui.platform() == NUI_PLAT_WEB {
+    if ui.is_headless() == 1 || ui.platform() == IUI_PLAT_WEB {
         updater.check_now(RC_EV_UPD_RESP)
         if updater.status() != UPD_CHECKING || updater.handle_response(body) != UPD_AVAILABLE { return 48 }
         if updater.handle_response(body) != UPD_SKIPPED { return 49 }
@@ -105,7 +105,7 @@ fn check_custom_feed() -> i64 {
     append_asset("editor-1.0.1-windows-x64.exe")
     ui.fmt_str("{\"name\":\"editor.wasm\",\"browser_download_url\":\"https://example.org/editor.wasm\"}]}")
     if updater.handle_response(ui.fmt_end()) != UPD_AVAILABLE { return 54 }
-    if ui.platform() == NUI_PLAT_MACOS && ui.str_eq(updater.asset_name(), "editor-1.0.1-darwin-arm64") == 0 { return 55 }
+    if ui.platform() == IUI_PLAT_MACOS && ui.str_eq(updater.asset_name(), "editor-1.0.1-darwin-arm64") == 0 { return 55 }
     if str.len(updater.checksums_url()) != 0 || updater.can_install() != 0 { return 56 }
     if updater.handle_response("{\"version\":\"2.0.0\",") != UPD_ERROR { return 57 }
     if str.len(updater.last_error()) == 0 || str.len(updater.asset_url()) != 0 { return 58 }
@@ -114,7 +114,7 @@ fn check_custom_feed() -> i64 {
     let page = "https://example.org/releases"
     if updater.handle_response("{\"version\":\"2.0.0\",\"html_url\":\"https://example.org/releases\",\"assets\":[{\"name\":\"editor.wasm\"},{\"name\":\"other\",\"url\":\"https://example.org/other\"}]}") != UPD_AVAILABLE { return 60 }
     if str.len(updater.asset_name()) != 0 || updater.can_install() != 0 { return 74 }
-    if ui.str_eq(updater.asset_url(), if ui.platform() == NUI_PLAT_WEB { page } else { "" }) == 0 { return 75 }
+    if ui.str_eq(updater.asset_url(), if ui.platform() == IUI_PLAT_WEB { page } else { "" }) == 0 { return 75 }
     let _ = updater.handle_response("{\"version\":\"2.0.0\",\"html_url\":\"https://example.org/$(echo)\",\"assets\":[{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://example.org/sums;other\"}]}")
     if str.len(updater.checksums_url()) != 0 || str.len(updater.release_url()) != 0 || str.len(updater.asset_url()) != 0 { return 76 }
     updater.set_feed_url("https://example.org/\"bad")
@@ -163,7 +163,7 @@ fn test_signature(manifest: str) -> str {
 }
 
 fn check_web_download(body: str, manifest: str, signature: str) -> i64 {
-    if ui.platform() != NUI_PLAT_WEB { return 0 }
+    if ui.platform() != IUI_PLAT_WEB { return 0 }
     // Drive the actual two async HTTP callbacks without a network host.
     updater.check_now(RC_EV_UPD_RESP)
     if updater.handle_response(body) != UPD_AVAILABLE || updater.can_install() != 0 { return 141 }
@@ -209,13 +209,13 @@ fn check_signed(body: str) -> i64 {
     if updater.handle_response(unsigned) != UPD_AVAILABLE || str.len(updater.signature_url()) != 0 { return 132 }
     if updater.can_install() != 0 || updater.download_and_install(updater.self_executable(), 0) != 0 { return 133 }
     if updater.status() != UPD_ERROR || contains(updater.last_error(), "SHA256SUMS.txt.sig") == 0 { return 134 }
-    let no_sums = "{\"version\":\"0.39.0\",\"assets\":[{\"name\":\"SHA256SUMS.txt.sig\",\"url\":\"https://example.org/sig\"}]}"
+    let no_sums = "{\"version\":\"0.41.0\",\"assets\":[{\"name\":\"SHA256SUMS.txt.sig\",\"url\":\"https://example.org/sig\"}]}"
     if updater.handle_response(no_sums) != UPD_AVAILABLE || str.len(updater.checksums_url()) != 0 { return 150 }
     if updater.can_install() != 0 || updater.download_and_apply("", 1) != 0 { return 151 }
     if updater.status() != UPD_ERROR || contains(updater.last_error(), "SHA256SUMS.txt") == 0 { return 152 }
     updater.set_signing_public_key("")
     if updater.handle_response(unsigned) != UPD_AVAILABLE || str.len(updater.signing_public_key()) != 0 { return 135 }
-    if ui.platform() != NUI_PLAT_WEB && updater.can_install() != 1 { return 136 }
+    if ui.platform() != IUI_PLAT_WEB && updater.can_install() != 1 { return 136 }
     if updater.verify_manifest_signature(manifest, sig) != 0 { return 137 }
     updater.set_signing_public_key(test_pub())
     if updater.handle_response(body) != UPD_AVAILABLE { return 138 }
@@ -254,7 +254,7 @@ fn swap_files(target: str, staged: str, backup: str) -> i64 {
 }
 
 fn check_swap() -> i64 {
-    if ui.platform() == NUI_PLAT_WEB { return 0 }
+    if ui.platform() == IUI_PLAT_WEB { return 0 }
     // Keep the test portable. Only the native module can use fs.*, os.* and
     // crypto.sha256_bytes, even in an unreachable branch of the Wasm build.
     let dir = updater.create_temp_dir()
@@ -282,11 +282,11 @@ fn contains(text: str, part: str) -> i64 {
 
 fn check_app(body: str) -> i64 {
     if app.build_app() <= 0 { return 101 }
-    if ui.str_eq(updater.current_version(), "0.38.0") == 0 { return 102 }
+    if ui.str_eq(updater.current_version(), "0.40.0") == 0 { return 102 }
     if str.len(updater.signing_public_key()) != 64 { return 117 }
     let search = app.state_slot(ST_SEARCH)
     ui.simulate_text(search, "~up")
-    ui.simulate_key(search, NUI_KEY_CMD_1)
+    ui.simulate_key(search, IUI_KEY_CMD_1)
     if app.state_slot(ST_CUR_VIEW) != VIEW_UPDATE { return 103 }
     if ui.is_headless() == 1 && updater.status() == UPD_CHECKING { return 104 }
     let result = check_release(body)
@@ -294,27 +294,27 @@ fn check_app(body: str) -> i64 {
     ui.state_set(ST_FX_BOOT, 2) // suppress unrelated FX refresh on this synthetic tick
     app.on_event(RC_EV_TICK, 0, 0)
     if app.state_slot(ST_UPD_STATUS) != UPD_AVAILABLE { return 105 }
-    if contains(ui.get_text(app.state_slot(ST_DET_TITLE)), "0.39.0") == 0 { return 106 }
+    if contains(ui.get_text(app.state_slot(ST_DET_TITLE)), "0.41.0") == 0 { return 106 }
     if contains(ui.get_text(app.state_slot(ST_DET_BODY)), "Faster search") == 0 { return 107 }
     if contains(ui.get_text(app.state_slot(ST_DET_BODY)), "Ed25519") == 0 { return 118 }
-    let install = if ui.platform() == NUI_PLAT_WEB { "Verify Release" } else { "Download & Install" }
+    let install = if ui.platform() == IUI_PLAT_WEB { "Verify Release" } else { "Download & Install" }
     if ui.str_eq(ui.get_text(app.state_slot(ST_TOOL_B1)), "Check Now") == 0 { return 114 }
     if ui.str_eq(ui.get_text(app.state_slot(ST_TOOL_B2)), install) == 0 { return 115 }
     if ui.str_eq(ui.get_text(app.state_slot(ST_TOOL_B3)), "Skip Version") == 0 { return 116 }
     app.on_event(RC_EV_UPD_SKIP, 0, 0)
     if updater.status() != UPD_SKIPPED { return 108 }
     updater.clear_skipped()
-    ui.simulate_key(search, NUI_KEY_ESC)
+    ui.simulate_key(search, IUI_KEY_ESC)
     if app.state_slot(ST_CUR_VIEW) != VIEW_ROOT { return 109 }
     app.on_event(RC_EV_MNU_UPDATE, 0, 0)
     if app.state_slot(ST_CUR_VIEW) != VIEW_UPDATE { return 110 }
-    ui.simulate_key(search, NUI_KEY_ESC)
-    ui.simulate_key(search, NUI_KEY_CMD_K)
+    ui.simulate_key(search, IUI_KEY_ESC)
+    ui.simulate_key(search, IUI_KEY_CMD_K)
     ui.simulate_text(app.state_slot(ST_ACT_INP), "check for updates")
     if app.state_slot(ST_ACT_CNT) != 1 { return 111 }
     app.on_event(RC_EV_ACT_SEL, 0, 0)
     if app.state_slot(ST_CUR_VIEW) != VIEW_UPDATE || app.state_slot(ST_POP_OPEN) != 0 { return 112 }
-    ui.simulate_key(search, NUI_KEY_ESC)
+    ui.simulate_key(search, IUI_KEY_ESC)
     if app.state_slot(ST_CUR_VIEW) != VIEW_ROOT { return 113 }
     0
 }

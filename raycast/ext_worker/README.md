@@ -9,7 +9,7 @@ Commands and built-in Ichor extensions work independently of this directory.
 The desktop launcher passes `--native`. The worker traverses React commits,
 filters items, resolves actions and formats form values. Each frame is one
 line of tab-separated fields, with tabs, line breaks and backslashes escaped.
-The launcher applies a frame in a single NUI update. Unchanged list rows
+The launcher applies a frame in a single IchorUI update. Unchanged list rows
 stay in place. Search, selection and action events travel back over stdin.
 The host polls the nonblocking pipes every 16 ms while a session is active.
 Without `--native`, the standalone worker still uses NDJSON JSON-RPC.
@@ -144,7 +144,7 @@ display such as Xvfb.
 
 ```sh
 ./build/ichor build tests/raycast_ext_runtime_test.ichor -o build/raycast_ext_runtime_test
-HOME="$(mktemp -d)" ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1 \
+HOME="$(mktemp -d)" ICHORCAST_DB=:memory: ICHORUI_HEADLESS=1 \
   ICHORCAST_LOCAL_TEST=1 ICHORCAST_OFFLINE=1 ./build/raycast_ext_runtime_test
 ```
 
@@ -157,7 +157,7 @@ clipboard and only restores the original plain text.
 ```sh
 set -e
 export HOME="$(mktemp -d)"
-export ICHORCAST_OFFICIAL_TEST=1 ICHOR_NUI_HEADLESS=1 ICHORCAST_DB=:memory:
+export ICHORCAST_OFFICIAL_TEST=1 ICHORUI_HEADLESS=1 ICHORCAST_DB=:memory:
 for extension in checklist html-colors random-color uuid-generator advice-slip
 do
   node raycast/ext_worker/installer.mjs install "$extension"

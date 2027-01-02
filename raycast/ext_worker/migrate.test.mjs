@@ -332,7 +332,7 @@ test("Store import merges discoveries with export slugs, honors offline and skip
     });
     globalThis.fetch = async url => {
       const path = new URL(url).pathname;
-      if (path.endsWith("/trees/main")) return Response.json({ sha });
+      if (path.endsWith("/commits/main")) return Response.json({ sha });
       if (path.includes(":extensions/")) {
         const name = path.split(":extensions/")[1];
         return Response.json({ tree: Object.entries(files(name)).map(([path, data]) =>
@@ -359,7 +359,7 @@ test("Store import merges discoveries with export slugs, honors offline and skip
 });
 
 // Optional native round trip. The same source snapshot covers the whole
-// Ichor UI flow, including two "Migrate All" runs and a file import.
+// IchorUI flow, including two "Migrate All" runs and a file import.
 if (process.env.ICHORCAST_MIGRATION_TEST_BIN) test("native HUD imports from an isolated Raycast installation", t => {
   const { config, source, prefs, support, out, env, run } = fixture(t);
   plist(join(prefs, "com.raycast.macos.plist"),
@@ -373,7 +373,7 @@ if (process.env.ICHORCAST_MIGRATION_TEST_BIN) test("native HUD imports from an i
   }));
   assert.equal(run(["scan"]).detected, true);
   const result = spawnSync(env.ICHORCAST_MIGRATION_TEST_BIN, [], {
-    env: { ...env, ICHOR_NUI_HEADLESS: "1", ICHORCAST_MIGRATION_FIXTURE: "1",
+    env: { ...env, ICHORUI_HEADLESS: "1", ICHORCAST_MIGRATION_FIXTURE: "1",
       ICHORCAST_WORKER_DIR: here, ICHORCAST_DB: join(env.HOME, "fixture.db") },
     encoding: "utf8", timeout: 120000,
   });

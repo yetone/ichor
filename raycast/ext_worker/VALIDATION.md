@@ -165,7 +165,7 @@ reconciler, JS compatibility and benchmark clients live outside the binary.
   Bun 1.4.2. Worker `npm test` passed 41/41 with no skips. GTK3 under
   Xvfb passed `raycast_ext_runtime_test` with both runtimes and
   `raycast_test`. Node ran the Wasm builds of `raycast_test` and
-  `nui_test`, both returning `0n`. The launcher passed `WebAssembly.validate`.
+  `ichorui_test`, both returning `0n`. The launcher passed `WebAssembly.validate`.
   Linux ARM64 was cross-compiled only.
 * **Mica**, macOS ARM64, Node 22.22.0, npm 10.9.4, Bun 1.4.2.
   The 25 real launches used the same cases as GTK3. Worker `npm test`
@@ -178,7 +178,7 @@ reconciler, JS compatibility and benchmark clients live outside the binary.
   a constant. `codesign --verify --strict` passed on the launcher.
 * **Mote**, macOS ARM64, final serial regression with a fresh HOME for
   each test. Passed `raycast_ext_runtime_test`, `raycast_test`,
-  `clipboard_pro_test`, `themes_test`, `nui_updater_test` and `nui_test`.
+  `clipboard_pro_test`, `themes_test`, `ichorui_updater_test` and `ichorui_test`.
   Clipboard persistence needs a file-backed database. On Mica the initial
   baseline attempt with `:memory:` failed and a fresh HOME with the default
   database passed. JXA returned 77 apps and Safari as the HTTPS handler
@@ -302,20 +302,20 @@ six headless regressions. The tests below use the same build setup as above.
 
 # Mote via "$HOME/.local/bin/mote-run" -C "$PWD" /bin/bash -c '<shell commands>'
 unset ICHORCAST_DB
-for src in raycast_ext_runtime_test raycast_test clipboard_pro_test themes_test nui_updater_test nui_test; do
+for src in raycast_ext_runtime_test raycast_test clipboard_pro_test themes_test ichorui_updater_test ichorui_test; do
   ./build/ichor build "tests/$src.ichor" -o "build/$src"
-  HOME=$(mktemp -d) ICHOR_NUI_HEADLESS=1 ICHORCAST_OFFLINE=1 ICHORCAST_LOCAL_TEST=1 "./build/$src"
+  HOME=$(mktemp -d) ICHORUI_HEADLESS=1 ICHORCAST_OFFLINE=1 ICHORCAST_LOCAL_TEST=1 "./build/$src"
 done
 codesign --verify --strict build/ichorcast-macos-arm64
 node --input-type=module -e 'import {system} from "./raycast/ext_worker/system.mjs"; const apps=await system("getApplications"), app=await system("getDefaultApplication",{path:"https://example.com"}); console.log(apps.length,app.name); if(!apps.length||!app.name)process.exit(1)'
 
 # WSL2
 for runtime in node bun; do
-  HOME=$(mktemp -d) ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1 ICHORCAST_OFFLINE=1 ICHORCAST_RUNTIME=$runtime ICHORCAST_LOCAL_TEST=1 timeout 90 xvfb-run -a ./build/ext_test
+  HOME=$(mktemp -d) ICHORCAST_DB=:memory: ICHORUI_HEADLESS=1 ICHORCAST_OFFLINE=1 ICHORCAST_RUNTIME=$runtime ICHORCAST_LOCAL_TEST=1 timeout 90 xvfb-run -a ./build/ext_test
 done
 ./build/ichor build tests/raycast_test.ichor -o build/raycast_test
-HOME=$(mktemp -d) ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1 ICHORCAST_OFFLINE=1 timeout 90 xvfb-run -a ./build/raycast_test && echo "PASS raycast_test"
-for test in raycast_test nui_test; do
+HOME=$(mktemp -d) ICHORCAST_DB=:memory: ICHORUI_HEADLESS=1 ICHORCAST_OFFLINE=1 timeout 90 xvfb-run -a ./build/raycast_test && echo "PASS raycast_test"
+for test in raycast_test ichorui_test; do
   ./build/ichor build --target wasm32 tests/$test.ichor -o build/$test.wasm
   node -e 'WebAssembly.instantiate(require("fs").readFileSync(process.argv[1])).then(({instance})=>{const rc=instance.exports.main();console.log(process.argv[1],rc);if(rc!==0n)process.exitCode=1})' "build/$test.wasm"
 done
@@ -326,7 +326,7 @@ for runtime in node bun; do
   mkdir "$home/.ichorcast"
   ln -s "$LAB/final/google-translate/.ichorcast/raycast-extensions" "$home/.ichorcast/raycast-extensions"
   echo "$runtime: diagnostic delay"
-  { sleep 1; printf 'Q\t0\thello\n'; sleep 6; } | env -i PATH="$PATH" HOME="$home" TMPDIR="$home" LANG=en_US.UTF-8 ICHOR_NUI_HEADLESS=1 ICHORCAST_HOME="$home/.ichorcast" "$runtime" "$PWD/raycast/ext_worker/worker.mjs" translate translate dark --native >"$LAB/translate-$runtime.log"
+  { sleep 1; printf 'Q\t0\thello\n'; sleep 6; } | env -i PATH="$PATH" HOME="$home" TMPDIR="$home" LANG=en_US.UTF-8 ICHORUI_HEADLESS=1 ICHORCAST_HOME="$home/.ichorcast" "$runtime" "$PWD/raycast/ext_worker/worker.mjs" translate translate dark --native >"$LAB/translate-$runtime.log"
   grep -q 'Copy Translation' "$LAB/translate-$runtime.log" && echo "PASS longer response";cut -c1-140 "$LAB/translate-$runtime.log" |tail -3
 done
 ```
@@ -345,7 +345,7 @@ try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $inputFile
 $env:HOME=Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory $env:HOME | Out-Null
 $env:USERPROFILE=$env:HOME
-$env:ICHOR_NUI_HEADLESS='1'
+$env:ICHORUI_HEADLESS='1'
 $env:ICHORCAST_DB=':memory:'
 foreach($name in @("raycast_test","ichorcast")){
   $src=if($name -eq "ichorcast"){"raycast/main.ichor"}else{"tests/raycast_test.ichor"}
@@ -385,7 +385,7 @@ The macOS launcher is 0.993 MiB. React, Node, Bun and the installer live
 outside the executable. The worker projects the tree into display records.
 The desktop code still handles the nonblocking pipes, native controls,
 AppKit drawing, key handling and status menus. Using the target intrinsic
-at NUI dispatch sites lets stage0 omit code from other platforms.
+at IchorUI dispatch sites lets stage0 omit code from other platforms.
 
 ### Baseline and routing
 
@@ -406,7 +406,7 @@ git archive 67d3616 | tar -xf - -C "$dir"
 "$HOME/.local/bin/mica-run" -C "$dir" /bin/bash -c "$(cat <<'RUN'
 set -e
 mkdir -p build
-gzip -dc bootstrap/ichor_stage0.macos-arm64.gz > build/ichor; chmod +x build/ichor; export ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1
+gzip -dc bootstrap/ichor_stage0.macos-arm64.gz > build/ichor; chmod +x build/ichor; export ICHORCAST_DB=:memory: ICHORUI_HEADLESS=1
 export HOME=$(mktemp -d)
 ./build/ichor build --target macos-arm64 raycast/main.ichor -o build/main; wc -c build/main
 RUN
@@ -414,7 +414,7 @@ RUN
 "$HOME/.local/bin/wsl-run" -C "$dir" "$(cat <<'RUN'
 set -e
 mkdir -p build
-gzip -dc bootstrap/ichor_stage0.linux-x64.gz > build/ichor; chmod +x build/ichor; export ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1
+gzip -dc bootstrap/ichor_stage0.linux-x64.gz > build/ichor; chmod +x build/ichor; export ICHORCAST_DB=:memory: ICHORUI_HEADLESS=1
 export HOME=$HOME/ichorcast-branch2-e2e; mkdir -p "$HOME"
 for t in linux-x64 linux-arm64 windows-x64 wasm32; do
   ./build/ichor build --target "$t" raycast/main.ichor -o build/main-"$t"
@@ -577,13 +577,13 @@ credentials, disabled redirects, deduplication and a local image file.
 "$HOME/.local/bin/mica-run" -C "$PWD" /bin/bash -c "$(cat <<'RUN'
 set -e
 mkdir -p build
-gzip -dc bootstrap/ichor_stage0.macos-arm64.gz > build/ichor; chmod +x build/ichor; export ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1
+gzip -dc bootstrap/ichor_stage0.macos-arm64.gz > build/ichor; chmod +x build/ichor; export ICHORCAST_DB=:memory: ICHORUI_HEADLESS=1
 export HOME=$(mktemp -d)
-for src in raycast/main tests/nui_test tests/raycast_test tests/raycast_ext_runtime_test; do
+for src in raycast/main tests/ichorui_test tests/raycast_test tests/raycast_ext_runtime_test; do
 file=build/${src##*/}
 ./build/ichor build --target macos-arm64 "$src.ichor" -o "$file"; wc -c "$file"; done
 test "$(wc -c < build/main)" -le 1075000
-./build/nui_test; echo NUI-PASS
+./build/ichorui_test; echo IchorUI-PASS
 ./build/raycast_test; echo Raycast-PASS
 (cd raycast/ext_worker && npm ci --omit=dev --ignore-scripts --no-audit --prefer-offline --no-fund)
 ICHORCAST_OFFLINE=1 ICHORCAST_LOCAL_TEST=1 ./build/raycast_ext_runtime_test; echo Ext-PASS
@@ -594,10 +594,10 @@ RUN
 
 ```text
  1041095 build/main
-  363739 build/nui_test
+  363739 build/ichorui_test
  1057615 build/raycast_test
  1057659 build/raycast_ext_runtime_test
-NUI-PASS
+IchorUI-PASS
 Raycast-PASS
 npm warn EBADENGINE Unsupported engine {
 npm warn EBADENGINE   package: '@raycast/api@2.18.1',
@@ -628,7 +628,7 @@ and Safari. The development suite ran on Node 22.23.4 on Xiaomi GPU.
 The native tests used the five original, unmodified installs described
 above. Each run used an isolated HOME and an isolated Xvfb display.
 Excluding the generated command indexes when copying the installs forced
-the new launcher to migrate the old manifests. The tests dispatch NUI
+the new launcher to migrate the old manifests. The tests dispatch IchorUI
 events and drive the same 16 ms handler used by the app. They verify the
 positions of multiple form rows and send a multiline value with a tab,
 a backslash and a UTF-8 character through both pipes.
@@ -637,7 +637,7 @@ a backslash and a UTF-8 character through both pipes.
 "$HOME/.local/bin/wsl-run" -C "$PWD" "$(cat <<'RUN'
 set -e
 mkdir -p build
-gzip -dc bootstrap/ichor_stage0.linux-x64.gz > build/ichor; chmod +x build/ichor; export ICHORCAST_DB=:memory: ICHOR_NUI_HEADLESS=1
+gzip -dc bootstrap/ichor_stage0.linux-x64.gz > build/ichor; chmod +x build/ichor; export ICHORCAST_DB=:memory: ICHORUI_HEADLESS=1
 export HOME=$HOME/ichorcast-branch2-e2e; mkdir -p "$HOME"
 set -eu
 vmstat 1 2 | tail -1
@@ -657,11 +657,11 @@ for target in linux-x64 linux-arm64 windows-x64 wasm32; do
     fi
   done
 done
-./build/ichor build ui/web_pack.ichor -o build/nui_pack
-./build/nui_pack raycast/main.ichor build/raycast.wasm build/raycast.html IchorCast
+./build/ichor build ui/web_pack.ichor -o build/ichorui_pack
+./build/ichorui_pack raycast/main.ichor build/raycast.wasm build/raycast.html IchorCast
 node -e "const fs=require('node:fs'); for (const p of ['build/raycast.wasm','build/raycast_test-wasm32']) { const b=fs.readFileSync(p); if(!WebAssembly.validate(b)) throw Error(p); console.log('validated',p); }"
-./build/ichor build tests/nui_test.ichor -o build/nui_test
-xvfb-run -a ./build/nui_test && echo NUI-PASS
+./build/ichor build tests/ichorui_test.ichor -o build/ichorui_test
+xvfb-run -a ./build/ichorui_test && echo IchorUI-PASS
 xvfb-run -a ./build/raycast_test-linux-x64 && echo Raycast-PASS
 ./build/ichor build tests/raycast_ext_runtime_test.ichor -o build/ext_test
 (cd raycast/ext_worker && npm ci --ignore-scripts --prefer-offline --no-fund --no-audit && npm test)
@@ -681,8 +681,8 @@ echo "PASS no worker processes left"
 export HOME=/home/yeton
 node -e 'const fs=require("fs"); WebAssembly.instantiate(fs.readFileSync("build/raycast_test-wasm32")).then(({instance})=>{const rc=instance.exports.main();console.log("Wasm test return",rc);if(Number(rc)) process.exitCode=1;});'
 node -e 'const fs=require("fs"); (async()=>{const {chromium}=require("playwright");const browser=await chromium.launch({headless:true});try{const p=await browser.newPage();p.setDefaultTimeout(6000);p.on("pageerror",console.error);await p.route("**/*",route=>{const url=route.request().url();if(url.endsWith("raycast.html")||url.endsWith("raycast.wasm")) return route.fulfill({path:"build/"+url.split("/").pop(),contentType:url.endsWith(".wasm")?"application/wasm":"text/html"});return route.abort()});await p.goto("http://localhost/raycast.html");const input=p.locator("input:visible").first();await input.fill("World Clock");await p.getByText("World Clock", {exact:true}).first().waitFor();await input.press("Enter");await p.getByText("Tokyo",{exact:true}).first().waitFor();console.log("PASS Chromium packaged wasm search World Clock -> Tokyo");}finally{await browser.close()}})()'
-./build/ichor build --target wasm32 tests/nui_test.ichor -o build/nui_test-wasm32
-node -e 'const fs=require("fs"); WebAssembly.instantiate(fs.readFileSync("build/nui_test-wasm32")).then(({instance})=>{const rc=instance.exports.main();console.log("Wasm NUI test return",rc);if(Number(rc)) process.exitCode=1;});'
+./build/ichor build --target wasm32 tests/ichorui_test.ichor -o build/ichorui_test-wasm32
+node -e 'const fs=require("fs"); WebAssembly.instantiate(fs.readFileSync("build/ichorui_test-wasm32")).then(({instance})=>{const rc=instance.exports.main();console.log("Wasm IchorUI test return",rc);if(Number(rc)) process.exitCode=1;});'
 RUN
 )"
 ```
@@ -698,10 +698,10 @@ Selected output from the successful run follows.
 1133568 build/raycast_test-windows-x64
 162535 build/main-wasm32
 167856 build/raycast_test-wasm32
-packed pure-Ichor NUI Web app: build/raycast.wasm + build/raycast.html
+packed IchorUI Web app: build/raycast.wasm + build/raycast.html
 validated build/raycast.wasm
 validated build/raycast_test-wasm32
-NUI-PASS
+IchorUI-PASS
 Raycast-PASS
 # tests 18
 # pass 18
@@ -775,7 +775,7 @@ PASS official extensions, all child processes reaped
 PASS no worker processes left
 Wasm test return 0n
 PASS Chromium packaged wasm search World Clock -> Tokyo
-Wasm NUI test return 0n
+Wasm IchorUI test return 0n
 ```
 
 The process search found no remaining workers. The tests also assert that
@@ -791,7 +791,7 @@ The five official packages exercise six distinct commands from the 14 built
 bundles. The other commands and the rest of the catalog were not exercised.
 macOS ran the local Store fixture with simulated events and no visible
 windows. The tests check submitted date and file values, menu actions and
-the rendered NUI model. They do not click through AppKit pickers, the system
+the rendered IchorUI model. They do not click through AppKit pickers, the system
 status menu, Finder, Accessibility permissions, trash or confirmation dialogs.
 OAuth used a loopback callback with test credentials. No external provider
 login or macOS Keychain operation was performed. Windows and WebAssembly

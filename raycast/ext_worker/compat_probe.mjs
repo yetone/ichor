@@ -40,7 +40,7 @@ function parse(tokens, previous) {
 export async function probe({ runtime, home, name, command, query = "test", args = {}, clipboard = "" }) {
   const child = spawn(runtime, [worker, name, command, "dark", "--native"], {
     cwd: home, detached: true,
-    env: { HOME: home, ICHORCAST_HOME: join(home, ".ichorcast"), ICHOR_NUI_HEADLESS: "1",
+    env: { HOME: home, ICHORCAST_HOME: join(home, ".ichorcast"), ICHORUI_HEADLESS: "1",
       PATH: process.env.PATH, LANG: "en_US.UTF-8", TMPDIR: home,
       DOCKER_HOST: "unix://" + join(home, "unavailable.sock") },
   });

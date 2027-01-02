@@ -10,7 +10,7 @@
 //   - Preferences Theme Dropdown (`RC_EV_PREF_THEME_SEL`) & Action Panel (`Switch Theme...`)
 //   - 24-switch theme cycling stability across all 8 palettes
 
-use std.nui as ui
+use std.ichorui as ui
 use raycast.store as store
 use raycast.themes as themes
 use raycast.app as app
@@ -36,83 +36,83 @@ fn has_substr(hay: str, needle: str) -> i64 {
 
 pub fn run_theme_checks() -> i64 {
     // 1. Validate catalog invariants (8 themes, Ichor first, invertible order_id/pos_of)
-    if THEME_COUNT != 8 || NUI_THEME_COUNT != 8 { return 101 }
-    if themes.order_id(0) != NUI_THEME_ICHOR { return 102 }
-    if themes.order_id(1) != NUI_THEME_ICHOR_LIGHT { return 103 }
-    if ui.str_eq(themes.name(NUI_THEME_ICHOR), "Ichor") == 0 { return 104 }
-    if ui.str_eq(themes.name(NUI_THEME_ICHOR_LIGHT), "Ichor Archival") == 0 { return 105 }
-    if themes.accent(NUI_THEME_ICHOR) != 0xC42B22 { return 106 }
-    if themes.toggle_pair(NUI_THEME_ICHOR) != NUI_THEME_ICHOR_LIGHT { return 107 }
-    if themes.toggle_pair(NUI_THEME_ICHOR_LIGHT) != NUI_THEME_ICHOR { return 108 }
+    if THEME_COUNT != 8 || IUI_THEME_COUNT != 8 { return 101 }
+    if themes.order_id(0) != IUI_THEME_ICHOR { return 102 }
+    if themes.order_id(1) != IUI_THEME_ICHOR_LIGHT { return 103 }
+    if ui.str_eq(themes.name(IUI_THEME_ICHOR), "Ichor") == 0 { return 104 }
+    if ui.str_eq(themes.name(IUI_THEME_ICHOR_LIGHT), "Ichor Archival") == 0 { return 105 }
+    if themes.accent(IUI_THEME_ICHOR) != 0xC42B22 { return 106 }
+    if themes.toggle_pair(IUI_THEME_ICHOR) != IUI_THEME_ICHOR_LIGHT { return 107 }
+    if themes.toggle_pair(IUI_THEME_ICHOR_LIGHT) != IUI_THEME_ICHOR { return 108 }
 
     var p: i64 = 0
     while p < THEME_COUNT {
         let tid = themes.order_id(p)
         if themes.pos_of(tid) != p { return 110 + p }
         if str.len(themes.name(tid)) == 0 || str.len(themes.detail_text(tid)) == 0 { return 120 + p }
-        let exp_dark = if tid == NUI_THEME_LIGHT || tid == NUI_THEME_ICHOR_LIGHT { 0 } else { 1 }
+        let exp_dark = if tid == IUI_THEME_LIGHT || tid == IUI_THEME_ICHOR_LIGHT { 0 } else { 1 }
         if ui.theme_is_dark(tid) != exp_dark { return 130 + p }
         p += 1
     }
 
     // 2. Build real IchorCast HUD window (start cleanly at Tahoe Dark)
-    store.pref_set_i64("theme", NUI_THEME_DARK)
+    store.pref_set_i64("theme", IUI_THEME_DARK)
     store.pref_set_i64("dark", 1)
     let win = app.build_app()
     if win <= 0 { return 201 }
-    if ui.get_theme(win) != NUI_THEME_DARK { return 202 }
+    if ui.get_theme(win) != IUI_THEME_DARK { return 202 }
     if ui.is_dark_mode(win) != 1 { return 203 }
 
     let search = app.state_slot(ST_SEARCH)
 
     // 3. Open Switch Theme via `th` alias + Cmd+1
     ui.simulate_text(search, "th")
-    ui.simulate_key(search, NUI_KEY_CMD_1)
+    ui.simulate_key(search, IUI_KEY_CMD_1)
     if app.state_slot(ST_CUR_VIEW) != VIEW_THEMES { return 301 }
     if app.state_slot(ST_ROW_CNT) != 9 { return 302 } // 1 section + 8 themes
-    if app.state_slot(ST_THEME_PREV) != NUI_THEME_DARK { return 303 }
+    if app.state_slot(ST_THEME_PREV) != IUI_THEME_DARK { return 303 }
 
     // 4. Live preview via arrow keys WITHOUT persisting until Enter
-    ui.simulate_key(search, NUI_KEY_UP) // Ichor Archival (id=3)
-    if ui.get_theme(win) != NUI_THEME_ICHOR_LIGHT { return 401 }
+    ui.simulate_key(search, IUI_KEY_UP) // Ichor Archival (id=3)
+    if ui.get_theme(win) != IUI_THEME_ICHOR_LIGHT { return 401 }
     if ui.is_dark_mode(win) != 0 { return 402 }
-    if store.pref_get_i64("theme", -1) != NUI_THEME_DARK { return 403 }
+    if store.pref_get_i64("theme", -1) != IUI_THEME_DARK { return 403 }
 
-    ui.simulate_key(search, NUI_KEY_UP) // Ichor (id=2)
-    if ui.get_theme(win) != NUI_THEME_ICHOR { return 404 }
+    ui.simulate_key(search, IUI_KEY_UP) // Ichor (id=2)
+    if ui.get_theme(win) != IUI_THEME_ICHOR { return 404 }
     if ui.is_dark_mode(win) != 1 { return 405 }
     if has_substr(ui.get_text(app.state_slot(ST_DET_BODY)), "#0B0C14") == 0 { return 406 }
     if has_substr(ui.get_text(app.state_slot(ST_DET_BODY)), "#C42B22") == 0 { return 407 }
 
     // 5. Press Esc -> cleanly rolls back live preview to Tahoe Dark & returns to Root
-    ui.simulate_key(search, NUI_KEY_ESC)
+    ui.simulate_key(search, IUI_KEY_ESC)
     if app.state_slot(ST_CUR_VIEW) != VIEW_ROOT { return 501 }
-    if ui.get_theme(win) != NUI_THEME_DARK { return 502 }
-    if app.state_slot(ST_THEME_ID) != NUI_THEME_DARK { return 503 }
-    if store.pref_get_i64("theme", -1) != NUI_THEME_DARK { return 504 }
+    if ui.get_theme(win) != IUI_THEME_DARK { return 502 }
+    if app.state_slot(ST_THEME_ID) != IUI_THEME_DARK { return 503 }
+    if store.pref_get_i64("theme", -1) != IUI_THEME_DARK { return 504 }
 
     // 6. Open Switch Theme via Menu Bar event, filter "ichor", commit via Enter!
     app.on_event(RC_EV_MNU_THEMES, 0, 0)
     if app.state_slot(ST_CUR_VIEW) != VIEW_THEMES { return 601 }
     ui.simulate_text(search, "ichor")
     if app.state_slot(ST_ROW_CNT) != 3 { return 602 } // Section + Ichor + Ichor Archival
-    if ui.get_theme(win) != NUI_THEME_ICHOR { return 603 }
+    if ui.get_theme(win) != IUI_THEME_ICHOR { return 603 }
     app.on_event(RC_EV_PRI_ACT, 0, 0)
     if app.state_slot(ST_CUR_VIEW) != VIEW_ROOT { return 604 }
-    if ui.get_theme(win) != NUI_THEME_ICHOR { return 605 }
+    if ui.get_theme(win) != IUI_THEME_ICHOR { return 605 }
     if ui.is_dark_mode(win) != 1 { return 606 }
-    if store.pref_get_i64("theme", -1) != NUI_THEME_ICHOR { return 607 }
+    if store.pref_get_i64("theme", -1) != IUI_THEME_ICHOR { return 607 }
     if has_substr(ui.get_text(app.state_slot(ST_TOAST_LBL)), "Ichor") == 0 { return 608 }
 
     // 7. Paired Toggle Appearance: Ichor (2) <-> Ichor Archival (3)
     app.on_event(RC_EV_PREF_THEME, 0, 0)
-    if ui.get_theme(win) != NUI_THEME_ICHOR_LIGHT { return 701 }
+    if ui.get_theme(win) != IUI_THEME_ICHOR_LIGHT { return 701 }
     if ui.is_dark_mode(win) != 0 { return 702 }
-    if store.pref_get_i64("theme", -1) != NUI_THEME_ICHOR_LIGHT { return 703 }
+    if store.pref_get_i64("theme", -1) != IUI_THEME_ICHOR_LIGHT { return 703 }
     app.on_event(RC_EV_PREF_THEME, 0, 0)
-    if ui.get_theme(win) != NUI_THEME_ICHOR { return 704 }
+    if ui.get_theme(win) != IUI_THEME_ICHOR { return 704 }
     if ui.is_dark_mode(win) != 1 { return 705 }
-    if store.pref_get_i64("theme", -1) != NUI_THEME_ICHOR { return 706 }
+    if store.pref_get_i64("theme", -1) != IUI_THEME_ICHOR { return 706 }
 
     // 8. Preferences dropdown selects all 8 themes cleanly + stress cycle (24 switches)
     var round: i64 = 0
@@ -131,14 +131,14 @@ pub fn run_theme_checks() -> i64 {
     }
 
     // 9. Verify Action Panel includes "Switch Theme..."
-    ui.simulate_key(search, NUI_KEY_CMD_K)
+    ui.simulate_key(search, IUI_KEY_CMD_K)
     if app.state_slot(ST_POP_OPEN) != 1 || app.state_slot(ST_ACT_CNT) < 5 { return 901 }
-    ui.simulate_key(search, NUI_KEY_ESC)
+    ui.simulate_key(search, IUI_KEY_ESC)
     if app.state_slot(ST_POP_OPEN) != 0 { return 902 }
 
     // Leave persisted preference on Tahoe Dark for clean test environment
-    app.on_event(RC_EV_PREF_THEME_SEL, 0, themes.pos_of(NUI_THEME_DARK))
-    if ui.get_theme(win) != NUI_THEME_DARK { return 903 }
+    app.on_event(RC_EV_PREF_THEME_SEL, 0, themes.pos_of(IUI_THEME_DARK))
+    if ui.get_theme(win) != IUI_THEME_DARK { return 903 }
 
     77318
 }
