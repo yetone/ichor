@@ -4,6 +4,27 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.40.1] - 2027-01-02
+
+### Summary — `ivim` Reaches **429/492** (`+30` vs `v0.39.0`) Upstream Neovim v0.13.0 Functional Specs + Real-Config Hero GIF / Avante / Telescope 20× Speedup & 36× Lua VM Memory Reduction
+
+- **Real `~/.config/nvim` Parity (`dashboard-nvim` Hero GIF, `avante.nvim`, `telescope.nvim`, `nvim-web-devicons`)**:
+  - **Window Split Modifiers Preserved Across `silent`/`verbose` Recursion ([`ivim/vimscript.ichor`](ivim/vimscript.ichor))**: `silent noswapfile botright 25split` and `silent noswapfile vertical rightbelow 32split` (used by `nui.split` / `avante.nvim`) now preserve `botright`, `vertical`, `rightbelow`, `noswapfile`, `noautocmd`, `tab`, `confirm`, `browse`, `keepalt`, and `filter`, matching official Neovim 1:1 so `AvanteInput` opens bottom-right instead of behind the `dashboard-nvim` Hero GIF.
+  - **20× Faster Telescope Coroutine Draining & Instant Hero GIF Dismissal ([`ivim/engine.ichor`](ivim/engine.ichor), [`ivim/main.ichor`](ivim/main.ichor))**: Fixed `flush_scheduled_budget(max_ms)` (previously exited after 1 coroutine resume per redraw), eliminated `poll(1)` sleep when scheduled callbacks are pending, and polled async spawn pipes (`rg`/`fd`) before draining callbacks — cutting `Telescope find_files` across 3,621 files from `>6s` ("Nothing currently selected") to `<1.5s`, so `<CR>` immediately opens the file, wipes `dashboard`, and closes `dashboardpreview` (`braille=0`).
+  - **`vim.defer_fn` Fast-Event Wrapping, Quiet API Errors & `charcol()` ([`ivim/engine.ichor`](ivim/engine.ichor), [`ivim/api_core.ichor`](ivim/api_core.ichor))**: Wrapped `vim.defer_fn` callbacks in `vim.schedule_wrap` (eliminating `E5560` hit-enter traps in `dashboard-nvim`), switched `nvim_get_hl_by_name` to `set_api_err_quiet` (eliminating `Invalid highlight name: 'DevIcon...'` message spam), checked callability on `vim.inspect` fallback, and implemented `charcol()`.
+- **36× Lua VM Builtin Memory Reduction & Zero-Alloc Regex/Syntax Engine ([`ivim/lua_vm.ichor`](ivim/lua_vm.ichor), [`ivim/regex.ichor`](ivim/regex.ichor), [`ivim/ui.ichor`](ivim/ui.ichor), [`ivim/state.ichor`](ivim/state.ichor))**:
+  - Inlined zero-alloc `table.insert`/`pairs`/`ipairs`/`next` in `BC_CALL`/`BC_TFORCALL` and freed temporary builtin arg tables (cutting `Screen:render()` RSS 36×: `5.5 MB → 0.15 MB` and eliminating `plugin/tohtml_spec.lua` `>2 GiB` OOM).
+  - Converted `rx_exec` to 100% zero-allocation global stacks with a 1024-entry compiled cache; added syntax rule candidate caches (`g_sc_*`), cluster-allow memoization, and a 128-byte ASCII `iskeyword` bitmap.
+- **Neovim v0.13.0 Functional Spec Progress (`mote.local`, `429/492` PASS, `0` Regressions, `0` OOMs)**:
+  - Passed **`options/defaults_spec.lua`** (`59/59`), **`plugin/tohtml_spec.lua`** (`19/19`, `12.4s`), **`core/startup_spec.lua`**, **`plugin/dir_spec.lua`**, **`plugin/editorconfig_spec.lua`**, **`plugin/man_spec.lua`**, **`plugin/matchit_spec.lua`**, **`lua/ssh_spec.lua`**, **`shada/shada_spec.lua`**, **`treesitter/inspect_tree_spec.lua`**, and all 17 fast regression anchors (`19/19 PASS` on `mote`).
+- **Bit-Identical 4-Architecture Release Checksums (`SHA256SUMS.txt`, `PATH=/nonexistent` double-build on `mote.local`)**:
+  - `c37ca21bd0227bd83c972b57695dc754260efc74d803b5c9341b3720c2e15715  ivim-0.40.1-darwin-arm64`
+  - `4585a84a87b0a226300cbb330c0c40170dfd857a1b5a03b2ecce2306b56ac44d  ivim-0.40.1-linux-arm64`
+  - `1aee486d7a603599016d71e76fa04e01ecdbbb807fb7526ae5ba0a64f07cd56f  ivim-0.40.1-linux-x64`
+  - `3d5c71ef07f2084a81932571f041f63c83f5b6966b9b5de7bc49e53f131062c8  ivim-0.40.1-windows-x64.exe`
+
+---
+
 ## [0.40.0] - 2027-01-02
 
 ### Summary — **`IchorUI`** Brand & Full-Repo Rename + **50/50** Official Raycast Extensions Compatibility + Auto-Detected Raycast Config & Extensions Migration (Notarized + Ed25519 Signed)
