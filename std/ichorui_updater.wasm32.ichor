@@ -519,6 +519,34 @@ fn select_assets(s: str, start: i64) {
     if ui.platform() == IUI_PLAT_WEB && str.len(asset_url()) == 0 { put(URL, release_url()) }
 }
 
+// A GitHub releases page can mix products. Only consider published, stable
+// versions with an asset for this application and platform. Probe each item
+// in isolation so its URLs and signature cannot carry over to another item.
+fn stable_release(s: str, start: i64) -> i64 {
+    var best: i64 = -1
+    var highest = ""
+    var i = ws(s, start + 1)
+    while at(s, i) == 123 {
+        let version = untag(field(s, i, "tag_name"))
+        var j: i64 = 0
+        while digit(at(version, j)) == 1 || at(version, j) == 46 { j += 1 }
+        if j == str.len(version) && valid_version(version) == 1 &&
+            (best < 0 || is_newer(version, highest) == 1) &&
+            matches(s, member(s, i, "draft"), "false") == 1 &&
+            matches(s, member(s, i, "prerelease"), "false") == 1 {
+            put(LATEST, version)
+            select_assets(s, member(s, i, "assets"))
+            if str.len(asset_name()) > 0 { best = i; highest = version }
+            reset_release()
+        }
+        i = ws(s, value_end(s, i, 0))
+        if at(s, i) != 44 { break }
+        i = ws(s, i + 1)
+    }
+    if at(s, i) != 93 { return -1 }
+    best
+}
+
 // Returns the new UPD_* state, including UPD_ERROR on malformed input.
 pub fn handle_response(json_body: str) -> i64 {
     if mem.load(REG_PHASE) != 0 { return handle_manifest_response(json_body) }
@@ -530,12 +558,17 @@ pub fn handle_response(json_body: str) -> i64 {
         let _ = fail("The release feed is too large")
         return UPD_ERROR
     }
-    let root = ws(json_body, 0)
+    var root = ws(json_body, 0)
     let end = value_end(json_body, root, 0)
-    if at(json_body, root) != 123 || end < 0 || ws(json_body, end) != str.len(json_body) {
+    if end < 0 || ws(json_body, end) != str.len(json_body) {
         let _ = fail("Could not read the release feed")
         return UPD_ERROR
     }
+    if at(json_body, root) == 91 {
+        root = stable_release(json_body, root)
+        if root < 0 { let _ = fail("No compatible stable release found"); return UPD_ERROR }
+    }
+    if at(json_body, root) != 123 { let _ = fail("Could not read the release feed"); return UPD_ERROR }
     var tag = field(json_body, root, "tag_name")
     if str.len(tag) == 0 { tag = field(json_body, root, "version") }
     let version = untag(tag)
