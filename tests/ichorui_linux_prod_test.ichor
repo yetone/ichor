@@ -6,6 +6,7 @@
 // so a working retained model cannot mask missing native controls or callbacks.
 use std.ichorui as ui
 use ui.layout as L
+use ui.backend_linux as lin
 
 extern "libgtk-3.so.0" {
     fn gtk_main_level() -> i64
@@ -42,6 +43,11 @@ extern "libgtk-3.so.0" {
     fn gtk_widget_is_focus(widget: i64) -> i64
     fn gtk_widget_get_allocated_width(widget: i64) -> i64
     fn gtk_widget_get_allocated_height(widget: i64) -> i64
+    fn gtk_container_child_get(parent: i64, child: i64, key: str, result: i64, end: i64)
+    fn gtk_container_check_resize(container: i64)
+    fn gtk_settings_get_default() -> i64
+    fn gtk_widget_draw(widget: i64, cr: i64)
+    fn gtk_list_box_select_row(box: i64, row: i64)
     fn gtk_widget_translate_coordinates(src: i64, dest: i64, x: i64, y: i64, dx: i64, dy: i64) -> i64
     fn gtk_entry_get_text(entry: i64) -> str
     fn gtk_entry_set_text(entry: i64, value: str)
@@ -66,6 +72,9 @@ extern "libglib-2.0.so.0" {
     fn g_main_current_source() -> i64
     fn g_source_get_id(source: i64) -> i64
     fn g_main_context_find_source_by_id(context: i64, id: i64) -> i64
+    fn gtk_context_iteration(context: i64, block: i64) -> i64 = "g_main_context_iteration"
+    fn gtk_clock_us() -> i64 = "g_get_monotonic_time"
+    fn gtk_sleep_us(duration: i64) = "g_usleep"
 }
 extern "libgobject-2.0.so.0" {
     fn g_object_get_data(obj: i64, key: str) -> i64
@@ -261,6 +270,143 @@ fn tag_property(tag: i64, name: str) -> i64 with sys.Ffi {
     __raw.store64(result, 0, 0)
     property(tag, name, __raw.ptr_to_i64(result), 0)
     __raw.load64(result, 0)
+}
+
+fn gtk_check_motion_settings() {
+    let hz = lin.display_refresh_hz()
+    assert hz >= 60 && hz <= 240 && hz == ui.display_refresh_hz()
+    let flag = os.getenv("ICHORUI_REDUCED_MOTION")
+    if str.len(flag) > 0 {
+        assert ui.is_reduced_motion() == str.eq(flag, "1")
+    } else if ui.backend_active() == 1 {
+        let enabled = tag_property(gtk_settings_get_default(), "gtk-enable-animations")
+        assert ui.is_reduced_motion() == 1 - enabled
+    }
+    ui.clipboard_dispose(flag)
+    if ui.backend_active() == 0 { assert hz == 60 }
+    // Exercise both modes regardless of GTK settings or environment overrides.
+    ui.set_reduced_motion(0)
+    println(str.concat("  PASS  reduced motion preference and monitor refresh Hz = ", str.from_i64(hz)))
+}
+
+fn gtk_check_geometry(id: i64, x: i64, y: i64, dx: i64, dy: i64, w: i64, h: i64) with sys.Ffi {
+    assert L.rect_x(id) == x && L.rect_y(id) == y
+    assert L.rect_w(id) == 200 && L.rect_h(id) == 80
+    let widget = ui.native_handle(id)
+    if widget == 0 { return }
+    let fixed = L.get_aux_h(main_win)
+    let xy = __raw.stack_alloc(8)
+    let p = __raw.ptr_to_i64(xy)
+    gtk_container_child_get(fixed, widget, "x", p, 0)
+    gtk_container_child_get(fixed, widget, "y", p + 4, 0)
+    assert __raw.load32(xy, 0) == x + dx && __raw.load32(xy, 4) == y + dy
+    assert tag_property(widget, "width-request") == w && tag_property(widget, "height-request") == h
+}
+
+fn gtk_check_transforms() {
+    let id = ui.popover(main_win, 200, 80)
+    ui.set_visible(id, 1)
+    ui.relayout(main_win)
+    let x = L.rect_x(id)
+    let y = L.rect_y(id)
+    assert x > 0 && y > 0
+    ui.set_transform_anchor(id, IUI_ANCHOR_CENTER)
+    ui.set_transform(id, 11000, -4000, 750)
+    gtk_check_geometry(id, x, y, 36, 6, 150, 60)
+    ui.set_transform_anchor(id, IUI_ANCHOR_BOTTOM_RIGHT)
+    gtk_check_geometry(id, x, y, 61, 16, 150, 60)
+    ui.set_transform_anchor(id, IUI_ANCHOR_TOP)
+    gtk_check_geometry(id, x, y, 36, -4, 150, 60)
+    ui.relayout(main_win)
+    gtk_check_geometry(id, x, y, 36, -4, 150, 60)
+    ui.set_transform(id, -1750, 1750, 1000)
+    gtk_check_geometry(id, x, y, -2, 2, 200, 80)
+    ui.set_transform(id, 0, 0, 1000)
+    gtk_check_geometry(id, x, y, 0, 0, 200, 80)
+    ui.destroy_widget(id)
+    // A GtkWindow is never a GtkFixed child.
+    ui.set_transform(main_win, 5000, 3000, 800)
+    ui.set_transform(main_win, 0, 0, 1000)
+    println("  PASS  three native transform anchors, retained layout and identity reset")
+}
+
+// Dispatch the real default context one iteration at a time. Sampling the
+// first changed frame avoids relying on a sleep matching the display cadence.
+fn gtk_pump_frame(deadline: i64) {
+    assert gtk_clock_us() < deadline
+    if gtk_context_iteration(0, 0) == 0 { gtk_sleep_us(1000) }
+}
+
+fn gtk_live_source() -> i64 {
+    let source = lin.gtk_animation_source()
+    assert source > 0 && g_main_context_find_source_by_id(0, source) != 0
+    source
+}
+
+fn gtk_check_idle(source: i64) {
+    assert lin.gtk_animation_source() == 0 && ui.anim_active_count() == 0
+    assert g_main_context_find_source_by_id(0, source) == 0
+}
+
+fn gtk_wait_idle(source: i64) {
+    let deadline = gtk_clock_us() + 2000000
+    while lin.gtk_animation_source() != 0 { gtk_pump_frame(deadline) }
+    gtk_check_idle(source)
+}
+
+fn gtk_wait_fade(widget: i64, start: f64) {
+    let deadline = gtk_clock_us() + 2000000
+    while gtk_widget_get_opacity(widget) == start { gtk_pump_frame(deadline) }
+    let partial = gtk_widget_get_opacity(widget)
+    assert partial > 0.0 && partial < 1.0 && gtk_widget_get_mapped(widget) == 1
+}
+
+fn gtk_check_instant_hud(widget: i64) {
+    ui.show_window(hud)
+    assert ui.is_window_visible(hud) == 1 && gtk_widget_get_opacity(widget) == 1.0
+    assert lin.gtk_animation_source() == 0
+    ui.hide_window(hud)
+    assert ui.is_window_visible(hud) == 0 && gtk_widget_get_opacity(widget) == 1.0
+    assert lin.gtk_animation_source() == 0
+}
+
+fn gtk_check_hud() {
+    let widget = ui.native_handle(hud)
+    if ui.is_headless() == 1 {
+        gtk_check_instant_hud(widget)
+    } else {
+        ui.show_window(hud)
+        assert gtk_widget_get_opacity(widget) == 0.0
+        let entrance = gtk_live_source()
+        // The core shares the same clock, and cancelling its last slot must
+        // not prematurely remove a source still animating a native widget.
+        let other = ui.anim_tween(0, IUI_ANIM_CUSTOM, 0, 1000, 2000, IUI_EASE_LINEAR, 0)
+        assert other != 0 && gtk_live_source() == entrance
+        ui.anim_cancel(other)
+        assert ui.anim_active_count() == 0 && gtk_live_source() == entrance
+        gtk_wait_fade(widget, 0.0)
+        gtk_wait_idle(entrance)
+        assert gtk_widget_get_opacity(widget) == 1.0
+        ui.hide_window(hud)
+        let exiting = gtk_live_source()
+        gtk_wait_fade(widget, 1.0)
+        let partial = gtk_widget_get_opacity(widget)
+        ui.show_window(hud)
+        assert gtk_widget_get_opacity(widget) == partial
+        gtk_wait_idle(gtk_live_source())
+        gtk_check_idle(exiting)
+        assert ui.is_window_visible(hud) == 1 && gtk_widget_get_opacity(widget) == 1.0
+        ui.hide_window(hud)
+        let final_hide = gtk_live_source()
+        gtk_wait_fade(widget, 1.0)
+        gtk_wait_idle(final_hide)
+        assert ui.is_window_visible(hud) == 0 && gtk_widget_get_opacity(widget) == 1.0
+        println("  PASS  HUD fade in, hide reversal, deferred hide and shared source lifetime")
+    }
+    ui.set_reduced_motion(1)
+    gtk_check_instant_hud(widget)
+    ui.set_reduced_motion(0)
+    println("  PASS  instant HUD visibility and restored opacity with reduced motion")
 }
 
 fn component(p: i64, offset: i64) -> i64 with sys.Ffi {
@@ -587,6 +733,184 @@ fn pixel(data: i64, x: i64, y: i64) -> i64 with sys.Ffi {
     __raw.load32(__raw.i64_to_ptr(data), 4 * (y * 256 + x)) & 0xFFFFFF
 }
 
+fn gtk_pill_body(id: i64) -> i64 {
+    if L.kind(id) == WK_TABLE { return L.get_aux2_h(id) }
+    L.get_aux_h(id)
+}
+
+fn gtk_motion_view(root: i64, kind: i64) -> i64 {
+    let id = if kind == WK_LIST { ui.list(root, 0) }
+        else if kind == WK_GRID { ui.grid(root, 2, 0) }
+        else { ui.table(root, 0, 0) }
+    assert ui.is_selection_animated(id) == 0
+    ui.set_flex(id, 0)
+    ui.set_size(id, 232, 192)
+    ui.relayout(main_win)
+    if kind == WK_TABLE { let _ = ui.table_add_col(id, "Name", 1) }
+    ui.begin_update()
+    var i: i64 = 0
+    while i < 4 {
+        if kind == WK_TABLE { let _ = ui.table_add_row(id, "A") }
+        else if kind == WK_GRID && i == 3 { ui.list_add(id, "A\nB\nC\nD\nE") }
+        else { ui.list_add(id, "A") }
+        i += 1
+    }
+    ui.end_update()
+    if kind == WK_TABLE { ui.table_commit(id) }
+    gtk_container_check_resize(ui.native_handle(main_win))
+    ui.set_selected(id, 0)
+    ui.set_selection_animated(id, 1)
+    assert ui.is_selection_animated(id) == 1
+    id
+}
+
+fn gtk_check_pill_at(body: i64, idx: i64) with sys.Ffi {
+    let item = child(body, idx)
+    let xy = __raw.stack_alloc(8)
+    let p = __raw.ptr_to_i64(xy)
+    assert gtk_widget_translate_coordinates(item, body, 0, 0, p, p + 4) != 0
+    assert gtk_widget_get_allocated_width(item) > 1 && gtk_widget_get_allocated_height(item) > 1
+    assert g_object_get_data(body, "iui-pill-x") == __raw.load32(xy, 0) * 1000
+    assert g_object_get_data(body, "iui-pill-y") == __raw.load32(xy, 4) * 1000
+    assert g_object_get_data(body, "iui-pill-w") == gtk_widget_get_allocated_width(item) * 1000
+    assert g_object_get_data(body, "iui-pill-h") == gtk_widget_get_allocated_height(item) * 1000
+}
+
+// Draw the composite widget (including its normal GTK child painting) so
+// opaque rows or buttons hiding the Cairo fill are caught too.
+fn gtk_pill_color(body: i64, x: i64, y: i64) -> i64 {
+    gtk_container_check_resize(ui.native_handle(main_win))
+    let surface = cairo_image_surface_create(0, 256, 256)
+    let cr = cairo_create(surface)
+    gtk_widget_draw(body, cr)
+    cairo_surface_flush(surface)
+    let data = cairo_image_surface_get_data(surface)
+    let rgb = pixel(data, x, y)
+    assert pixel(data, x + 3, y + 3) == rgb
+    cairo_destroy(cr)
+    cairo_surface_destroy(surface)
+    rgb
+}
+
+fn gtk_check_pill(root: i64, kind: i64) {
+    let id = gtk_motion_view(root, kind)
+    let body = gtk_pill_body(id)
+    gtk_check_pill_at(body, 0)
+    let x = g_object_get_data(body, "iui-pill-x")
+    let y = g_object_get_data(body, "iui-pill-y")
+    let w = g_object_get_data(body, "iui-pill-w")
+    let h = g_object_get_data(body, "iui-pill-h")
+    let px = (x + w / 4) / 1000
+    let py = (y + h / 2) / 1000
+    let fill = gtk_pill_color(body, px, py)
+    assert fill == 0x30364E
+    // Drive the first move through real native selection signals. Before
+    // the first tick, only the old row should contain a selection fill.
+    let target = child(body, 3)
+    if kind == WK_LIST { gtk_list_box_select_row(body, target) }
+    else if kind == WK_GRID { gtk_button_clicked(target) }
+    else { press(target, 4) }
+    assert ui.get_selected(id) == 3
+    let source = gtk_live_source()
+    let tx = if kind == WK_GRID { px + w / 1000 + 6 } else { px }
+    let ty = if kind == WK_GRID { py + h / 1000 + 6 } else { py + 3 * h / 1000 }
+    let empty = gtk_pill_color(body, tx, ty)
+    assert empty != fill
+    let deadline = gtk_clock_us() + 2000000
+    while g_object_get_data(body, "iui-pill-y") == y { gtk_pump_frame(deadline) }
+    let mid_x = g_object_get_data(body, "iui-pill-x")
+    let mid_y = g_object_get_data(body, "iui-pill-y")
+    if kind == WK_GRID {
+        assert x < mid_x && mid_x < x + w + 6000
+        assert y < mid_y && mid_y < y + h + 6000
+    } else {
+        assert mid_x == x && y < mid_y && mid_y < y + h * 3
+    }
+    ui.set_selected(id, 0)
+    assert g_object_get_data(body, "iui-pill-x") == mid_x
+    assert g_object_get_data(body, "iui-pill-y") == mid_y
+    assert gtk_live_source() == source
+    while g_object_get_data(body, "iui-pill-y") == mid_y { gtk_pump_frame(deadline) }
+    assert g_object_get_data(body, "iui-pill-y") < mid_y
+    gtk_wait_idle(source)
+    gtk_check_pill_at(body, 0)
+    ui.set_reduced_motion(1)
+    ui.set_selected(id, 3)
+    gtk_check_pill_at(body, 3)
+    assert lin.gtk_animation_source() == 0
+    assert gtk_pill_color(body, tx, ty) == fill
+    assert gtk_pill_color(body, px, py) == empty
+    ui.set_selected(id, -1)
+    assert g_object_get_data(body, "iui-pill-w") == 0
+    ui.set_selected(id, 0)
+    ui.set_reduced_motion(0)
+    ui.set_selected(id, 3)
+    let disabled = gtk_live_source()
+    ui.set_selection_animated(id, 0)
+    gtk_check_idle(disabled)
+    ui.set_selection_animated(id, 1)
+    ui.set_selected(id, 0)
+    let cleared = gtk_live_source()
+    if kind == WK_TABLE { ui.table_clear(id) } else { ui.list_clear(id) }
+    assert g_object_get_data(body, "iui-pill-w") == 0
+    gtk_check_idle(cleared)
+    ui.destroy_widget(id)
+    let native = gtk_motion_view(root, kind)
+    ui.set_selected(native, 3)
+    let closing = gtk_live_source()
+    gtk_widget_destroy(ui.native_handle(native))
+    gtk_check_idle(closing)
+    assert ui.native_handle(native) == 0
+    ui.destroy_widget(native)
+    println(str.concat("  PASS  Cairo fill, glide, retarget, snap, clear and disable for kind ", str.from_i64(kind)))
+}
+
+fn gtk_start_watched_pill(id: i64) -> i64 {
+    let body = gtk_pill_body(id)
+    watch(ui.native_handle(id))
+    watch(body)
+    watch(child(body, 0))
+    ui.set_selected(id, 3)
+    gtk_live_source()
+}
+
+fn gtk_check_motion_lifetime(root: i64) {
+    let baseline = ui.live_widget_count()
+    let before = finalized
+    var n: i64 = 0
+    while n < 500 {
+        let list = gtk_motion_view(root, WK_LIST)
+        let grid = gtk_motion_view(root, WK_GRID)
+        let table = gtk_motion_view(root, WK_TABLE)
+        let source = gtk_start_watched_pill(list)
+        assert gtk_start_watched_pill(grid) == source
+        assert gtk_start_watched_pill(table) == source
+        ui.destroy_widget(list)
+        assert gtk_live_source() == source
+        ui.destroy_widget(grid)
+        assert gtk_live_source() == source
+        ui.destroy_widget(table)
+        gtk_check_idle(source)
+        assert ui.live_widget_count() == baseline
+        n += 1
+    }
+    assert finalized == before + 4500 && child_count(ui.native_handle(root)) == 0
+    println("  PASS  500 list/grid/table teardown cycles, all 4500 GObjects finalized and all sources removed")
+}
+
+fn gtk_check_motion(root: i64) {
+    gtk_check_motion_settings()
+    gtk_check_transforms()
+    if ui.backend_active() == 0 { return }
+    ui.show_window(main_win)
+    assert lin.gtk_animation_source() == 0
+    gtk_check_hud()
+    gtk_check_pill(root, WK_LIST)
+    gtk_check_pill(root, WK_GRID)
+    gtk_check_pill(root, WK_TABLE)
+    gtk_check_motion_lifetime(root)
+}
+
 fn check_canvas() {
     let da = ui.native_handle(canvas_id)
     assert da != 0
@@ -653,6 +977,16 @@ fn check_native_views() {
         i += 1
     }
     assert bottom != 0
+    // The virtual Y is far outside the viewport. GTK's bin window should
+    // translate it exactly once, including any partially scrolled row.
+    ui.set_selection_animated(table_id, 1)
+    let virtual_y = 9999 * 30
+    assert g_object_get_data(rows, "iui-pill-y") == virtual_y * 1000
+    let viewport_y = virtual_y - (gtk_adjustment_get_value(adj) as i64)
+    assert gtk_pill_color(rows, 220, viewport_y + 15) == 0x513925
+    assert selected_class(bottom) == 0
+    ui.set_selection_animated(table_id, 0)
+    assert selected_class(bottom) == 1
     press(bottom, 4)
     expect(IUI_EV_SELECT, EV_ROW, table_id, 9999)
     key(ui.native_handle(table_id), 0xFF52)
@@ -887,10 +1221,10 @@ fn tick(timer: i64) {
     if ticks == 1 {
         assert ui.is_window_visible(main_win) == 1
         ui.show_window(hud)
-        ui.hide_window(hud)
-        assert ui.is_window_visible(hud) == 0 && ui.is_window_visible(main_win) == 1
-        // Exercise the window-manager path independently of close_window().
+        let entrance = gtk_live_source()
+        // Exercise the window-manager path in the middle of a native fade.
         gtk_widget_destroy(ui.native_handle(hud))
+        gtk_check_idle(entrance)
         assert closes == 2 && ui.window_count() == 1
         check_native_views()
         check_table_input()
@@ -971,6 +1305,7 @@ pub fn main() -> i64 {
     L.set_ev_id(main_win, EV_CLOSE)
     let root = ui.vstack(main_win)
     check_lifecycle(root)
+    gtk_check_motion(root)
     check_editors(root)
     build_views(root)
     if ui.is_headless() == 1 {

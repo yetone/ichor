@@ -51,11 +51,24 @@ static mut g_gtk_ready: i64 = 0
 static mut g_headless: i64 = 0
 static mut g_in_sync: i64 = 0
 
+// Prime the environment-backed preference in init (fs.Read). Keep the
+// GTK-only (sys.Ffi) hooks on the same callback boundary as the frame tick:
+// set_reduced_motion may finish slots and invoke application code.
+fn gtk_cb_motion_preference(disable: i64) -> i64 {
+    if disable == 1 { iui.set_reduced_motion(1) }
+    iui.is_reduced_motion()
+}
+
+fn gtk_reduced(disable: i64) -> i64 with sys.Ffi {
+    __raw.call_c1_i64(__raw.ptr_to_i64(__raw.fn_ptr(gtk_cb_motion_preference)), disable)
+}
+
 // Store UI-only state on the GObject that owns it. In particular a recycled
 // layout ID never inherits an old window's menu, a preedit or a drop target.
 extern "libgobject-2.0.so.0" {
     fn gtk_data(obj: i64, key: str) -> i64 = "g_object_get_data"
     fn gtk_set_data(obj: i64, key: str, value: i64) = "g_object_set_data"
+    fn gtk_get_property(obj: i64, key: str, out: i64, end: i64) = "g_object_get"
 }
 
 static mut g_dispatch_fn: fn(i64, i64, i64, i64) = 0
@@ -77,6 +90,13 @@ static mut g_gtk_win_set_pos: i64 = 0
 static mut g_gtk_win_resize: i64 = 0
 static mut g_gtk_win_present: i64 = 0
 static mut g_gtk_widget_set_op: i64 = 0
+static mut g_gtk_widget_get_op: i64 = 0
+static mut g_gdk_display: i64 = 0
+static mut g_gdk_primary: i64 = 0
+static mut g_gdk_monitor: i64 = 0
+static mut g_gdk_monitor_count: i64 = 0
+static mut g_gdk_refresh: i64 = 0
+static mut g_monotonic_time: i64 = 0
 static mut g_gtk_widget_add_events: i64 = 0
 static mut g_gdk_event_coords: i64 = 0
 static mut g_gtk_event_box_new: i64 = 0
@@ -419,11 +439,11 @@ fn gtk_cb_focus_out(w: i64, ev_p: i64, wid: i64) -> i64 {
     0
 }
 
-fn gtk_cb_grid_click(w: i64, packed: i64) -> i64 {
-    let wid = packed / 1000
-    let idx = packed % 1000
-    if L.valid(wid) == 1 {
+fn gtk_cb_grid_click(w: i64, wid: i64) -> i64 {
+    let idx = gtk_data(w, "iui-index")
+    if L.get_aux_h(wid) != 0 && L.get_aux_h(wid) == ffi_c1_i64(g_gtk_widget_parent, w) {
         L.set_selected(wid, idx)
+        gtk_sync_pill(wid)
         L.begin_update()
         emit_event(wid, LIN_EV_SELECT, L.get_ev_id(wid), idx)
         emit_event(wid, LIN_EV_ACTIVATE, L.get_ev_id(wid), idx)
@@ -460,10 +480,16 @@ fn gtk_cb_combo_changed(w: i64, wid: i64) -> i64 {
 }
 
 fn gtk_cb_list_selected(lb: i64, row: i64, wid: i64) -> i64 {
-    if g_in_sync == 1 || L.get_aux_h(wid) != lb || row == 0 { return 0 }
+    if g_in_sync == 1 || L.get_aux_h(wid) != lb { return 0 }
+    if row == 0 {
+        L.set_selected(wid, -1)
+        gtk_sync_pill(wid)
+        return 0
+    }
     let idx = ffi_c1_i32(g_gtk_lb_row_idx, row)
     if idx >= 0 && idx < L.item_count(wid) {
         L.set_selected(wid, idx)
+        gtk_sync_pill(wid)
         emit_event(wid, LIN_EV_SELECT, L.get_ev_id(wid), idx)
     }
     0
@@ -591,6 +617,27 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     let ok = __raw.call_c2_i32(g_gtk_init_check, 0, 0)
     if ok == 0 { return 0 } // No X11/Wayland display available; gracefully run layout-only fallback
 
+    let override = os.getenv("ICHORUI_REDUCED_MOTION")
+    if str.len(override) == 0 {
+        let get_settings = sym(h_gtk, "gtk_settings_get_default")
+        if get_settings != 0 {
+            let settings = __raw.call_c0_i64(get_settings)
+            if settings != 0 {
+                let enabled = __raw.stack_alloc(8)
+                gtk_get_property(settings, "gtk-enable-animations", __raw.ptr_to_i64(enabled), 0)
+                if __raw.load32(enabled, 0) == 0 { let _ = gtk_reduced(1) }
+            }
+        }
+    }
+    iui.clipboard_dispose(override)
+    let _ = iui.is_reduced_motion()
+    g_gdk_display = sym(h_gdk, "gdk_display_get_default")
+    g_gdk_primary = sym(h_gdk, "gdk_display_get_primary_monitor")
+    g_gdk_monitor = sym(h_gdk, "gdk_display_get_monitor")
+    g_gdk_monitor_count = sym(h_gdk, "gdk_display_get_n_monitors")
+    g_gdk_refresh = sym(h_gdk, "gdk_monitor_get_refresh_rate")
+    g_monotonic_time = sym(h_glb, "g_get_monotonic_time")
+    g_native_motion = Vec.with_capacity(8)
     g_gtk_main = sym(h_gtk, "gtk_main")
     g_gtk_main_quit = sym(h_gtk, "gtk_main_quit")
     g_gtk_events_pending = sym(h_gtk, "gtk_events_pending")
@@ -605,6 +652,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_gtk_win_resize = sym(h_gtk, "gtk_window_resize")
     g_gtk_win_present = sym(h_gtk, "gtk_window_present")
     g_gtk_widget_set_op = sym(h_gtk, "gtk_widget_set_opacity")
+    g_gtk_widget_get_op = sym(h_gtk, "gtk_widget_get_opacity")
     g_gtk_widget_add_events = sym(h_gtk, "gtk_widget_add_events")
     g_gdk_event_coords = sym(h_gdk, "gdk_event_get_coords")
     g_gtk_event_box_new = sym(h_gtk, "gtk_event_box_new")
@@ -1057,6 +1105,12 @@ pub fn create_widget(wid: i64) with sys.Ffi {
     }
 }
 
+const GTK_TILE_HEIGHT: i64 = 68
+const GTK_TILE_GAP: i64 = 6
+
+fn gtk_tile_x(col: i64, width: i64) -> i64 { 10 + col * (width + GTK_TILE_GAP) }
+fn gtk_tile_y(row: i64) -> i64 { 10 + row * (GTK_TILE_HEIGHT + GTK_TILE_GAP) }
+
 fn rebuild_gtk_grid(wid: i64) with sys.Ffi {
     let fx = L.get_aux_h(wid)
     if fx == 0 { return }
@@ -1073,8 +1127,8 @@ fn rebuild_gtk_grid(wid: i64) with sys.Ffi {
     }
     let cnt = L.item_count(wid)
     let cols = L.get_grid_cols(wid)
-    let cell_w = if L.rect_w(wid) > 64 { (L.rect_w(wid) - 28 - (cols - 1) * 6) / cols } else { 78 }
-    let cell_h: i64 = 68
+    let available = L.rect_w(wid) - 28 - (cols - 1) * GTK_TILE_GAP
+    let cell_w = if L.rect_w(wid) > 64 && available >= cols { available / cols } else { 78 }
     var i: i64 = 0
     while i < cnt {
         let r = i / cols
@@ -1086,12 +1140,14 @@ fn rebuild_gtk_grid(wid: i64) with sys.Ffi {
         let btn = __raw.call_c1_i64(g_gtk_btn_new, cs)
         cstr_free(cs)
         add_css_class(btn, "iui-grid-cell")
-        let _ = __raw.call_c3_i64(g_gtk_widget_set_sz, btn, cell_w, cell_h)
-        connect_sig(btn, "clicked", __raw.fn_ptr(gtk_cb_grid_click), wid * 1000 + i)
-        let _ = __raw.call_c4_i64(g_gtk_fixed_put, fx, btn, 10 + c * (cell_w + 6), 10 + r * (cell_h + 6))
+        let _ = __raw.call_c3_i64(g_gtk_widget_set_sz, btn, cell_w, GTK_TILE_HEIGHT)
+        gtk_set_data(btn, "iui-index", i)
+        connect_sig(btn, "clicked", __raw.fn_ptr(gtk_cb_grid_click), wid)
+        let _ = __raw.call_c4_i64(g_gtk_fixed_put, fx, btn, gtk_tile_x(c, cell_w), gtk_tile_y(r))
         let _ = __raw.call_c1_i64(g_gtk_widget_show, btn)
         i += 1
     }
+    gtk_sync_pill(wid)
 }
 
 fn list_class(rk: i64) -> str {
@@ -1175,6 +1231,7 @@ fn reset_list(wid: i64) with sys.Ffi {
     if head != 0 { let _ = __raw.call_c1_i64(g_g_list_free, head) }
     gtk_set_data(lb, "iui-pool", kept)
     gtk_set_data(lb, "iui-scroll", 0)
+    gtk_sync_pill(wid)
     g_in_sync = prev
 }
 
@@ -1232,10 +1289,6 @@ fn apply_layout_rec(wid: i64) with sys.Ffi {
         let lbl = L.get_aux_h(wid)
         if lbl != 0 { let _ = __raw.call_c1_i64(g_gtk_widget_show, lbl) }
     } else if h != 0 && k != WK_WINDOW {
-        let pfix = parent_fixed_for(wid)
-        if pfix != 0 {
-            let _ = __raw.call_c4_i64(g_gtk_fixed_move, pfix, h, L.rect_x(wid), L.rect_y(wid))
-        }
         let rw = if L.rect_w(wid) > 0 { L.rect_w(wid) } else { 1 }
         let rh = if L.rect_h(wid) > 0 { L.rect_h(wid) } else { 1 }
         if k == WK_LABEL || k == WK_HEADING || k == WK_BADGE {
@@ -1249,7 +1302,7 @@ fn apply_layout_rec(wid: i64) with sys.Ffi {
         } else if k == WK_TEXTAREA {
             let _ = __raw.call_c2_i64(g_gtk_tv_wrap, L.get_aux_h(wid), if L.get_wrap(wid) == 1 { 3 } else { 0 })
         }
-        let _ = __raw.call_c3_i64(g_gtk_widget_set_sz, h, rw, rh)
+        set_widget_transform(wid, L.get_tx(wid), L.get_ty(wid), L.get_scale(wid), L.get_transform_anchor(wid))
         if k == WK_TABLE || k == WK_TREE { layout_view(wid) }
         if k == WK_HSPLIT || k == WK_VSPLIT { update_split_config(wid) }
         if L.get_visible(wid) == 1 {
@@ -1381,11 +1434,15 @@ fn select_native(wid: i64, idx: i64) with sys.Ffi {
     } else if k == WK_LIST {
         let lb = L.get_aux_h(wid)
         if lb != 0 {
-            let row = __raw.call_c2_i64(g_gtk_lb_get_row, lb, idx)
+            let row = if idx < 0 || idx >= L.item_count(wid) { 0 } else { __raw.call_c2_i64(g_gtk_lb_get_row, lb, idx) }
             if row != 0 { let _ = __raw.call_c2_i64(g_gtk_lb_sel_row, lb, row) }
+            else { let _ = __raw.call_c1_i64(g_gtk_lb_unselect, lb) }
         }
     }
-    if k == WK_LIST || k == WK_GRID { scroll_to_selected(wid) }
+    if k == WK_LIST || k == WK_GRID {
+        gtk_sync_pill(wid)
+        scroll_to_selected(wid)
+    }
 }
 
 pub fn set_enabled(wid: i64, en: i64) with sys.Ffi {
@@ -1437,7 +1494,9 @@ pub fn set_placeholder(wid: i64, ph: str) with sys.Ffi {
 }
 
 fn gtk_cb_list_size(box: i64, alloc: i64, wid: i64) -> i64 {
-    if L.get_aux_h(wid) == box && gtk_data(box, "iui-scroll") == 1 { scroll_to_selected(wid) }
+    if L.get_aux_h(wid) != box { return 0 }
+    gtk_sync_pill(wid)
+    if gtk_data(box, "iui-scroll") == 1 { scroll_to_selected(wid) }
     0
 }
 
@@ -1452,7 +1511,7 @@ pub fn scroll_to_selected(wid: i64) with sys.Ffi {
     let adj = __raw.call_c1_i64(g_gtk_scrolled_window_get_vadjustment, sw)
     let page = __raw.call_c1_f64(g_gtk_adjustment_page, adj) as i64
     var top: i64 = 0
-    var height: i64 = 68
+    var height: i64 = GTK_TILE_HEIGHT
     if k == WK_LIST {
         let row = __raw.call_c2_i64(g_gtk_lb_get_row, box, idx)
         if row == 0 { return }
@@ -1461,7 +1520,7 @@ pub fn scroll_to_selected(wid: i64) with sys.Ffi {
         top = __raw.load32(rect, 4)
         height = __raw.load32(rect, 12)
         __raw.free(rect)
-    } else { top = 10 + idx / L.get_grid_cols(wid) * 74 }
+    } else { top = gtk_tile_y(idx / L.get_grid_cols(wid)) }
     if page <= 1 || height <= 1 {
         gtk_set_data(box, "iui-scroll", 1)
         return
@@ -1506,6 +1565,7 @@ fn palette(css: StringBuilder, theme: i64, bg: str, fg: str, hud: str, ink: str,
     let scope = str.concat("window.", theme_class(theme))
     let panel = theme_panel(theme)
     let accent = theme_accent(theme)
+    css.push_str(scope); css.push_str(", "); css.push_str(scope); css.push_str(" * { background-image: none; } ")
     css.push_str(scope); css.push_str(" { background-color: "); css.push_str(bg)
     css.push_str("; color: "); css.push_str(fg); css.push_str("; } ")
     css.push_str(scope); css.push_str(".iui-hud { background-color: "); css.push_str(hud)
@@ -1528,6 +1588,11 @@ fn palette(css: StringBuilder, theme: i64, bg: str, fg: str, hud: str, ink: str,
     css.push_str(scope); css.push_str(" .iui-list row { color: "); css.push_str(fg); css.push_str("; } ")
     css.push_str(scope); css.push_str(" .iui-selected, "); css.push_str(scope); css.push_str(" .iui-list row:selected { background-color: alpha(")
     css.push_str(accent); css.push_str(", 0.25); color: "); css.push_str(fg); css.push_str("; } ")
+    // The draw signal runs before the GTK class handler paints its children.
+    css.push_str(scope); css.push_str(" .iui-list.iui-sliding, ")
+    css.push_str(scope); css.push_str(" .iui-list.iui-sliding row:selected, ")
+    css.push_str(scope); css.push_str(" .iui-sliding .iui-grid-cell { background: transparent; border-color: transparent; box-shadow: none; color: ")
+    css.push_str(fg); css.push_str("; transition: none; } ")
 }
 
 fn theme_class(t: i64) -> str {
@@ -1824,6 +1889,10 @@ pub fn simulate_select(wid: i64, idx: i64) {
     if h == 0 { return }
     if k == WK_TABLE || k == WK_TREE {
         view_pick(wid, idx, LIN_EV_SELECT)
+    } else if k == WK_GRID {
+        L.set_selected(wid, idx)
+        select_native(wid, idx)
+        emit_event(wid, LIN_EV_SELECT, L.get_ev_id(wid), idx)
     } else { select_native(wid, idx) }
     pump_events()
 }
@@ -1855,16 +1924,20 @@ pub fn show_window(win: i64) with sys.Ffi {
     if g_gtk_ready == 0 { return }
     let wh = L.get_native_h(win)
     if wh != 0 {
+        gtk_hud_fade(win, wh, 1000)
+        // notify::opacity and size-allocate can synchronously close a HUD.
+        if L.get_native_h(win) != wh { return }
         let _ = __raw.call_c1_i64(g_gtk_widget_show_all, wh)
+        if L.get_native_h(win) != wh { return }
         apply_layout(win)
-        if g_gtk_win_present != 0 { let _ = __raw.call_c1_i64(g_gtk_win_present, wh) }
+        if g_gtk_win_present != 0 && L.get_native_h(win) == wh { let _ = __raw.call_c1_i64(g_gtk_win_present, wh) }
     }
 }
 
 pub fn hide_window(win: i64) with sys.Ffi {
     if g_gtk_ready == 0 { return }
     let wh = L.get_native_h(win)
-    if wh != 0 { let _ = __raw.call_c1_i64(g_gtk_widget_hide, wh) }
+    if wh != 0 { gtk_hud_fade(win, wh, 0) }
 }
 
 pub fn is_window_visible(win: i64) -> i64 {
@@ -1913,6 +1986,7 @@ pub fn tile_window(layout_id: i64) -> str {
 // ===========================================================================
 
 fn release_subtree(wid: i64, destroy_native: i64) with sys.Ffi {
+    gtk_motion_stop(wid)
     if iui.anim_active_count() > 0 { iui.anim_cancel_widget(wid) }
     var child = L.first_child(wid)
     while child != 0 {
@@ -2509,7 +2583,7 @@ fn view_highlight(wid: i64, row: i64, idx: i64) with sys.Ffi {
     var active = L.table_is_selected(wid, idx)
     if L.kind(wid) == WK_TREE {
         active = if L.tree_selected_node(wid) == L.tree_vis_node(wid, idx) { 1 } else { 0 }
-    }
+    } else if L.is_selection_animated(wid) == 1 && idx == L.get_selected(wid) { active = 0 }
     if active == 1 { add_css_class(row, "iui-selected") }
     else { remove_css_class(row, "iui-selected") }
 }
@@ -2518,7 +2592,14 @@ fn select_view(wid: i64, idx: i64) with sys.Ffi {
     if view_ready(wid) == 0 { return }
     let body = L.get_aux2_h(wid)
     if L.kind(wid) == WK_TREE { L.tree_set_selected_node(wid, L.tree_vis_node(wid, idx)) }
-    else { gtk_set_data(body, "iui-anchor", idx + 1) }
+    else {
+        gtk_set_data(body, "iui-anchor", idx + 1)
+        gtk_sync_pill(wid)
+    }
+    gtk_refresh_highlights(wid, body)
+}
+
+fn gtk_refresh_highlights(wid: i64, body: i64) with sys.Ffi {
     let layer = view_editor_layer(body)
     let head = __raw.call_c1_i64(g_gtk_cont_children, body)
     var link = head
@@ -2714,6 +2795,7 @@ fn view_refresh(wid: i64, force: i64) with sys.Ffi {
     if layer != 0 && (resize == 1 || old_cols != cols) { position_table_editor(wid, layer) }
     gtk_set_data(body, "iui-cols", cols)
     gtk_set_data(body, "iui-busy", 0)
+    gtk_sync_pill(wid)
 }
 
 fn gtk_cb_view_scroll(adj: i64, wid: i64) -> i64 { view_refresh(wid, 0); 0 }
@@ -3143,28 +3225,72 @@ pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {
     else { remove_css_class(sw, "iui-thin") }
 }
 
+// GtkFixed positions and requests are visual only. Always start from the
+// measured rectangle, even on the second and subsequent animation frames.
+fn gtk_pixel(fp: i64) -> i64 {
+    if fp < 0 { return (fp - 500) / 1000 }
+    (fp + 500) / 1000
+}
+
+pub fn set_widget_transform(id: i64, tx_fp: i64, ty_fp: i64, scale_permille: i64, anchor: i64) with sys.Ffi {
+    if g_gtk_ready == 0 || L.kind(id) == WK_WINDOW || L.kind(id) == WK_TAB_PAGE { return }
+    let h = L.get_native_h(id)
+    let fixed = parent_fixed_for(id)
+    if h == 0 || fixed == 0 { return }
+    let w = if L.rect_w(id) > 0 { L.rect_w(id) } else { 1 }
+    let height = if L.rect_h(id) > 0 { L.rect_h(id) } else { 1 }
+    var sw = gtk_pixel(w * scale_permille)
+    var sh = gtk_pixel(height * scale_permille)
+    if sw < 1 { sw = 1 }
+    if sh < 1 { sh = 1 }
+    var dx = (w - sw) / 2
+    var dy = (height - sh) / 2
+    if anchor == IUI_ANCHOR_BOTTOM_RIGHT {
+        dx = w - sw
+        dy = height - sh
+    } else if anchor == IUI_ANCHOR_TOP { dy = 0 }
+    let x = L.rect_x(id) + dx + gtk_pixel(tx_fp)
+    let y = L.rect_y(id) + dy + gtk_pixel(ty_fp)
+    let _ = __raw.call_c4_i64(g_gtk_fixed_move, fixed, h, x, y)
+    let _ = __raw.call_c3_i64(g_gtk_widget_set_sz, h, sw, sh)
+}
+
+pub fn display_refresh_hz() -> i64 with sys.Ffi {
+    if g_gtk_ready == 0 || g_gdk_display == 0 || g_gdk_refresh == 0 { return 60 }
+    let display = __raw.call_c0_i64(g_gdk_display)
+    if display == 0 { return 60 }
+    var monitor: i64 = 0
+    if g_gdk_primary != 0 { monitor = __raw.call_c1_i64(g_gdk_primary, display) }
+    if monitor == 0 && g_gdk_monitor != 0 && g_gdk_monitor_count != 0 {
+        if __raw.call_c1_i32(g_gdk_monitor_count, display) > 0 {
+            monitor = __raw.call_c2_i64(g_gdk_monitor, display, 0)
+        }
+    }
+    if monitor == 0 { return 60 }
+    let hz = __raw.call_c1_i32(g_gdk_refresh, monitor) / 1000
+    if hz < 60 { return 60 }
+    if hz > 240 { return 240 }
+    hz
+}
+
+// A single UI-thread clock serves all three kinds of motion. The active
+// vector only holds layout IDs, never references to widgets or their rows.
 static mut g_anim_source: i64 = 0
 static mut g_anim_last_ms: i64 = 0
+static mut g_native_motion: Vec = 0
 
-fn gtk_cb_anim_tick(data: i64) -> i64 {
-    let source = g_anim_source
-    if source == 0 { return 0 }
-    let now = time.now_ns() / 1000000
-    let elapsed = now - g_anim_last_ms
-    g_anim_last_ms = now
-    let active = iui.anim_step(elapsed)
-    // A completion callback can synchronously start a new source.
-    if source != g_anim_source { return 0 }
-    if active == 0 { g_anim_source = 0; return 0 }
-    1
-}
+pub fn gtk_animation_source() -> i64 { g_anim_source }
+
+fn gtk_now_ms() -> i64 with sys.Ffi { __raw.call_c0_i64(g_monotonic_time) / 1000 }
 
 pub fn set_anim_running(active: i64) with sys.Ffi {
     if g_gtk_ready == 0 { return }
-    if active > 0 {
+    if active > 0 || g_native_motion.len() > 0 {
         if g_anim_source != 0 { return }
-        g_anim_last_ms = time.now_ns() / 1000000
-        g_anim_source = __raw.call_c3_i64(g_g_timeout_add, 16, __raw.ptr_to_i64(__raw.fn_ptr(gtk_cb_anim_tick)), 0)
+        let interval = 1000 / display_refresh_hz()
+        g_anim_last_ms = gtk_now_ms()
+        let cb = __raw.ptr_to_i64(__raw.fn_ptr(gtk_cb_anim_tick))
+        g_anim_source = __raw.call_c3_i64(g_g_timeout_add, if interval < 4 { 4 } else { interval }, cb, 0)
     } else if g_anim_source != 0 {
         let source = g_anim_source
         g_anim_source = 0
@@ -3172,6 +3298,279 @@ pub fn set_anim_running(active: i64) with sys.Ffi {
     }
 }
 
-pub fn set_widget_transform(id: i64, tx_fp: i64, ty_fp: i64, scale_permille: i64, anchor: i64) with sys.Ffi {}
-pub fn set_widget_sel_anim(id: i64, on: i64) with sys.Ffi {}
-pub fn display_refresh_hz() -> i64 with sys.Ffi { 60 }
+fn gtk_motion_start(id: i64) with sys.Ffi {
+    let h = L.get_native_h(id)
+    gtk_set_data(h, "iui-motion-start", gtk_now_ms())
+    if gtk_data(h, "iui-motion-slot") == 0 {
+        g_native_motion.push(id)
+        gtk_set_data(h, "iui-motion-slot", g_native_motion.len())
+        set_anim_running(iui.anim_active_count())
+    }
+}
+
+fn gtk_motion_stop(id: i64) with sys.Ffi {
+    let h = L.get_native_h(id)
+    if h == 0 { return }
+    let slot = gtk_data(h, "iui-motion-slot")
+    if slot == 0 { return }
+    gtk_set_data(h, "iui-motion-slot", 0)
+    let last = g_native_motion.pop()
+    if last != id {
+        g_native_motion[slot - 1] = last
+        gtk_set_data(L.get_native_h(last), "iui-motion-slot", slot)
+    }
+    set_anim_running(iui.anim_active_count())
+}
+
+fn gtk_cb_anim_tick(data: i64) -> i64 {
+    let source = g_anim_source
+    if source == 0 { return 0 }
+    let now = gtk_now_ms()
+    let elapsed = now - g_anim_last_ms
+    g_anim_last_ms = now
+    let dt = if elapsed < 1 { 1 } else if elapsed > 100 { 100 } else { elapsed }
+    let _ = iui.anim_step(dt)
+    // A completion can close a window or synchronously start a new source.
+    if source != g_anim_source { return 0 }
+    var i = g_native_motion.len()
+    while i > 0 && source == g_anim_source {
+        i -= 1
+        if i >= g_native_motion.len() { continue }
+        let id = g_native_motion[i]
+        let h = L.get_native_h(id)
+        let age = now - gtk_data(h, "iui-motion-start")
+        let reduced = iui.is_reduced_motion()
+        if age <= 0 && reduced == 0 { continue }
+        if L.kind(id) == WK_WINDOW { gtk_hud_step(id, h, age) }
+        else { gtk_pill_step(id, if reduced == 1 { GTK_PILL_MS } else { age }) }
+    }
+    if source != g_anim_source { return 0 }
+    set_anim_running(iui.anim_active_count())
+    if source == g_anim_source { 1 } else { 0 }
+}
+
+// Native fades own the transient opacity only. Hide before restoring full
+// opacity, and don't overwrite a new show triggered by a hide signal.
+fn gtk_hud_finish(id: i64, h: i64, goal: i64) with sys.Ffi {
+    gtk_motion_stop(id)
+    if goal == 0 {
+        let _ = __raw.call_c1_i64(g_gtk_widget_hide, h)
+        if L.get_native_h(id) != h || is_window_visible(id) == 1 { return }
+    }
+    set_widget_opacity(id, 1000)
+}
+
+fn gtk_hud_fade(id: i64, h: i64, goal: i64) with sys.Ffi {
+    if L.get_hud(id) == 0 && L.get_borderless(id) == 0 {
+        gtk_motion_stop(id)
+        if goal == 0 { let _ = __raw.call_c1_i64(g_gtk_widget_hide, h) }
+        return
+    }
+    if g_headless == 1 || gtk_reduced(0) == 1 || g_gtk_widget_set_op == 0 || g_gtk_widget_get_op == 0 {
+        gtk_hud_finish(id, h, goal)
+        return
+    }
+    if gtk_data(h, "iui-motion-slot") != 0 && gtk_data(h, "iui-hud-goal") == goal { return }
+    var from = (__raw.call_c1_f64(g_gtk_widget_get_op, h) * 1000.0 + 0.5) as i64
+    if is_window_visible(id) == 0 { from = 0 }
+    if from == goal { gtk_hud_finish(id, h, goal); return }
+    gtk_set_data(h, "iui-hud-from", from)
+    gtk_set_data(h, "iui-hud-goal", goal)
+    gtk_motion_start(id)
+    set_widget_opacity(id, from)
+}
+
+fn gtk_hud_step(id: i64, h: i64, age: i64) {
+    let goal = gtk_data(h, "iui-hud-goal")
+    let duration = if goal == 0 { 90 } else { 140 }
+    if age >= duration || iui.is_reduced_motion() == 1 {
+        if goal == 0 {
+            set_widget_opacity(id, 0)
+            // A notify::opacity handler can close or present the HUD.
+            if L.get_native_h(id) != h || gtk_data(h, "iui-hud-goal") != goal { return }
+        }
+        gtk_hud_finish(id, h, goal)
+        return
+    }
+    let from = gtk_data(h, "iui-hud-from")
+    let t = age * 1000 / duration
+    let ease = t * t * (3000 - 2 * t) / 1000000
+    set_widget_opacity(id, from + (goal - from) * ease / 1000)
+}
+
+// A pill lives on the content widget, in the same coordinate space as
+// its children. Keep subpixel positions between frames and round only at
+// paint time, so a retarget can start from the exact interpolated position.
+const GTK_PILL_MS: i64 = 85
+
+fn gtk_pill_surface(id: i64) -> i64 {
+    if L.kind(id) == WK_TABLE { return L.get_aux2_h(id) }
+    L.get_aux_h(id)
+}
+
+fn gtk_pill_hide(id: i64, box: i64) with sys.Ffi {
+    gtk_motion_stop(id)
+    gtk_set_data(box, "iui-pill-w", 0)
+    gtk_set_data(box, "iui-goal-w", 0)
+    let _ = __raw.call_c1_i64(g_canvas_queue_draw, box)
+}
+
+fn gtk_pill_axis(box: i64, cur: str, start: str, goal: str, t: i64) {
+    let a = gtk_data(box, start)
+    let b = gtk_data(box, goal)
+    gtk_set_data(box, cur, a + (b - a) * t / 1000)
+}
+
+fn gtk_pill_step(id: i64, age: i64) with sys.Ffi {
+    let box = gtk_pill_surface(id)
+    var t: i64 = 1000
+    if age >= GTK_PILL_MS {
+        gtk_motion_stop(id)
+    } else {
+        let left = GTK_PILL_MS - age
+        let span = GTK_PILL_MS * GTK_PILL_MS
+        t -= (left * left * 1000 + span - 1) / span
+    }
+    gtk_pill_axis(box, "iui-pill-x", "iui-from-x", "iui-goal-x", t)
+    gtk_pill_axis(box, "iui-pill-y", "iui-from-y", "iui-goal-y", t)
+    gtk_pill_axis(box, "iui-pill-w", "iui-from-w", "iui-goal-w", t)
+    gtk_pill_axis(box, "iui-pill-h", "iui-from-h", "iui-goal-h", t)
+    let _ = __raw.call_c1_i64(g_canvas_queue_draw, box)
+}
+
+fn gtk_pill_target(id: i64, box: i64, x: i64, y: i64, w: i64, h: i64) {
+    // Size allocation and scrolling also reach here. Repeated allocations
+    // of the same target must not restart an in-flight glide.
+    if x == gtk_data(box, "iui-goal-x") && y == gtk_data(box, "iui-goal-y") &&
+       w == gtk_data(box, "iui-goal-w") && h == gtk_data(box, "iui-goal-h") {
+        if gtk_reduced(0) == 1 { gtk_pill_step(id, GTK_PILL_MS) }
+        return
+    }
+    let cx = gtk_data(box, "iui-pill-x")
+    let cy = gtk_data(box, "iui-pill-y")
+    let cw = gtk_data(box, "iui-pill-w")
+    let ch = gtk_data(box, "iui-pill-h")
+    gtk_set_data(box, "iui-from-x", cx)
+    gtk_set_data(box, "iui-from-y", cy)
+    gtk_set_data(box, "iui-from-w", cw)
+    gtk_set_data(box, "iui-from-h", ch)
+    gtk_set_data(box, "iui-goal-x", x)
+    gtk_set_data(box, "iui-goal-y", y)
+    gtk_set_data(box, "iui-goal-w", w)
+    gtk_set_data(box, "iui-goal-h", h)
+    if cw == 0 || (cx == x && cy == y && cw == w && ch == h) || gtk_reduced(0) == 1 {
+        gtk_pill_step(id, GTK_PILL_MS)
+    } else { gtk_motion_start(id) }
+}
+
+// GtkFixed may give a tile more than its requested size for large fonts
+// or long labels. Read its actual allocation on selection and resize, never
+// during interpolation. The returned widget is borrowed from the container.
+fn gtk_grid_tile(box: i64, idx: i64) -> i64 with sys.Ffi {
+    let head = __raw.call_c1_i64(g_gtk_cont_children, box)
+    var node = head
+    var i: i64 = 0
+    while node != 0 && i < idx { node = view_next(node); i += 1 }
+    let tile = if node == 0 { 0 } else { view_item(node) }
+    if head != 0 { let _ = __raw.call_c1_i64(g_g_list_free, head) }
+    tile
+}
+
+fn gtk_sync_pill(id: i64) with sys.Ffi {
+    if L.is_selection_animated(id) == 0 || L.get_native_h(id) == 0 { return }
+    let box = gtk_pill_surface(id)
+    if box == 0 { return }
+    let k = L.kind(id)
+    let idx = L.get_selected(id)
+    let count = if k == WK_TABLE { L.table_row_count(id) } else { L.item_count(id) }
+    if idx < 0 || idx >= count { gtk_pill_hide(id, box); return }
+    if k == WK_LIST || k == WK_GRID {
+        let row = if k == WK_LIST { __raw.call_c2_i64(g_gtk_lb_get_row, box, idx) } else { gtk_grid_tile(box, idx) }
+        if row == 0 { gtk_pill_hide(id, box); return }
+        let rect = __raw.stack_alloc(16)
+        let _ = __raw.call_c2_i64(g_gtk_widget_alloc, row, __raw.ptr_to_i64(rect))
+        let w = __raw.load32(rect, 8)
+        let h = __raw.load32(rect, 12)
+        // Rows can still be awaiting their first size-allocate.
+        if w <= 1 || h <= 1 { return }
+        gtk_pill_target(id, box, __raw.load32(rect, 0) * 1000, __raw.load32(rect, 4) * 1000, w * 1000, h * 1000)
+    } else if k == WK_TABLE {
+        let w = gtk_data(box, "iui-width")
+        if w > 1 { gtk_pill_target(id, box, 0, idx * VIEW_ROW_H * 1000, w * 1000, VIEW_ROW_H * 1000) }
+    }
+}
+
+// Opaque selection colors from the Studio palettes.
+fn gtk_selection_rgb(theme: i64) -> i64 {
+    if theme == 0 { return 0xDFE4FC }
+    if theme == 2 { return 0x381417 }
+    if theme == 3 { return 0xE7CFC4 }
+    if theme == 4 { return 0x2C354E }
+    if theme == 5 { return 0x3F3854 }
+    if theme == 6 { return 0x3F4F5B }
+    if theme == 7 { return 0x513925 }
+    0x30364E
+}
+
+extern "libgtk-3.so.0" {
+    fn gtk_layout_bin(body: i64) -> i64 = "gtk_layout_get_bin_window"
+    fn gtk_transform_to_bin(cr: i64, widget: i64, window: i64) = "gtk_cairo_transform_to_window"
+}
+
+extern "libcairo.so.2" {
+    fn gtk_save_cr(cr: i64) = "cairo_save"
+    fn gtk_restore_cr(cr: i64) = "cairo_restore"
+}
+
+// A normal (before-default) draw handler paints underneath native content.
+// GtkLayout's bin window moves with the virtual table, unlike its viewport.
+fn gtk_cb_pill_draw(box: i64, cr: i64, id: i64) -> i64 with sys.Ffi {
+    if cr == 0 || L.is_selection_animated(id) == 0 || gtk_pill_surface(id) != box { return 0 }
+    let w = gtk_pixel(gtk_data(box, "iui-pill-w"))
+    let h = gtk_pixel(gtk_data(box, "iui-pill-h"))
+    if w <= 4 || h <= 4 { return 0 }
+    let x = gtk_pixel(gtk_data(box, "iui-pill-x")) as f64
+    let y = gtk_pixel(gtk_data(box, "iui-pill-y")) as f64
+    let theme = L.get_dark(L.window_of(id))
+    gtk_save_cr(cr)
+    if L.kind(id) == WK_TABLE {
+        let bin = gtk_layout_bin(box)
+        if bin != 0 { gtk_transform_to_bin(cr, box, bin) }
+    }
+    canvas_source(cr, gtk_selection_rgb(theme), 100)
+    canvas_round_rect(cr, x + 1.0, y + 1.0, (w - 2) as f64, (h - 2) as f64, 7.0)
+    cairo_fill(cr)
+    canvas_source(cr, if iui.theme_is_dark(theme) == 1 { 0xFFFFFF } else { 0 }, 18)
+    canvas_round_rect(cr, x + 1.5, y + 1.5, (w - 3) as f64, (h - 3) as f64, 6.5)
+    cairo_set_line_width(cr, 1.0)
+    cairo_stroke(cr)
+    gtk_restore_cr(cr)
+    0
+}
+
+// A native destroy may precede the model teardown. release_subtree clears
+// the borrowed handles first on the ordinary close and widget removal paths.
+fn gtk_cb_pill_destroy(widget: i64, id: i64) -> i64 {
+    if L.get_native_h(id) == widget { release_subtree(id, 0) }
+    0
+}
+
+pub fn set_widget_sel_anim(id: i64, on: i64) with sys.Ffi {
+    let k = L.kind(id)
+    if g_gtk_ready == 0 || (k != WK_LIST && k != WK_GRID && k != WK_TABLE) { return }
+    let box = gtk_pill_surface(id)
+    if box == 0 { return }
+    if on == 1 {
+        if gtk_data(box, "iui-pill-draw") == 0 {
+            connect_sig(box, "draw", __raw.fn_ptr(gtk_cb_pill_draw), id)
+            connect_sig(L.get_native_h(id), "destroy", __raw.fn_ptr(gtk_cb_pill_destroy), id)
+            gtk_set_data(box, "iui-pill-draw", 1)
+        }
+        add_css_class(box, "iui-sliding")
+        gtk_sync_pill(id)
+    } else {
+        remove_css_class(box, "iui-sliding")
+        gtk_pill_hide(id, box)
+    }
+    if k == WK_TABLE { gtk_refresh_highlights(id, box) }
+}
