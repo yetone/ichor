@@ -890,20 +890,28 @@ pub fn flush_pending_autocmds() -> i64 {
                     let bh = V.as_str(ST.get_option_val("bufhidden", 1, ev_buf))
                     if str.eq(bh, "wipe") == 1 {
                         if ST.buf_can_delete(ev_buf, 0) == 1 {
+                            ST.ba_queue_detach(ev_buf)
+                            let _ = flush_buf_attach_events()
+                            let was_listed_bh = ST.buf_is_listed(ev_buf)
                             exec_autocmds(V.mk_str("BufUnload"), ho)
-                            exec_autocmds(V.mk_str("BufDelete"), ho)
+                            if was_listed_bh == 1 { exec_autocmds(V.mk_str("BufDelete"), ho) }
                             exec_autocmds(V.mk_str("BufWipeout"), ho)
                             let _ = ST.buf_delete_impl(ev_buf, 1, 0, 0)
                         }
                     } else if str.eq(bh, "delete") == 1 {
                         if ST.buf_can_delete(ev_buf, 0) == 1 {
+                            ST.ba_queue_detach(ev_buf)
+                            let _ = flush_buf_attach_events()
+                            let was_listed_bh = ST.buf_is_listed(ev_buf)
                             exec_autocmds(V.mk_str("BufUnload"), ho)
-                            exec_autocmds(V.mk_str("BufDelete"), ho)
+                            if was_listed_bh == 1 { exec_autocmds(V.mk_str("BufDelete"), ho) }
                             let _ = ST.buf_delete_impl(ev_buf, 1, 1, 0)
                             let _ = ST.set_option_val("buflisted", V.mk_bool(0), 1, ev_buf, "set")
                         }
                     } else if str.eq(bh, "unload") == 1 {
                         if ST.buf_can_delete(ev_buf, 0) == 1 {
+                            ST.ba_queue_detach(ev_buf)
+                            let _ = flush_buf_attach_events()
                             exec_autocmds(V.mk_str("BufUnload"), ho)
                             let _ = ST.buf_delete_impl(ev_buf, 1, 1, 0)
                         }
@@ -983,11 +991,13 @@ fn flush_ba_events_only() -> i64 {
     while ST.ba_ev_pop(ev) == 1 {
         let b_id = ev[0]; let tick = ev[1]; let fl = ev[2]; let ll = ev[3]; let nll = ev[4]
         let obytes = ev[5]; let ou32 = ev[6]; let ou16 = ev[7]; let sbyte = ev[8]; let nbytes = ev[9]
-        let ev_kind = ev[10]; let sc = ev[11]; let oec = ev[12]; let nec = ev[13]
+        let ev_kind_raw = ev[10]; let sc = ev[11]; let oec = ev[12]; let nec = ev[13]
+        let is_prev_ev = if ev_kind_raw >= 100 { 1 } else { 0 }
+        let ev_kind = if is_prev_ev == 1 { ev_kind_raw - 100 } else { ev_kind_raw }
         let n_ba = ST.ba_len()
         var i: i64 = 0
         while i < n_ba {
-            if ST.ba_dead(i) == 0 && ST.ba_buf(i) == b_id {
+            if ST.ba_dead(i) == 0 && ST.ba_buf(i) == b_id && (is_prev_ev == 0 || ST.ba_preview(i) == 1) {
                 if ev_kind == 6 {
                     let cb_rl = ST.ba_on_reload(i)
                     if V.kind(cb_rl) == VK_FUNC {
@@ -2945,9 +2955,12 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
         let _ = flush_buf_attach_events()
         if ST.is_noautocmd() == 0 {
             let ao = V.mk_empty_dict(); V.tbl_set_s(ao, "buffer", V.mk_int(tb))
+            let was_listed_bd = ST.buf_is_listed(tb)
+            let is_last_bd = if unload == 0 && was_listed_bd == 1 && ST.buf_count_valid() <= 1 { 1 } else { 0 }
             exec_autocmds(V.mk_str("BufUnload"), ao)
             if unload == 0 {
-                exec_autocmds(V.mk_str("BufDelete"), ao)
+                if was_listed_bd == 1 { exec_autocmds(V.mk_str("BufDelete"), ao) }
+                if is_last_bd == 1 { ST.buf_set_loaded_val(tb, 0) }
                 exec_autocmds(V.mk_str("BufWipeout"), ao)
             }
         }
@@ -5703,6 +5716,16 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                 target_b = ST.buf_create(1, 0)
             } else {
                 target_b = cur_b
+                if ST.is_noautocmd() == 0 {
+                    ST.ba_queue_detach(cur_b)
+                    let _ = flush_buf_attach_events()
+                    let ro = V.mk_empty_dict(); V.tbl_set_s(ro, "buffer", V.mk_int(cur_b))
+                    let wl_r = ST.buf_is_listed(cur_b)
+                    exec_autocmds(V.mk_str("BufUnload"), ro)
+                    if wl_r == 1 { exec_autocmds(V.mk_str("BufDelete"), ro) }
+                    exec_autocmds(V.mk_str("BufWipeout"), ro)
+                    ST.ba_clear_buf_silent(cur_b)
+                }
                 if str.len(ST.buf_get_dir(cur_b)) > 0 {
                     ST.buf_set_dir(cur_b, "")
                     ST.sync_os_cwd_to_effective()

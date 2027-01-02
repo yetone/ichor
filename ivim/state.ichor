@@ -1042,6 +1042,8 @@ static mut g_ba_on_tick: Vec[i64] = 0
 static mut g_ba_on_detach: Vec[i64] = 0
 static mut g_ba_on_reload: Vec[i64] = 0
 static mut g_ba_utf_sizes: Vec[i64] = 0
+static mut g_ba_preview: Vec[i64] = 0
+static mut g_ba_in_preview: i64 = 0
 static mut g_ba_dead: Vec[i64] = 0
 static mut g_ba_ev_buf: Vec[i64] = 0
 static mut g_ba_ev_tick: Vec[i64] = 0
@@ -1736,6 +1738,7 @@ pub fn init() {
     g_ba_on_detach = Vec.with_capacity(16)
     g_ba_on_reload = Vec.with_capacity(16)
     g_ba_utf_sizes = Vec.with_capacity(16)
+    g_ba_preview = Vec.with_capacity(16)
     g_ba_dead = Vec.with_capacity(16)
     g_ba_ev_buf = Vec.with_capacity(16)
     g_ba_ev_tick = Vec.with_capacity(16)
@@ -2910,6 +2913,18 @@ pub fn ba_defer_flush_dec() { if g_ba_defer_flush > 0 { g_ba_defer_flush -= 1 } 
 pub fn ba_defer_flush() -> i64 { g_ba_defer_flush }
 pub fn ba_suppress_all_inc() { g_ba_suppress_all += 1 }
 pub fn ba_suppress_all_dec() { if g_ba_suppress_all > 0 { g_ba_suppress_all -= 1 } }
+pub fn set_ba_in_preview(v: i64) { g_ba_in_preview = v }
+pub fn ba_in_preview() -> i64 { g_ba_in_preview }
+pub fn buf_has_preview_attach(b_raw: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return 0 }
+    var i: i64 = 0
+    while i < g_ba_buf.len() {
+        if g_ba_dead[i] == 0 && g_ba_buf[i] == b && g_ba_preview[i] == 1 { return 1 }
+        i += 1
+    }
+    0
+}
 pub fn set_ba_flush_cb(cb: fn() -> i64) { g_ba_flush_cb = cb; g_ba_flush_cb_set = 1 }
 pub fn ba_flush_now() {
     if g_ba_defer_flush == 0 && g_ba_flush_cb_set == 1 && g_ba_in_flush == 0 && g_ba_ev_buf.len() > 0 {
@@ -2935,7 +2950,7 @@ pub fn buf_push_on_bytes_tick(b_raw: i64, tick_val: i64, sr: i64, sc: i64, sbyte
     g_ba_ev_s.push(sr); g_ba_ev_e.push(old_er); g_ba_ev_ne.push(new_er)
     g_ba_ev_obytes.push(old_bytes); g_ba_ev_ou32.push(0); g_ba_ev_ou16.push(0)
     g_ba_ev_sbyte.push(sbyte); g_ba_ev_nbytes.push(new_bytes)
-    g_ba_ev_kind.push(2)
+    g_ba_ev_kind.push(if g_ba_in_preview > 0 { 102 } else { 2 })
     g_ba_ev_sc.push(sc); g_ba_ev_oec.push(old_ec); g_ba_ev_nec.push(new_ec)
     ba_flush_now()
 }
@@ -2958,10 +2973,77 @@ pub fn buf_push_on_lines(b_raw: i64, s: i64, e: i64, ne: i64, obytes: i64) {
     g_ba_ev_s.push(s); g_ba_ev_e.push(e); g_ba_ev_ne.push(ne)
     g_ba_ev_obytes.push(obytes); g_ba_ev_ou32.push(0); g_ba_ev_ou16.push(0)
     g_ba_ev_sbyte.push(0); g_ba_ev_nbytes.push(0)
-    g_ba_ev_kind.push(3)
+    g_ba_ev_kind.push(if g_ba_in_preview > 0 { 103 } else { 3 })
     g_ba_ev_sc.push(0); g_ba_ev_oec.push(0); g_ba_ev_nec.push(0)
     ba_flush_now()
 }
+static mut g_spell_last_bad: str = ""
+static mut g_spell_last_good: str = ""
+static mut g_prompt_in_init: i64 = 0
+pub fn set_spell_last(bad: str, good: str) { g_spell_last_bad = bad; g_spell_last_good = good }
+pub fn spell_last_bad() -> str { g_spell_last_bad }
+pub fn spell_last_good() -> str { g_spell_last_good }
+
+pub fn buf_prompt_str(b_raw: i64) -> str {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 1 && V.tbl_has_s(g_buf_vars[b - 1], "__ivim_prompt") == 1 {
+        return V.as_str(V.tbl_get_s(g_buf_vars[b - 1], "__ivim_prompt"))
+    }
+    "% "
+}
+
+pub fn buf_prompt_init_line(b_raw: i64, w_raw: i64) {
+    let b = resolve_buf(b_raw)
+    let w = resolve_win(w_raw)
+    if buf_is_valid(b) == 0 { return }
+    let ptxt = buf_prompt_str(b)
+    let lcnt = buf_line_count(b)
+    let lr0 = if lcnt > 0 { lcnt - 1 } else { 0 }
+    let pm = buf_get_mark(b, ":")
+    let pm_r = V.as_int(V.tbl_get_i(pm, 1))
+    let lln = buf_get_line(b, lr0)
+    if pm_r != lr0 + 1 || (str.len(ptxt) > 0 && str.starts_with(lln, ptxt) == 0) {
+        g_prompt_in_init = 1
+        if str.len(ptxt) > 0 {
+            let lv = V.mk_list(); V.tbl_set_i(lv, 1, V.mk_str(ptxt))
+            let _ = buf_set_text(b, lr0, 0, lr0, 0, lv)
+        }
+        g_prompt_in_init = 0
+        let _ = buf_set_mark(b, ":", lr0 + 1, str.len(ptxt))
+        if win_is_valid(w) == 1 && g_win_buf[w - 1000] == b {
+            win_set_cursor_insert(w, lr0 + 1, str.len(ptxt))
+        }
+    } else if win_is_valid(w) == 1 && g_win_buf[w - 1000] == b {
+        let cr_w = win_get_crow(w)
+        let cc_w = win_get_ccol(w)
+        if cr_w < lr0 + 1 {
+            win_set_cursor_insert(w, lr0 + 1, str.len(lln))
+        } else if cc_w < str.len(ptxt) {
+            win_set_cursor_insert(w, lr0 + 1, str.len(ptxt))
+        }
+    }
+}
+
+pub fn ba_clear_buf_silent(b_raw: i64) {
+    let b = resolve_buf(b_raw)
+    if b < 1 || b > g_buf_valid.len() { return }
+    var bai: i64 = 0
+    while bai < g_ba_buf.len() {
+        if g_ba_buf[bai] == b { g_ba_dead[bai] = 1 }
+        bai += 1
+    }
+}
+
+pub fn buf_count_valid() -> i64 {
+    var cnt: i64 = 0
+    var i: i64 = 0
+    while i < g_buf_valid.len() {
+        if g_buf_valid[i] == 1 { cnt += 1 }
+        i += 1
+    }
+    cnt
+}
+
 pub fn ba_queue_detach(b_raw: i64) {
     let b = resolve_buf(b_raw)
     if b < 1 || b > g_buf_valid.len() { return }
@@ -6629,7 +6711,8 @@ fn buf_apply_lines_raw(bi: i64, s: i64, e: i64, rep_lv: i64) {
             g_ba_ev_ou16.push(ou16)
             g_ba_ev_sbyte.push(sbyte)
             g_ba_ev_nbytes.push(nbytes)
-            g_ba_ev_kind.push(if sup_b == 1 { 3 } else if sup_l == 1 { 5 } else { 0 })
+            let base_k_ba = if sup_b == 1 { 3 } else if sup_l == 1 { 5 } else { 0 }
+            g_ba_ev_kind.push(if g_ba_in_preview > 0 { base_k_ba + 100 } else { base_k_ba })
             g_ba_ev_sc.push(0); g_ba_ev_oec.push(0); g_ba_ev_nec.push(0)
         }
     }
@@ -6821,6 +6904,22 @@ pub fn buf_set_lines(b_raw: i64, start_in: i64, end_in: i64, rep_in: i64, record
         let _ = buf_set_mark(b, ".", chg_r, cc2)
         if str.eq(g_mode, "i") == 0 && str.eq(g_mode, "R") == 0 {
             chg_push(b, chg_r, cc2)
+        }
+    }
+    if g_prompt_in_init == 0 && g_ba_suppress_all == 0 && g_ba_suppress_bytes == 0 && str.eq(g_mode, "i") == 1 &&
+       str.eq(V.as_str(get_option_val("buftype", 1, b)), "prompt") == 1 &&
+       s == 0 && e >= n {
+        let ptxt_a = buf_prompt_str(b)
+        let lc_a = buf_line_count(b)
+        if lc_a > 0 && (str.len(ptxt_a) == 0 || str.starts_with(buf_get_line(b, lc_a - 1), ptxt_a) == 0) {
+            g_prompt_in_init = 1
+            let plv_a = V.mk_list(); V.tbl_set_i(plv_a, 1, V.mk_str(ptxt_a))
+            let _ = buf_set_lines(b, lc_a, lc_a, plv_a, 1)
+            g_prompt_in_init = 0
+            let _ = buf_set_mark(b, ":", lc_a + 1, str.len(ptxt_a))
+            if win_is_valid(g_cur_win) == 1 && g_win_buf[g_cur_win - 1000] == b {
+                win_set_cursor_insert(g_cur_win, lc_a + 1, str.len(ptxt_a))
+            }
         }
     }
     1
@@ -7065,7 +7164,7 @@ pub fn buf_set_text(b_raw: i64, srow: i64, scol: i64, erow: i64, ecol: i64, rep_
         g_ba_ev_s.push(sr); g_ba_ev_e.push(old_er_rel); g_ba_ev_ne.push(new_er_rel)
         g_ba_ev_obytes.push(obytes_c); g_ba_ev_ou32.push(0); g_ba_ev_ou16.push(0)
         g_ba_ev_sbyte.push(sbyte_c); g_ba_ev_nbytes.push(nbytes_c)
-        g_ba_ev_kind.push(2)
+        g_ba_ev_kind.push(if g_ba_in_preview > 0 { 102 } else { 2 })
         g_ba_ev_sc.push(sc); g_ba_ev_oec.push(old_ec_rel); g_ba_ev_nec.push(new_ec_rel)
     }
     if ok == 1 && g_ba_suppress_all == 0 { ba_flush_now() }
@@ -7177,6 +7276,19 @@ fn redo_adjust_marks(bi: i64, uid: i64) {
     }
 }
 
+fn undo_emit_1to1_splice(b: i64, row0: i64, pre_s: str, post_s: str) {
+    if str.eq(pre_s, post_s) == 1 { return }
+    let ol = str.len(pre_s); let nl = str.len(post_s)
+    var pfx: i64 = 0
+    while pfx < ol && pfx < nl && str.byte_at(pre_s, pfx) == str.byte_at(post_s, pfx) { pfx += 1 }
+    var sfx: i64 = 0
+    while pfx + sfx < ol && pfx + sfx < nl && str.byte_at(pre_s, ol - 1 - sfx) == str.byte_at(post_s, nl - 1 - sfx) { sfx += 1 }
+    let odel = ol - pfx - sfx
+    let nins = nl - pfx - sfx
+    let sb = buf_get_offset(b, row0) + pfx
+    buf_push_on_bytes(b, row0, pfx, sb, 0, odel, odel, 0, nins, nins)
+}
+
 pub fn buf_undo(b_raw: i64) -> i64 {
     let b = resolve_buf(b_raw)
     if buf_is_valid(b) == 0 { return 0 }
@@ -7187,6 +7299,7 @@ pub fn buf_undo(b_raw: i64) -> i64 {
     let undone_seq_u = g_un_seq[uid]
     let undone_time_u = g_un_time[uid]
     let grp = g_un_group[uid]
+    let is_reload_u = if g_un_source[uid] == 1 { 1 } else { 0 }
     // Count entries in this undo group
     var grp_cnt: i64 = 0
     var scan_u = uid
@@ -7195,11 +7308,9 @@ pub fn buf_undo(b_raw: i64) -> i64 {
     var last_c = g_un_col[uid]
     var last_want = g_un_want[uid]
     var last_voff = g_un_voff[uid]
-    if grp_cnt > 1 {
-        let pre_lv = buf_get_lines(b, 0, -1)
-        let pre_n = g_buf_lcnt[bi]
-        g_ba_suppress_all = 1
-        g_buf_hold_tick += 1
+    var skip_end_tick: i64 = 0
+    if is_reload_u == 1 {
+        g_ba_suppress_all += 1
         while uid >= 0 && g_un_group[uid] == grp {
             let st = g_un_start[uid]
             let old_lv = g_un_old[uid]
@@ -7216,31 +7327,181 @@ pub fn buf_undo(b_raw: i64) -> i64 {
             g_buf_undo_cur[bi] = g_un_parent[uid]
             uid = g_buf_undo_cur[bi]
         }
-        g_buf_hold_tick -= 1
-        g_ba_suppress_all = 0
-        let post_lv = buf_get_lines(b, 0, -1)
-        let post_n = g_buf_lcnt[bi]
-        var pfx: i64 = 0
-        while pfx < pre_n && pfx < post_n && str.eq(V.as_str(V.tbl_get_i(pre_lv, pfx + 1)), V.as_str(V.tbl_get_i(post_lv, pfx + 1))) == 1 { pfx += 1 }
-        var sfx: i64 = 0
-        while pfx + sfx < pre_n && pfx + sfx < post_n && str.eq(V.as_str(V.tbl_get_i(pre_lv, pre_n - sfx)), V.as_str(V.tbl_get_i(post_lv, post_n - sfx))) == 1 { sfx += 1 }
-        let diff_new = V.mk_list()
-        var di = pfx
-        while di < post_n - sfx { V.tbl_push(diff_new, V.tbl_get_i(post_lv, di + 1)); di += 1 }
-        bdir_set_from_lv(bi, pre_lv)
-        g_em_suppress_row_adj = 1
-        buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
-        g_em_suppress_row_adj = 0
+        g_ba_suppress_all -= 1
+        buf_push_reload_ev(b)
+    } else if grp_cnt > 1 {
+        // Collect entries in this group (newest first) and replay with Neovim-exact splice/line on_bytes
+        var guids = Vec.with_capacity(grp_cnt)
+        var tu = uid
+        while tu >= 0 && g_un_group[tu] == grp {
+            guids.push(tu)
+            tu = g_un_parent[tu]
+        }
+        // Check if this is a multi-line move/join or splice sequence (e.g. tab merge + spaces, .move, join)
+        var all_same_1line: i64 = 1
+        let r0_g = g_un_start[guids[0]]
+        var gi_chk: i64 = 0
+        while gi_chk < guids.len() {
+            let eu = guids[gi_chk]
+            if g_un_start[eu] != r0_g || V.tbl_len(g_un_old[eu]) != 1 || V.tbl_len(g_un_new[eu]) != 1 {
+                all_same_1line = 0; break
+            }
+            gi_chk += 1
+        }
+        if all_same_1line == 1 {
+            // Replay single-line splice group (coalescing adjacent pure single-char inserts)
+            skip_end_tick = 1
+            buf_inc_tick_ex(b, 0)
+            buf_inc_tick_ex(b, 0)
+            g_buf_hold_tick += 1
+            var gi: i64 = 0
+            while gi < guids.len() {
+                let eu = guids[gi]
+                let pre_l = buf_get_line(b, r0_g)
+                var j_end = gi
+                // Coalesce consecutive pure insertions (and an immediately preceding 1-char replace in Replace mode)
+                if g_un_sp_kind[eu] == 1 && g_un_sp_sr[eu] == g_un_sp_er[eu] && g_un_sp_sc[eu] == g_un_sp_ec[eu] {
+                    while j_end + 1 < guids.len() {
+                        let nu = guids[j_end + 1]
+                        if g_un_sp_kind[nu] == 1 && g_un_sp_sr[nu] == g_un_sp_er[nu] && g_un_sp_sr[nu] == r0_g {
+                            if g_un_sp_sc[nu] == g_un_sp_ec[nu] {
+                                j_end += 1
+                            } else if g_un_sp_ec[nu] == g_un_sp_sc[nu] + 1 && g_un_sp_nec[nu] == g_un_sp_sc[nu] + 1 && g_un_sp_ec[nu] == g_un_sp_sc[guids[j_end]] {
+                                j_end += 1
+                                break
+                            } else { break }
+                        } else { break }
+                    }
+                }
+                g_ba_suppress_all += 1
+                var k_g = gi
+                while k_g <= j_end {
+                    let ku = guids[k_g]
+                    g_em_suppress_row_adj = 1; g_em_last_uid = -1
+                    buf_apply_lines_raw(bi, g_un_start[ku], g_un_start[ku] + V.tbl_len(g_un_new[ku]), g_un_old[ku])
+                    g_em_suppress_row_adj = 0
+                    extmark_undo_uid(b, ku)
+                    undo_adjust_marks(bi, ku)
+                    last_r = g_un_row[ku]; last_c = g_un_col[ku]
+                    last_want = g_un_want[ku]; last_voff = g_un_voff[ku]
+                    g_buf_undo_cur[bi] = g_un_parent[ku]
+                    k_g += 1
+                }
+                g_ba_suppress_all -= 1
+                let post_l = buf_get_line(b, r0_g)
+                undo_emit_1to1_splice(b, r0_g, pre_l, post_l)
+                gi = j_end + 1
+            }
+            g_buf_hold_tick -= 1
+        } else if guids.len() == 2 && V.tbl_len(g_un_old[guids[0]]) == 0 && V.tbl_len(g_un_new[guids[1]]) == 0 {
+            // Reversed :move group (entry 0 inserted lines at dest, entry 1 deleted lines at src)
+            buf_inc_tick_ex(b, 0)
+            buf_inc_tick_ex(b, 0)
+            buf_inc_tick_ex(b, 0)
+            buf_inc_tick_ex(b, 0)
+            g_buf_hold_tick += 1
+            var k_m: i64 = 0
+            while k_m < 2 {
+                let ku = guids[k_m]
+                g_em_suppress_row_adj = 1; g_em_last_uid = -1
+                buf_apply_lines_raw(bi, g_un_start[ku], g_un_start[ku] + V.tbl_len(g_un_new[ku]), g_un_old[ku])
+                g_em_suppress_row_adj = 0
+                extmark_undo_uid(b, ku)
+                undo_adjust_marks(bi, ku)
+                last_r = g_un_row[ku]; last_c = g_un_col[ku]
+                last_want = g_un_want[ku]; last_voff = g_un_voff[ku]
+                g_buf_undo_cur[bi] = g_un_parent[ku]
+                k_m += 1
+            }
+            g_buf_hold_tick -= 1
+        } else {
+            let pre_lv = buf_get_lines(b, 0, -1)
+            let pre_n = g_buf_lcnt[bi]
+            g_ba_suppress_all = 1
+            g_buf_hold_tick += 1
+            while uid >= 0 && g_un_group[uid] == grp {
+                let st = g_un_start[uid]
+                let old_lv = g_un_old[uid]
+                let new_lv = g_un_new[uid]
+                let new_n = V.tbl_len(new_lv)
+                g_em_suppress_row_adj = 1
+                g_em_last_uid = -1
+                buf_apply_lines_raw(bi, st, st + new_n, old_lv)
+                g_em_suppress_row_adj = 0
+                extmark_undo_uid(b, uid)
+                undo_adjust_marks(bi, uid)
+                last_r = g_un_row[uid]; last_c = g_un_col[uid]
+                last_want = g_un_want[uid]; last_voff = g_un_voff[uid]
+                g_buf_undo_cur[bi] = g_un_parent[uid]
+                uid = g_buf_undo_cur[bi]
+            }
+            g_buf_hold_tick -= 1
+            g_ba_suppress_all = 0
+            let post_lv = buf_get_lines(b, 0, -1)
+            let post_n = g_buf_lcnt[bi]
+            var pfx: i64 = 0
+            while pfx < pre_n && pfx < post_n && str.eq(V.as_str(V.tbl_get_i(pre_lv, pfx + 1)), V.as_str(V.tbl_get_i(post_lv, pfx + 1))) == 1 { pfx += 1 }
+            var sfx: i64 = 0
+            while pfx + sfx < pre_n && pfx + sfx < post_n && str.eq(V.as_str(V.tbl_get_i(pre_lv, pre_n - sfx)), V.as_str(V.tbl_get_i(post_lv, post_n - sfx))) == 1 { sfx += 1 }
+            let diff_new = V.mk_list()
+            var di = pfx
+            while di < post_n - sfx { V.tbl_push(diff_new, V.tbl_get_i(post_lv, di + 1)); di += 1 }
+            bdir_set_from_lv(bi, pre_lv)
+            // If undoing a 1-line -> 2-line join (e.g. ggJ), emit exact join-undo splice!
+            let d_old_n = (pre_n - sfx) - pfx
+            let d_new_n = V.tbl_len(diff_new)
+            if d_old_n == 1 && d_new_n == 2 {
+                let s0_u = V.as_str(V.tbl_get_i(pre_lv, pfx + 1))
+                let n0_u = V.as_str(V.tbl_get_i(diff_new, 1))
+                let n1_u = V.as_str(V.tbl_get_i(diff_new, 2))
+                if str.len(n0_u) + str.len(n1_u) <= str.len(s0_u) && str.starts_with(s0_u, n0_u) == 1 && str.eq(str.slice(s0_u, str.len(s0_u) - str.len(n1_u), str.len(s0_u)), n1_u) == 1 {
+                    let mid_del = str.len(s0_u) - str.len(n0_u) - str.len(n1_u)
+                    let sb_j = buf_get_offset(b, pfx) + str.len(n0_u)
+                    skip_end_tick = 1
+                    buf_inc_tick_ex(b, 0)
+                    buf_inc_tick_ex(b, 0)
+                    g_ba_suppress_bytes += 1
+                    g_buf_hold_tick += 1
+                    g_em_suppress_row_adj = 1
+                    buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
+                    g_em_suppress_row_adj = 0
+                    g_buf_hold_tick -= 1
+                    g_ba_suppress_bytes -= 1
+                    buf_push_on_bytes(b, pfx, str.len(n0_u), sb_j, 0, mid_del, mid_del, 1, 0, 1)
+                } else {
+                    g_em_suppress_row_adj = 1
+                    buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
+                    g_em_suppress_row_adj = 0
+                }
+            } else {
+                g_em_suppress_row_adj = 1
+                buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
+                g_em_suppress_row_adj = 0
+            }
+        }
     } else {
         while uid >= 0 && g_un_group[uid] == grp {
             let st = g_un_start[uid]
             let old_lv = g_un_old[uid]
             let new_lv = g_un_new[uid]
             let new_n = V.tbl_len(new_lv)
-            g_em_suppress_row_adj = 1
-            g_em_last_uid = -1
-            buf_apply_lines_raw(bi, st, st + new_n, old_lv)
-            g_em_suppress_row_adj = 0
+            let old_n = V.tbl_len(old_lv)
+            if old_n == 1 && new_n == 1 {
+                let pre_l1 = buf_get_line(b, st)
+                let post_l1 = V.as_str(V.tbl_get_i(old_lv, 1))
+                g_ba_suppress_bytes += 1
+                g_em_suppress_row_adj = 1
+                g_em_last_uid = -1
+                buf_apply_lines_raw(bi, st, st + new_n, old_lv)
+                g_em_suppress_row_adj = 0
+                g_ba_suppress_bytes -= 1
+                undo_emit_1to1_splice(b, st, pre_l1, post_l1)
+            } else {
+                g_em_suppress_row_adj = 1
+                g_em_last_uid = -1
+                buf_apply_lines_raw(bi, st, st + new_n, old_lv)
+                g_em_suppress_row_adj = 0
+            }
             extmark_undo_uid(b, uid)
             undo_adjust_marks(bi, uid)
             last_r = g_un_row[uid]
@@ -7258,7 +7519,7 @@ pub fn buf_undo(b_raw: i64) -> i64 {
     V.tbl_set_s(g_buf_opts[bi], "modified", V.mk_bool(is_mod))
     buf_notify_modified_change(b, old_mod, is_mod)
     // Neovim increments changedtick once more on undo completion and emits on_changedtick!
-    buf_inc_tick_ex(b, 0)
+    if skip_end_tick == 0 { buf_inc_tick_ex(b, 0) }
     buf_push_changedtick_ev(b, g_buf_tick[bi])
     g_buf_after_undo[bi] = 1
     g_undo_join_next = 0
@@ -7300,6 +7561,7 @@ pub fn buf_redo(b_raw: i64) -> i64 {
     }
     if nxt < 0 { set_status_msg("Already at newest change"); emit_msg("Already at newest change", 0); return 0 }
     let grp = g_un_group[nxt]
+    let is_reload_r = if g_un_source[nxt] == 1 { 1 } else { 0 }
     var grp_cnt: i64 = 0
     var scan_n = nxt
     while scan_n >= 0 && g_un_group[scan_n] == grp { grp_cnt += 1; scan_n = g_un_alt_next[scan_n] }
@@ -7307,7 +7569,26 @@ pub fn buf_redo(b_raw: i64) -> i64 {
     var last_c = g_un_col[nxt]
     var last_want = g_un_want[nxt]
     var last_voff = g_un_voff[nxt]
-    if grp_cnt > 1 {
+    if is_reload_r == 1 {
+        g_ba_suppress_all += 1
+        while nxt >= 0 && g_un_group[nxt] == grp {
+            let st = g_un_start[nxt]
+            let old_lv = g_un_old[nxt]
+            let new_lv = g_un_new[nxt]
+            g_em_suppress_row_adj = 1
+            g_em_last_uid = -1
+            buf_apply_lines_raw(bi, st, st + V.tbl_len(old_lv), new_lv)
+            g_em_suppress_row_adj = 0
+            extmark_redo_uid(b, nxt)
+            redo_adjust_marks(bi, nxt)
+            g_buf_undo_cur[bi] = nxt
+            last_r = g_un_row[nxt]; last_c = g_un_col[nxt]
+            last_want = g_un_want[nxt]; last_voff = g_un_voff[nxt]
+            nxt = g_un_alt_next[nxt]
+        }
+        g_ba_suppress_all -= 1
+        buf_push_reload_ev(b)
+    } else if grp_cnt > 1 {
         let pre_lv = buf_get_lines(b, 0, -1)
         let pre_n = g_buf_lcnt[bi]
         g_ba_suppress_all = 1
@@ -7339,9 +7620,35 @@ pub fn buf_redo(b_raw: i64) -> i64 {
         var di = pfx
         while di < post_n - sfx { V.tbl_push(diff_new, V.tbl_get_i(post_lv, di + 1)); di += 1 }
         bdir_set_from_lv(bi, pre_lv)
-        g_em_suppress_row_adj = 1
-        buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
-        g_em_suppress_row_adj = 0
+        let d_old_r = (pre_n - sfx) - pfx
+        let d_new_r = V.tbl_len(diff_new)
+        if d_old_r == 2 && d_new_r == 1 {
+            let s0_r = V.as_str(V.tbl_get_i(pre_lv, pfx + 1))
+            let s1_r = V.as_str(V.tbl_get_i(pre_lv, pfx + 2))
+            let n0_r = V.as_str(V.tbl_get_i(diff_new, 1))
+            if str.len(s0_r) + str.len(s1_r) <= str.len(n0_r) && str.starts_with(n0_r, s0_r) == 1 && str.eq(str.slice(n0_r, str.len(n0_r) - str.len(s1_r), str.len(n0_r)), s1_r) == 1 {
+                let mid_ins = str.len(n0_r) - str.len(s0_r) - str.len(s1_r)
+                let sb_jr = buf_get_offset(b, pfx) + str.len(s0_r)
+                buf_inc_tick_ex(b, 0)
+                buf_inc_tick_ex(b, 0)
+                g_ba_suppress_bytes += 1
+                g_buf_hold_tick += 1
+                g_em_suppress_row_adj = 1
+                buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
+                g_em_suppress_row_adj = 0
+                g_buf_hold_tick -= 1
+                g_ba_suppress_bytes -= 1
+                buf_push_on_bytes(b, pfx, str.len(s0_r), sb_jr, 1, 0, 1, 0, mid_ins, mid_ins)
+            } else {
+                g_em_suppress_row_adj = 1
+                buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
+                g_em_suppress_row_adj = 0
+            }
+        } else {
+            g_em_suppress_row_adj = 1
+            buf_apply_lines_raw(bi, pfx, pre_n - sfx, diff_new)
+            g_em_suppress_row_adj = 0
+        }
     } else {
         while nxt >= 0 && g_un_group[nxt] == grp {
             let st = g_un_start[nxt]
@@ -9066,12 +9373,16 @@ pub fn buf_find_by_name(nm: str) -> i64 {
     buf_find_by_name_ex(nm, cnt)
 }
 
-pub fn buf_attach_add_ext2(b: i64, chan: i64, on_lines: i64, on_bytes: i64, on_tick: i64, on_detach: i64, on_reload: i64, utf_sizes: i64) {
+pub fn buf_attach_add_ext3(b: i64, chan: i64, on_lines: i64, on_bytes: i64, on_tick: i64, on_detach: i64, on_reload: i64, utf_sizes: i64, preview: i64) {
     g_ba_buf.push(b); g_ba_chan.push(chan)
     g_ba_on_lines.push(on_lines); g_ba_on_bytes.push(on_bytes)
     g_ba_on_tick.push(on_tick); g_ba_on_detach.push(on_detach); g_ba_on_reload.push(on_reload)
     g_ba_utf_sizes.push(utf_sizes)
+    g_ba_preview.push(preview)
     g_ba_dead.push(0)
+}
+pub fn buf_attach_add_ext2(b: i64, chan: i64, on_lines: i64, on_bytes: i64, on_tick: i64, on_detach: i64, on_reload: i64, utf_sizes: i64) {
+    buf_attach_add_ext3(b, chan, on_lines, on_bytes, on_tick, on_detach, on_reload, utf_sizes, 0)
 }
 pub fn buf_attach_add_ext(b: i64, chan: i64, on_lines: i64, on_bytes: i64, on_tick: i64, on_detach: i64, utf_sizes: i64) {
     buf_attach_add_ext2(b, chan, on_lines, on_bytes, on_tick, on_detach, VID_NIL, utf_sizes)
@@ -9136,6 +9447,7 @@ pub fn ba_on_tick(i: i64) -> i64 { g_ba_on_tick[i] }
 pub fn ba_on_detach(i: i64) -> i64 { g_ba_on_detach[i] }
 pub fn ba_on_reload(i: i64) -> i64 { g_ba_on_reload[i] }
 pub fn ba_utf_sizes(i: i64) -> i64 { g_ba_utf_sizes[i] }
+pub fn ba_preview(i: i64) -> i64 { g_ba_preview[i] }
 pub fn ba_dead(i: i64) -> i64 { g_ba_dead[i] }
 pub fn ba_kill(i: i64) { g_ba_dead[i] = 1 }
 pub fn ba_ev_count() -> i64 { g_ba_ev_buf.len() }
@@ -16865,6 +17177,8 @@ pub fn buf_move_lines_with_extmarks(b_raw: i64, r1_0: i64, r2_0: i64, dest_0: i6
     while mr <= r2_0 { V.tbl_push(moved, V.mk_str(buf_get_line(b, mr))); mr += 1 }
     undo_group_begin()
     g_em_suppress_row_adj = 1
+    buf_tick_bump(b)
+    buf_tick_bump(b)
     let _ = buf_set_lines(b, r1_0, r2_0 + 1, V.mk_list(), 1)
     buf_tick_hold_inc()
     let ins_at = if dest_0 > r2_0 { dest_0 - cnt } else { dest_0 }
@@ -18026,6 +18340,19 @@ pub fn keymap_find_abbr(b: i64, mode: str, word: str) -> i64 {
     return -1
 }
 
+pub fn keymap_has_any_abbr(b: i64, mode: str) -> i64 {
+    var ab_v = Vec.with_capacity(1)
+    let bits = km_mode_to_bits(mode, ab_v)
+    var i = g_km_buf.len() - 1
+    while i >= 0 {
+        if g_km_dead[i] == 0 && g_km_abbr[i] == 1 && (g_km_buf[i] == 0 || g_km_buf[i] == b) && (g_km_mbits[i] & bits) != 0 {
+            return 1
+        }
+        i -= 1
+    }
+    0
+}
+
 pub fn augroup_create(name: str, clear: i64) -> i64 {
     var gid: i64 = g_aug_by_name.get_or(name, 0)
     if gid <= 0 {
@@ -18720,6 +19047,10 @@ fn el_slot_nr(owner: i64, slot: i64) -> i64 {
 }
 
 fn el_sync_buf(owner: i64) {
+    el_sync_buf_ex(owner, 0)
+}
+
+fn el_sync_buf_ex(owner: i64, is_append: i64) {
     let ok = str.from_i64(owner)
     let slot = el_find_slot(owner, 0, "", 0, 0)
     let qfw = g_el_winid.get_or(ok, 0)
@@ -18758,7 +19089,27 @@ fn el_sync_buf(owner: i64) {
     var qdi: i64 = 0
     while qdi < g_un_buf.len() { if g_un_buf[qdi] == b { g_un_buf[qdi] = -1 }; qdi += 1 }
     g_buf_undo_cur[b - 1] = -1; g_buf_undo_last[b - 1] = -1; g_buf_undo_seq[b - 1] = 0
-    let _ = buf_set_lines(b, 0, -1, lines, 1)
+    let old_lcnt = buf_line_count(b)
+    let new_lcnt = V.tbl_len(lines)
+    if is_append == 0 && old_lcnt > 1 {
+        var ob_tot: i64 = 0
+        var oi_q: i64 = 0
+        while oi_q < old_lcnt { ob_tot += str.len(buf_get_line(b, oi_q)) + 1; oi_q += 1 }
+        let ob_no_nl = if ob_tot > 0 { ob_tot - 1 } else { 0 }
+        var nb_tot: i64 = 0
+        var ni_q: i64 = 1
+        while ni_q <= new_lcnt { nb_tot += str.len(V.as_str(V.tbl_get_i(lines, ni_q))) + 1; ni_q += 1 }
+        let nb_no_nl = if nb_tot > 0 { nb_tot - 1 } else { 0 }
+        let last_nl = if new_lcnt > 0 { str.len(V.as_str(V.tbl_get_i(lines, new_lcnt))) } else { 0 }
+        g_ba_suppress_all += 1
+        let _ = buf_set_lines(b, 0, -1, lines, 1)
+        g_ba_suppress_all -= 1
+        let tick_q = g_buf_tick[b - 1]
+        buf_push_on_bytes_tick(b, tick_q, 0, 0, 0, old_lcnt - 1, 0, ob_no_nl, new_lcnt - 1, last_nl, nb_no_nl)
+        buf_push_on_lines(b, 0, old_lcnt, new_lcnt, ob_tot + 1)
+    } else {
+        let _ = buf_set_lines(b, 0, -1, lines, 1)
+    }
     g_undo_cur_source = prev_qsrc; g_undo_cur_chan = prev_qch
     buf_set_modified(b, 0)
 }
@@ -18837,7 +19188,7 @@ pub fn el_set(owner: i64, list_arg: i64, act_in: str, what_vid: i64) -> i64 {
         g_qf_title = g_el_title.get(slot)
         g_qf_idx = g_el_idx[slot]
     }
-    el_sync_buf(owner)
+    el_sync_buf_ex(owner, if str.eq(act, "a") == 1 { 1 } else { 0 })
     0
 }
 
@@ -26489,6 +26840,81 @@ pub fn buf_needs_checktime_reload(b_raw: i64) -> i64 {
     1
 }
 
+pub fn buf_undo_seq(b_raw: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return 0 }
+    g_buf_undo_seq[b - 1]
+}
+
+pub fn buf_undo_preview_revert(b_raw: i64, saved_uid: i64, saved_tick: i64, saved_mod: i64, saved_seq: i64) {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return }
+    let bi = b - 1
+    var uid = g_buf_undo_cur[bi]
+    while uid >= 0 && uid != saved_uid {
+        let st = g_un_start[uid]
+        let old_lv = g_un_old[uid]
+        let new_lv = g_un_new[uid]
+        let old_n = V.tbl_len(old_lv)
+        let new_n = V.tbl_len(new_lv)
+        let is_ml = if old_n != 1 || new_n != 1 { 1 } else { 0 }
+        let rev_tick = saved_tick + (if is_ml == 1 { 4 } else { 3 })
+        // Compute exact inverse splice (sr, sc, sbyte, old_er, old_ec, old_bytes -> new_er, new_ec, new_bytes)
+        let has_sp = g_un_sp_kind[uid]
+        var sr_r: i64 = st; var sc_r: i64 = 0; var sb_r: i64 = buf_get_offset(b, st)
+        var oer_r: i64 = new_n; var oec_r: i64 = 0; var ob_r: i64 = 0
+        var ner_r: i64 = old_n; var nec_r: i64 = 0; var nb_r: i64 = 0
+        if has_sp == 1 {
+            sr_r = g_un_sp_sr[uid]; sc_r = g_un_sp_sc[uid]
+            sb_r = buf_get_offset(b, sr_r) + sc_r
+            // Reversing splice: old = [sr,sc]..[ner,nec] in current buffer; new = [sr,sc]..[er,ec] in restored buffer
+            oer_r = g_un_sp_ner[uid] - sr_r
+            oec_r = if oer_r == 0 { g_un_sp_nec[uid] - sc_r } else { g_un_sp_nec[uid] }
+            if oer_r == 0 {
+                ob_r = oec_r
+            } else {
+                let first_c = buf_get_line(b, sr_r)
+                ob_r = (str.len(first_c) - sc_r) + 1
+                var rk = sr_r + 1
+                while rk < g_un_sp_ner[uid] { ob_r += str.len(buf_get_line(b, rk)) + 1; rk += 1 }
+                ob_r += g_un_sp_nec[uid]
+            }
+            ner_r = g_un_sp_er[uid] - sr_r
+            nec_r = if ner_r == 0 { g_un_sp_ec[uid] - sc_r } else { g_un_sp_ec[uid] }
+        }
+        g_ba_suppress_all += 1
+        g_em_suppress_row_adj = 1
+        g_em_last_uid = -1
+        buf_apply_lines_raw(bi, st, st + new_n, old_lv)
+        g_em_suppress_row_adj = 0
+        extmark_undo_uid(b, uid)
+        undo_adjust_marks(bi, uid)
+        g_ba_suppress_all -= 1
+        if has_sp == 1 {
+            if ner_r == 0 {
+                nb_r = nec_r
+            } else {
+                let first_o = buf_get_line(b, sr_r)
+                nb_r = (str.len(first_o) - sc_r) + 1
+                var rk2 = sr_r + 1
+                while rk2 < g_un_sp_er[uid] { nb_r += str.len(buf_get_line(b, rk2)) + 1; rk2 += 1 }
+                nb_r += g_un_sp_ec[uid]
+            }
+            buf_push_on_bytes_tick(b, rev_tick, sr_r, sc_r, sb_r, oer_r, oec_r, ob_r, ner_r, nec_r, nb_r)
+        }
+        let par_u = g_un_parent[uid]
+        g_un_buf[uid] = -1
+        uid = par_u
+    }
+    g_buf_undo_cur[bi] = saved_uid
+    g_buf_undo_last[bi] = saved_uid
+    if saved_uid >= 0 { g_un_alt_next[saved_uid] = -1 }
+    g_buf_undo_seq[bi] = saved_seq
+    g_buf_tick[bi] = saved_tick
+    g_buf_mod[bi] = saved_mod
+    V.tbl_set_s(g_buf_opts[bi], "modified", V.mk_bool(saved_mod))
+}
+
 pub fn buf_reload_from_disk_undoable(b_raw: i64) -> i64 {
     let b = resolve_buf(b_raw)
     if buf_is_valid(b) == 0 { return 0 }
@@ -26543,6 +26969,7 @@ pub fn buf_reload_from_disk_undoable(b_raw: i64) -> i64 {
     g_undo_cur_source = 1; g_undo_cur_chan = 0
     undo_break_group()
     let _ = buf_set_lines(b, 0, -1, lv, 1)
+    buf_inc_tick_ex(b, 0)
     g_undo_cur_source = prev_rsrc; g_undo_cur_chan = prev_rch
     g_status_msg = prev_sm
     g_buf_mod[bi] = 0

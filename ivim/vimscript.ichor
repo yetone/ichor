@@ -7921,6 +7921,13 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 return 1
             }
             let cur_nm_e0 = ST.buf_get_name(b)
+            ST.ba_queue_detach(b)
+            ST.ba_flush_now()
+            if ST.is_noautocmd() == 0 && mod_noa == 0 {
+                let hau_e = V.mk_list(); V.tbl_set_i(hau_e, 1, V.mk_str("BufUnload")); V.tbl_set_i(hau_e, 2, V.mk_int(b))
+                let _ = host(HB_DOAUTOCMD, hau_e)
+                ST.ba_clear_buf_silent(b)
+            }
             let brc_q0 = V.mk_list(); V.tbl_set_i(brc_q0, 1, V.mk_str("BufReadCmd")); V.tbl_set_i(brc_q0, 2, V.mk_str(cur_nm_e0)); V.tbl_set_i(brc_q0, 3, V.mk_int(b))
             if ST.is_noautocmd() == 0 && mod_noa == 0 && V.as_int(host(HB_HAS_AU, brc_q0)) == 1 {
                 let brc_a0 = V.mk_list(); V.tbl_set_i(brc_a0, 1, V.mk_str(str.concat("BufReadCmd ", cur_nm_e0))); V.tbl_set_i(brc_a0, 2, V.mk_int(b))
@@ -8353,8 +8360,8 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 if q_force == 0 { let _ = ST.shada_write("", 0) }
                 ST.set_running(0)
             } else {
-                if q_force == 1 { abandon_buf_if_unshown(b) }
                 if ST.au_ev_count() > 0 { let _ = host(HB_FLUSH_AU, V.mk_list()) }
+                if q_force == 1 { abandon_buf_if_unshown(b) }
             }
             return 0
         }
@@ -11071,6 +11078,98 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             V.tbl_set_i(ha, 4, V.mk_int(1))
         }
         let _ = host(HB_DOAUTOCMD, ha)
+        return 0
+    }
+    if str.eq(cname, "IvimIcmPreview") == 1 {
+        if ST.buf_has_preview_attach(b) == 0 { return 0 }
+        let raw_c = AC.trim_ws(ST.cmd_buf())
+        if str.len(raw_c) < 3 { return 0 }
+        let max_l = ST.buf_line_count(b)
+        let cur_l = ST.win_get_crow(w)
+        var pr1 = cur_l; var pr2 = cur_l
+        var pos_ic: i64 = 0
+        if str.byte_at(raw_c, 0) == 37 { // %
+            pr1 = 1; pr2 = max_l; pos_ic = 1
+        } else {
+            var pv_ic = Vec.with_capacity(2); pv_ic.push(0); pv_ic.push(0)
+            let a1_ic = parse_ex_addr(raw_c, pv_ic, cur_l, max_l)
+            if a1_ic > 0 {
+                pr1 = a1_ic; pr2 = a1_ic; pos_ic = pv_ic[0]
+                if pos_ic < str.len(raw_c) && (str.byte_at(raw_c, pos_ic) == 44 || str.byte_at(raw_c, pos_ic) == 59) {
+                    var pv2 = Vec.with_capacity(2); pv2.push(0); pv2.push(0)
+                    let a2_ic = parse_ex_addr(str.slice(raw_c, pos_ic + 1, str.len(raw_c)), pv2, cur_l, max_l)
+                    if a2_ic > 0 { pr2 = a2_ic; pos_ic = pos_ic + 1 + pv2[0] }
+                }
+            }
+        }
+        while pos_ic < str.len(raw_c) && (str.byte_at(raw_c, pos_ic) == 32 || str.byte_at(raw_c, pos_ic) == 9) { pos_ic += 1 }
+        let rest_ic = str.slice(raw_c, pos_ic, str.len(raw_c))
+        var s_off: i64 = -1
+        if str.starts_with(rest_ic, "substitute") == 1 && str.len(rest_ic) > 10 { s_off = 10 }
+        else if str.starts_with(rest_ic, "s") == 1 && str.len(rest_ic) > 1 {
+            let d_ch = str.byte_at(rest_ic, 1)
+            if !((d_ch >= 65 && d_ch <= 90) || (d_ch >= 97 && d_ch <= 122) || (d_ch >= 48 && d_ch <= 57) || d_ch == 95 || d_ch == 32 || d_ch == 9) {
+                s_off = 1
+            }
+        }
+        if s_off < 0 { return 0 }
+        let sraw = str.slice(rest_ic, s_off, str.len(rest_ic))
+        let delim_ic = str.byte_at(sraw, 0)
+        // Must have a second delimiter completing the pattern!
+        var pi_ic: i64 = 1; var found_d2: i64 = 0
+        while pi_ic < str.len(sraw) {
+            let ch_i = str.byte_at(sraw, pi_ic)
+            if ch_i == 92 && pi_ic + 1 < str.len(sraw) { pi_ic += 2; continue }
+            if ch_i == delim_ic { found_d2 = 1; break }
+            pi_ic += 1
+        }
+        if found_d2 == 0 || pi_ic <= 1 { return 0 }
+        let saved_tick = ST.buf_changedtick(b)
+        let saved_uid = ST.undo_cur_uid(b)
+        let saved_mod = ST.buf_is_modified(b)
+        let saved_seq = ST.buf_undo_seq(b)
+        let saved_srch = ST.last_search()
+        let saved_sdir = ST.last_search_dir()
+        let saved_spat = ST.last_subst_pat()
+        let saved_srep = ST.last_subst_rep()
+        let saved_err = ST.last_err()
+        let saved_r = ST.win_get_crow(w); let saved_c = ST.win_get_ccol(w)
+        ST.clear_err()
+        ST.set_ba_in_preview(1)
+        let _ = exec_substitute(b, pr1, pr2, sraw, host)
+        if ST.undo_cur_uid(b) != saved_uid {
+            ST.buf_undo_preview_revert(b, saved_uid, saved_tick, saved_mod, saved_seq)
+        }
+        ST.set_ba_in_preview(0)
+        let _ = ST.win_set_cursor(w, saved_r, saved_c)
+        ST.set_last_search(saved_srch, saved_sdir)
+        ST.set_last_subst(saved_spat, saved_srep)
+        ST.set_err(saved_err)
+        return 0
+    }
+    if str.eq(cname, "spellrepall") == 1 || str.eq(cname, "spellr") == 1 {
+        let bad_s = ST.spell_last_bad()
+        let good_s = ST.spell_last_good()
+        if str.len(bad_s) > 0 && str.len(good_s) > 0 && str.eq(bad_s, good_s) == 0 {
+            let pat_sr = str.concat("\\<", str.concat(bad_s, "\\>"))
+            let lcnt_sr = ST.buf_line_count(b)
+            var ri_sr: i64 = 0
+            while ri_sr < lcnt_sr {
+                let ln_sr = ST.buf_get_line(b, ri_sr)
+                var pos_sr: i64 = 0
+                while pos_sr < str.len(ln_sr) {
+                    if RX.vim_search(pat_sr, ln_sr, pos_sr, 0) <= 0 { break }
+                    let ms_sr = RX.last_match_start(0)
+                    let me_sr = RX.last_match_end(0)
+                    if me_sr <= ms_sr { break }
+                    let lv_sr = V.mk_list(); V.tbl_set_i(lv_sr, 1, V.mk_str(good_s))
+                    let _ = ST.buf_set_text(b, ri_sr, ms_sr, ri_sr, me_sr, lv_sr)
+                    pos_sr = ms_sr + str.len(good_s)
+                    break
+                }
+                ri_sr += 1
+            }
+        }
         return 0
     }
     if str.eq(cname, "checktime") == 1 || str.eq(cname, "checkt") == 1 {
@@ -14543,7 +14642,8 @@ fn exec_substitute(b: i64, r1: i64, r2: i64, raw: str, host: fn(i64, i64) -> i64
     // Fast single-pass batched line-by-line path for common single-line non-confirm :s
     // (1000x faster on 20K+ lines while preserving exact on_bytes/extmark/multiline/confirm semantics!)
     let do_confirm_fast = if str.contains(flags, "c") == 1 { 1 } else { 0 }
-    if do_confirm_fast == 0 && str.contains(pat, "\\n") == 0 && str.contains(pat, "\\_") == 0 &&
+    let is_expr_rep = if str.len(rep) >= 2 && str.byte_at(rep, 0) == 92 && str.byte_at(rep, 1) == 61 { 1 } else { 0 }
+    if do_confirm_fast == 0 && is_expr_rep == 0 && str.contains(pat, "\\n") == 0 && str.contains(pat, "\\_") == 0 &&
        str.contains(pat, "\\@") == 0 && str.contains(pat, "\\%") == 0 &&
        str.contains(rep, "\\r") == 0 && str.contains(rep, "\\n") == 0 &&
        ST.buf_has_attach(b) == 0 && ST.buf_has_extmarks(b) == 0 {
@@ -14644,7 +14744,14 @@ fn exec_substitute(b: i64, r1: i64, r2: i64, raw: str, host: fn(i64, i64) -> i64
             }
             continue
         }
-        let exp = RX.vim_expand_repl(rep, joined)
+        let exp = if is_expr_rep == 1 {
+            let ex_s = str.slice(rep, 2, str.len(rep))
+            let ev_r = eval_expr(ex_s, host)
+            if str.len(ST.last_err()) > 0 { return 1 }
+            V.as_str(ev_r)
+        } else {
+            RX.vim_expand_repl(rep, joined)
+        }
         m_s.push(ms); m_e.push(me); m_rep.push(exp)
         if glb == 0 {
             var span_nl: i64 = 0
@@ -14685,6 +14792,7 @@ fn exec_substitute(b: i64, r1: i64, r2: i64, raw: str, host: fn(i64, i64) -> i64
     var rc1 = Vec.with_capacity(2); rc1.push(0); rc1.push(0)
     var rc2 = Vec.with_capacity(2); rc2.push(0); rc2.push(0)
     ST.undo_group_begin()
+    if do_confirm == 0 { ST.ba_defer_flush_inc() }
     var prev_orig_er: i64 = -1
     var row_delta: i64 = 0
     var col_delta: i64 = 0
@@ -14744,6 +14852,10 @@ fn exec_substitute(b: i64, r1: i64, r2: i64, raw: str, host: fn(i64, i64) -> i64
             prev_orig_er = orig_er
         }
         mi += 1
+    }
+    if do_confirm == 0 {
+        ST.ba_defer_flush_dec()
+        ST.ba_flush_now()
     }
     ST.undo_group_end()
     if last_mod_row > 0 && last_mod_row <= ST.buf_line_count(b) {
