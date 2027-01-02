@@ -4248,6 +4248,53 @@ pub fn in_feedkeys_dec() { if g_in_feedkeys_depth > 0 { g_in_feedkeys_depth -= 1
 static mut g_fkf_init: i64 = 0
 static mut g_fkf_keys: StrVec = 0
 static mut g_fkf_remap: Vec[i64] = 0
+static mut g_fkb_init: i64 = 0
+static mut g_fkb_keys: StrVec = 0
+static mut g_fkb_remap: Vec[i64] = 0
+static mut g_restart_edit: i64 = 0
+static mut g_ins_visual: i64 = 0
+static mut g_cmd_map_depth: i64 = 0
+static mut g_cmd_map_mode: str = ""
+static mut g_cmd_map_err_hit: i64 = 0
+pub fn restart_edit() -> i64 { g_restart_edit }
+pub fn set_restart_edit(v: i64) { if g_restart_edit != v { g_restart_edit = v; g_ui_rev += 1 } }
+pub fn ins_visual() -> i64 { g_ins_visual }
+pub fn set_ins_visual(v: i64) { if g_ins_visual != v { g_ins_visual = v; g_ui_rev += 1 } }
+pub fn cmd_map_depth() -> i64 { g_cmd_map_depth }
+pub fn cmd_map_depth_inc() { g_cmd_map_depth += 1 }
+pub fn cmd_map_depth_dec() { if g_cmd_map_depth > 0 { g_cmd_map_depth -= 1 } }
+pub fn cmd_map_mode() -> str { g_cmd_map_mode }
+pub fn set_cmd_map_mode(m: str) { g_cmd_map_mode = m }
+pub fn cmd_map_err_hit() -> i64 { g_cmd_map_err_hit }
+pub fn set_cmd_map_err_hit(v: i64) { g_cmd_map_err_hit = v }
+pub fn fk_back_push(keys: str, remap: i64) {
+    if str.len(keys) == 0 { return }
+    if g_fkb_init == 0 {
+        g_fkb_init = 1
+        g_fkb_keys = StrVec.with_capacity(8)
+        g_fkb_remap = Vec.with_capacity(8)
+    }
+    g_fkb_keys.push(keys)
+    g_fkb_remap.push(remap)
+}
+pub fn fk_back_has() -> i64 {
+    if g_fkb_init == 1 && g_fkb_keys.len() > 0 { 1 } else { 0 }
+}
+pub fn fk_back_pop(out_remap: Vec[i64]) -> str {
+    if g_fkb_init == 0 || g_fkb_keys.len() == 0 { return "" }
+    let k = g_fkb_keys.get(0)
+    if out_remap.len() > 0 { out_remap[0] = g_fkb_remap[0] }
+    let n = g_fkb_keys.len()
+    var i: i64 = 0
+    while i + 1 < n {
+        g_fkb_keys.set(i, g_fkb_keys.get(i + 1))
+        g_fkb_remap[i] = g_fkb_remap[i + 1]
+        i += 1
+    }
+    let _ = g_fkb_keys.pop()
+    let _ = g_fkb_remap.pop()
+    k
+}
 pub fn fk_front_push(keys: str, remap: i64) {
     if str.len(keys) == 0 { return }
     if g_fkf_init == 0 {
@@ -18489,6 +18536,7 @@ pub fn km_silent(i: i64) -> i64 { g_km_silent[i] }
 pub fn km_expr(i: i64) -> i64 { g_km_expr[i] }
 pub fn km_nowait(i: i64) -> i64 { g_km_nowait[i] }
 pub fn km_replace_kc(i: i64) -> i64 { g_km_replace_kc[i] }
+pub fn km_mbits(i: i64) -> i64 { g_km_mbits[i] }
 
 pub fn keymap_find_abbr(b: i64, mode: str, word: str) -> i64 {
     var ab_v = Vec.with_capacity(1)

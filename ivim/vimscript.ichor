@@ -2421,11 +2421,19 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         let remap = if str.contains(m, "n") == 1 { 0 } else { 1 }
         let prepend = if str.contains(m, "i") == 1 { 1 } else { 0 }
         let exec_now = if str.contains(m, "x") == 1 { 1 } else { 0 }
-        if prepend == 1 && exec_now == 0 && ST.in_feedkeys() == 1 {
-            ST.fk_front_push(keys, remap)
+        if exec_now == 0 && (ST.in_feedkeys() == 1 || ST.cmd_map_depth() > 0) {
+            if prepend == 1 { ST.fk_front_push(keys, remap) }
+            else { ST.fk_back_push(keys, remap) }
             return V.mk_int(0)
         }
+        let pre_fk_m = ST.get_mode()
         feed_via_host(keys, remap, host)
+        if exec_now == 1 && str.eq(pre_fk_m, "i") == 0 && str.eq(pre_fk_m, "R") == 0 && str.eq(pre_fk_m, "Rv") == 0 {
+            let post_fk_m = ST.get_mode()
+            if str.eq(post_fk_m, "i") == 1 || str.eq(post_fk_m, "R") == 1 || str.eq(post_fk_m, "Rv") == 1 {
+                feed_via_host(U.utf8_encode(27), 0, host)
+            }
+        }
         return V.mk_int(0)
     }
     if str.eq(name, "rpcrequest") == 1 {
@@ -3611,7 +3619,7 @@ fn lua_cb_nohost(fv: i64, av: i64) -> i64 { VID_NIL }
 
 fn feed_via_host(keys: str, remap: i64, host: fn(i64, i64) -> i64) {
     // Pass closures capturing `host` directly into NM.feed_keys!
-    let ex_c = |cmd: str| -> i64 { exec_ex_line(cmd, host) }
+    let ex_c = |cmd: str| -> i64 { exec_cmdline_command(cmd, host) }
     let lua_c = |fv: i64, av: i64| -> i64 { LUA.call_val(fv, av, host) }
     let expr_c = |ex: str| -> str {
         let rv = eval_expr(ex, host)
@@ -4465,7 +4473,7 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
                         g_vs_if_depth += 1
                         exec_lines_block(lines, seg_start, cur - 1, host)
                         g_vs_if_depth -= 1
-                        if str.len(ST.last_err()) > 0 && str.contains(ST.last_err(), "E579:") == 1 { g_in_blk_exec -= 1; return }
+                        if str.len(ST.last_err()) > 0 && (str.contains(ST.last_err(), "E579:") == 1 || (ST.api_chan_active() > 0 && g_vs_try_depth == 0)) { g_in_blk_exec -= 1; return }
                         ran = 1
                     }
                     seg_start = cur + 1
@@ -4553,7 +4561,7 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
                         }
                     }
                     exec_lines_block(lines, i + 1, end_idx - 1, host)
-                    if str.len(ST.last_err()) > 0 && str.contains(ST.last_err(), "E585:") == 1 { break }
+                    if str.len(ST.last_err()) > 0 && (str.contains(ST.last_err(), "E585:") == 1 || (ST.api_chan_active() > 0 && g_vs_try_depth == 0)) { break }
                     if g_vs_ret_flag == 1 || g_vs_throw_flag == 1 { break }
                     if g_vs_brk_flag == 1 { g_vs_brk_flag = 0; break }
                     if g_vs_cnt_flag == 1 { g_vs_cnt_flag = 0 }
@@ -4757,6 +4765,7 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
                 g_lc_a.set(sl, str.slice(rest, 0, str.len(rest) - 2)); g_lc_b.set(sl, "")
             }
             ST.state_ex_depth_inc()
+            let prev_err_fc = ST.last_err()
             ST.clear_err()
             let cur_l_fc = ST.win_get_crow(ST.cur_win())
             let prev_fl = g_fn_firstline; let prev_ll = g_fn_lastline
@@ -4767,6 +4776,8 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
             if str.len(ce_fc) > 0 && str.starts_with(ce_fc, "Vim(") == 0 && str.starts_with(ce_fc, "Vim:") == 0 {
                 ST.set_err(str.concat("Vim(call):", ce_fc))
                 ST.set_errmsg_var(ce_fc)
+            } else if str.len(ce_fc) == 0 && str.len(prev_err_fc) > 0 {
+                ST.set_err(prev_err_fc)
             }
             if ST.au_ev_count() > 0 && ST.is_noautocmd() == 0 { let _ = host(HB_FLUSH_AU, VID_NIL) }
             ST.state_ex_depth_dec()
@@ -4779,6 +4790,7 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
             g_vs_throw_msg = if str.starts_with(le, "Vim") == 1 { le } else { str.concat("Vim:", le) }
             ST.set_err("")
         }
+        if ST.api_chan_active() > 0 && g_vs_try_depth == 0 && str.len(ST.last_err()) > 0 { break }
         i += 1
     }
     g_in_blk_exec -= 1
@@ -7219,7 +7231,12 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 g_vs_throw_flag = 1
                 return 0
             }
-            ST.emit_msg(msg, 1)
+            if ST.api_chan_active() > 0 {
+                ST.set_err(em)
+            } else {
+                ST.emit_msg(msg, 1)
+                ST.set_err(msg)
+            }
             return 1
         } else {
             if !(str.len(msg) == 0 && str.starts_with(ST.status_msg(), "Executing command: ") == 1) {
@@ -7365,6 +7382,9 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         if str.eq(dreg, "_") == 0 { ST.reg_record_delete_list(dreg, lv_d, 1, 0) }
         let _ = ST.buf_set_lines(b, dr1 - 1, dr2, V.mk_list(), 1)
         let n_after_d = ST.buf_line_count(b)
+        if dr1 == 1 && dr2 >= max_l && n_after_d == 1 && str.len(ST.buf_get_line(b, 0)) == 0 && mod_sil == 0 && ST.mod_silent() == 0 {
+            ST.set_status_msg("--No lines in buffer--")
+        }
         let cur_r_d = if dr1 <= n_after_d { dr1 } else if n_after_d > 0 { n_after_d } else { 1 }
         let ln_d = ST.buf_get_line(b, cur_r_d - 1)
         var nb_d: i64 = 0
@@ -7593,12 +7613,21 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         let prev_mode_norm = ST.get_mode()
         let prev_cw = ST.cmdwin_buf()
-        let prev_is_vis = if str.eq(prev_mode_norm, "v") == 1 || str.eq(prev_mode_norm, "V") == 1 || (str.len(prev_mode_norm) == 1 && str.byte_at(prev_mode_norm, 0) == 22) { 1 } else { 0 }
-        if str.eq(prev_mode_norm, "n") == 0 && !(prev_is_vis == 1 && has_range == 0) { ST.set_mode("n") }
+        let saved_cb_norm = if str.eq(prev_mode_norm, "c") == 1 { ST.cmd_buf() } else { "" }
+        let saved_cp_norm = if str.eq(prev_mode_norm, "c") == 1 { ST.cmd_pos() } else { 0 }
+        let saved_cpx_norm = if str.eq(prev_mode_norm, "c") == 1 { ST.cmd_prefix() } else { 58 }
+        let prev_ins_vis = if str.eq(prev_mode_norm, "i") == 1 && ST.ins_visual() == 1 && has_range == 0 { 1 } else { 0 }
+        let prev_is_vis = if str.eq(prev_mode_norm, "v") == 1 || str.eq(prev_mode_norm, "V") == 1 || (str.len(prev_mode_norm) == 1 && str.byte_at(prev_mode_norm, 0) == 22) || str.eq(prev_mode_norm, "s") == 1 || str.eq(prev_mode_norm, "S") == 1 || (str.len(prev_mode_norm) == 1 && str.byte_at(prev_mode_norm, 0) == 19) { 1 } else { 0 }
+        if prev_ins_vis == 1 {
+            ST.set_mode("v")
+        } else if str.eq(prev_mode_norm, "n") == 0 && !(prev_is_vis == 1 && has_range == 0) {
+            ST.set_mode("n")
+        }
         let remap = if bang == 1 { 0 } else { 1 }
         var ni_n: i64 = 0
         while ni_n < str.len(arg_raw) && (str.byte_at(arg_raw, ni_n) == 32 || str.byte_at(arg_raw, ni_n) == 9) { ni_n += 1 }
         let norm_arg = str.slice(arg_raw, ni_n, str.len(arg_raw))
+        ST.set_cmd_map_err_hit(0)
         if has_range == 1 {
             var r = r1
             while r <= r2 && r <= ST.buf_line_count(b) {
@@ -7627,20 +7656,32 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             ST.undo_group_end()
             ST.set_mode("n")
             if nc > 0 { let _ = ST.win_set_cursor(nw, nr, nc - 1) }
-        } else if str.eq(pm_norm, "c") == 1 {
+        } else if str.eq(pm_norm, "c") == 1 && str.eq(prev_mode_norm, "c") == 0 {
             ST.set_cmd_buf(""); ST.set_cmd_pos(0); ST.set_mode("n")
         } else if str.eq(pm_norm, "cv") == 1 && str.eq(prev_mode_norm, "cv") == 0 {
             ST.set_cmd_buf("")
             ST.set_mode("n")
         }
-        if (str.eq(prev_mode_norm, "cv") == 1 || str.eq(prev_mode_norm, "i") == 1 || str.eq(prev_mode_norm, "R") == 1) && str.eq(ST.get_mode(), "n") == 1 {
+        if str.eq(prev_mode_norm, "c") == 1 {
+            ST.set_mode("c")
+            ST.set_cmd_prefix(saved_cpx_norm)
+            ST.set_cmd_buf(saved_cb_norm)
+            ST.set_cmd_pos(saved_cp_norm)
+        } else if (str.eq(prev_mode_norm, "cv") == 1 || str.eq(prev_mode_norm, "i") == 1 || str.eq(prev_mode_norm, "R") == 1) && str.eq(ST.get_mode(), "n") == 1 {
+            if prev_ins_vis == 1 { ST.set_ins_visual(0) }
             ST.set_mode(prev_mode_norm)
         }
         if ST.au_ev_count() > 0 { let _ = host(HB_FLUSH_AU, V.mk_list()) }
         let nerr = ST.last_err()
         if str.len(nerr) > 0 {
-            if str.starts_with(nerr, "E") == 1 {
-                ST.set_err(str.concat("Vim(normal):", nerr))
+            if ST.api_chan_active() > 0 && str.starts_with(nerr, "E605: Exception not caught: ") == 1 {
+                ST.set_err(str.slice(nerr, 28, str.len(nerr)))
+            } else if str.len(nerr) >= 2 && str.byte_at(nerr, 0) == 69 && str.byte_at(nerr, 1) >= 48 && str.byte_at(nerr, 1) <= 57 {
+                if ST.cmd_map_err_hit() == 1 {
+                    ST.set_err(str.concat("Vim:", nerr))
+                } else {
+                    ST.set_err(str.concat("Vim(normal):", nerr))
+                }
             }
             return 1
         }
@@ -10948,6 +10989,15 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
     }
     if str.eq(cname, "startinsert") == 1 || str.eq(cname, "star") == 1 {
         let _ = host(HB_DRAIN_FK, V.mk_list())
+        let si_m = ST.get_mode()
+        if str.eq(si_m, "i") == 1 || str.eq(si_m, "R") == 1 || str.eq(si_m, "Rv") == 1 { return 0 }
+        if str.eq(si_m, "v") == 1 || str.eq(si_m, "V") == 1 || str.eq(si_m, U.utf8_encode(22)) == 1 ||
+           str.eq(si_m, "s") == 1 || str.eq(si_m, "S") == 1 || str.eq(si_m, U.utf8_encode(19)) == 1 ||
+           str.eq(si_m, "c") == 1 {
+            ST.set_restart_edit(1)
+            return 0
+        }
+        if ST.op_pending() == 1 { ST.set_op_pending(0) }
         let bt = V.as_str(ST.get_option_val("buftype", 1, b))
         if str.eq(bt, "terminal") == 1 { ST.set_mode("t") }
         else {
@@ -10968,7 +11018,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         return 0
     }
-    if str.eq(cname, "stopinsert") == 1 { ST.set_mode("n"); return 0 }
+    if str.eq(cname, "stopinsert") == 1 { ST.set_restart_edit(0); ST.set_ins_visual(0); ST.set_mode("n"); return 0 }
     if str.eq(cname, "sleep") == 1 || str.eq(cname, "slee") == 1 || str.eq(cname, "sle") == 1 || str.eq(cname, "sl") == 1 {
         let sa = AC.trim_ws(arg)
         let slen = str.len(sa)
@@ -15657,6 +15707,7 @@ fn exec_map_cmd(c: str, bang: i64, arg: str, mod_verb: i64, filt_pat: str, filt_
                     row = str.concat(row, fmt_last_set(km_lf, km_ln[0]))
                 }
                 ST.emit_msg(row, 0)
+                if ST.redir_active() == 0 { ST.set_status_hl_grp("__map_list__") }
                 found += 1
             }
             i += 1
@@ -15707,6 +15758,22 @@ fn exec_map_cmd(c: str, bang: i64, arg: str, mod_verb: i64, filt_pat: str, filt_
         let ll_v = V.tbl_get_s(ST.vars_g(), "maplocalleader")
         let ld = if V.kind(ld_v) == VK_STR { V.raw_str(ld_v) } else { "" }
         let ll = if V.kind(ll_v) == VK_STR { V.raw_str(ll_v) } else { "" }
+        if map_sid > 0 && str.len(eff_rhs) >= 5 {
+            let snr_tag = str.concat("<SNR>", str.concat(str.from_i64(map_sid), "_"))
+            var sid_sb = StringBuilder.with_capacity(str.len(eff_rhs) + 16)
+            var si_r: i64 = 0
+            let sr_n = str.len(eff_rhs)
+            while si_r < sr_n {
+                if si_r + 5 <= sr_n && str.byte_at(eff_rhs, si_r) == 60 && str.eq(U.str_lower(str.slice(eff_rhs, si_r, si_r + 5)), "<sid>") == 1 {
+                    sid_sb.push_str(snr_tag)
+                    si_r += 5
+                } else {
+                    sid_sb.push_byte(str.byte_at(eff_rhs, si_r))
+                    si_r += 1
+                }
+            }
+            eff_rhs = sid_sb.finish()
+        }
         eff_rhs = U.keytrans(U.replace_termcodes(eff_rhs, 1, 1, ld, ll))
     }
     ST.keymap_set(buf, mode, eff_lhs, eff_rhs, opts)

@@ -2337,13 +2337,13 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let mode = ST.get_mode()
     let cw_vis = ST.cur_win()
     let vis_same_buf = if is_cur == 1 || b == ST.win_get_buf(cw_vis) { 1 } else { 0 }
-    let is_vis = if vis_same_buf == 1 && (str.eq(mode, "v") == 1 || str.eq(mode, "V") == 1 || str.eq(mode, U.utf8_encode(22)) == 1) { 1 } else { 0 }
+    let is_vis = if vis_same_buf == 1 && (str.eq(mode, "v") == 1 || str.eq(mode, "V") == 1 || str.eq(mode, U.utf8_encode(22)) == 1 || str.eq(mode, "s") == 1 || str.eq(mode, "S") == 1 || str.eq(mode, U.utf8_encode(19)) == 1 || (str.eq(mode, "i") == 1 && ST.ins_visual() == 1)) { 1 } else { 0 }
     var vr1 = ST.vis_anchor_row() - 1; var vc1 = ST.vis_anchor_col()
     var vr2 = if is_cur == 1 { crow - 1 } else { ST.win_get_crow(cw_vis) - 1 }
     var vc2 = if is_cur == 1 { ccol } else { ST.win_get_ccol(cw_vis) }
     var vb_vlo: i64 = 0; var vb_vhi: i64 = 0
     var vb_dollar_max_w: i64 = 0
-    let is_vblock = if is_vis == 1 && str.eq(mode, U.utf8_encode(22)) == 1 { 1 } else { 0 }
+    let is_vblock = if is_vis == 1 && (str.eq(mode, U.utf8_encode(22)) == 1 || str.eq(mode, U.utf8_encode(19)) == 1) { 1 } else { 0 }
     let ve_opt_v = V.as_str(ST.get_option_val("virtualedit", 2, w))
     let ve_blk = if str.contains(ve_opt_v, "block") == 1 || str.contains(ve_opt_v, "all") == 1 || str.contains(ve_opt_v, "onemore") == 1 { 1 } else { 0 }
     if is_vis == 1 {
@@ -3888,7 +3888,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 // Visual highlight (preserves explicit Visual fg/bg/attrs & respects 'selection=exclusive'!)
                 var in_v: i64 = 0
                 if is_vis == 1 && row0 >= vr1 && row0 <= vr2 {
-                    if str.eq(mode, "V") == 1 { in_v = 1 }
+                    if str.eq(mode, "V") == 1 || str.eq(mode, "S") == 1 { in_v = 1 }
                     else if is_vblock == 1 {
                         if ST.vis_block_dollar() == 1 {
                             if buf_vcol >= vb_vlo && buf_vcol < vb_dollar_max_w { in_v = 1 }
@@ -6023,24 +6023,59 @@ pub fn compose_screen() {
                     }
                     var sm_fg = d_fg; var sm_bg = d_bg; var sm_at: i64 = 0
                     let shl = ST.status_hl_grp()
-                    if str.len(shl) > 0 {
-                        hl_resolve(0, shl, h_tmp)
-                        if h_tmp[0] >= 0 { sm_fg = h_tmp[0] }
-                        if h_tmp[1] >= 0 { sm_bg = h_tmp[1] }
-                        sm_at = h_tmp[2]
+                    if str.eq(shl, "__map_list__") == 1 {
+                        hl_resolve(0, "SpecialKey", h_tmp)
+                        let sk_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+                        let sk_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+                        let sk_at = h_tmp[2]
+                        let dlen = str.len(disp_sm)
+                        var di_m: i64 = 0
+                        var cx_m: i64 = 0
+                        while di_m < dlen && cx_m < g_cols {
+                            let ch_m = str.byte_at(disp_sm, di_m)
+                            if ch_m == 60 { // `<...>` special key notation
+                                var ke_m = di_m + 1
+                                while ke_m < dlen && str.byte_at(disp_sm, ke_m) != 62 && str.byte_at(disp_sm, ke_m) != 32 { ke_m += 1 }
+                                if ke_m < dlen && str.byte_at(disp_sm, ke_m) == 62 && ke_m > di_m + 1 {
+                                    cx_m += put_text(cmd_row, cx_m, g_cols - cx_m, str.slice(disp_sm, di_m, ke_m + 1), sk_fg, sk_bg, sk_at)
+                                    di_m = ke_m + 1
+                                    continue
+                                }
+                            }
+                            if (cx_m == 15 && (ch_m == 42 || ch_m == 38)) || (cx_m == 16 && ch_m == 64) {
+                                cx_m += put_text(cmd_row, cx_m, g_cols - cx_m, str.slice(disp_sm, di_m, di_m + 1), sk_fg, sk_bg, sk_at)
+                                di_m += 1
+                                continue
+                            }
+                            let cend_m = U.char_next_off(disp_sm, di_m)
+                            cx_m += put_text(cmd_row, cx_m, g_cols - cx_m, str.slice(disp_sm, di_m, cend_m), sm_fg, sm_bg, sm_at)
+                            di_m = cend_m
+                        }
+                    } else {
+                        if str.len(shl) > 0 {
+                            hl_resolve(0, shl, h_tmp)
+                            if h_tmp[0] >= 0 { sm_fg = h_tmp[0] }
+                            if h_tmp[1] >= 0 { sm_bg = h_tmp[1] }
+                            sm_at = h_tmp[2]
+                        }
+                        let _ = put_text(cmd_row, 0, g_cols, disp_sm, sm_fg, sm_bg, sm_at)
                     }
-                    let _ = put_text(cmd_row, 0, g_cols, disp_sm, sm_fg, sm_bg, sm_at)
                 }
             }
         } else if V.as_bool_i64(ST.get_option_val("showmode", 0, 0)) == 1 {
             var mtxt = ""
             var omni_sfx = ""
+            var omni_hl = "MoreMsg"
+            let re_ins = ST.restart_edit()
             if str.eq(mode, "i") == 1 {
                 if ST.pum_visible() == 1 && ST.pum_compl_mode() == 1 {
                     let n_kw = V.tbl_len(ST.pum_items())
                     let s_kw = ST.pum_sel()
                     if n_kw > 0 && s_kw >= 0 {
                         omni_sfx = str.concat("match ", str.concat(str.from_i64(s_kw + 1), str.concat(" of ", str.from_i64(n_kw))))
+                    } else if n_kw > 0 && s_kw < 0 {
+                        omni_sfx = "Back at original"
+                        omni_hl = "WarningMsg"
                     }
                     let c_full = "-- Keyword Local completion (^N^P) "
                     mtxt = if str.len(c_full) + str.len(omni_sfx) <= g_cols { c_full } else if str.len(omni_sfx) > 0 { "-- " } else { "--" }
@@ -6051,15 +6086,21 @@ pub fn compose_screen() {
                     if n_om > 0 && s_om >= 0 {
                         omni_sfx = str.concat("match ", str.concat(str.from_i64(s_om + 1), str.concat(" of ", str.from_i64(n_om))))
                     }
+                } else if ST.ins_visual() == 1 {
+                    mtxt = "-- INSERT VISUAL --"
                 } else {
                     mtxt = "-- INSERT --"
                 }
             }
             else if str.eq(mode, "t") == 1 { mtxt = "-- TERMINAL --" }
             else if str.eq(mode, "R") == 1 { mtxt = "-- REPLACE --" }
-            else if str.eq(mode, "v") == 1 { mtxt = "-- VISUAL --" }
-            else if str.eq(mode, "V") == 1 { mtxt = "-- VISUAL LINE --" }
-            else if str.eq(mode, U.utf8_encode(22)) == 1 { mtxt = "-- VISUAL BLOCK --" }
+            else if str.eq(mode, "Rv") == 1 { mtxt = "-- VREPLACE --" }
+            else if str.eq(mode, "v") == 1 { mtxt = if re_ins == 1 { "-- (insert) VISUAL --" } else { "-- VISUAL --" } }
+            else if str.eq(mode, "V") == 1 { mtxt = if re_ins == 1 { "-- (insert) VISUAL LINE --" } else { "-- VISUAL LINE --" } }
+            else if str.eq(mode, U.utf8_encode(22)) == 1 { mtxt = if re_ins == 1 { "-- (insert) VISUAL BLOCK --" } else { "-- VISUAL BLOCK --" } }
+            else if str.eq(mode, "s") == 1 { mtxt = if re_ins == 1 { "-- (insert) SELECT --" } else { "-- SELECT --" } }
+            else if str.eq(mode, "S") == 1 { mtxt = if re_ins == 1 { "-- (insert) SELECT LINE --" } else { "-- SELECT LINE --" } }
+            else if str.eq(mode, U.utf8_encode(19)) == 1 { mtxt = if re_ins == 1 { "-- (insert) SELECT BLOCK --" } else { "-- SELECT BLOCK --" } }
             if ST.rec_reg() > 0 {
                 let rec_s = str.concat("recording @", U.utf8_encode(ST.rec_reg()))
                 mtxt = if str.len(mtxt) > 0 { str.concat(mtxt, str.concat(" ", rec_s)) } else { rec_s }
@@ -6071,7 +6112,7 @@ pub fn compose_screen() {
                 let mat = h_tmp[2]
                 let mw = put_text(cmd_row, 0, g_cols, mtxt, mfg, mbg, mat)
                 if str.len(omni_sfx) > 0 && mw < g_cols {
-                    hl_resolve(0, "MoreMsg", h_tmp)
+                    hl_resolve(0, omni_hl, h_tmp)
                     let qfg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
                     let qbg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
                     let qat = h_tmp[2]

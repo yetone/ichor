@@ -334,6 +334,9 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             V.tbl_set_i(err_arr, 2, V.mk_str(err_s))
             let pkt = MP.encode_rpc_response(msgid, err_arr, VID_NIL)
             let _ = pos.write_fd(out_fd, pkt)
+            if should_push_redraw(chan_id, method) == 1 {
+                send_ui_redraw(chan_id, out_fd)
+            }
         } else {
             if str.eq(method, "nvim_ui_attach") == 1 && ST.chan_has_ui(chan_id) == 1 {
                 send_ui_redraw(chan_id, out_fd)

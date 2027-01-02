@@ -2606,6 +2606,8 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
     if str.eq(method, "nvim_command") == 1 {
         let prev_em = ST.get_errmsg_var()
         let prev_mc = ST.messages_count()
+        let prev_sm = ST.status_msg()
+        let prev_shl = ST.status_hl_grp()
         ST.clear_err()
         ST.set_cmd_msg_active(0)
         let prev_api_c = ST.api_chan_active()
@@ -2625,6 +2627,9 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
             }
             ST.set_errmsg_var(prev_em)
             ST.messages_truncate(prev_mc)
+            ST.set_status_msg(prev_sm)
+            ST.set_status_hl_grp(prev_shl)
+            ST.clear_err()
             AC.set_api_err_quiet(es)
         }
         return VID_NIL
