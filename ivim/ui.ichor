@@ -88,6 +88,14 @@ fn stc_cb_noop(fmt: str, w: i64, lnum1: i64) -> str { "" }
 static mut g_stc_cb: fn(str, i64, i64) -> str = stc_cb_noop
 static mut g_stc_cb_set: i64 = 0
 pub fn set_stc_cb(cb: fn(str, i64, i64) -> str) { g_stc_cb = cb; g_stc_cb_set = 1 }
+fn fold_sync_noop(w: i64) -> i64 { 0 }
+static mut g_fold_sync_cb: fn(i64) -> i64 = fold_sync_noop
+static mut g_fold_sync_cb_set: i64 = 0
+pub fn set_fold_sync_cb(cb: fn(i64) -> i64) { g_fold_sync_cb = cb; g_fold_sync_cb_set = 1 }
+fn foldtext_cb_noop(w: i64, b: i64, fc_s: i64, fc_e: i64, fc_lvl: i64) -> i64 { 0 }
+static mut g_foldtext_cb: fn(i64, i64, i64, i64, i64) -> i64 = foldtext_cb_noop
+static mut g_foldtext_cb_set: i64 = 0
+pub fn set_foldtext_cb(cb: fn(i64, i64, i64, i64, i64) -> i64) { g_foldtext_cb = cb; g_foldtext_cb_set = 1 }
 
 fn stc_strip_width(s: str) -> i64 {
     let n = str.len(s)
@@ -245,7 +253,7 @@ pub fn click_region_at(row: i64, col: i64, out_id: Vec[i64]) -> str {
 }
 
 pub fn mark_dirty() { g_dirty = 1; g_need_recompose = 1 }
-pub fn invalidate_rpc_ui() { g_rpc_ui_inited = 0; g_dirty = 1 }
+pub fn invalidate_rpc_ui() { g_rpc_ui_inited = 0; g_dirty = 1; g_need_recompose = 1 }
 pub fn clear_dirty() { g_dirty = 0 }
 pub fn is_dirty() -> i64 { g_dirty }
 pub fn is_tui_active() -> i64 { g_tui_active }
@@ -296,7 +304,7 @@ fn single_line_msg(s: str) -> str {
 }
 
 fn ensure_grid(rows: i64, cols: i64) {
-    let r = if rows < 3 { 3 } else { rows }
+    let r = if rows < 2 { 2 } else { rows }
     let c = if cols < 10 { 10 } else { cols }
     if g_ui_inited == 1 && r == g_rows && c == g_cols { return }
     g_ui_inited = 1
@@ -458,20 +466,20 @@ fn hl_resolve_win(ns: i64, winhl: str, name: str, out: Vec[i64]) {
     hl_resolve(ns, mapped, out)
 }
 
-fn fold_vis_dist(b: i64, r_a: i64, r_b: i64) -> i64 {
+fn fold_vis_dist(w: i64, r_a: i64, r_b: i64) -> i64 {
     if r_a == r_b { return 0 }
     var lo = if r_a < r_b { r_a } else { r_b }
     let hi = if r_a < r_b { r_b } else { r_a }
-    let fc_lo = ST.fold_closed(b, lo)
+    let fc_lo = ST.fold_closed_win(w, lo)
     if fc_lo > 0 {
-        let fce_lo = ST.fold_closed_end(b, fc_lo)
+        let fce_lo = ST.fold_closed_end_win(w, fc_lo)
         if hi <= fce_lo { return 0 }
     }
     var dist: i64 = 0
     while lo < hi {
-        let fs = ST.fold_closed(b, lo)
+        let fs = ST.fold_closed_win(w, lo)
         if fs > 0 {
-            let fe = ST.fold_closed_end(b, fs)
+            let fe = ST.fold_closed_end_win(w, fs)
             if fe >= hi { return dist }
             lo = fe + 1
         } else {
@@ -1562,13 +1570,97 @@ fn parse_listchar(lcs: str, key: str) -> str {
     ""
 }
 
-fn parse_foldcolumn_width(fdc: str) -> i64 {
+fn parse_foldcolumn_width(fdc: str, w: i64) -> i64 {
     let n = str.len(fdc)
     if n == 0 { return 0 }
-    if str.starts_with(fdc, "auto") == 1 { return 0 }
+    if str.starts_with(fdc, "auto") == 1 {
+        var lim: i64 = 1
+        if n >= 6 && str.byte_at(fdc, 4) == 58 {
+            let d = str.byte_at(fdc, 5) - 48
+            if d >= 1 && d <= 9 { lim = d }
+        }
+        let ml = ST.fold_max_level_win(w)
+        if ml <= 0 { return 0 }
+        return if ml < lim { ml } else { lim }
+    }
     let c0 = str.byte_at(fdc, 0)
     if c0 >= 48 && c0 <= 57 { return c0 - 48 }
     0
+}
+
+fn draw_foldcolumn_row(srow: i64, tx: i64, draw_fw: i64, w: i64, lnum1: i64, fcs: str, is_virt: i64, fc_fg: i64, fc_bg: i64, fc_at: i64, fi_buf: Vec[i64]) {
+    if draw_fw <= 0 { return }
+    fill_rect(srow, tx, 1, draw_fw, " ", fc_fg, fc_bg, fc_at)
+    ST.fold_info_win(w, lnum1, fi_buf)
+    let fi_level = fi_buf[0]
+    if fi_level <= 0 { return }
+    let fi_lnum = fi_buf[1]
+    let fi_low_level = fi_buf[2]
+    let fi_lines = fi_buf[3]
+    let closed = if fi_lines > 0 { 1 } else { 0 }
+    let fop_ch = parse_fillchar(fcs, "foldopen", "-")
+    let fcl_ch = parse_fillchar(fcs, "foldclose", "+")
+    let fsep_ch = parse_fillchar(fcs, "foldsep", "│")
+    let fin_ch = parse_fillchar(fcs, "foldinner", "")
+    var first_level = fi_level - draw_fw - closed + 1
+    if first_level < 1 { first_level = 1 }
+    let closedcol = if draw_fw < fi_level { draw_fw } else { fi_level }
+    var i: i64 = 0
+    while i < draw_fw {
+        var sym = " "
+        if is_virt == 1 && fi_lnum == lnum1 {
+            let outer_lvl = if fi_low_level > 1 { fi_low_level - 1 } else { 0 }
+            var outer_first = outer_lvl - draw_fw + 1
+            if outer_first < 1 { outer_first = 1 }
+            if i < outer_lvl {
+                if outer_first == 1 { sym = fsep_ch }
+                else if str.len(fin_ch) > 0 { sym = fin_ch }
+                else if outer_first + i <= 9 { sym = str.from_i64(outer_first + i) }
+                else { sym = ">" }
+            }
+        } else if i >= fi_level {
+            sym = " "
+        } else if i == closedcol - 1 && closed == 1 {
+            sym = fcl_ch
+        } else if fi_lnum == lnum1 && first_level + i >= fi_low_level {
+            sym = fop_ch
+        } else {
+            if first_level == 1 { sym = fsep_ch }
+            else if str.len(fin_ch) > 0 { sym = fin_ch }
+            else if first_level + i <= 9 { sym = str.from_i64(first_level + i) }
+            else { sym = ">" }
+        }
+        put_cell(srow, tx + i, sym, fc_fg, fc_bg, fc_at)
+        i += 1
+    }
+}
+
+fn expand_foldtext_tabs(s: str, tab_w: i64) -> str {
+    let n = str.len(s)
+    var has_tab: i64 = 0
+    var ti: i64 = 0
+    while ti < n {
+        if str.byte_at(s, ti) == 9 { has_tab = 1; break }
+        ti += 1
+    }
+    if has_tab == 0 { return s }
+    var sb = StringBuilder.with_capacity(n + 16)
+    var vcol: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        let ch = str.byte_at(s, i)
+        if ch == 9 {
+            let tw_f = tab_w - (vcol % tab_w)
+            var k: i64 = 0
+            while k < tw_f { sb.push_byte(32); k += 1 }
+            vcol += tw_f
+        } else {
+            sb.push_byte(ch)
+            vcol += 1
+        }
+        i += 1
+    }
+    sb.finish()
 }
 
 fn parse_briopt_shift(briopt: str) -> i64 {
@@ -1886,6 +1978,11 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         return
     }
 
+    // Sync foldexpr before computing gutter width and rendering rows (guarded in Insert mode per Neovim foldUpdate)
+    if g_fold_sync_cb_set == 1 && str.eq(ST.get_mode(), "i") == 0 && str.eq(V.as_str(ST.get_option_val("foldmethod", 2, w)), "expr") == 1 {
+        let _ = g_fold_sync_cb(w)
+    }
+
     // Invoke decoration providers (on_win / on_line) before collecting extmarks for this window
     if g_dec_active == 1 {
         let lcnt_dec = ST.buf_line_count(b)
@@ -1980,7 +2077,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let fc_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
     let fc_at = h_tmp[2]
     let fdc_opt = V.as_str(ST.get_option_val("foldcolumn", 2, w))
-    var fold_w = parse_foldcolumn_width(fdc_opt)
+    var fold_w = parse_foldcolumn_width(fdc_opt, w)
     if fold_w >= tw { fold_w = 0 }
     let sc_opt = V.as_str(ST.get_option_val("signcolumn", 2, w))
     let buf_has_placed_sign = ST.sign_buf_has_any(b)
@@ -2035,14 +2132,14 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let do_center_top = if is_cur == 1 { ST.win_take_center_top(w) } else { 0 }
     let is_sms_top = V.as_bool_i64(ST.get_option_val("smoothscroll", 2, w))
     if do_center_top == 1 && do_wrap == 1 && text_w > 0 && crow >= 1 && crow <= lcnt {
-        let cur_lrows = if ST.fold_closed(b, crow) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, crow - 1), text_w, tab_w) }
+        let cur_lrows = if ST.fold_closed_win(w, crow) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, crow - 1), text_w, tab_w) }
         let target_above = if eff_wh > cur_lrows { (eff_wh - cur_lrows) / 2 } else { 0 }
         var rows_ab: i64 = 0
         var ctop = crow
         var cskip: i64 = 0
         while ctop > 1 {
             let pr = ctop - 1
-            let pr_rows = if ST.fold_closed(b, pr) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, pr - 1), text_w, tab_w) }
+            let pr_rows = if ST.fold_closed_win(w, pr) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, pr - 1), text_w, tab_w) }
             if rows_ab + pr_rows > target_above {
                 if is_sms_top == 1 && target_above > rows_ab {
                     let keep_r = target_above - rows_ab
@@ -2059,12 +2156,12 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         var rows_bl = cur_lrows
         var br = crow + 1
         while br <= lcnt && rows_ab + rows_bl < eff_wh {
-            rows_bl += if ST.fold_closed(b, br) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, br - 1), text_w, tab_w) }
+            rows_bl += if ST.fold_closed_win(w, br) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, br - 1), text_w, tab_w) }
             br += 1
         }
         while ctop > 1 && rows_ab + rows_bl < eff_wh && cskip == 0 {
             let pr = ctop - 1
-            let pr_rows = if ST.fold_closed(b, pr) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, pr - 1), text_w, tab_w) }
+            let pr_rows = if ST.fold_closed_win(w, pr) > 0 { 1 } else { line_wrap_rows(ST.buf_get_line(b, pr - 1), text_w, tab_w) }
             if rows_ab + rows_bl + pr_rows > eff_wh {
                 if is_sms_top == 1 {
                     let keep_r = eff_wh - (rows_ab + rows_bl)
@@ -2088,10 +2185,10 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         var used_rows: i64 = 0
         var rl = top
         while rl <= crow {
-            let fcs_w = ST.fold_closed(b, rl)
+            let fcs_w = ST.fold_closed_win(w, rl)
             if fcs_w > 0 {
                 used_rows += 1
-                let fce_w = ST.fold_closed_end(b, fcs_w)
+                let fce_w = ST.fold_closed_end_win(w, fcs_w)
                 rl = if fce_w >= rl { fce_w + 1 } else { rl + 1 }
             } else {
                 var lrows = line_wrap_rows(ST.buf_get_line(b, rl - 1), text_w, tab_w)
@@ -2104,10 +2201,10 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         }
         var new_sc_wrap = cur_sc0
         while used_rows > eff_wh && top < crow {
-            let fcs_w = ST.fold_closed(b, top)
+            let fcs_w = ST.fold_closed_win(w, top)
             if fcs_w > 0 {
                 used_rows -= 1
-                let fce_w = ST.fold_closed_end(b, fcs_w)
+                let fce_w = ST.fold_closed_end_win(w, fcs_w)
                 top = if fce_w >= top { fce_w + 1 } else { top + 1 }
                 new_sc_wrap = 0
             } else {
@@ -2629,21 +2726,22 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
             continue
         }
 
-        // Closed fold rendering (Neovim default foldtext: "+--  N lines: <first line><fillchars.fold>...")
-        let fc_s = ST.fold_closed(b, lnum1)
+        // Closed fold rendering (evaluates 'foldtext' option: string or virt_text list!)
+        var fi_row = Vec.with_capacity(7)
+        let fc_s = ST.fold_closed_win(w, lnum1)
         if fc_s > 0 {
-            let fc_e = ST.fold_closed_end(b, fc_s)
+            let fc_e = ST.fold_closed_end_win(w, fc_s)
             if fc_e >= fc_s {
                 let is_fc_crow = if crow >= fc_s && crow <= fc_e { 1 } else { 0 }
                 let fnfg = if is_fc_crow == 1 { if use_clnr == 1 { clnr_fg } else { lnr_fg } } else if lnum1 < crow { lnra_fg } else { lnrb_fg }
                 let fnbg_raw = if is_fc_crow == 1 { if use_clnr == 1 { clnr_bg } else { lnr_bg } } else if lnum1 < crow { lnra_bg } else { lnrb_bg }
                 let fnbg = if fnbg_raw >= 0 { fnbg_raw } else { d_bg }
                 let fnat = if is_fc_crow == 1 { if use_clnr == 1 { clnr_at } else { lnr_at } } else if lnum1 < crow { lnra_at } else { lnrb_at }
+                ST.fold_info_win(w, fc_s, fi_row)
+                let fc_lvl = if fi_row.len() > 6 && fi_row[6] > 0 { fi_row[6] } else { 1 }
                 if fold_w > 0 {
                     let draw_fw = if fold_w <= tw { fold_w } else { tw }
-                    fill_rect(srow, tx, 1, draw_fw, " ", fc_fg, fc_bg, fc_at)
-                    let fcl_ch = parse_fillchar(fcs, "foldclose", "+")
-                    put_cell(srow, tx, fcl_ch, fc_fg, fc_bg, fc_at)
+                    draw_foldcolumn_row(srow, tx, draw_fw, w, fc_s, fcs, 0, fc_fg, fc_bg, fc_at, fi_row)
                 }
                 if sign_w > 0 && fold_w < tw {
                     let draw_sw = if fold_w + sign_w <= tw { sign_w } else { tw - fold_w }
@@ -2652,7 +2750,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 if num_w > 0 && fold_w + sign_w < tw {
                     var fdisp_n = fc_s
                     if show_rnu == 1 && !(show_num == 1 && is_fc_crow == 1) {
-                        fdisp_n = fold_vis_dist(b, fc_s, crow)
+                        fdisp_n = fold_vis_dist(w, fc_s, crow)
                     }
                     let fns_str = str.from_i64(fdisp_n)
                     let fpad = num_w - 1 - str.len(fns_str)
@@ -2669,99 +2767,64 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 let fat = h_tmp[2]
                 let fch = parse_fillchar(fcs, "fold", "·")
                 if text_w > 0 { fill_rect(srow, tx + gutter_w, 1, text_w, fch, ffg, fbg, fat) }
-                let n_fl = fc_e - fc_s + 1
-                let fl_str = str.from_i64(n_fl)
-                let fl_pad = if str.len(fl_str) == 1 { str.concat(" ", fl_str) } else { fl_str }
-                var raw_fln = ST.buf_get_line(b, fc_s - 1)
-                if str.eq(V.as_str(ST.get_option_val("foldmethod", 2, w)), "marker") == 1 {
-                    let fmr_s = V.as_str(ST.get_option_val("foldmarker", 2, w))
-                    var m_open = "{{{"
-                    var fci: i64 = 0
-                    while fci < str.len(fmr_s) && str.byte_at(fmr_s, fci) != 44 { fci += 1 }
-                    if fci > 0 && fci < str.len(fmr_s) { m_open = str.slice(fmr_s, 0, fci) }
-                    let mol = str.len(m_open)
-                    if mol > 0 {
-                        var mp: i64 = 0
-                        while mp + mol <= str.len(raw_fln) {
-                            if str.eq(str.slice(raw_fln, mp, mp + mol), m_open) == 1 {
-                                var me = mp + mol
-                                while me < str.len(raw_fln) && str.byte_at(raw_fln, me) >= 48 && str.byte_at(raw_fln, me) <= 57 { me += 1 }
-                                var ls_f = str.slice(raw_fln, 0, mp)
-                                var rs_f = str.slice(raw_fln, me, str.len(raw_fln))
-                                let cms_f = V.as_str(ST.get_option_val("commentstring", 1, b))
-                                var ps_i: i64 = 0
-                                var ps_at: i64 = -1
-                                while ps_i + 1 < str.len(cms_f) {
-                                    if str.byte_at(cms_f, ps_i) == 37 && str.byte_at(cms_f, ps_i + 1) == 115 { ps_at = ps_i; break }
-                                    ps_i += 1
+                let ft_res = if g_foldtext_cb_set == 1 { g_foldtext_cb(w, b, fc_s, fc_e, fc_lvl) } else { 0 }
+                if V.kind(ft_res) == VK_TABLE && text_w > 0 {
+                    // Neovim 0.10+ virt_text list return from 'foldtext': { { text, hl_or_hl_list }, ... }
+                    let n_ch = V.tbl_len(ft_res)
+                    var fx_vt: i64 = 0
+                    var ci_vt: i64 = 1
+                    while ci_vt <= n_ch && fx_vt < text_w {
+                        let ch_it = V.tbl_get_i(ft_res, ci_vt)
+                        if V.kind(ch_it) == VK_TABLE {
+                            let ctxt = expand_foldtext_tabs(V.as_str(V.tbl_get_i(ch_it, 1)), tab_w)
+                            var cfg = ffg; var cbg = fbg; var cat = fat
+                            let chl = V.tbl_get_i(ch_it, 2)
+                            if V.kind(chl) == VK_STR {
+                                hl_resolve_win(ns, winhl, V.raw_str(chl), h_tmp)
+                                if h_tmp[0] >= 0 { cfg = h_tmp[0] }
+                                if h_tmp[1] >= 0 { cbg = h_tmp[1] }
+                                cat = cat | h_tmp[2]
+                            } else if V.kind(chl) == VK_TABLE {
+                                let nhl = V.tbl_len(chl)
+                                var hi_vt: i64 = 1
+                                while hi_vt <= nhl {
+                                    let hnm = V.as_str(V.tbl_get_i(chl, hi_vt))
+                                    if str.len(hnm) > 0 {
+                                        hl_resolve_win(ns, winhl, hnm, h_tmp)
+                                        if h_tmp[0] >= 0 { cfg = h_tmp[0] }
+                                        if h_tmp[1] >= 0 { cbg = h_tmp[1] }
+                                        cat = cat | h_tmp[2]
+                                    }
+                                    hi_vt += 1
                                 }
-                                if ps_at >= 0 {
-                                    let cm_l = AC.trim_ws(str.slice(cms_f, 0, ps_at))
-                                    let cm_r = AC.trim_ws(str.slice(cms_f, ps_at + 2, str.len(cms_f)))
-                                    var ls_t = ls_f
-                                    while str.len(ls_t) > 0 && (str.byte_at(ls_t, str.len(ls_t) - 1) == 32 || str.byte_at(ls_t, str.len(ls_t) - 1) == 9) {
-                                        ls_t = str.slice(ls_t, 0, str.len(ls_t) - 1)
-                                    }
-                                    var rs_t = rs_f
-                                    while str.len(rs_t) > 0 && (str.byte_at(rs_t, 0) == 32 || str.byte_at(rs_t, 0) == 9) {
-                                        rs_t = str.slice(rs_t, 1, str.len(rs_t))
-                                    }
-                                    if str.len(cm_l) > 0 && str.len(ls_t) >= str.len(cm_l) && str.eq(str.slice(ls_t, str.len(ls_t) - str.len(cm_l), str.len(ls_t)), cm_l) == 1 {
-                                        if str.len(cm_r) == 0 || (str.len(rs_t) >= str.len(cm_r) && str.eq(str.slice(rs_t, 0, str.len(cm_r)), cm_r) == 1) {
-                                            ls_f = str.slice(ls_t, 0, str.len(ls_t) - str.len(cm_l))
-                                            rs_f = if str.len(cm_r) > 0 { str.slice(rs_t, str.len(cm_r), str.len(rs_t)) } else { rs_f }
-                                        }
-                                    }
-                                }
-                                raw_fln = str.concat(ls_f, rs_f)
-                                break
                             }
-                            mp += 1
+                            let drawn_vt = put_text(srow, tx + gutter_w + fx_vt, text_w - fx_vt, ctxt, cfg, cbg, cat)
+                            fx_vt += drawn_vt
                         }
+                        ci_vt += 1
                     }
-                }
-                var fl_sb = StringBuilder.with_capacity(str.len(raw_fln) + 32)
-                fl_sb.push_str("+-- ")
-                fl_sb.push_str(fl_pad)
-                fl_sb.push_str(" lines: ")
-                var fi_f: i64 = 0
-                var fv_col: i64 = 0
-                while fi_f < str.len(raw_fln) && (str.byte_at(raw_fln, fi_f) == 32 || str.byte_at(raw_fln, fi_f) == 9) {
-                    fi_f += 1
-                }
-                while fi_f < str.len(raw_fln) {
-                    let fb = str.byte_at(raw_fln, fi_f)
-                    if fb == 9 {
-                        let tw_f = tab_w - (fv_col % tab_w)
-                        var tk_f: i64 = 0
-                        while tk_f < tw_f { fl_sb.push_byte(32); tk_f += 1 }
-                        fv_col += tw_f
-                        fi_f += 1
+                } else if text_w > 0 {
+                    let ftxt_raw = if ft_res > 0 { V.as_str(ft_res) } else { ST.buf_get_line(b, fc_s - 1) }
+                    let ftxt = expand_foldtext_tabs(ftxt_raw, tab_w)
+                    if is_rl == 1 {
+                        var fbi: i64 = 0
+                        var fx: i64 = 0
+                        let flen = str.len(ftxt)
+                        while fbi < flen && fx < text_w {
+                            let fei = U.grapheme_next_off(ftxt, fbi)
+                            let fcp = U.utf8_decode_at(ftxt, fbi)
+                            let fcw0 = U.cp_width(fcp)
+                            let fcw = if fcw0 <= 0 { 1 } else { fcw0 }
+                            if fx + fcw > text_w { break }
+                            let dx = tx + gutter_w + (text_w - fcw - fx)
+                            put_cell(srow, dx, str.slice(ftxt, fbi, fei), ffg, fbg, fat)
+                            if fcw == 2 { put_cell(srow, dx + 1, "", ffg, fbg, fat) }
+                            fx += fcw
+                            fbi = fei
+                        }
                     } else {
-                        fl_sb.push_byte(fb)
-                        fv_col += 1
-                        fi_f += 1
+                        let _ = put_text(srow, tx + gutter_w, text_w, ftxt, ffg, fbg, fat)
                     }
-                }
-                let ftxt = fl_sb.finish()
-                if is_rl == 1 {
-                    var fbi: i64 = 0
-                    var fx: i64 = 0
-                    let flen = str.len(ftxt)
-                    while fbi < flen && fx < text_w {
-                        let fei = U.grapheme_next_off(ftxt, fbi)
-                        let fcp = U.utf8_decode_at(ftxt, fbi)
-                        let fcw0 = U.cp_width(fcp)
-                        let fcw = if fcw0 <= 0 { 1 } else { fcw0 }
-                        if fx + fcw > text_w { break }
-                        let dx = tx + gutter_w + (text_w - fcw - fx)
-                        put_cell(srow, dx, str.slice(ftxt, fbi, fei), ffg, fbg, fat)
-                        if fcw == 2 { put_cell(srow, dx + 1, "", ffg, fbg, fat) }
-                        fx += fcw
-                        fbi = fei
-                    }
-                } else {
-                    let _ = put_text(srow, tx + gutter_w, text_w, ftxt, ffg, fbg, fat)
                 }
                 if is_cur == 1 && crow >= fc_s && crow <= fc_e {
                     g_cursor_row = srow
@@ -2828,10 +2891,10 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 draw_stc_row(srow, tx, stc_w, stc_ev, ns, winhl, nfg, nbg, nat, h_tmp)
             }
         } else {
-            // Fold column (clipped to tw)
+            // Fold column (exact Neovim drawline.c fill_foldcolumn, clipped to tw)
             if fold_w > 0 {
                 let draw_fw = if fold_w <= tw { fold_w } else { tw }
-                fill_rect(srow, tx, 1, draw_fw, " ", fc_fg, fc_bg, fc_at)
+                draw_foldcolumn_row(srow, tx, draw_fw, w, lnum1, fcs, 0, fc_fg, fc_bg, fc_at, fi_row)
             }
 
             // Sign column (combine SignColumn base with sign texthl/sign_hl_group per Neovim hl_combine_attr!, clipped to tw)
@@ -2881,7 +2944,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
             if num_w > 0 && fold_w + sign_w < tw {
                 var disp_n = lnum1
                 if show_rnu == 1 && !(show_num == 1 && is_crow == 1) {
-                    disp_n = fold_vis_dist(b, lnum1, crow)
+                    disp_n = fold_vis_dist(w, lnum1, crow)
                 }
                 let ns_str = str.from_i64(disp_n)
                 let pad = num_w - 1 - str.len(ns_str)
@@ -6923,8 +6986,12 @@ fn append_ui_common_events(batch: i64, uopts: i64) {
 
 pub fn build_ui_redraw_events_for(chan_id: i64) -> i64 {
     let uopts_pre = if chan_id > 0 { ST.chan_ui_opts(chan_id) } else { V.mk_empty_dict() }
+    let prev_rgb = g_ui_rgb_mode
     g_ui_rgb_mode = if V.tbl_has_s(uopts_pre, "rgb") == 1 && V.as_bool_i64(V.tbl_get_s(uopts_pre, "rgb")) == 0 { 0 } else { 1 }
-    compose_screen()
+    if g_rpc_ui_inited == 0 || chan_id != g_rpc_ui_chan || ST.ui_attach_gen() != g_rpc_ui_agen || g_ui_rgb_mode != prev_rgb {
+        g_need_recompose = 1
+    }
+    ensure_composed()
     let batch = V.mk_list()
 
     // Determine Normal default colors (respects background=light vs dark & colorscheme Normal!)

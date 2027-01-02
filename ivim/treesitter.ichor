@@ -44,6 +44,7 @@ static mut g_fp_tree_copy: i64 = 0
 static mut g_fp_tree_edit: i64 = 0
 static mut g_fp_tree_root: i64 = 0
 static mut g_fp_tree_inc_ranges: i64 = 0
+static mut g_fp_tree_changed_ranges: i64 = 0
 static mut g_fp_node_type: i64 = 0
 static mut g_fp_node_symbol: i64 = 0
 static mut g_fp_node_start_byte: i64 = 0
@@ -162,6 +163,7 @@ pub fn ensure_ts() -> i64 {
     g_fp_tree_edit           = NDL.dl_sym(h, "ts_tree_edit")
     g_fp_tree_root           = NDL.dl_sym(h, "ts_tree_root_node")
     g_fp_tree_inc_ranges     = NDL.dl_sym(h, "ts_tree_included_ranges")
+    g_fp_tree_changed_ranges = NDL.dl_sym(h, "ts_tree_get_changed_ranges")
     g_fp_node_type           = NDL.dl_sym(h, "ts_node_type")
     g_fp_node_symbol         = NDL.dl_sym(h, "ts_node_symbol")
     g_fp_node_start_byte     = NDL.dl_sym(h, "ts_node_start_byte")
@@ -423,9 +425,48 @@ fn read_tree_inc_ranges(tptr: i64) -> i64 {
     out
 }
 
-// Parse source string with loaded language and optional included ranges;
-// returns { tree_id, root_nid, inc_ranges } (or nil on failure)
-pub fn parse_string_ranges(lang: str, src: str, ranges_vid: i64) -> i64 {
+fn read_changed_ranges(old_tptr: i64, new_tptr: i64) -> i64 {
+    let out = V.mk_list()
+    if g_fp_tree_changed_ranges == 0 || old_tptr == 0 || new_tptr == 0 { return out }
+    let len_buf = NDL.alloc_bytes(4)
+    NDL.mem_store32(len_buf, 0, 0)
+    var at = Vec.with_capacity(3); at.push(FT_PTR); at.push(FT_PTR); at.push(FT_PTR)
+    var av = Vec.with_capacity(3); av.push(old_tptr); av.push(new_tptr); av.push(len_buf)
+    let rptr = NDL.call_scalars(g_fp_tree_changed_ranges, FT_PTR, at, av)
+    let cnt = NDL.mem_load32(len_buf, 0)
+    NDL.free_ptr(len_buf)
+    if rptr != 0 && cnt > 0 {
+        var i: i64 = 0
+        while i < cnt {
+            let off = i * 24
+            let sr = NDL.mem_load32(rptr, off + 0)
+            let sc = NDL.mem_load32(rptr, off + 4)
+            let er = NDL.mem_load32(rptr, off + 8)
+            let ec = NDL.mem_load32(rptr, off + 12)
+            let sb = NDL.mem_load32(rptr, off + 16)
+            let eb = NDL.mem_load32(rptr, off + 20)
+            let item = V.mk_list()
+            V.tbl_set_i(item, 1, V.mk_int(sr))
+            V.tbl_set_i(item, 2, V.mk_int(sc))
+            V.tbl_set_i(item, 3, V.mk_int(sb))
+            V.tbl_set_i(item, 4, V.mk_int(er))
+            V.tbl_set_i(item, 5, V.mk_int(ec))
+            V.tbl_set_i(item, 6, V.mk_int(eb))
+            V.tbl_set_i(out, i + 1, item)
+            i += 1
+        }
+    }
+    if rptr != 0 && g_fp_free != 0 {
+        var af = Vec.with_capacity(1); af.push(FT_PTR)
+        var vf = Vec.with_capacity(1); vf.push(rptr)
+        let _ = NDL.call_scalars(g_fp_free, FT_VOID, af, vf)
+    }
+    out
+}
+
+// Parse source string with loaded language, optional included ranges, and optional old_tid;
+// returns { tree_id, root_nid, inc_ranges, changed_ranges } (or nil on failure)
+pub fn parse_string_ranges_inc(lang: str, src: str, ranges_vid: i64, old_tid: i64) -> i64 {
     if ensure_ts() == 0 { return VID_NIL }
     let lptr = g_lang_ptrs.get_or(lang, 0)
     if lptr == 0 { return VID_NIL }
@@ -465,10 +506,11 @@ pub fn parse_string_ranges(lang: str, src: str, ranges_vid: i64) -> i64 {
         }
     }
 
+    let old_tptr = if old_tid > 0 && old_tid <= g_trees.len() { g_trees[old_tid - 1] } else { 0 }
     let slen = str.len(src)
     let cp = NDL.alloc_cstr(src)
     var at2 = Vec.with_capacity(4); at2.push(FT_PTR); at2.push(FT_PTR); at2.push(FT_PTR); at2.push(FT_U32)
-    var av2 = Vec.with_capacity(4); av2.push(g_parser); av2.push(0); av2.push(cp); av2.push(slen)
+    var av2 = Vec.with_capacity(4); av2.push(g_parser); av2.push(old_tptr); av2.push(cp); av2.push(slen)
     let tptr = NDL.call_scalars(g_fp_parser_parse_str, FT_PTR, at2, av2)
     NDL.free_ptr(cp)
     if tptr == 0 { return VID_NIL }
@@ -489,11 +531,17 @@ pub fn parse_string_ranges(lang: str, src: str, ranges_vid: i64) -> i64 {
     if root_nid == 0 { return VID_NIL }
 
     let inc_r = read_tree_inc_ranges(tptr)
+    let chg_r = if old_tptr != 0 { read_changed_ranges(old_tptr, tptr) } else { VID_NIL }
     let out = V.mk_list()
     V.tbl_set_i(out, 1, V.mk_int(tid))
     V.tbl_set_i(out, 2, V.mk_int(root_nid))
     V.tbl_set_i(out, 3, inc_r)
+    if old_tptr != 0 { V.tbl_set_i(out, 4, chg_r) }
     out
+}
+
+pub fn parse_string_ranges(lang: str, src: str, ranges_vid: i64) -> i64 {
+    parse_string_ranges_inc(lang, src, ranges_vid, 0)
 }
 
 pub fn parse_string(lang: str, src: str) -> i64 {

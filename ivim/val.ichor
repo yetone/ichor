@@ -1659,6 +1659,37 @@ pub fn tbl_len(vid: i64) -> i64 {
     g_tbl_seq[tid]
 }
 
+pub fn tbl_lua_len(vid: i64) -> i64 {
+    let tid = tbl_id(vid)
+    if tid < 0 { return 0 }
+    let seq = g_tbl_seq[tid]
+    if g_tbl_cnt[tid] <= seq { return seq }
+    var max_k = seq
+    var ah = g_tbl_arr_hi[tid]
+    let aoff = g_tbl_arr_off[tid]
+    while ah > max_k && ah <= g_tbl_arr_cap[tid] && g_arr_pool[aoff + ah - 1] == VID_NIL { ah -= 1 }
+    if ah > max_k { max_k = ah }
+    var e = g_tbl_head[tid]
+    while e >= 0 {
+        let kk = g_ent_k[e]
+        if kind(kk) == VK_INT {
+            let kv = as_int(kk)
+            if kv > max_k { max_k = kv }
+        }
+        e = g_ent_next[e]
+    }
+    if max_k <= seq { return seq }
+    var cap: i64 = 1
+    while cap <= max_k && cap < 1073741824 { cap = cap * 2 }
+    var lo: i64 = 0
+    var hi: i64 = cap
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if kind(tbl_get_i(vid, mid)) == VK_NIL { hi = mid } else { lo = mid }
+    }
+    lo
+}
+
 pub fn tbl_push(vid: i64, vvid: i64) {
     let n = tbl_len(vid)
     tbl_set_i(vid, n + 1, vvid)

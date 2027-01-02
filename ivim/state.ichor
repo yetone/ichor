@@ -949,6 +949,7 @@ static mut g_el_cur_id: StrMap = 0
 static mut g_el_winid: StrMap = 0
 static mut g_el_bufnr: StrMap = 0
 static mut g_el_qfwin_owner: StrMap = 0
+static mut g_folds_win: Vec[i64] = 0
 static mut g_folds_buf: Vec[i64] = 0
 static mut g_folds_s: Vec[i64] = 0
 static mut g_folds_e: Vec[i64] = 0
@@ -957,6 +958,8 @@ static mut g_folds_parent: Vec[i64] = 0
 static mut g_folds_dead: Vec[i64] = 0
 static mut g_folds_indent_tick: Vec[i64] = 0
 static mut g_folds_expr_tick: Vec[i64] = 0
+static mut g_win_fold_expr_tick: Vec[i64] = 0
+static mut g_win_fold_ind_tick: Vec[i64] = 0
 
 // Command modifier flags (for :silent/:unsilent/:sandbox/:hide/:keepjumps/:keepmarks/:keeppatterns/:lockmarks & vim._with)
 static mut g_mod_sandbox: i64 = 0
@@ -1650,6 +1653,7 @@ pub fn init() {
     g_el_winid = StrMap.with_capacity(16)
     g_el_bufnr = StrMap.with_capacity(16)
     g_el_qfwin_owner = StrMap.with_capacity(16)
+    g_folds_win = Vec.with_capacity(32)
     g_folds_buf = Vec.with_capacity(32)
     g_folds_s = Vec.with_capacity(32)
     g_folds_e = Vec.with_capacity(32)
@@ -1658,6 +1662,8 @@ pub fn init() {
     g_folds_dead = Vec.with_capacity(32)
     g_folds_indent_tick = Vec.with_capacity(32)
     g_folds_expr_tick = Vec.with_capacity(32)
+    g_win_fold_expr_tick = Vec.with_capacity(32)
+    g_win_fold_ind_tick = Vec.with_capacity(32)
 
     g_mod_sandbox = 0
     g_mod_silent = 0
@@ -2901,11 +2907,12 @@ pub fn buf_ba_suppress_lines_inc() { g_ba_ext_suppress_lines += 1 }
 pub fn buf_ba_suppress_lines_dec() { if g_ba_ext_suppress_lines > 0 { g_ba_ext_suppress_lines -= 1 } }
 pub fn ba_defer_flush_inc() { g_ba_defer_flush += 1 }
 pub fn ba_defer_flush_dec() { if g_ba_defer_flush > 0 { g_ba_defer_flush -= 1 } }
+pub fn ba_defer_flush() -> i64 { g_ba_defer_flush }
 pub fn ba_suppress_all_inc() { g_ba_suppress_all += 1 }
 pub fn ba_suppress_all_dec() { if g_ba_suppress_all > 0 { g_ba_suppress_all -= 1 } }
 pub fn set_ba_flush_cb(cb: fn() -> i64) { g_ba_flush_cb = cb; g_ba_flush_cb_set = 1 }
 pub fn ba_flush_now() {
-    if g_ba_flush_cb_set == 1 && g_ba_in_flush == 0 && g_ba_ev_buf.len() > 0 {
+    if g_ba_defer_flush == 0 && g_ba_flush_cb_set == 1 && g_ba_in_flush == 0 && g_ba_ev_buf.len() > 0 {
         g_ba_in_flush = 1
         let _ = g_ba_flush_cb()
         g_ba_in_flush = 0
@@ -7176,6 +7183,9 @@ pub fn buf_undo(b_raw: i64) -> i64 {
     let bi = b - 1
     var uid = g_buf_undo_cur[bi]
     if uid < 0 { set_status_msg("Already at oldest change"); return 0 }
+    let pre_lcnt_u = g_buf_lcnt[bi]
+    let undone_seq_u = g_un_seq[uid]
+    let undone_time_u = g_un_time[uid]
     let grp = g_un_group[uid]
     // Count entries in this undo group
     var grp_cnt: i64 = 0
@@ -7253,6 +7263,19 @@ pub fn buf_undo(b_raw: i64) -> i64 {
     g_buf_after_undo[bi] = 1
     g_undo_join_next = 0
     let _ = win_set_cursor_ve(cur_win(), last_r, last_c, last_voff, last_want)
+    if g_mod_silent == 0 {
+        let ld_u = g_buf_lcnt[bi] - pre_lcnt_u
+        let chg_s = if ld_u == -1 { "1 line less" }
+                    else if ld_u < -1 { str.concat(str.from_i64(0 - ld_u), " fewer lines") }
+                    else if ld_u == 1 { "1 more line" }
+                    else if ld_u > 1 { str.concat(str.from_i64(ld_u), " more lines") }
+                    else { "1 change" }
+        let now_s = pos.epoch_ms() / 1000
+        let age_s = if undone_time_u > 0 && now_s >= undone_time_u { now_s - undone_time_u } else { 0 }
+        let age_txt = if age_s == 1 { "1 second ago" } else { str.concat(str.from_i64(age_s), " seconds ago") }
+        let umsg = str.concat(chg_s, str.concat("; before #", str.concat(str.from_i64(undone_seq_u), str.concat("  ", age_txt))))
+        set_status_msg(umsg)
+    }
     if g_noautocmd_depth == 0 && has_autocmd_for("TextChanged") == 1 {
         au_ev_push("TextChanged", buf_get_name(b), b, 0)
     }
@@ -9313,6 +9336,8 @@ fn win_create_raw(tab: i64, buf: i64, is_float: i64) -> i64 {
     g_win_prev_dir.push("")
     g_win_eval_wb.push("")
     g_win_eval_stl.push("")
+    g_win_fold_expr_tick.push(-1)
+    g_win_fold_ind_tick.push(-1)
     g_win_is_float.push(is_float)
     g_win_cfg.push(V.mk_empty_dict())
     g_win_split_dir.push(0)
@@ -9352,6 +9377,9 @@ pub fn win_set_buf_raw_temp(w_raw: i64, b_raw: i64) {
     let b = resolve_buf(b_raw)
     if win_is_valid(w) == 1 && buf_is_valid(b) == 1 {
         g_win_buf[w - 1000] = b
+    fold_clear_win(w)
+    if w - 1000 < g_win_fold_expr_tick.len() { g_win_fold_expr_tick[w - 1000] = -1 }
+    if w - 1000 < g_win_fold_ind_tick.len() { g_win_fold_ind_tick[w - 1000] = -1 }
     }
 }
 pub fn win_set_buf_ex(w_raw: i64, b_raw: i64, fire_winleave: i64) -> i64 {
@@ -9384,6 +9412,9 @@ pub fn win_set_buf_ex(w_raw: i64, b_raw: i64, fire_winleave: i64) -> i64 {
         g_alt_buf = old_b
     }
     g_win_buf[w - 1000] = b
+    fold_clear_win(w)
+    if w - 1000 < g_win_fold_expr_tick.len() { g_win_fold_expr_tick[w - 1000] = -1 }
+    if w - 1000 < g_win_fold_ind_tick.len() { g_win_fold_ind_tick[w - 1000] = -1 }
     let new_key = str.concat(str.from_i64(w), str.concat(":", str.from_i64(b)))
     if g_win_buf_pos.contains(new_key) == 1 {
         let pk = g_win_buf_pos.get_or(new_key, 0)
@@ -9796,10 +9827,12 @@ fn diff_ctx_from_opt() -> i64 {
 
 fn apply_diff_folds_for_win(wh: i64, b: i64, n_ln: i64, ctx: i64) {
     if str.eq(V.as_str(get_option_val("foldmethod", 2, wh)), "diff") == 0 { return }
-    fold_clear_buf(b)
+    fold_clear_win(wh)
     if n_ln <= 0 { return }
     let kd = g_win_diff_kind[wh - 1000]
     let fd = g_win_diff_fill[wh - 1000]
+    let fl_opt = V.as_int(get_option_val("foldlevel", 2, wh))
+    let def_cl = if 1 > fl_opt { 1 } else { 0 }
     var l: i64 = 1
     while l <= n_ln {
         let is_chg = if (kd > 0 && V.as_int(V.tbl_get_i(kd, l)) != 0) || (fd > 0 && V.as_int(V.tbl_get_i(fd, l)) > 0) { 1 } else { 0 }
@@ -9814,7 +9847,7 @@ fn apply_diff_folds_for_win(wh: i64, b: i64, n_ln: i64, ctx: i64) {
         let fs = if rs == 1 { 1 } else { rs + ctx }
         let fe = if re == n_ln && (fd <= 0 || V.as_int(V.tbl_get_i(fd, n_ln + 1)) == 0) { n_ln } else { re - ctx }
         if fe > fs {
-            let _ = fold_alloc(b, fs, fe, 1, -1)
+            let _ = fold_alloc_win(wh, b, fs, fe, def_cl, -1)
         }
     }
 }
@@ -11091,6 +11124,10 @@ pub fn win_set_eval_wb(w_raw: i64, s: str) { let w = resolve_win(w_raw); if win_
 pub fn win_get_eval_stl(w_raw: i64) -> str { let w = resolve_win(w_raw); if win_is_valid(w) == 0 { return "" }; g_win_eval_stl.get(w - 1000) }
 pub fn win_set_eval_stl(w_raw: i64, s: str) { let w = resolve_win(w_raw); if win_is_valid(w) == 1 { g_win_eval_stl.set(w - 1000, s) } }
 
+pub fn set_cur_win_raw(w: i64) {
+    if win_is_valid(w) == 1 { g_cur_win = w }
+}
+
 pub fn set_cur_win(w_raw: i64) -> i64 {
     let w = resolve_win(w_raw)
     if win_is_valid(w) == 0 { return 0 }
@@ -11548,6 +11585,9 @@ pub fn tab_open_post(file_path: str) {
             g_mode = "n"
         }
         g_win_buf[w - 1000] = b
+    fold_clear_win(w)
+    if w - 1000 < g_win_fold_expr_tick.len() { g_win_fold_expr_tick[w - 1000] = -1 }
+    if w - 1000 < g_win_fold_ind_tick.len() { g_win_fold_ind_tick[w - 1000] = -1 }
         g_win_crow[w - 1000] = 1; g_win_ccol[w - 1000] = 0; g_win_top[w - 1000] = 1
     }
     if str.len(file_path) > 0 && (ex_b <= 0 || g_buf_loaded[b - 1] == 0) { let _ = buf_load_file(b, file_path) }
@@ -12143,6 +12183,7 @@ pub fn win_split_tree_sized(vert: i64, scope: i64, after_in: i64, target_raw: i6
             g_win_left[wi] = g_win_left[ai]
             g_win_skipcol[wi] = g_win_skipcol[ai]
             g_win_topfill[wi] = g_win_topfill[ai]
+            fold_copy_win(anchor, w)
         }
         if str.eq(V.as_str(get_option_val("buftype", 1, b)), "quickfix") == 0 {
             el_copy_loclist(anchor, w)
@@ -14388,7 +14429,7 @@ pub fn set_option_val_ex(name: str, val_vid: i64, scope_kind: i64, handle: i64, 
         }
         if str.eq(full, "lines") == 1 {
             let nr = V.as_int(nv)
-            if nr >= 3 { g_screen_rows = nr; win_layout_recompute() }
+            if nr >= 2 { g_screen_rows = nr; win_layout_recompute() }
         } else if str.eq(full, "columns") == 1 {
             let nc = V.as_int(nv)
             if nc >= 10 { g_screen_cols = nc; win_layout_recompute() }
@@ -14516,28 +14557,47 @@ pub fn set_option_val_ex(name: str, val_vid: i64, scope_kind: i64, handle: i64, 
         }
         if str.eq(full, "winhighlight") == 1 && win_is_valid(w) == 1 { sync_winhighlight_ns(w, V.as_str(nv)) }
         if str.eq(full, "foldmethod") == 1 && win_is_valid(w) == 1 {
-            let fb = win_get_buf(w)
-            if str.eq(V.as_str(nv), "indent") == 1 {
-                fold_from_indent(fb)
-            } else if str.eq(V.as_str(nv), "marker") == 1 {
-                fold_from_marker(fb, w)
-            } else if str.eq(V.as_str(nv), "expr") == 1 {
-                while g_folds_expr_tick.len() < fb { g_folds_expr_tick.push(-1) }
-                g_folds_expr_tick[fb - 1] = -1
+            let fm_nv = V.as_str(nv)
+            if str.eq(fm_nv, "indent") == 1 {
+                fold_from_indent_win(w)
+            } else if str.eq(fm_nv, "marker") == 1 {
+                fold_from_marker_win(w)
+            } else if str.eq(fm_nv, "syntax") == 1 {
+                fold_from_syntax_win(w)
+            } else if str.eq(fm_nv, "expr") == 1 {
+                fold_mark_expr_dirty_win(w)
+                if local_only == 0 { fold_mark_expr_dirty_all() }
+            } else if str.eq(fm_nv, "manual") == 1 {
+                // Keep manual folds
+            } else if str.eq(fm_nv, "diff") == 1 {
+                if V.as_bool_i64(get_option_val("diff", 2, w)) == 1 { g_diff_need_update = 1 }
             }
         }
         if str.eq(full, "foldmarker") == 1 && win_is_valid(w) == 1 {
             if str.eq(V.as_str(get_option_val("foldmethod", 2, w)), "marker") == 1 {
-                fold_from_marker(win_get_buf(w), w)
+                fold_from_marker_win(w)
             }
         }
         if str.eq(full, "foldexpr") == 1 && win_is_valid(w) == 1 {
-            let fb = win_get_buf(w)
-            while g_folds_expr_tick.len() < fb { g_folds_expr_tick.push(-1) }
-            g_folds_expr_tick[fb - 1] = -1
+            fold_mark_expr_dirty_win(w)
+            if local_only == 0 { fold_mark_expr_dirty_all() }
+        }
+        if str.eq(full, "foldminlines") == 1 || str.eq(full, "foldnestmax") == 1 {
+            if win_is_valid(w) == 1 { fold_mark_expr_dirty_win(w) }
+            if local_only == 0 { fold_mark_expr_dirty_all() }
         }
         if str.eq(full, "foldlevel") == 1 && win_is_valid(w) == 1 {
-            fold_apply_level(win_get_buf(w), V.as_int(nv))
+            fold_apply_level_win(w, V.as_int(nv))
+            if local_only == 0 {
+                var wi_fl: i64 = 0
+                while wi_fl < g_win_valid.len() {
+                    let wh_fl = 1000 + wi_fl
+                    if g_win_valid[wi_fl] == 1 && wh_fl != w {
+                        fold_apply_level_win(wh_fl, V.as_int(nv))
+                    }
+                    wi_fl += 1
+                }
+            }
         }
         if str.eq(full, "scrollbind") == 1 && win_is_valid(w) == 1 && V.as_bool_i64(nv) == 1 {
             let vt_sb = win_vtopline(w)
@@ -19036,19 +19096,77 @@ pub fn qf_idx() -> i64 { g_qf_idx }
 pub fn qf_set_idx(i: i64) { g_qf_idx = i }
 pub fn qf_title() -> str { g_qf_title }
 
-fn fold_clear_buf(b: i64) {
+fn fold_win_for_buf(b: i64) -> i64 {
+    let cw = cur_win()
+    if win_is_valid(cw) == 1 && g_win_buf[cw - 1000] == b { return cw }
+    let fw = win_find_by_buf(b)
+    if fw > 0 { return fw }
+    cw
+}
+
+pub fn fold_clear_win(w_raw: i64) {
+    let w = resolve_win(w_raw)
     var i: i64 = 0
-    while i < g_folds_buf.len() {
-        if g_folds_buf[i] == b { g_folds_dead[i] = 1 }
+    while i < g_folds_win.len() {
+        if g_folds_win[i] == w { g_folds_dead[i] = 1 }
         i += 1
     }
 }
 
-fn fold_alloc(b: i64, s: i64, e: i64, closed: i64, parent: i64) -> i64 {
+fn fold_clear_buf(b: i64) {
+    fold_clear_win(fold_win_for_buf(b))
+}
+
+pub fn fold_mark_expr_dirty_win(w_raw: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let wi = w - 1000
+    while g_win_fold_expr_tick.len() <= wi { g_win_fold_expr_tick.push(-1) }
+    g_win_fold_expr_tick[wi] = -1
+}
+
+pub fn fold_mark_expr_dirty_all() {
+    var wi: i64 = 0
+    while wi < g_win_valid.len() {
+        while g_win_fold_expr_tick.len() <= wi { g_win_fold_expr_tick.push(-1) }
+        g_win_fold_expr_tick[wi] = -1
+        wi += 1
+    }
+}
+
+fn fold_alloc_win(w: i64, b: i64, s: i64, e: i64, closed: i64, parent: i64) -> i64 {
     let id = g_folds_buf.len()
-    g_folds_buf.push(b); g_folds_s.push(s); g_folds_e.push(e)
+    g_folds_win.push(w); g_folds_buf.push(b); g_folds_s.push(s); g_folds_e.push(e)
     g_folds_closed.push(closed); g_folds_parent.push(parent); g_folds_dead.push(0)
     id
+}
+
+fn fold_alloc(b: i64, s: i64, e: i64, closed: i64, parent: i64) -> i64 {
+    fold_alloc_win(fold_win_for_buf(b), b, s, e, closed, parent)
+}
+
+pub fn fold_copy_win(src_w: i64, dst_w: i64) {
+    if win_is_valid(src_w) == 0 || win_is_valid(dst_w) == 0 || src_w == dst_w { return }
+    fold_clear_win(dst_w)
+    let sb = g_win_buf[src_w - 1000]
+    let n_old = g_folds_win.len()
+    var id_map = Vec.with_capacity(n_old + 1)
+    var mi: i64 = 0
+    while mi < n_old { id_map.push(-1); mi += 1 }
+    var i: i64 = 0
+    while i < n_old {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == src_w && g_folds_buf[i] == sb {
+            let par = if g_folds_parent[i] >= 0 && g_folds_parent[i] < n_old { id_map[g_folds_parent[i]] } else { -1 }
+            let nid = fold_alloc_win(dst_w, sb, g_folds_s[i], g_folds_e[i], g_folds_closed[i], par)
+            id_map[i] = nid
+        }
+        i += 1
+    }
+    let si = src_w - 1000; let di = dst_w - 1000
+    while g_win_fold_expr_tick.len() <= di { g_win_fold_expr_tick.push(-1) }
+    while g_win_fold_ind_tick.len() <= di { g_win_fold_ind_tick.push(-1) }
+    if si < g_win_fold_expr_tick.len() { g_win_fold_expr_tick[di] = g_win_fold_expr_tick[si] }
+    if si < g_win_fold_ind_tick.len() { g_win_fold_ind_tick[di] = g_win_fold_ind_tick[si] }
 }
 
 fn fold_kill_subtree(ni: i64) {
@@ -19086,11 +19204,11 @@ fn fold_truncate(ni: i64, last_line: i64) {
     }
 }
 
-fn fold_children_sorted(b: i64, parent: i64, out: Vec[i64]) {
+fn fold_children_sorted_win(w: i64, b: i64, parent: i64, out: Vec[i64]) {
     out.clear()
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && g_folds_parent[i] == parent {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && g_folds_parent[i] == parent {
             out.push(i)
         }
         i += 1
@@ -19106,29 +19224,35 @@ fn fold_children_sorted(b: i64, parent: i64, out: Vec[i64]) {
     }
 }
 
-pub fn fold_add(b: i64, s_in: i64, e_in: i64) {
+pub fn fold_add_win(w_raw: i64, s_in: i64, e_in: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
     var s = s_in; var e = e_in
     if s > e { let t = s; s = e; e = t }
-    // Find tightest existing fold that strictly/weakly encloses [s, e]
     var par: i64 = -1
     var best_span: i64 = 1000000000
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && g_folds_s[i] <= s && g_folds_e[i] >= e {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && g_folds_s[i] <= s && g_folds_e[i] >= e {
             let sp = g_folds_e[i] - g_folds_s[i]
             if sp <= best_span { best_span = sp; par = i }
         }
         i += 1
     }
-    let nid = fold_alloc(b, s, e, 1, par)
-    // Re-parent any direct children of `par` that are contained in [s, e]
+    let nid = fold_alloc_win(w, b, s, e, 1, par)
     i = 0
     while i < g_folds_buf.len() {
-        if i != nid && g_folds_dead[i] == 0 && g_folds_buf[i] == b && g_folds_parent[i] == par {
+        if i != nid && g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && g_folds_parent[i] == par {
             if g_folds_s[i] >= s && g_folds_e[i] <= e { g_folds_parent[i] = nid }
         }
         i += 1
     }
+    g_ui_rev += 1
+}
+
+pub fn fold_add(b: i64, s_in: i64, e_in: i64) {
+    fold_add_win(fold_win_for_buf(b), s_in, e_in)
 }
 
 fn line_indent_cols(ln: str, ts: i64) -> i64 {
@@ -19141,13 +19265,15 @@ fn line_indent_cols(ln: str, ts: i64) -> i64 {
         else if ch == 9 { col += ts - (col % ts); i += 1 }
         else { return col }
     }
-    return -1 // blank line
+    return -1
 }
 
-pub fn fold_from_indent(b_raw: i64) {
-    let b = resolve_buf(b_raw)
+pub fn fold_from_indent_win(w_raw: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
     if buf_is_valid(b) == 0 { return }
-    fold_clear_buf(b)
+    fold_clear_win(w)
     let n = buf_line_count(b)
     if n <= 0 { return }
     var ts = V.as_int(get_option_val("tabstop", 1, b))
@@ -19166,7 +19292,6 @@ pub fn fold_from_indent(b_raw: i64) {
         lvls.push(if ic < 0 { -1 } else { ic / sw })
         r += 1
     }
-    // Resolve blank lines to min(prev non-blank, next non-blank)
     r = 0
     while r < n {
         if lvls[r] < 0 {
@@ -19189,7 +19314,7 @@ pub fn fold_from_indent(b_raw: i64) {
         }
         while stk.len() < lv {
             let par = if stk.len() > 0 { stk[stk.len() - 1] } else { -1 }
-            let fid = fold_alloc(b, row1, n, 1, par)
+            let fid = fold_alloc_win(w, b, row1, n, 1, par)
             stk.push(fid)
         }
         r += 1
@@ -19198,11 +19323,16 @@ pub fn fold_from_indent(b_raw: i64) {
         let fid = stk.pop()
         g_folds_e[fid] = n
     }
-    while g_folds_indent_tick.len() < b { g_folds_indent_tick.push(-1) }
-    g_folds_indent_tick[b - 1] = g_buf_tick[b - 1]
-    let w_fi = win_find_by_buf(b)
-    let w_fiu = if w_fi > 0 { w_fi } else { cur_win() }
-    fold_apply_level(b, V.as_int(get_option_val("foldlevel", 2, w_fiu)))
+    let wi = w - 1000
+    while g_win_fold_ind_tick.len() <= wi { g_win_fold_ind_tick.push(-1) }
+    g_win_fold_ind_tick[wi] = g_buf_tick[b - 1]
+    fold_apply_level_win(w, V.as_int(get_option_val("foldlevel", 2, w)))
+}
+
+pub fn fold_from_indent(b_raw: i64) {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return }
+    fold_from_indent_win(fold_win_for_buf(b))
 }
 
 fn fold_marker_split(fm_opt: str, out_m: StrVec) {
@@ -19217,20 +19347,21 @@ fn fold_marker_split(fm_opt: str, out_m: StrVec) {
     }
 }
 
-pub fn fold_from_marker(b_raw: i64, w_raw: i64) {
-    let b = resolve_buf(b_raw)
-    if buf_is_valid(b) == 0 { return }
+pub fn fold_from_marker_win(w_raw: i64) {
     let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
+    if buf_is_valid(b) == 0 { return }
     var prev_s = Vec.with_capacity(16)
     var prev_cl = Vec.with_capacity(16)
     var pfi: i64 = 0
     while pfi < g_folds_buf.len() {
-        if g_folds_dead[pfi] == 0 && g_folds_buf[pfi] == b {
+        if g_folds_dead[pfi] == 0 && g_folds_win[pfi] == w && g_folds_buf[pfi] == b {
             prev_s.push(g_folds_s[pfi]); prev_cl.push(g_folds_closed[pfi])
         }
         pfi += 1
     }
-    fold_clear_buf(b)
+    fold_clear_win(w)
     let n = buf_line_count(b)
     if n <= 0 { return }
     var mks = StrVec.with_capacity(2)
@@ -19258,11 +19389,11 @@ pub fn fold_from_marker(b_raw: i64, w_raw: i64) {
                     }
                     while stk.len() < num {
                         let par = if stk.len() > 0 { stk[stk.len() - 1] } else { -1 }
-                        stk.push(fold_alloc(b, row1, n, 1, par))
+                        stk.push(fold_alloc_win(w, b, row1, n, 1, par))
                     }
                 } else {
                     let par = if stk.len() > 0 { stk[stk.len() - 1] } else { -1 }
-                    stk.push(fold_alloc(b, row1, n, 1, par))
+                    stk.push(fold_alloc_win(w, b, row1, n, 1, par))
                 }
             } else if p + cl <= ll && str.eq(str.slice(ln, p, p + cl), m_close) == 1 {
                 p += cl
@@ -19287,13 +19418,14 @@ pub fn fold_from_marker(b_raw: i64, w_raw: i64) {
         let fid = stk.pop()
         g_folds_e[fid] = n
     }
-    while g_folds_indent_tick.len() < b { g_folds_indent_tick.push(-1) }
-    g_folds_indent_tick[b - 1] = g_buf_tick[b - 1]
-    fold_apply_level(b, V.as_int(get_option_val("foldlevel", 2, w)))
+    let wi = w - 1000
+    while g_win_fold_ind_tick.len() <= wi { g_win_fold_ind_tick.push(-1) }
+    g_win_fold_ind_tick[wi] = g_buf_tick[b - 1]
+    fold_apply_level_win(w, V.as_int(get_option_val("foldlevel", 2, w)))
     if prev_s.len() > 0 {
         var nfi: i64 = 0
         while nfi < g_folds_buf.len() {
-            if g_folds_dead[nfi] == 0 && g_folds_buf[nfi] == b {
+            if g_folds_dead[nfi] == 0 && g_folds_win[nfi] == w && g_folds_buf[nfi] == b {
                 var pi_f: i64 = 0
                 while pi_f < prev_s.len() {
                     if prev_s[pi_f] == g_folds_s[nfi] {
@@ -19308,6 +19440,11 @@ pub fn fold_from_marker(b_raw: i64, w_raw: i64) {
     }
 }
 
+pub fn fold_from_marker(b_raw: i64, w_raw: i64) {
+    let w = if w_raw > 0 { resolve_win(w_raw) } else { fold_win_for_buf(resolve_buf(b_raw)) }
+    fold_from_marker_win(w)
+}
+
 pub fn fold_auto_cursor(w_raw: i64) {
     let w = resolve_win(w_raw)
     if win_is_valid(w) == 0 { return }
@@ -19320,10 +19457,10 @@ pub fn fold_auto_cursor(w_raw: i64) {
     let close_all = if str.eq(fcl, "all") == 1 { 1 } else { 0 }
     let open_all = if str.contains(fdo, "all") == 1 { 1 } else { 0 }
     if close_all == 0 && open_all == 0 { return }
-    fold_ensure_indent(b)
+    fold_ensure_indent_win(w)
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b {
             let in_f = if crow >= g_folds_s[i] && crow <= g_folds_e[i] { 1 } else { 0 }
             if in_f == 1 && open_all == 1 {
                 g_folds_closed[i] = 0
@@ -19335,25 +19472,123 @@ pub fn fold_auto_cursor(w_raw: i64) {
     }
 }
 
-pub fn fold_needs_expr(b_raw: i64) -> i64 {
-    let b = resolve_buf(b_raw)
+pub fn fold_needs_expr_win(w_raw: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let b = g_win_buf[w - 1000]
     if buf_is_valid(b) == 0 { return 0 }
-    if str.eq(V.as_str(get_option_val("foldmethod", 2, cur_win())), "expr") == 0 { return 0 }
-    let bi = b - 1
-    if bi >= g_folds_expr_tick.len() || g_folds_expr_tick[bi] != g_buf_tick[bi] { return 1 }
+    if str.eq(V.as_str(get_option_val("foldmethod", 2, w)), "expr") == 0 { return 0 }
+    let wi = w - 1000
+    if wi >= g_win_fold_expr_tick.len() || g_win_fold_expr_tick[wi] != g_buf_tick[b - 1] { return 1 }
     0
 }
 
-pub fn fold_apply_expr_levels(b_raw: i64, lvls: Vec[i64], marks: Vec[i64]) {
+pub fn fold_needs_expr(b_raw: i64) -> i64 {
     let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return 0 }
+    fold_needs_expr_win(fold_win_for_buf(b))
+}
+
+fn fold_depth_of(fid: i64) -> i64 {
+    var d: i64 = 1
+    var cur = g_folds_parent[fid]
+    var guard: i64 = 0
+    while cur >= 0 && guard < 64 {
+        d += 1
+        cur = g_folds_parent[cur]
+        guard += 1
+    }
+    d
+}
+
+pub fn fold_apply_expr_levels_win(w_raw: i64, lvls: Vec[i64], marks: Vec[i64], force_level: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
     if buf_is_valid(b) == 0 { return }
     let n = lvls.len()
-    fold_clear_buf(b)
+    let fl_opt = V.as_int(get_option_val("foldlevel", 2, w))
+    let fdn_raw = V.as_int(get_option_val("foldnestmax", 2, w))
+    let fdn = if fdn_raw > 0 { fdn_raw } else { 20 }
+
+    // Snapshot previous open/closed state of folds in window `w` (for same buffer `b`)
+    var prev_s = Vec.with_capacity(16)
+    var prev_e = Vec.with_capacity(16)
+    var prev_d = Vec.with_capacity(16)
+    var prev_cl = Vec.with_capacity(16)
+    var pfi: i64 = 0
+    while pfi < g_folds_buf.len() {
+        if g_folds_dead[pfi] == 0 && g_folds_win[pfi] == w && g_folds_buf[pfi] == b {
+            prev_s.push(g_folds_s[pfi])
+            prev_e.push(g_folds_e[pfi])
+            prev_d.push(fold_depth_of(pfi))
+            prev_cl.push(g_folds_closed[pfi])
+        }
+        pfi += 1
+    }
+
+    // Resolve undefined (`-1`) levels using exact Neovim fold.c lookahead semantics
+    var eff_lv = Vec.with_capacity(n)
+    var eff_mk = Vec.with_capacity(n)
+    var ri: i64 = 0
+    while ri < n {
+        eff_lv.push(lvls[ri])
+        eff_mk.push(marks[ri])
+        ri += 1
+    }
+    var prev_eff_after: i64 = 0
+    ri = 0
+    while ri < n {
+        if eff_lv[ri] < 0 {
+            if ri == 0 {
+                eff_lv[ri] = 0; eff_mk[ri] = 0
+                prev_eff_after = 0
+            } else {
+                var q = ri + 1
+                while q < n && eff_lv[q] < 0 { q += 1 }
+                if q >= n {
+                    var k = ri
+                    while k < n { eff_lv[k] = 0; eff_mk[k] = 0; k += 1 }
+                    prev_eff_after = 0
+                    ri = n
+                    continue
+                } else {
+                    let nlv = eff_lv[q]
+                    let nmk = eff_mk[q]
+                    let use_lv = if prev_eff_after < nlv { prev_eff_after } else { nlv }
+                    var k = ri
+                    while k < q {
+                        eff_lv[k] = use_lv
+                        // Neovim fold.c:2124: when lookahead line starts a fold (`>N`), first `-1` breaks prev fold & starts new fold!
+                        eff_mk[k] = if k == ri && nmk == 1 && use_lv >= nlv && use_lv > 0 { 1 } else { 0 }
+                        k += 1
+                    }
+                    prev_eff_after = use_lv
+                    ri = q
+                    continue
+                }
+            }
+        } else {
+            let lv_c = if eff_lv[ri] > fdn { fdn } else { eff_lv[ri] }
+            eff_lv[ri] = lv_c
+            if eff_mk[ri] == 2 {
+                prev_eff_after = if lv_c > 0 { lv_c - 1 } else { 0 }
+            } else {
+                prev_eff_after = lv_c
+            }
+        }
+        ri += 1
+    }
+
+    fold_clear_win(w)
+    var new_ids = Vec.with_capacity(16)
     var stk = Vec.with_capacity(16)
     var r: i64 = 0
     while r < n {
-        let lv = lvls[r]
-        let mk = marks[r]
+        var lv = eff_lv[r]
+        if lv > fdn { lv = fdn }
+        if lv < 0 { lv = 0 }
+        let mk = eff_mk[r]
         let row1 = r + 1
         if mk == 1 { // >N: start fold of level lv (close any >= lv at row1 - 1 first)
             let tgt = if lv > 0 { lv - 1 } else { 0 }
@@ -19362,16 +19597,12 @@ pub fn fold_apply_expr_levels(b_raw: i64, lvls: Vec[i64], marks: Vec[i64]) {
             }
             while stk.len() < lv {
                 let par = if stk.len() > 0 { stk[stk.len() - 1] } else { -1 }
-                stk.push(fold_alloc(b, row1, n, 1, par))
+                let nd = stk.len() + 1
+                let def_cl = if nd > fl_opt { 1 } else { 0 }
+                let fid = fold_alloc_win(w, b, row1, n, def_cl, par)
+                stk.push(fid); new_ids.push(fid)
             }
-        } else if mk == 2 { // <N: end fold of level lv on row1
-            while stk.len() > lv {
-                let fid = stk.pop(); g_folds_e[fid] = row1 - 1
-            }
-            while stk.len() < lv {
-                let par = if stk.len() > 0 { stk[stk.len() - 1] } else { -1 }
-                stk.push(fold_alloc(b, row1, n, 1, par))
-            }
+        } else if mk == 2 { // <N: end folds of level >= lv on row1 (outermost level wins!)
             let tgt = if lv > 0 { lv - 1 } else { 0 }
             while stk.len() > tgt {
                 let fid = stk.pop(); g_folds_e[fid] = row1
@@ -19382,7 +19613,10 @@ pub fn fold_apply_expr_levels(b_raw: i64, lvls: Vec[i64], marks: Vec[i64]) {
             }
             while stk.len() < lv {
                 let par = if stk.len() > 0 { stk[stk.len() - 1] } else { -1 }
-                stk.push(fold_alloc(b, row1, n, 1, par))
+                let nd = stk.len() + 1
+                let def_cl = if nd > fl_opt { 1 } else { 0 }
+                let fid = fold_alloc_win(w, b, row1, n, def_cl, par)
+                stk.push(fid); new_ids.push(fid)
             }
         }
         r += 1
@@ -19391,8 +19625,104 @@ pub fn fold_apply_expr_levels(b_raw: i64, lvls: Vec[i64], marks: Vec[i64]) {
         let fid = stk.pop()
         g_folds_e[fid] = n
     }
+
+    // Preserve previous open/closed state for untouched/matching folds (when not forced)
+    if force_level == 0 && prev_s.len() > 0 {
+        var ni: i64 = 0
+        while ni < new_ids.len() {
+            let fid = new_ids[ni]
+            let ns = g_folds_s[fid]; let ne = g_folds_e[fid]
+            let nd = fold_depth_of(fid)
+            var matched: i64 = 0
+            var pi: i64 = 0
+            while pi < prev_s.len() {
+                if prev_s[pi] == ns && prev_d[pi] == nd {
+                    g_folds_closed[fid] = prev_cl[pi]
+                    matched = 1
+                    break
+                }
+                pi += 1
+            }
+            if matched == 0 {
+                pi = 0
+                while pi < prev_s.len() {
+                    if prev_s[pi] == ns && prev_e[pi] == ne {
+                        g_folds_closed[fid] = prev_cl[pi]
+                        matched = 1
+                        break
+                    }
+                    pi += 1
+                }
+            }
+            if matched == 0 {
+                // Neovim fold.c:foldSplit — when an existing fold at depth `nd` is split at `ns`,
+                // the lower split inherits the parent fold's open/closed state.
+                pi = 0
+                while pi < prev_s.len() {
+                    if prev_d[pi] == nd && prev_s[pi] < ns && prev_e[pi] >= ns {
+                        g_folds_closed[fid] = prev_cl[pi]
+                        break
+                    }
+                    pi += 1
+                }
+            }
+            ni += 1
+        }
+    }
+
+    let wi = w - 1000
+    while g_win_fold_expr_tick.len() <= wi { g_win_fold_expr_tick.push(-1) }
+    g_win_fold_expr_tick[wi] = g_buf_tick[b - 1]
     while g_folds_expr_tick.len() < b { g_folds_expr_tick.push(-1) }
     g_folds_expr_tick[b - 1] = g_buf_tick[b - 1]
+
+    // Bump UI revision if fold geometry/state changed (matching Neovim fold.c:2040,2265-2271:
+    // deleting an open fold strictly before an existing unchanged fold at the same depth in
+    // foldUpdateIEMSRecurse does not set fold_changed).
+    var changed: i64 = 0
+    if new_ids.len() == prev_s.len() {
+        var ci: i64 = 0
+        while ci < new_ids.len() {
+            let fid = new_ids[ci]
+            if g_folds_s[fid] != prev_s[ci] || g_folds_e[fid] != prev_e[ci] || fold_depth_of(fid) != prev_d[ci] || g_folds_closed[fid] != prev_cl[ci] {
+                changed = 1; break
+            }
+            ci += 1
+        }
+    } else if new_ids.len() > 0 && new_ids.len() < prev_s.len() {
+        var pi: i64 = 0
+        var ni: i64 = 0
+        while ni < new_ids.len() {
+            let fid = new_ids[ni]
+            let ns = g_folds_s[fid]; let ne = g_folds_e[fid]
+            let nd = fold_depth_of(fid); let ncl = g_folds_closed[fid]
+            var matched_pi: i64 = 0
+            while pi < prev_s.len() {
+                if prev_s[pi] == ns && prev_e[pi] == ne && prev_d[pi] == nd && prev_cl[pi] == ncl {
+                    pi += 1
+                    matched_pi = 1
+                    break
+                }
+                if prev_cl[pi] != 0 || prev_d[pi] != nd || prev_e[pi] >= ns {
+                    changed = 1
+                    break
+                }
+                pi += 1
+            }
+            if changed == 1 || matched_pi == 0 { changed = 1; break }
+            ni += 1
+        }
+        if changed == 0 && pi < prev_s.len() { changed = 1 }
+    } else {
+        changed = 1
+    }
+    if changed == 1 { g_ui_rev += 1 }
+}
+
+pub fn fold_apply_expr_levels(b_raw: i64, lvls: Vec[i64], marks: Vec[i64]) {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return }
+    fold_apply_expr_levels_win(fold_win_for_buf(b), lvls, marks, 0)
 }
 
 fn fold_wrap_comment(cms: str, marker: str) -> str {
@@ -19426,18 +19756,19 @@ pub fn fold_mark_create(b_raw: i64, w_raw: i64, r1_in: i64, r2_in: i64) {
         let l2 = buf_get_line(b, r2 - 1)
         let lv2 = V.mk_list(); V.tbl_set_i(lv2, 1, V.mk_str(str.concat(l2, cl_s)))
         let _ = buf_set_lines(b, r2 - 1, r2, lv2, 1)
-        fold_from_marker(b, w)
+        fold_from_marker_win(w)
         return
     }
-    fold_add(b, r1, r2)
+    fold_add_win(w, r1, r2)
 }
 
-pub fn fold_from_syntax(b_raw: i64, w_raw: i64) {
+pub fn fold_from_syntax_win(w_raw: i64) {
     syn_ensure_init()
-    let b = resolve_buf(b_raw)
-    if buf_is_valid(b) == 0 { return }
     let w = resolve_win(w_raw)
-    fold_clear_buf(b)
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
+    if buf_is_valid(b) == 0 { return }
+    fold_clear_win(w)
     let n = buf_line_count(b)
     if n <= 0 { return }
     var stk_r = Vec.with_capacity(16)
@@ -19451,7 +19782,7 @@ pub fn fold_from_syntax(b_raw: i64, w_raw: i64) {
         var guard: i64 = 0
         while col <= ll && guard < 32 {
             guard += 1
-            var best_kind: i64 = 0 // 1=end current, 2=start new
+            var best_kind: i64 = 0
             var best_pos: i64 = ll + 1
             var best_end: i64 = ll + 1
             var best_ri: i64 = -1
@@ -19493,7 +19824,7 @@ pub fn fold_from_syntax(b_raw: i64, w_raw: i64) {
                 col = if best_end > col { best_end } else { best_pos + 1 }
             } else {
                 let par = if stk_f.len() > 0 { stk_f[stk_f.len() - 1] } else { -1 }
-                let fid = fold_alloc(b, row1, n, 1, par)
+                let fid = fold_alloc_win(w, b, row1, n, 1, par)
                 stk_r.push(best_ri)
                 stk_f.push(fid)
                 col = if best_end > col { best_end } else { best_pos + 1 }
@@ -19505,41 +19836,49 @@ pub fn fold_from_syntax(b_raw: i64, w_raw: i64) {
         let fid = stk_f.pop()
         g_folds_e[fid] = n
     }
-    while g_folds_indent_tick.len() < b { g_folds_indent_tick.push(-1) }
-    g_folds_indent_tick[b - 1] = g_buf_tick[b - 1]
-    fold_apply_level(b, V.as_int(get_option_val("foldlevel", 2, w)))
+    let wi = w - 1000
+    while g_win_fold_ind_tick.len() <= wi { g_win_fold_ind_tick.push(-1) }
+    g_win_fold_ind_tick[wi] = g_buf_tick[b - 1]
+    fold_apply_level_win(w, V.as_int(get_option_val("foldlevel", 2, w)))
 }
 
-fn fold_ensure_indent(b: i64) {
-    let w = cur_win()
+pub fn fold_from_syntax(b_raw: i64, w_raw: i64) {
+    let w = if w_raw > 0 { resolve_win(w_raw) } else { fold_win_for_buf(resolve_buf(b_raw)) }
+    fold_from_syntax_win(w)
+}
+
+fn fold_ensure_indent_win(w: i64) {
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
+    if buf_is_valid(b) == 0 { return }
     let fm = V.as_str(get_option_val("foldmethod", 2, w))
+    let wi = w - 1000
     if str.eq(fm, "indent") == 1 {
-        let bi = b - 1
-        if bi >= g_folds_indent_tick.len() || g_folds_indent_tick[bi] != g_buf_tick[bi] {
-            fold_from_indent(b)
+        if wi >= g_win_fold_ind_tick.len() || g_win_fold_ind_tick[wi] != g_buf_tick[b - 1] {
+            fold_from_indent_win(w)
         }
     } else if str.eq(fm, "marker") == 1 {
-        let bi = b - 1
-        if bi >= g_folds_indent_tick.len() || g_folds_indent_tick[bi] != g_buf_tick[bi] {
-            fold_from_marker(b, w)
+        if wi >= g_win_fold_ind_tick.len() || g_win_fold_ind_tick[wi] != g_buf_tick[b - 1] {
+            fold_from_marker_win(w)
         }
     } else if str.eq(fm, "syntax") == 1 {
-        let bi = b - 1
-        if bi >= g_folds_indent_tick.len() || g_folds_indent_tick[bi] != g_buf_tick[bi] {
-            fold_from_syntax(b, w)
+        if wi >= g_win_fold_ind_tick.len() || g_win_fold_ind_tick[wi] != g_buf_tick[b - 1] {
+            fold_from_syntax_win(w)
         }
     }
 }
 
-pub fn fold_jump_edge(b_raw: i64, row: i64, to_end: i64) -> i64 {
-    let b = resolve_buf(b_raw)
+pub fn fold_jump_edge_win(w_raw: i64, row: i64, to_end: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return -1 }
+    let b = g_win_buf[w - 1000]
     if buf_is_valid(b) == 0 { return -1 }
-    fold_ensure_indent(b)
+    fold_ensure_indent_win(w)
     var best_row: i64 = -1
     var best_span: i64 = 2147483647
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && g_folds_closed[i] == 0 && row >= g_folds_s[i] && row <= g_folds_e[i] {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && g_folds_closed[i] == 0 && row >= g_folds_s[i] && row <= g_folds_e[i] {
             let edge = if to_end == 1 { g_folds_e[i] } else { g_folds_s[i] }
             let ok = if to_end == 1 { if edge > row { 1 } else { 0 } } else { if edge < row { 1 } else { 0 } }
             let sp = g_folds_e[i] - g_folds_s[i]
@@ -19550,14 +19889,20 @@ pub fn fold_jump_edge(b_raw: i64, row: i64, to_end: i64) -> i64 {
     best_row
 }
 
-pub fn fold_jump_next(b_raw: i64, row: i64, down: i64) -> i64 {
-    let b = resolve_buf(b_raw)
+pub fn fold_jump_edge(b_raw: i64, row: i64, to_end: i64) -> i64 {
+    fold_jump_edge_win(fold_win_for_buf(resolve_buf(b_raw)), row, to_end)
+}
+
+pub fn fold_jump_next_win(w_raw: i64, row: i64, down: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return -1 }
+    let b = g_win_buf[w - 1000]
     if buf_is_valid(b) == 0 { return -1 }
-    fold_ensure_indent(b)
+    fold_ensure_indent_win(w)
     var best_row: i64 = if down == 1 { 2147483647 } else { 0 }
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b {
             let tgt = if down == 1 { g_folds_s[i] } else { g_folds_e[i] }
             if down == 1 && tgt > row && tgt < best_row { best_row = tgt }
             if down == 0 && tgt < row && tgt > best_row { best_row = tgt }
@@ -19568,27 +19913,109 @@ pub fn fold_jump_next(b_raw: i64, row: i64, down: i64) -> i64 {
     return -1
 }
 
-pub fn fold_set_at_rec(b_raw: i64, row: i64, closed: i64) {
-    let b = resolve_buf(b_raw)
-    if buf_is_valid(b) == 0 { return }
-    fold_ensure_indent(b)
+pub fn fold_jump_next(b_raw: i64, row: i64, down: i64) -> i64 {
+    fold_jump_next_win(fold_win_for_buf(resolve_buf(b_raw)), row, down)
+}
+
+pub fn fold_open_at_win(w_raw: i64, row: i64, recursive: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let b = g_win_buf[w - 1000]
+    if buf_is_valid(b) == 0 { return 0 }
+    fold_ensure_indent_win(w)
+    let fml = V.as_int(get_option_val("foldminlines", 2, w))
+    if recursive == 1 {
+        var found: i64 = 0
+        var i: i64 = 0
+        while i < g_folds_buf.len() {
+            if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+                found = 1
+                if g_folds_closed[i] != 0 { g_folds_closed[i] = 0; g_ui_rev += 1 }
+            }
+            i += 1
+        }
+        return found
+    }
+    // Single-level open (`zo` / `:foldopen`): open OUTERMOST closed fold containing `row`!
+    var has_any: i64 = 0
+    var best: i64 = -1
+    var best_span: i64 = -1
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
-            g_folds_closed[i] = closed
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+            has_any = 1
+            let sp = g_folds_e[i] - g_folds_s[i]
+            if g_folds_closed[i] == 1 && sp >= fml && sp > best_span {
+                best_span = sp; best = i
+            }
         }
         i += 1
     }
+    if best >= 0 {
+        g_folds_closed[best] = 0
+        g_ui_rev += 1
+        return 1
+    }
+    has_any
 }
 
-pub fn fold_level(b_raw: i64, row: i64) -> i64 {
-    let b = resolve_buf(b_raw)
+pub fn fold_close_at_win(w_raw: i64, row: i64, recursive: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let b = g_win_buf[w - 1000]
+    if buf_is_valid(b) == 0 { return 0 }
+    fold_ensure_indent_win(w)
+    let fml = V.as_int(get_option_val("foldminlines", 2, w))
+    if recursive == 1 {
+        var found: i64 = 0
+        var i: i64 = 0
+        while i < g_folds_buf.len() {
+            if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+                found = 1
+                if g_folds_closed[i] != 1 { g_folds_closed[i] = 1; g_ui_rev += 1 }
+            }
+            i += 1
+        }
+        return found
+    }
+    // Single-level close (`zc` / `:foldclose`): close INNERMOST open fold containing `row`!
+    var has_any: i64 = 0
+    var best: i64 = -1
+    var best_span: i64 = 2147483647
+    var i: i64 = 0
+    while i < g_folds_buf.len() {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+            has_any = 1
+            let sp = g_folds_e[i] - g_folds_s[i]
+            if g_folds_closed[i] == 0 && sp >= fml && sp <= best_span {
+                best_span = sp; best = i
+            }
+        }
+        i += 1
+    }
+    if best >= 0 {
+        g_folds_closed[best] = 1
+        g_ui_rev += 1
+        return 1
+    }
+    has_any
+}
+
+pub fn fold_set_at_rec(b_raw: i64, row: i64, closed: i64) {
+    let w = fold_win_for_buf(resolve_buf(b_raw))
+    if closed == 0 { let _ = fold_open_at_win(w, row, 1) } else { let _ = fold_close_at_win(w, row, 1) }
+}
+
+pub fn fold_level_win(w_raw: i64, row: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let b = g_win_buf[w - 1000]
     if buf_is_valid(b) == 0 || row < 1 || row > buf_line_count(b) { return 0 }
-    fold_ensure_indent(b)
+    fold_ensure_indent_win(w)
     var lvl: i64 = 0
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
             lvl += 1
         }
         i += 1
@@ -19596,39 +20023,130 @@ pub fn fold_level(b_raw: i64, row: i64) -> i64 {
     lvl
 }
 
-pub fn fold_apply_level(b_raw: i64, lvl: i64) {
-    let b = resolve_buf(b_raw)
-    if buf_is_valid(b) == 0 { return }
+pub fn fold_level(b_raw: i64, row: i64) -> i64 {
+    fold_level_win(fold_win_for_buf(resolve_buf(b_raw)), row)
+}
+
+pub fn fold_max_level_win(w_raw: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let b = g_win_buf[w - 1000]
+    if buf_is_valid(b) == 0 { return 0 }
+    fold_ensure_indent_win(w)
+    var max_d: i64 = 0
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b {
-            var depth: i64 = 1
-            var j: i64 = 0
-            while j < g_folds_buf.len() {
-                if j != i && g_folds_dead[j] == 0 && g_folds_buf[j] == b && g_folds_s[j] <= g_folds_s[i] && g_folds_e[j] >= g_folds_e[i] {
-                    depth += 1
-                }
-                j += 1
-            }
-            g_folds_closed[i] = if depth > lvl { 1 } else { 0 }
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b {
+            let d = fold_depth_of(i)
+            if d > max_d { max_d = d }
         }
         i += 1
     }
+    max_d
 }
 
-pub fn fold_closed(b_raw: i64, row: i64) -> i64 {
+// Exact Neovim fold_info(wp, lnum):
+// out[0]=fi_level, out[1]=fi_lnum, out[2]=fi_low_level, out[3]=fi_lines,
+// out[4]=fc_start, out[5]=fc_end, out[6]=fc_level (depth of outermost closed fold)
+pub fn fold_info_win(w_raw: i64, row: i64, out: Vec[i64]) {
+    out.clear()
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 {
+        out.push(0); out.push(0); out.push(0); out.push(0); out.push(-1); out.push(-1); out.push(0)
+        return
+    }
+    let b = g_win_buf[w - 1000]
+    if buf_is_valid(b) == 0 || row < 1 || row > buf_line_count(b) || V.as_bool_i64(get_option_val("foldenable", 2, w)) == 0 {
+        out.push(0); out.push(0); out.push(0); out.push(0); out.push(-1); out.push(-1); out.push(0)
+        return
+    }
+    fold_ensure_indent_win(w)
+    let fml = V.as_int(get_option_val("foldminlines", 2, w))
+    var level: i64 = 0
+    var fi_lnum: i64 = 0
+    var fi_low_level: i64 = 999999
+    var best_inner_span: i64 = 2147483647
+    var best_cl_s: i64 = -1
+    var best_cl_e: i64 = -1
+    var best_cl_span: i64 = -1
+    var best_cl_lvl: i64 = 0
+    var i: i64 = 0
+    while i < g_folds_buf.len() {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+            let d = fold_depth_of(i)
+            let sp = g_folds_e[i] - g_folds_s[i]
+            if d > level { level = d }
+            if sp <= best_inner_span {
+                best_inner_span = sp
+                fi_lnum = g_folds_s[i]
+            }
+            if g_folds_s[i] == row && d < fi_low_level {
+                fi_low_level = d
+            }
+            if g_folds_closed[i] == 1 && sp >= fml && sp > best_cl_span {
+                best_cl_span = sp
+                best_cl_s = g_folds_s[i]
+                best_cl_e = g_folds_e[i]
+                best_cl_lvl = d
+            }
+        }
+        i += 1
+    }
+    var fi_lines: i64 = 0
+    if best_cl_s > 0 {
+        level = best_cl_lvl
+        fi_lnum = best_cl_s
+        fi_lines = best_cl_e - best_cl_s + 1
+        if fi_low_level > level { fi_low_level = level }
+    } else if fi_low_level == 999999 {
+        fi_low_level = level + 1
+    }
+    out.push(level)
+    out.push(fi_lnum)
+    out.push(fi_low_level)
+    out.push(fi_lines)
+    out.push(best_cl_s)
+    out.push(best_cl_e)
+    out.push(best_cl_lvl)
+}
+
+pub fn fold_apply_level_win(w_raw: i64, lvl: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
+    if buf_is_valid(b) == 0 { return }
+    var changed: i64 = 0
+    var i: i64 = 0
+    while i < g_folds_buf.len() {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b {
+            let depth = fold_depth_of(i)
+            let want = if depth > lvl { 1 } else { 0 }
+            if g_folds_closed[i] != want { g_folds_closed[i] = want; changed = 1 }
+        }
+        i += 1
+    }
+    if changed == 1 { g_ui_rev += 1 }
+}
+
+pub fn fold_apply_level(b_raw: i64, lvl: i64) {
     let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return }
+    fold_apply_level_win(fold_win_for_buf(b), lvl)
+}
+
+pub fn fold_closed_win(w_raw: i64, row: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return -1 }
+    let b = g_win_buf[w - 1000]
     if buf_is_valid(b) == 0 || row < 1 || row > buf_line_count(b) { return -1 }
-    let w_chk = win_find_by_buf(b)
-    let w_use = if w_chk > 0 { w_chk } else { cur_win() }
-    if V.as_bool_i64(get_option_val("foldenable", 2, w_use)) == 0 { return -1 }
-    fold_ensure_indent(b)
-    let fml = V.as_int(get_option_val("foldminlines", 2, w_use))
+    if V.as_bool_i64(get_option_val("foldenable", 2, w)) == 0 { return -1 }
+    fold_ensure_indent_win(w)
+    let fml = V.as_int(get_option_val("foldminlines", 2, w))
     var best_s: i64 = -1
     var best_span: i64 = -1
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && g_folds_closed[i] == 1 && row >= g_folds_s[i] && row <= g_folds_e[i] {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && g_folds_closed[i] == 1 && row >= g_folds_s[i] && row <= g_folds_e[i] {
             let sp = g_folds_e[i] - g_folds_s[i]
             if sp >= fml && sp > best_span { best_span = sp; best_s = g_folds_s[i] }
         }
@@ -19637,16 +20155,23 @@ pub fn fold_closed(b_raw: i64, row: i64) -> i64 {
     best_s
 }
 
-pub fn fold_closed_end(b_raw: i64, row: i64) -> i64 {
-    let b = resolve_buf(b_raw)
+pub fn fold_closed(b_raw: i64, row: i64) -> i64 {
+    fold_closed_win(fold_win_for_buf(resolve_buf(b_raw)), row)
+}
+
+pub fn fold_closed_end_win(w_raw: i64, row: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return -1 }
+    let b = g_win_buf[w - 1000]
     if buf_is_valid(b) == 0 || row < 1 || row > buf_line_count(b) { return -1 }
-    fold_ensure_indent(b)
-    let fml = V.as_int(get_option_val("foldminlines", 2, cur_win()))
+    if V.as_bool_i64(get_option_val("foldenable", 2, w)) == 0 { return -1 }
+    fold_ensure_indent_win(w)
+    let fml = V.as_int(get_option_val("foldminlines", 2, w))
     var best_e: i64 = -1
     var best_span: i64 = -1
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && g_folds_closed[i] == 1 && row >= g_folds_s[i] && row <= g_folds_e[i] {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && g_folds_closed[i] == 1 && row >= g_folds_s[i] && row <= g_folds_e[i] {
             let sp = g_folds_e[i] - g_folds_s[i]
             if sp >= fml && sp > best_span { best_span = sp; best_e = g_folds_e[i] }
         }
@@ -19655,9 +20180,13 @@ pub fn fold_closed_end(b_raw: i64, row: i64) -> i64 {
     best_e
 }
 
-fn fold_adjust_rec(b: i64, parent: i64, l1: i64, l2: i64, delta: i64) {
+pub fn fold_closed_end(b_raw: i64, row: i64) -> i64 {
+    fold_closed_end_win(fold_win_for_buf(resolve_buf(b_raw)), row)
+}
+
+fn fold_adjust_rec_win(w: i64, b: i64, parent: i64, l1: i64, l2: i64, delta: i64) {
     var ch = Vec.with_capacity(16)
-    fold_children_sorted(b, parent, ch)
+    fold_children_sorted_win(w, b, parent, ch)
     var i: i64 = 0
     while i < ch.len() {
         let f = ch[i]
@@ -19668,20 +20197,16 @@ fn fold_adjust_rec(b: i64, parent: i64, l1: i64, l2: i64, delta: i64) {
             // Strictly below edited range: shift entire subtree
             if delta != 0 { fold_shift_subtree(f, delta) }
         } else if fs >= l1 && fe <= l2 {
-            // Completely inside deleted/replaced range: remove if shrunk/deleted
             if l2 >= l1 && delta < 0 { fold_kill_subtree(f) }
         } else if fs < l1 && fe > l2 {
-            // Encompasses edited range: recurse & adjust end
-            fold_adjust_rec(b, f, l1, l2, delta)
+            fold_adjust_rec_win(w, b, f, l1, l2, delta)
             g_folds_e[f] = fe + delta
             if g_folds_e[f] < g_folds_s[f] { fold_kill_subtree(f) }
         } else if fs < l1 && fe >= l1 && fe <= l2 {
-            // Ends inside deleted/replaced range: truncate before l1 (or adjust by delta)
             let new_e = if delta < 0 { l1 - 1 } else { fe + delta }
             fold_truncate(f, new_e)
         } else if fs >= l1 && fs <= l2 && fe > l2 {
-            // Starts inside deleted/replaced range: only shift start if fs fell in deleted tail past l2 + delta
-            fold_adjust_rec(b, f, l1, l2, delta)
+            fold_adjust_rec_win(w, b, f, l1, l2, delta)
             let new_end_r = l2 + delta
             if fs > new_end_r { g_folds_s[f] = new_end_r + 1 }
             g_folds_e[f] = fe + delta
@@ -19693,40 +20218,41 @@ fn fold_adjust_rec(b: i64, parent: i64, l1: i64, l2: i64, delta: i64) {
 
 pub fn fold_adjust_lines(b: i64, l1: i64, l2: i64, delta: i64) {
     if g_folds_buf.len() == 0 { return }
-    fold_adjust_rec(b, -1, l1, l2, delta)
+    var wi: i64 = 0
+    while wi < g_win_valid.len() {
+        if g_win_valid[wi] == 1 && g_win_buf[wi] == b {
+            fold_adjust_rec_win(1000 + wi, b, -1, l1, l2, delta)
+        }
+        wi += 1
+    }
 }
 
 // Exact port of Neovim fold.c:foldMoveRange (dest > line2)
-fn fold_move_rec(b: i64, parent: i64, line1: i64, line2: i64, dest: i64) {
+fn fold_move_rec_win(w: i64, b: i64, parent: i64, line1: i64, line2: i64, dest: i64) {
     let range_len = line2 - line1 + 1
     let move_len = dest - line2
     var ch = Vec.with_capacity(16)
-    fold_children_sorted(b, parent, ch)
+    fold_children_sorted_win(w, b, parent, ch)
     let nc = ch.len()
     if nc == 0 { return }
-    // Find first fold with end >= line1 - 1 (at_start: contains line1 - 1)
     var idx: i64 = 0
     while idx < nc && g_folds_e[ch[idx]] < line1 - 1 { idx += 1 }
     if idx < nc && g_folds_s[ch[idx]] <= line1 - 1 && g_folds_e[ch[idx]] >= line1 - 1 {
         let f = ch[idx]
         if g_folds_e[f] > dest {
-            // Case 4: move is strictly inside fold f -> recurse into children
-            fold_move_rec(b, f, line1, line2, dest)
+            fold_move_rec_win(w, b, f, line1, line2, dest)
             return
         } else if g_folds_e[f] > line2 {
-            // Case 3: fold starts < line1 and ends in (line2, dest] -> remove nested in [line1, line2] and shrink
-            fold_adjust_rec(b, f, line1, line2, -range_len)
+            fold_adjust_rec_win(w, b, f, line1, line2, -range_len)
             g_folds_e[f] = g_folds_e[f] - range_len
         } else {
-            // Case 2: fold ends inside [line1 - 1, line2] -> truncate at line1 - 1
             fold_truncate(f, line1 - 1)
         }
         idx += 1
     }
-    if idx >= nc || g_folds_s[ch[idx]] > dest { return } // Case 10
+    if idx >= nc || g_folds_s[ch[idx]] > dest { return }
     let f0 = ch[idx]
     if g_folds_s[f0] > line2 {
-        // Cases 8 & 9: all folds start after line2
         while idx < nc && g_folds_e[ch[idx]] <= dest {
             fold_shift_subtree(ch[idx], -range_len)
             idx += 1
@@ -19738,10 +20264,8 @@ fn fold_move_rec(b: i64, parent: i64, line1: i64, line2: i64, dest: i64) {
         return
     }
     if g_folds_e[f0] > dest {
-        // Case 7: fold starts in [line1, line2] and ends > dest -> remove nested in [line2+1, dest] & shift/shrink
-        // Keep children > dest at their absolute positions (since f0's end doesn't change!)
         var ch7 = Vec.with_capacity(16)
-        fold_children_sorted(b, f0, ch7)
+        fold_children_sorted_win(w, b, f0, ch7)
         var ci: i64 = 0
         while ci < ch7.len() {
             let cf = ch7[ci]
@@ -19753,7 +20277,7 @@ fn fold_move_rec(b: i64, parent: i64, line1: i64, line2: i64, dest: i64) {
             } else if g_folds_s[cf] > line2 && g_folds_e[cf] <= dest {
                 fold_kill_subtree(cf)
             } else if g_folds_s[cf] > line2 && g_folds_s[cf] <= dest && g_folds_e[cf] > dest {
-                fold_adjust_rec(b, cf, line2 + 1, dest, 0)
+                fold_adjust_rec_win(w, b, cf, line2 + 1, dest, 0)
                 g_folds_s[cf] = dest + 1
                 if g_folds_e[cf] < g_folds_s[cf] { fold_kill_subtree(cf) }
             }
@@ -19762,7 +20286,6 @@ fn fold_move_rec(b: i64, parent: i64, line1: i64, line2: i64, dest: i64) {
         g_folds_s[f0] = g_folds_s[f0] + move_len
         return
     }
-    // Cases 5 & 6: fold(s) starting in [line1, line2] and possibly folds in (line2, dest]
     while idx < nc && g_folds_s[ch[idx]] <= dest {
         let f = ch[idx]
         if g_folds_s[f] <= line2 {
@@ -19779,35 +20302,39 @@ fn fold_move_rec(b: i64, parent: i64, line1: i64, line2: i64, dest: i64) {
 pub fn fold_move_range(b_raw: i64, line1: i64, line2: i64, dest: i64) {
     let b = resolve_buf(b_raw)
     if buf_is_valid(b) == 0 { return }
-    let fm = V.as_str(get_option_val("foldmethod", 2, cur_win()))
+    let w = fold_win_for_buf(b)
+    let fm = V.as_str(get_option_val("foldmethod", 2, w))
     if str.eq(fm, "indent") == 1 {
-        fold_from_indent(b)
+        fold_from_indent_win(w)
         return
     }
     if dest >= line2 {
-        fold_move_rec(b, -1, line1, line2, dest)
+        fold_move_rec_win(w, b, -1, line1, line2, dest)
     } else if dest < line1 - 1 {
-        fold_move_rec(b, -1, dest + 1, line1 - 1, line2)
+        fold_move_rec_win(w, b, -1, dest + 1, line1 - 1, line2)
     }
 }
 
-pub fn fold_del_at(b: i64, row: i64, recursive: i64) {
+pub fn fold_del_at_win(w_raw: i64, row: i64, recursive: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
     if recursive == 1 {
         var i: i64 = 0
         while i < g_folds_buf.len() {
-            if g_folds_dead[i] == 0 && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+            if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
                 g_folds_dead[i] = 1
             }
             i += 1
         }
+        g_ui_rev += 1
         return
     }
-    // Delete innermost fold containing `row` (and re-parent its children to its parent)
     var best: i64 = -1
     var best_span: i64 = 1000000000
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
             let sp = g_folds_e[i] - g_folds_s[i]
             if sp <= best_span { best_span = sp; best = i }
         }
@@ -19821,17 +20348,30 @@ pub fn fold_del_at(b: i64, row: i64, recursive: i64) {
             if g_folds_dead[ci] == 0 && g_folds_parent[ci] == best { g_folds_parent[ci] = bp }
             ci += 1
         }
+        g_ui_rev += 1
     }
 }
 
-pub fn fold_del_all(b: i64) {
-    fold_clear_buf(b)
+pub fn fold_del_at(b: i64, row: i64, recursive: i64) {
+    fold_del_at_win(fold_win_for_buf(b), row, recursive)
 }
 
-pub fn fold_has_at(b: i64, row: i64) -> i64 {
+pub fn fold_del_all_win(w_raw: i64) {
+    fold_clear_win(w_raw)
+    g_ui_rev += 1
+}
+
+pub fn fold_del_all(b: i64) {
+    fold_del_all_win(fold_win_for_buf(b))
+}
+
+pub fn fold_has_at_win(w_raw: i64, row: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let b = g_win_buf[w - 1000]
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
             return 1
         }
         i += 1
@@ -19839,32 +20379,139 @@ pub fn fold_has_at(b: i64, row: i64) -> i64 {
     0
 }
 
+pub fn fold_has_at(b: i64, row: i64) -> i64 {
+    fold_has_at_win(fold_win_for_buf(b), row)
+}
+
 pub fn fold_set_at(b: i64, row: i64, closed: i64) {
+    let w = fold_win_for_buf(b)
+    if closed == 0 { let _ = fold_open_at_win(w, row, 1) } else { let _ = fold_close_at_win(w, row, 1) }
+}
+
+pub fn fold_set_all_win(w_raw: i64, closed: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return }
+    let b = g_win_buf[w - 1000]
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && row >= g_folds_s[i] && row <= g_folds_e[i] {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b {
             if g_folds_closed[i] != closed { g_folds_closed[i] = closed; g_ui_rev += 1 }
         }
         i += 1
     }
 }
+
 pub fn fold_set_all(b: i64, closed: i64) {
-    var i: i64 = 0
-    while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b {
-            if g_folds_closed[i] != closed { g_folds_closed[i] = closed; g_ui_rev += 1 }
-        }
-        i += 1
-    }
+    fold_set_all_win(fold_win_for_buf(b), closed)
 }
-pub fn fold_is_hidden(b: i64, row: i64) -> i64 {
+
+pub fn fold_is_hidden_win(w_raw: i64, row: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let b = g_win_buf[w - 1000]
     var i: i64 = 0
     while i < g_folds_buf.len() {
-        if g_folds_dead[i] == 0 && g_folds_buf[i] == b && g_folds_closed[i] == 1 && row > g_folds_s[i] && row <= g_folds_e[i] {
+        if g_folds_dead[i] == 0 && g_folds_win[i] == w && g_folds_buf[i] == b && g_folds_closed[i] == 1 && row > g_folds_s[i] && row <= g_folds_e[i] {
             return 1
         }
         i += 1
     }
+    0
+}
+
+pub fn fold_is_hidden(b: i64, row: i64) -> i64 {
+    fold_is_hidden_win(fold_win_for_buf(b), row)
+}
+
+// :diffget (is_put=0) / :diffput (is_put=1) hunk transfer between diff windows in current tab
+pub fn diff_transfer_hunk(w_raw: i64, r1: i64, r2: i64, is_put: i64, target_spec: str) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 1 }
+    if V.as_bool_i64(get_option_val("diff", 2, w)) == 0 {
+        set_err("E99: Current buffer is not in diff mode"); return 1
+    }
+    let cur_b = g_win_buf[w - 1000]
+    var ord = Vec.with_capacity(16)
+    tab_win_order(g_win_tab[w - 1000], ord)
+    var other_w: i64 = 0
+    var oi: i64 = 0
+    while oi < ord.len() {
+        let wh = ord[oi]
+        if wh != w && V.as_bool_i64(get_option_val("diff", 2, wh)) == 1 && g_win_buf[wh - 1000] != cur_b {
+            if str.len(target_spec) == 0 {
+                other_w = wh; break
+            } else {
+                let tb = g_win_buf[wh - 1000]
+                if str.to_i64(target_spec) == tb || str.contains(buf_get_name(tb), target_spec) == 1 {
+                    other_w = wh; break
+                }
+            }
+        }
+        oi += 1
+    }
+    if other_w == 0 {
+        set_err("E101: More than two buffers in diff mode, don't know which one to use"); return 1
+    }
+    let src_w = if is_put == 1 { w } else { other_w }
+    let dst_w = if is_put == 1 { other_w } else { w }
+    let src_b = g_win_buf[src_w - 1000]
+    let dst_b = g_win_buf[dst_w - 1000]
+    let na = buf_line_count(src_b); let nb = buf_line_count(dst_b)
+    let al = V.mk_list()
+    var li: i64 = 0
+    while li < na { V.tbl_set_i(al, li + 1, V.mk_str(buf_get_line(src_b, li))); li += 1 }
+    let bl = V.mk_list()
+    li = 0
+    while li < nb { V.tbl_set_i(bl, li + 1, V.mk_str(buf_get_line(dst_b, li))); li += 1 }
+    var ma = Vec.with_capacity(na + 1); var mb = Vec.with_capacity(nb + 1)
+    var z: i64 = 0
+    while z < na { ma.push(-1); z += 1 }
+    z = 0
+    while z < nb { mb.push(-1); z += 1 }
+    if na > 0 && nb > 0 { diff_patience_match(al, bl, 0, na, 0, nb, ma, mb) }
+    // Collect diff hunks (sa..ea in src_b, sb..eb in dst_b, 0-indexed half-open)
+    var h_sa = Vec.with_capacity(8); var h_ea = Vec.with_capacity(8)
+    var h_sb = Vec.with_capacity(8); var h_eb = Vec.with_capacity(8)
+    var ia: i64 = 0; var ib: i64 = 0
+    while ia < na || ib < nb {
+        if ia < na && ib < nb && ma[ia] == ib {
+            ia += 1; ib += 1
+        } else {
+            let sa = ia; let sb = ib
+            while ia < na && ma[ia] < 0 { ia += 1 }
+            while ib < nb && mb[ib] < 0 { ib += 1 }
+            h_sa.push(sa); h_ea.push(ia); h_sb.push(sb); h_eb.push(ib)
+        }
+    }
+    if h_sa.len() == 0 { return 0 }
+    // Find hunk overlapping [r1, r2] (1-based in current window `w`)
+    let q1 = r1 - 1; let q2 = r2 - 1
+    var best_hi: i64 = -1
+    var hi: i64 = 0
+    while hi < h_sa.len() {
+        let cs = if is_put == 1 { h_sa[hi] } else { h_sb[hi] }
+        let ce = if is_put == 1 { h_ea[hi] } else { h_eb[hi] }
+        let overlaps = if ce > cs {
+            if q1 < ce && q2 >= cs { 1 } else { 0 }
+        } else {
+            // Pure insertion hunk at position cs (touches line cs or cs - 1)
+            if (q1 <= cs && q2 >= cs) || (cs > 0 && q1 <= cs - 1 && q2 >= cs - 1) { 1 } else { 0 }
+        }
+        if overlaps == 1 { best_hi = hi; break }
+        hi += 1
+    }
+    if best_hi < 0 && h_sa.len() == 1 { best_hi = 0 }
+    if best_hi < 0 { return 0 }
+    let sa_f = h_sa[best_hi]; let ea_f = h_ea[best_hi]
+    let sb_f = h_sb[best_hi]; let eb_f = h_eb[best_hi]
+    let rep = V.mk_list()
+    var k = sa_f
+    while k < ea_f {
+        V.tbl_push(rep, V.mk_str(buf_get_line(src_b, k)))
+        k += 1
+    }
+    let _ = buf_set_lines(dst_b, sb_f, eb_f, rep, 1)
+    diff_update_tab(g_win_tab[w - 1000])
     0
 }
 
@@ -20568,7 +21215,7 @@ pub fn chan_is_trusted(cid: i64) -> i64 {
 }
 pub fn chan_set_client(cid: i64, info: i64) { if chan_is_valid(cid) == 1 { g_ch_client[cid - 1] = info } }
 pub fn set_tui_size(r: i64, c: i64) {
-    if r >= 3 && c >= 10 { g_tui_rows = r; g_tui_cols = c; recompute_ui_size() }
+    if r >= 2 && c >= 10 { g_tui_rows = r; g_tui_cols = c; recompute_ui_size() }
 }
 pub fn recompute_ui_size() {
     var mr: i64 = 0

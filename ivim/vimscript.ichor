@@ -2639,38 +2639,21 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         }
         return V.mk_str(RX.vim_substitute(subj, pat, sub, glb, 0))
     }
+    if str.eq(name, "foldtext") == 1 {
+        return eval_default_foldtext(ST.cur_win(), ST.cur_buf())
+    }
     if str.eq(name, "foldtextresult") == 1 {
         let ln = V.as_int(V.tbl_get_i(args, 1))
+        let w_fr = ST.cur_win()
         let b = ST.cur_buf()
-        let fc = ST.fold_closed(b, ln)
+        ensure_fold_expr_win(w_fr, host)
+        let fc = ST.fold_closed_win(w_fr, ln)
         if fc <= 0 { return V.mk_str("") }
-        let fe = ST.fold_closed_end(b, ln)
-        let fl = ST.fold_level(b, ln)
-        let gv = ST.vars_v()
-        V.tbl_set_s(gv, "foldstart", V.mk_int(fc))
-        V.tbl_set_s(gv, "foldend", V.mk_int(fe))
-        V.tbl_set_s(gv, "foldlevel", V.mk_int(fl))
-        var dsb = StringBuilder.with_capacity(fl + 2)
-        var di: i64 = 0
-        while di < fl { dsb.push_byte(45); di += 1 }
-        V.tbl_set_s(gv, "folddashes", V.mk_str(dsb.finish()))
-        let fdt = V.as_str(ST.get_option_val("foldtext", -1, 0))
-        if str.len(fdt) == 0 { return V.mk_str(ST.buf_get_line(b, fc)) }
-        let dbg = V.as_str(ST.get_option_val("debug", 0, 0))
-        let prev_e = ST.last_err()
-        ST.set_err("")
-        let rv = eval_expr(fdt, host)
-        let ne = ST.last_err()
-        if str.len(ne) > 0 {
-            if str.contains(dbg, "throw") == 1 {
-                if str.eq(fdt, "v:lua.()") == 0 && str.contains(ne, "v:lua.()") == 1 && str.eq(fdt, "+v:lua.()") == 1 {
-                    ST.set_err("E15: Invalid expression: \"+v:lua.()\"")
-                }
-                return V.mk_str("")
-            }
-            ST.set_err(prev_e)
-            return V.mk_str("")
-        }
+        let fe = ST.fold_closed_end_win(w_fr, ln)
+        var fi_v = Vec.with_capacity(7)
+        ST.fold_info_win(w_fr, ln, fi_v)
+        let fl = if fi_v.len() > 6 && fi_v[6] > 0 { fi_v[6] } else { ST.fold_level_win(w_fr, ln) }
+        let rv = eval_foldtext_for_win(w_fr, b, fc, fe, fl, 1, host)
         return V.mk_str(V.as_str(rv))
     }
     if str.eq(name, "sort") == 1 {
@@ -3348,7 +3331,7 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         }
     }
     if str.eq(name, "foldclosed") == 1 || str.eq(name, "foldclosedend") == 1 || str.eq(name, "foldlevel") == 1 {
-        ensure_fold_expr(ST.cur_buf(), host)
+        ensure_fold_expr_win(ST.cur_win(), host)
     }
     let br_v = AC.call_builtin_fn(name, args)
     if AC.last_fn_missing() == 1 && str.len(ST.last_err()) == 0 {
@@ -7348,6 +7331,13 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         let dreg = if str.len(arg) > 0 && str.byte_at(arg, 0) != 32 { str.slice(arg, 0, 1) } else { "" }
         if str.eq(dreg, "_") == 0 { ST.reg_record_delete_list(dreg, lv_d, 1, 0) }
         let _ = ST.buf_set_lines(b, dr1 - 1, dr2, V.mk_list(), 1)
+        let n_after_d = ST.buf_line_count(b)
+        let cur_r_d = if dr1 <= n_after_d { dr1 } else if n_after_d > 0 { n_after_d } else { 1 }
+        let ln_d = ST.buf_get_line(b, cur_r_d - 1)
+        var nb_d: i64 = 0
+        while nb_d < str.len(ln_d) && (str.byte_at(ln_d, nb_d) == 32 || str.byte_at(ln_d, nb_d) == 9) { nb_d += 1 }
+        if nb_d >= str.len(ln_d) && str.len(ln_d) > 0 { nb_d = str.len(ln_d) - 1 }
+        let _ = ST.win_set_cursor(w, cur_r_d, nb_d)
         if str.eq(dreg, "_") == 0 && ST.in_textyankpost() == 0 && ST.is_noautocmd() == 0 && mod_noa == 0 && ST.has_autocmd_for("TextYankPost") == 1 {
             ST.set_in_textyankpost(1)
             let prev_vev_d = V.tbl_get_s(ST.vars_v(), "event")
@@ -7940,6 +7930,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             } else {
                 let _ = ST.buf_load_file(b, cur_nm_e0)
             }
+            do_modelines_for_buf(b, host)
         }
         if is_view == 1 {
             let _ = ST.set_option_val("readonly", VID_TRUE, 1, ST.cur_buf(), "set")
@@ -10341,29 +10332,33 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         ST.fold_mark_create(b, w, r1, r2); return 0
     }
     if str.eq(cname, "foldopen") == 1 || str.eq(cname, "foldo") == 1 {
-        ensure_fold_expr(b, host)
-        if bang == 1 { ST.fold_set_all(b, 0) }
-        else {
-            var found_f: i64 = 0
-            var fr = r1
-            while fr <= r2 {
-                if ST.fold_has_at(b, fr) == 1 { ST.fold_set_at(b, fr, 0); found_f = 1 }
-                fr += 1
-            }
-            if found_f == 0 {
-                let em_fo = "Vim(foldopen):E490: No fold found"
-                ST.set_err(em_fo); ST.set_errmsg_var("E490: No fold found")
-                if g_vs_try_depth == 0 { ST.emit_msg(em_fo, 1) }
-                return 1
-            }
+        ensure_fold_expr_win(w, host)
+        var found_f: i64 = 0
+        var fr = r1
+        while fr <= r2 {
+            if ST.fold_open_at_win(w, fr, bang) == 1 { found_f = 1 }
+            fr += 1
+        }
+        if found_f == 0 {
+            let em_fo = "Vim(foldopen):E490: No fold found"
+            ST.set_err(em_fo); ST.set_errmsg_var("E490: No fold found")
+            if g_vs_try_depth == 0 { ST.emit_msg(em_fo, 1) }
+            return 1
         }
         return 0
     }
     if str.eq(cname, "foldclose") == 1 || str.eq(cname, "foldc") == 1 {
-        ensure_fold_expr(b, host)
-        if bang == 1 { ST.fold_set_all(b, 1) }
-        else {
-            var fr = r1; while fr <= r2 { ST.fold_set_at(b, fr, 1); fr += 1 }
+        ensure_fold_expr_win(w, host)
+        var found_fc: i64 = 0
+        var fr = r1
+        while fr <= r2 {
+            if ST.fold_close_at_win(w, fr, bang) == 1 { found_fc = 1 }
+            fr += 1
+        }
+        if found_fc == 0 && g_vs_try_depth > 0 {
+            let em_fc = "Vim(foldclose):E490: No fold found"
+            ST.set_err(em_fc); ST.set_errmsg_var("E490: No fold found")
+            return 1
         }
         return 0
     }
@@ -11635,10 +11630,10 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         return 0
     }
     if str.eq(cname, "move") == 1 || str.eq(cname, "m") == 1 {
-        ensure_fold_expr(b, host)
+        ensure_fold_expr_win(w, host)
         if has_range == 0 {
-            let fcs = ST.fold_closed(b, r1)
-            let fce = ST.fold_closed_end(b, r2)
+            let fcs = ST.fold_closed_win(w, r1)
+            let fce = ST.fold_closed_end_win(w, r2)
             if fcs > 0 && fcs < r1 { r1 = fcs }
             if fce > 0 && fce > r2 { r2 = fce }
         }
@@ -11651,7 +11646,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             let cnt = r2 - r1 + 1
             ST.buf_move_lines_with_extmarks(b, r1 - 1, r2 - 1, dest)
             ST.fold_move_range(b, r1, r2, dest)
-            ensure_fold_expr(b, host)
+            ensure_fold_expr_win(w, host)
             let new_c = if dest > r2 { dest } else { dest + cnt }
             let _ = ST.win_set_cursor(w, if new_c < 1 { 1 } else { new_c }, 0)
         }
@@ -11862,6 +11857,8 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         let _ = ST.set_option_val("scrollbind", V.mk_bool(1), 2, w, "setlocal")
         let _ = ST.set_option_val("cursorbind", V.mk_bool(1), 2, w, "setlocal")
         let _ = ST.set_option_val("wrap", V.mk_bool(0), 2, w, "setlocal")
+        let _ = ST.set_option_val("foldmethod", V.mk_str("diff"), 2, w, "setlocal")
+        let _ = ST.set_option_val("foldlevel", V.mk_int(0), 2, w, "setlocal")
         let dopt_s = V.as_str(ST.get_option_val("diffopt", 0, 0))
         var dfc_val = "2"
         var doi: i64 = 0
@@ -11886,6 +11883,16 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         if mod_noa == 0 && ST.au_ev_count() > 0 { let _ = host(HB_FLUSH_AU, V.mk_list()) }
         if str.len(ST.last_err()) > 0 { return 1 }
         return 0
+    }
+    if str.eq(cname, "diffget") == 1 || str.eq(cname, "diffg") == 1 {
+        let rc_dg = ST.diff_transfer_hunk(w, r1, r2, 0, AC.trim_ws(arg))
+        if rc_dg != 0 && str.len(ST.last_err()) > 0 { ST.emit_msg(ST.last_err(), 1) }
+        return rc_dg
+    }
+    if str.eq(cname, "diffput") == 1 || str.eq(cname, "diffp") == 1 {
+        let rc_dp = ST.diff_transfer_hunk(w, r1, r2, 1, AC.trim_ws(arg))
+        if rc_dp != 0 && str.len(ST.last_err()) > 0 { ST.emit_msg(ST.last_err(), 1) }
+        return rc_dp
     }
     if str.eq(cname, "diffoff") == 1 {
         if bang == 1 {
@@ -13944,13 +13951,202 @@ fn exec_let_cmd(arg: str, host: fn(i64, i64) -> i64) -> i64 {
     0
 }
 
-fn ensure_fold_expr(b: i64, host: fn(i64, i64) -> i64) {
-    if ST.fold_needs_expr(b) == 0 { return }
-    let fex_v = ST.get_option_val("foldexpr", 2, ST.cur_win())
+fn foldtext_cleanup_str(s_in: str, w: i64, b: i64) -> str {
+    let fmr_s = V.as_str(ST.get_option_val("foldmarker", 2, w))
+    var m_open = "{{{"; var m_close = "}}}"
+    var fci: i64 = 0
+    while fci < str.len(fmr_s) && str.byte_at(fmr_s, fci) != 44 { fci += 1 }
+    if fci > 0 && fci + 1 < str.len(fmr_s) {
+        m_open = str.slice(fmr_s, 0, fci)
+        m_close = str.slice(fmr_s, fci + 1, str.len(fmr_s))
+    }
+    let cms_f = AC.trim_ws(V.as_str(ST.get_option_val("commentstring", 1, b)))
+    var cm_l = ""; var cm_r = ""; var has_cms: i64 = 0
+    var ps_i: i64 = 0
+    while ps_i + 1 < str.len(cms_f) {
+        if str.byte_at(cms_f, ps_i) == 37 && str.byte_at(cms_f, ps_i + 1) == 115 {
+            cm_l = AC.trim_ws(str.slice(cms_f, 0, ps_i))
+            cm_r = AC.trim_ws(str.slice(cms_f, ps_i + 2, str.len(cms_f)))
+            has_cms = 1
+            break
+        }
+        ps_i += 1
+    }
+    var res = s_in
+    let mol = str.len(m_open); let mcl = str.len(m_close)
+    var did1: i64 = 0; var did2: i64 = 0
+    var i: i64 = 0
+    while i < str.len(res) {
+        var rlen: i64 = 0
+        let rem = str.len(res) - i
+        if mol > 0 && rem >= mol && str.eq(str.slice(res, i, i + mol), m_open) == 1 {
+            rlen = mol
+        } else if mcl > 0 && rem >= mcl && str.eq(str.slice(res, i, i + mcl), m_close) == 1 {
+            rlen = mcl
+        }
+        if rlen > 0 {
+            if i + rlen < str.len(res) && str.byte_at(res, i + rlen) >= 48 && str.byte_at(res, i + rlen) <= 57 {
+                rlen += 1
+            }
+            var p = i
+            while p > 0 && (str.byte_at(res, p - 1) == 32 || str.byte_at(res, p - 1) == 9) { p -= 1 }
+            let cl_l = str.len(cm_l)
+            if has_cms == 1 && cl_l > 0 && p >= cl_l && str.eq(str.slice(res, p - cl_l, p), cm_l) == 1 {
+                rlen += (i - p) + cl_l
+                i = p - cl_l
+            } else if i > 0 && (str.byte_at(res, i - 1) == 32 || str.byte_at(res, i - 1) == 9) {
+                rlen += (i - p)
+                i = p
+            }
+            res = str.concat(str.slice(res, 0, i), str.slice(res, i + rlen, str.len(res)))
+            continue
+        }
+        if has_cms == 1 {
+            let cl_l = str.len(cm_l); let cr_l = str.len(cm_r)
+            if did1 == 0 && cl_l > 0 && rem >= cl_l && str.eq(str.slice(res, i, i + cl_l), cm_l) == 1 {
+                did1 = 1
+                res = str.concat(str.slice(res, 0, i), str.slice(res, i + cl_l, str.len(res)))
+                continue
+            }
+            if did2 == 0 && cr_l > 0 && rem >= cr_l && str.eq(str.slice(res, i, i + cr_l), cm_r) == 1 {
+                did2 = 1
+                res = str.concat(str.slice(res, 0, i), str.slice(res, i + cr_l, str.len(res)))
+                continue
+            }
+        }
+        i += 1
+    }
+    res
+}
+
+fn eval_default_foldtext(w: i64, b: i64) -> i64 {
+    let gv = ST.vars_v()
+    let fc_s = V.as_int(V.tbl_get_s(gv, "foldstart"))
+    let fc_e = V.as_int(V.tbl_get_s(gv, "foldend"))
+    let dashes = V.as_str(V.tbl_get_s(gv, "folddashes"))
+    let lcnt = ST.buf_line_count(b)
+    if fc_s <= 0 || fc_e > lcnt || fc_e < fc_s { return V.mk_str("") }
+    // Find first non-blank line in [fc_s, fc_e]
+    var lnum = fc_s
+    while lnum < fc_e {
+        let lt = ST.buf_get_line(b, lnum - 1)
+        var wi: i64 = 0
+        while wi < str.len(lt) && (str.byte_at(lt, wi) == 32 || str.byte_at(lt, wi) == 9) { wi += 1 }
+        if wi < str.len(lt) { break }
+        lnum += 1
+    }
+    var raw = ST.buf_get_line(b, lnum - 1)
+    var si: i64 = 0
+    while si < str.len(raw) && (str.byte_at(raw, si) == 32 || str.byte_at(raw, si) == 9) { si += 1 }
+    var s = str.slice(raw, si, str.len(raw))
+    // Skip C comment-start (`//` or `/*`), exact port of Neovim fold.c:f_foldtext
+    if str.len(s) >= 2 && str.byte_at(s, 0) == 47 && (str.byte_at(s, 1) == 42 || str.byte_at(s, 1) == 47) {
+        var si2: i64 = 2
+        while si2 < str.len(s) && (str.byte_at(s, si2) == 32 || str.byte_at(s, si2) == 9) { si2 += 1 }
+        s = str.slice(s, si2, str.len(s))
+        if str.len(s) == 0 && lnum + 1 < fc_e {
+            let nxt = ST.buf_get_line(b, lnum)
+            var ni: i64 = 0
+            while ni < str.len(nxt) && (str.byte_at(nxt, ni) == 32 || str.byte_at(nxt, ni) == 9) { ni += 1 }
+            s = str.slice(nxt, ni, str.len(nxt))
+            if str.len(s) > 0 && str.byte_at(s, 0) == 42 {
+                var ni2: i64 = 1
+                while ni2 < str.len(s) && (str.byte_at(s, ni2) == 32 || str.byte_at(s, ni2) == 9) { ni2 += 1 }
+                s = str.slice(s, ni2, str.len(s))
+            }
+        }
+    }
+    let cleaned = foldtext_cleanup_str(s, w, b)
+    let cnt = fc_e - fc_s + 1
+    let cnt_s = str.from_i64(cnt)
+    var sb = StringBuilder.with_capacity(str.len(cleaned) + str.len(dashes) + 24)
+    sb.push_str("+-")
+    sb.push_str(dashes)
+    if str.len(cnt_s) == 1 { sb.push_str("  ") }
+    else if str.len(cnt_s) == 2 { sb.push_str(" ") }
+    sb.push_str(cnt_s)
+    if cnt == 1 { sb.push_str(" line: ") } else { sb.push_str(" lines: ") }
+    sb.push_str(cleaned)
+    V.mk_str(sb.finish())
+}
+
+pub fn eval_foldtext_for_win(w_raw: i64, b_raw: i64, fc_s: i64, fc_e: i64, fc_lvl: i64, throw_on_err: i64, host: fn(i64, i64) -> i64) -> i64 {
+    let w = ST.resolve_win(w_raw)
+    let b = if b_raw > 0 { b_raw } else { ST.win_get_buf(w) }
+    let fl = if fc_lvl > 0 { fc_lvl } else { 1 }
+    let gv = ST.vars_v()
+    let prev_fs = V.tbl_get_s(gv, "foldstart")
+    let prev_fe = V.tbl_get_s(gv, "foldend")
+    let prev_fl = V.tbl_get_s(gv, "foldlevel")
+    let prev_fd = V.tbl_get_s(gv, "folddashes")
+    V.tbl_set_s(gv, "foldstart", V.mk_int(fc_s))
+    V.tbl_set_s(gv, "foldend", V.mk_int(fc_e))
+    V.tbl_set_s(gv, "foldlevel", V.mk_int(fl))
+    var dsb = StringBuilder.with_capacity(fl + 2)
+    var di: i64 = 0
+    while di < fl { dsb.push_byte(45); di += 1 }
+    V.tbl_set_s(gv, "folddashes", V.mk_str(dsb.finish()))
+
+    let saved_w = ST.cur_win()
+    if w != saved_w && ST.win_is_valid(w) == 1 { ST.set_cur_win_raw(w) }
+
+    let fdt_v = ST.get_option_val("foldtext", 2, w)
+    let is_lua_fn = if V.kind(fdt_v) == VK_FUNC && V.func_id(fdt_v) != 900000 { 1 } else { 0 }
+    let fdt = if is_lua_fn == 1 { "" } else { V.as_str(fdt_v) }
+    var rv: i64 = VID_NIL
+    if is_lua_fn == 0 && str.len(fdt) == 0 {
+        rv = V.mk_str(ST.buf_get_line(b, fc_s - 1))
+    } else if is_lua_fn == 0 && str.eq(fdt, "foldtext()") == 1 {
+        rv = eval_default_foldtext(w, b)
+    } else {
+        let dbg = V.as_str(ST.get_option_val("debug", 0, 0))
+        let prev_e = ST.last_err()
+        ST.set_err("")
+        rv = if is_lua_fn == 1 { LUA.call_val(fdt_v, V.mk_list(), host) } else { eval_expr(fdt, host) }
+        let ne = ST.last_err()
+        if str.len(ne) > 0 {
+            if throw_on_err == 1 && str.contains(dbg, "throw") == 1 {
+                if str.eq(fdt, "v:lua.()") == 0 && str.contains(ne, "v:lua.()") == 1 && str.eq(fdt, "+v:lua.()") == 1 {
+                    ST.set_err("E15: Invalid expression: \"+v:lua.()\"")
+                }
+                rv = V.mk_str("")
+            } else {
+                ST.set_err(prev_e)
+                rv = if throw_on_err == 1 { V.mk_str("") } else { eval_default_foldtext(w, b) }
+            }
+        }
+    }
+
+    if w != saved_w && ST.win_is_valid(saved_w) == 1 { ST.set_cur_win_raw(saved_w) }
+    V.tbl_set_s(gv, "foldstart", prev_fs)
+    V.tbl_set_s(gv, "foldend", prev_fe)
+    V.tbl_set_s(gv, "foldlevel", prev_fl)
+    V.tbl_set_s(gv, "folddashes", prev_fd)
+    rv
+}
+
+pub fn eval_fold_expr_win_impl(w_raw: i64, force_recompute: i64, force_level: i64, host: fn(i64, i64) -> i64) {
+    let w = ST.resolve_win(w_raw)
+    if ST.win_is_valid(w) == 0 { return }
+    if str.eq(V.as_str(ST.get_option_val("foldmethod", 2, w)), "expr") == 0 { return }
+    if force_recompute == 0 && ST.fold_needs_expr_win(w) == 0 { return }
+    let b = ST.win_get_buf(w)
+    if ST.buf_is_valid(b) == 0 { return }
+    let fex_v = ST.get_option_val("foldexpr", 2, w)
     let is_lua_fn = if V.kind(fex_v) == VK_FUNC && V.func_id(fex_v) != 900000 { 1 } else { 0 }
     let fex = if is_lua_fn == 1 { "" } else { V.as_str(fex_v) }
     let n = ST.buf_line_count(b)
-    if n <= 0 || (is_lua_fn == 0 && str.len(fex) == 0) { return }
+    if n <= 0 { return }
+    if is_lua_fn == 0 && str.len(fex) == 0 {
+        var zero_l = Vec.with_capacity(n)
+        var zero_m = Vec.with_capacity(n)
+        var zi: i64 = 0
+        while zi < n { zero_l.push(0); zero_m.push(0); zi += 1 }
+        ST.fold_apply_expr_levels_win(w, zero_l, zero_m, force_level)
+        return
+    }
+    let saved_w = ST.cur_win()
+    if w != saved_w { ST.set_cur_win_raw(w) }
     var lvls = Vec.with_capacity(n)
     var marks = Vec.with_capacity(n)
     let gv = ST.vars_v()
@@ -13972,21 +14168,51 @@ fn ensure_fold_expr(b: i64, host: fn(i64, i64) -> i64) {
                 lv = prev_lv + str.to_i64(str.slice(rs, 1, str.len(rs)))
             } else if str.starts_with(rs, "s") == 1 {
                 lv = prev_lv - str.to_i64(str.slice(rs, 1, str.len(rs)))
+                if lv < 0 { lv = 0 }
             } else if str.eq(rs, "=") == 1 {
                 lv = prev_lv
+            } else if str.eq(rs, "-1") == 1 {
+                lv = -1
             } else {
                 lv = str.to_i64(rs)
             }
         } else {
             lv = V.as_int(rv)
         }
-        if lv < 0 { lv = 0 }
         lvls.push(lv); marks.push(mk)
-        prev_lv = if mk == 2 { if lv > 0 { lv - 1 } else { 0 } } else { lv }
+        if lv >= 0 {
+            prev_lv = if mk == 2 { if lv > 0 { lv - 1 } else { 0 } } else { lv }
+        }
         row1 += 1
     }
     V.tbl_set_s(gv, "lnum", prev_lnum)
-    ST.fold_apply_expr_levels(b, lvls, marks)
+    if w != saved_w && ST.win_is_valid(saved_w) == 1 { ST.set_cur_win_raw(saved_w) }
+    ST.fold_apply_expr_levels_win(w, lvls, marks, force_level)
+}
+
+pub fn ensure_fold_expr_win(w_raw: i64, host: fn(i64, i64) -> i64) {
+    eval_fold_expr_win_impl(w_raw, 0, 0, host)
+}
+
+pub fn fold_update_win(w_raw: i64, force_level: i64, host: fn(i64, i64) -> i64) {
+    let w = ST.resolve_win(w_raw)
+    if ST.win_is_valid(w) == 0 { return }
+    let fm = V.as_str(ST.get_option_val("foldmethod", 2, w))
+    if str.eq(fm, "expr") == 1 {
+        eval_fold_expr_win_impl(w, 1, force_level, host)
+    } else if str.eq(fm, "indent") == 1 {
+        ST.fold_from_indent_win(w)
+    } else if str.eq(fm, "marker") == 1 {
+        ST.fold_from_marker_win(w)
+    } else if str.eq(fm, "syntax") == 1 {
+        ST.fold_from_syntax_win(w)
+    } else if str.eq(fm, "diff") == 1 {
+        ST.diff_update_tab(ST.cur_tab())
+    }
+}
+
+fn ensure_fold_expr(b: i64, host: fn(i64, i64) -> i64) {
+    ensure_fold_expr_win(ST.cur_win(), host)
 }
 
 fn unescape_set_val(s: str) -> str {

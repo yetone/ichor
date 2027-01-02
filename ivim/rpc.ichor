@@ -882,12 +882,14 @@ pub fn run_embed_loop() {
             tu = ST.term_poll_all()
         }
         var sc: i64 = 0
+        let rev_pre_sc = ST.ui_rev()
         if ST.sched_count() > 0 {
             sc = ENG.flush_scheduled_one_wave()
         }
-        sc += ENG.drain_queued_input()
+        let dq = ENG.drain_queued_input()
         flush_rpc_notifications(stdio_cid, 1)
-        let need_ui = if tu > 0 || tw > 0 || sc > 0 || UI.is_dirty() == 1 { 1 } else { 0 }
+        let sc_ui = if sc > 0 && (ST.ui_rev() != rev_pre_sc || UI.is_dirty() == 1) { 1 } else { 0 }
+        let need_ui = if tu > 0 || tw > 0 || dq > 0 || sc_ui == 1 || UI.is_dirty() == 1 { 1 } else { 0 }
         if need_ui == 1 {
             ENG.refresh_statuslines()
             UI.clear_dirty()

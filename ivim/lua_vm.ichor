@@ -1642,7 +1642,7 @@ fn eval_expr(nid: i64, eid: i64, host: fn(i64, i64) -> i64) -> i64 {
                 if V.kind(mm) == VK_FUNC {
                     let a = V.mk_list(); V.tbl_set_i(a, 1, sub)
                     res = call_val(mm, a, host)
-                } else { res = V.mk_int(V.tbl_len(sub)) }
+                } else { res = V.mk_int(V.tbl_lua_len(sub)) }
             } else { raise_err("attempt to get length of unsupported value") }
         }
         set_mret1(res)
@@ -2360,7 +2360,7 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     if fid == BI_RAWSET { V.tbl_rawset(a1, a2, a3); set_mret1(a1); return a1 }
     if fid == BI_RAWEQUAL { let r = V.mk_bool(V.key_eq(a1, a2)); set_mret1(r); return r }
     if fid == BI_RAWLEN {
-        let r = if V.kind(a1) == VK_STR { V.mk_int(str.len(V.raw_str(a1))) } else { V.mk_int(V.tbl_len(a1)) }
+        let r = if V.kind(a1) == VK_STR { V.mk_int(str.len(V.raw_str(a1))) } else { V.mk_int(V.tbl_lua_len(a1)) }
         set_mret1(r); return r
     }
     if fid == BI_GETMT || fid == BI_DBG_GETMT {
@@ -6751,7 +6751,7 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
                 if V.kind(mm) == VK_FUNC {
                     let av = V.mk_list(); V.tbl_set_i(av, 1, sub)
                     g_bc_regs[bp + a] = call_val(mm, av, host)
-                } else { g_bc_regs[bp + a] = V.mk_int(V.tbl_len(sub)) }
+                } else { g_bc_regs[bp + a] = V.mk_int(V.tbl_lua_len(sub)) }
             } else { raise_err("attempt to get length of unsupported value"); return VID_NIL }
             continue
         }

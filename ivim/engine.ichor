@@ -195,6 +195,7 @@ const HB_INPUTDIALOG: i64      = 1213
 const HB_RESTART: i64          = 1214
 const HB_JOBWAIT: i64          = 1215
 const HB_TTY_WINSIZE: i64      = 1216
+const HB_FOLD_UPDATE: i64      = 1217
 
 static mut g_rng_state: i64 = 0
 static mut g_echo_msg_id: i64 = 0
@@ -974,6 +975,7 @@ fn check_cursor_moved() {
 }
 
 fn flush_ba_events_only() -> i64 {
+    if ST.ba_defer_flush() > 0 { return 0 }
     var ev = Vec.with_capacity(14)
     var ei: i64 = 0
     while ei < 14 { ev.push(0); ei += 1 }
@@ -1089,6 +1091,7 @@ fn flush_ba_events_only() -> i64 {
 }
 
 pub fn flush_buf_attach_events() -> i64 {
+    if ST.ba_defer_flush() > 0 { return 0 }
     var ev = Vec.with_capacity(14)
     var ei: i64 = 0
     while ei < 14 { ev.push(0); ei += 1 }
@@ -3683,7 +3686,11 @@ pub fn post_feed_keys_flush() {
     if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
     let _ = flush_win_scrolled()
     let _ = drain_feedkeys()
-    if ST.sched_count() > 0 { let _ = flush_scheduled_one_wave() }
+    if ST.sched_count() > 0 {
+        check_cursor_moved()
+        let _ = ST.call_ui_flush_cb()
+        let _ = flush_scheduled_one_wave()
+    }
     let _ = drain_feedkeys()
     check_cursor_moved()
     if ST.dp_count() > 0 && ST.is_running() == 1 {
@@ -5323,7 +5330,19 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         return V.mk_bool(TS.has_lang(V.as_str(a1)))
     }
     if fid == HB_TS_PARSE {
-        return TS.parse_string_ranges(V.as_str(a1), V.as_str(a2), a3)
+        let old_tid = V.as_int(V.tbl_get_i(args, 4))
+        return TS.parse_string_ranges_inc(V.as_str(a1), V.as_str(a2), a3, old_tid)
+    }
+    if fid == HB_FOLD_UPDATE {
+        let fw = ST.resolve_win(V.as_int(a1))
+        if ST.win_is_valid(fw) == 1 {
+            let m_fu = ST.get_mode()
+            let fm_fu = V.as_str(ST.get_option_val("foldmethod", 2, fw))
+            if str.eq(m_fu, "i") == 0 || str.eq(fm_fu, "indent") == 1 {
+                VS.fold_update_win(fw, 0, host_cb())
+            }
+        }
+        return VID_NIL
     }
     if fid == HB_TS_TREE_COPY {
         return TS.tree_copy(V.as_int(a1))
@@ -7078,6 +7097,10 @@ fn dw_dispatch_cb(cb: i64, d: i64, k: str, vd: i64) -> i64 {
 fn eng_lua_func_desc(vid: i64) -> str { LUA.func_lua_desc(vid) }
 fn eng_lua_ref_desc(vid: i64) -> str { LUA.func_lua_ref_desc(vid) }
 fn eng_syn_stack_at(b: i64, l: i64, c: i64) -> i64 { UI.syn_stack_at(b, l, c) }
+fn eng_fold_sync_win(w: i64) -> i64 { VS.ensure_fold_expr_win(w, host_cb()); 0 }
+fn eng_eval_foldtext(w: i64, b: i64, fc_s: i64, fc_e: i64, fc_lvl: i64) -> i64 {
+    VS.eval_foldtext_for_win(w, b, fc_s, fc_e, fc_lvl, 0, host_cb())
+}
 
 pub fn init() {
     if g_eng_init == 1 { return }
@@ -7085,6 +7108,8 @@ pub fn init() {
     g_dp_active_mask = Vec.with_capacity(8)
     UI.set_dec_cb(dec_provider_dispatch)
     UI.set_stc_cb(eval_statuscolumn_line)
+    UI.set_fold_sync_cb(eng_fold_sync_win)
+    UI.set_foldtext_cb(eng_eval_foldtext)
     ST.set_syn_stack_cb(eng_syn_stack_at)
     ST.set_ba_flush_cb(flush_ba_events_only)
     ST.dict_watcher_set_cb(dw_dispatch_cb)
@@ -7246,6 +7271,7 @@ pub fn init() {
     V.tbl_set_s(br, "uv_fs_fstat", V.mk_func(HB_UV_FS_FSTAT, "uv.fs_fstat"))
     V.tbl_set_s(br, "uv_environ", V.mk_func(HB_UV_ENVIRON, "uv.os_environ"))
     V.tbl_set_s(br, "lazy_boot", V.mk_func(HB_LAZY_BOOT, "lazy_boot"))
+    V.tbl_set_s(br, "foldupdate", V.mk_func(HB_FOLD_UPDATE, "foldupdate"))
     V.tbl_set_s(G, "__nvim_bridge", br)
 
     let uv = V.mk_table()
@@ -12287,7 +12313,9 @@ vim._setvar = function(scope, handle, k, v)
     if v == nil then pcall(vim.api.nvim_tabpage_del_var, handle or 0, k) else vim.api.nvim_tabpage_set_var(handle or 0, k, v) end
   end
 end
-vim._foldupdate = function() end
+vim._foldupdate = function(winid, top, bot)
+  B.foldupdate(winid or 0, top or 0, bot or 0)
+end
 vim._with_c = vim._with_c or function(...) B.lazy_boot(10); return vim._with_c(...) end
 vim._core = vim._core or {}
 vim._core.path_is_url = function(path)
@@ -13178,16 +13206,18 @@ vim._create_ts_querycursor = function(node, ts_query, opts)
       for mi = 1, #raw_ms do
         local mobj, clist = build_match(mi, raw_ms[mi])
         if mobj and clist then
+          local pat = raw_ms[mi][1] or 1
           for _, cpair in ipairs(clist) do
             seq = seq + 1
             local sr1, sc1, sb1 = cpair[2]:start()
-            table.insert(all_caps, { cpair[1], cpair[2], mobj, mi, sb1 or 0, seq })
+            table.insert(all_caps, { cpair[1], cpair[2], mobj, mi, sb1 or 0, pat, seq })
           end
         end
       end
       table.sort(all_caps, function(a, b)
         if a[5] ~= b[5] then return a[5] < b[5] end
-        return a[6] < b[6]
+        if a[6] ~= b[6] then return a[6] < b[6] end
+        return a[7] < b[7]
       end)
     end
     while cap_qi < #all_caps do
@@ -13256,14 +13286,25 @@ vim._create_ts_parser = function(lang)
         norm[i] = { r[1], r[2], sb, r[3], r[4], eb }
       end
     end
-    local pr = B.ts_parse(self._lang, src_str, norm)
+    local old_tid = (old_tree and old_tree._tid) or 0
+    local pr = B.ts_parse(self._lang, src_str, norm, old_tid)
     if not pr or not pr[1] or not pr[2] then return nil, {} end
     local tr = B._ts_wrap_tree(pr[1], pr[2], self._lang, pr[3] or norm)
     local changes = {}
     if not old_tree then
       changes = tr:included_ranges(include_bytes)
-    elseif #norm > 0 then
-      changes = tr:included_ranges(include_bytes)
+    else
+      local raw_c = pr[4]
+      if type(raw_c) == 'table' then
+        for i = 1, #raw_c do
+          local r = raw_c[i]
+          if include_bytes then
+            changes[i] = { r[1], r[2], r[3], r[4], r[5], r[6] }
+          else
+            changes[i] = { r[1], r[2], r[4], r[5] }
+          end
+        end
+      end
     end
     return tr, changes
   end
