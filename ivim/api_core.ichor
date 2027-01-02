@@ -12080,7 +12080,24 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             var sh_opt = V.as_str(ST.get_option_val("shell", 0, 0))
             if str.len(sh_opt) == 0 { sh_opt = "/bin/sh" }
             let sh_flag = V.as_str(ST.get_option_val("shellcmdflag", 0, 0))
-            var sh_exe = sh_opt
+            // Split &shell on unquoted whitespace (matches Neovim os/shell.c:shell_build_argv!)
+            var sh_toks = StrVec.with_capacity(4)
+            var si_s: i64 = 0
+            let sn_s = str.len(sh_opt)
+            while si_s < sn_s {
+                while si_s < sn_s && (str.byte_at(sh_opt, si_s) == 32 || str.byte_at(sh_opt, si_s) == 9) { si_s += 1 }
+                if si_s >= sn_s { break }
+                var tsb = StringBuilder.with_capacity(16)
+                while si_s < sn_s && str.byte_at(sh_opt, si_s) != 32 && str.byte_at(sh_opt, si_s) != 9 {
+                    let cb_s = str.byte_at(sh_opt, si_s)
+                    if cb_s == 92 && si_s + 1 < sn_s { si_s += 1; tsb.push_byte(str.byte_at(sh_opt, si_s)) }
+                    else { tsb.push_byte(cb_s) }
+                    si_s += 1
+                }
+                let tok_s = tsb.finish()
+                if str.len(tok_s) > 0 { sh_toks.push(tok_s) }
+            }
+            var sh_exe = if sh_toks.len() > 0 { sh_toks.get(0) } else { "/bin/sh" }
             var sh_ok: i64 = 0
             if str.contains(sh_exe, "/") == 1 {
                 if pos.stat_kind(sh_exe) == 1 && pos.access(sh_exe, 1) == 1 { sh_ok = 1 }
@@ -12100,11 +12117,13 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                 }
             }
             if sh_ok == 0 {
-                ST.set_err(str.concat("E475: Invalid value for argument cmd: '", str.concat(sh_opt, "' is not executable")))
+                ST.set_err(str.concat("E475: Invalid value for argument cmd: '", str.concat(sh_exe, "' is not executable")))
                 return V.mk_int(-1)
             }
-            var sh_av = StrVec.with_capacity(4)
+            var sh_av = StrVec.with_capacity(sh_toks.len() + 3)
             sh_av.push(sh_exe)
+            var ti_s: i64 = 1
+            while ti_s < sh_toks.len() { sh_av.push(sh_toks.get(ti_s)); ti_s += 1 }
             if str.len(sh_flag) > 0 { sh_av.push(sh_flag) } else { sh_av.push("-c") }
             sh_av.push(V.raw_str(a1))
             NDL.signal_unblock_for_spawn()

@@ -3476,22 +3476,45 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
             if ST.pum_visible() == 1 { ST.set_pum_compl_mode(1) }
             return
         }
-        if k == 15 { // <C-x><C-o> omni completion ('omnifunc')
-            let ofu = AC.trim_ws(V.as_str(ST.get_option_val("omnifunc", 1, b)))
-            if str.len(ofu) > 0 {
-                let sr_s = expr_fn(str.concat(ofu, "(1, '')"))
-                let scol = str.to_i64(sr_s)
+        if k == 15 || k == 21 { // <C-x><C-o> omni completion ('omnifunc') / <C-x><C-u> user completion ('completefunc')
+            let opt_nm_c = if k == 15 { "omnifunc" } else { "completefunc" }
+            let ofu_v = ST.get_option_val(opt_nm_c, 1, b)
+            let is_lfn = if V.kind(ofu_v) == VK_FUNC { 1 } else { 0 }
+            let ofu = if is_lfn == 1 { "" } else { AC.trim_ws(V.as_str(ofu_v)) }
+            if is_lfn == 1 || str.len(ofu) > 0 {
+                var scol: i64 = -1
+                if is_lfn == 1 {
+                    let ca1 = V.mk_list()
+                    V.tbl_set_i(ca1, 1, V.mk_int(1))
+                    V.tbl_set_i(ca1, 2, V.mk_str(""))
+                    V.tbl_set_argn(ca1, 2)
+                    let rv1 = lua_fn(ofu_v, ca1)
+                    if V.kind(rv1) == VK_INT || V.kind(rv1) == VK_FLOAT { scol = V.as_int(rv1) }
+                    else if V.kind(rv1) == VK_STR { scol = str.to_i64(V.raw_str(rv1)) }
+                } else {
+                    let sr_s = expr_fn(str.concat(ofu, "(1, '')"))
+                    scol = str.to_i64(sr_s)
+                }
                 if scol >= 0 && scol <= c {
                     let base = str.slice(ln, scol, c)
-                    var esc_b = StringBuilder.with_capacity(str.len(base) + 4)
-                    var bi: i64 = 0
-                    while bi < str.len(base) {
-                        let ch = str.byte_at(base, bi)
-                        if ch == 39 { esc_b.push_str("''") } else { esc_b.push_byte(ch) }
-                        bi += 1
+                    var parsed: i64 = VID_NIL
+                    if is_lfn == 1 {
+                        let ca0 = V.mk_list()
+                        V.tbl_set_i(ca0, 1, V.mk_int(0))
+                        V.tbl_set_i(ca0, 2, V.mk_str(base))
+                        V.tbl_set_argn(ca0, 2)
+                        parsed = lua_fn(ofu_v, ca0)
+                    } else {
+                        var esc_b = StringBuilder.with_capacity(str.len(base) + 4)
+                        var bi: i64 = 0
+                        while bi < str.len(base) {
+                            let ch = str.byte_at(base, bi)
+                            if ch == 39 { esc_b.push_str("''") } else { esc_b.push_byte(ch) }
+                            bi += 1
+                        }
+                        let j_s = expr_fn(str.concat("json_encode(", str.concat(ofu, str.concat("(0, '", str.concat(esc_b.finish(), "'))")))))
+                        parsed = V.json_decode(j_s)
                     }
-                    let j_s = expr_fn(str.concat("json_encode(", str.concat(ofu, str.concat("(0, '", str.concat(esc_b.finish(), "'))")))))
-                    let parsed = V.json_decode(j_s)
                     var raw_l = parsed
                     if V.kind(parsed) == VK_TABLE && V.tbl_is_list(parsed) == 0 && V.tbl_has_s(parsed, "words") == 1 {
                         raw_l = V.tbl_get_s(parsed, "words")
@@ -3517,7 +3540,7 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
                             ST.pum_set_orig(base)
                             let isel = if has_nosel == 1 { -1 } else { 0 }
                             ST.pum_show(items, isel, scol)
-                            ST.set_pum_compl_mode(2)
+                            ST.set_pum_compl_mode(if k == 15 { 4 } else { 5 })
                             if isel == 0 && has_noins == 0 {
                                 let w0 = V.as_str(V.tbl_get_s(V.tbl_get_i(items, 1), "word"))
                                 let lv = V.mk_list(); V.tbl_set_i(lv, 1, V.mk_str(w0))
@@ -5733,6 +5756,27 @@ fn handle_cmdline_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i
         while ce < p && str.byte_at(buf, ce) != 32 && str.byte_at(buf, ce) != 9 && str.byte_at(buf, ce) != 33 { ce += 1 }
         if ce > cs && ce < p {
             let cmd_nm = str.slice(buf, cs, ce)
+            if str.eq(cmd_nm, "checkhealth") == 1 || str.eq(cmd_nm, "che") == 1 || str.eq(cmd_nm, "checkh") == 1 {
+                var as_i = p
+                while as_i > ce && str.byte_at(buf, as_i - 1) != 32 && str.byte_at(buf, as_i - 1) != 9 { as_i -= 1 }
+                let arglead = str.slice(buf, as_i, p)
+                var esb = StringBuilder.with_capacity(str.len(arglead) + 4)
+                var ei_c: i64 = 0
+                while ei_c < str.len(arglead) {
+                    let b_c = str.byte_at(arglead, ei_c)
+                    if b_c == 39 { esb.push_str("''") } else { esb.push_byte(b_c) }
+                    ei_c += 1
+                }
+                let j_ch = expr_fn(str.concat("json_encode(getcompletion('", str.concat(esb.finish(), "', 'checkhealth'))")))
+                let res_ch = V.json_decode(j_ch)
+                if V.kind(res_ch) == VK_TABLE && V.tbl_len(res_ch) >= 1 {
+                    let rep_ch = V.as_str(V.tbl_get_i(res_ch, 1))
+                    let nb = str.concat(str.slice(buf, 0, as_i), str.concat(rep_ch, str.slice(buf, p, str.len(buf))))
+                    ST.set_cmd_buf(nb)
+                    ST.set_cmd_pos(as_i + str.len(rep_ch))
+                }
+                return
+            }
             let uci = ST.ucmd_match_prefix(ST.cur_buf(), cmd_nm)
             if uci >= 0 {
                 let uo = ST.ucmd_opts(uci)

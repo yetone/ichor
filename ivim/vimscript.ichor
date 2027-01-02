@@ -3363,6 +3363,13 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             }
             return out_c
         }
+        if str.eq(typ_gc, "checkhealth") == 1 {
+            let ca = V.mk_list(); V.tbl_set_i(ca, 1, V.mk_str(pat)); V.tbl_set_argn(ca, 1)
+            LUA.clear_err()
+            let r_ch = LUA.run_code("local pat = ...; local ok, h = pcall(require, 'vim.health'); if not ok or type(h) ~= 'table' or type(h._complete) ~= 'function' then return {} end; local ok2, res = pcall(h._complete); if not ok2 or type(res) ~= 'table' then return {} end; local out = {}; for _, v in ipairs(res) do if type(v) == 'string' and (pat == '' or v:find(pat, 1, true)) then out[#out+1] = v end end; table.sort(out); return out", ca, host)
+            if LUA.has_err() == 1 { LUA.clear_err(); return V.mk_list() }
+            return r_ch
+        }
         if str.eq(typ_gc, "cmdline") == 1 {
         if str.starts_with(pat, "packupdate ") == 1 || str.starts_with(pat, "packupdate! ") == 1 ||
            str.starts_with(pat, "packdel ") == 1 || str.starts_with(pat, "packdel! ") == 1 ||
@@ -11101,8 +11108,9 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             V.tbl_set_s(eap, "args", V.mk_str(AC.trim_ws(arg)))
             let smods = V.mk_empty_dict()
             V.tbl_set_s(smods, "vertical", V.mk_bool(mod_vert))
+            V.tbl_set_s(smods, "horizontal", V.mk_bool(mod_horiz))
             V.tbl_set_s(smods, "tab", V.mk_int(if mod_tab >= 0 { mod_tab } else { -1 }))
-            V.tbl_set_s(smods, "split", V.mk_str(""))
+            V.tbl_set_s(smods, "split", V.mk_str(mod_split_s))
             V.tbl_set_s(smods, "silent", V.mk_bool(if ST.mod_silent() > 0 { 1 } else { 0 }))
             V.tbl_set_s(smods, "emsg_silent", V.mk_bool(if g_silent_err_depth > 0 { 1 } else { 0 }))
             V.tbl_set_s(smods, "unsilent", V.mk_bool(if ST.mod_unsilent() > 0 { 1 } else { 0 }))
