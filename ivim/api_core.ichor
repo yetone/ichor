@@ -7850,24 +7850,70 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         let ln = ST.buf_get_line(b, tr - 1)
         let ll = str.len(ln)
         let lim = if want_end == 1 { ll } else if tc < ll { tc } else { ll }
-        var vc: i64 = 0; var bi: i64 = 0
+        let do_wrap_vc = V.as_bool_i64(ST.get_option_val("wrap", 2, w))
+        let do_bri_vc = if do_wrap_vc == 1 && V.as_bool_i64(ST.get_option_val("breakindent", 2, w)) == 1 { 1 } else { 0 }
+        let text_w_vc = if do_bri_vc == 1 { ST.win_text_width(w) } else { 0 }
+        var bri_w_vc: i64 = 0
+        if do_bri_vc == 1 && text_w_vc > 0 {
+            var bri_min: i64 = 20
+            let briopt_s = V.as_str(ST.get_option_val("breakindentopt", 2, w))
+            var boi: i64 = 0
+            while boi < str.len(briopt_s) {
+                var boe = boi
+                while boe < str.len(briopt_s) && str.byte_at(briopt_s, boe) != 44 { boe += 1 }
+                let tok_bo = str.slice(briopt_s, boi, boe)
+                if str.starts_with(tok_bo, "min:") == 1 {
+                    bri_min = str.to_i64(str.slice(tok_bo, 4, str.len(tok_bo)))
+                }
+                boi = boe + 1
+            }
+            var li_b: i64 = 0; var ind_b: i64 = 0
+            while li_b < ll {
+                let bch = str.byte_at(ln, li_b)
+                if bch == 32 { ind_b += 1; li_b += 1 }
+                else if bch == 9 { ind_b += if tab_as_ci == 1 { 2 } else { ts - (ind_b % ts) }; li_b += 1 }
+                else { break }
+            }
+            let max_bri = if text_w_vc > bri_min { text_w_vc - bri_min } else { 0 }
+            bri_w_vc = if ind_b > max_bri { max_bri } else { ind_b }
+        }
+        var raw_vc: i64 = 0; var disp_vc: i64 = 0; var bi: i64 = 0
         while bi < lim {
             let b0 = str.byte_at(ln, bi)
+            var cw: i64 = 1
+            var nxt_bi: i64 = bi + 1
             if b0 == 9 {
-                vc += if tab_as_ci == 1 { 2 } else { ts - (vc % ts) }
-                bi += 1
+                cw = if tab_as_ci == 1 { 2 } else { ts - (raw_vc % ts) }
             } else if b0 < 32 || b0 == 127 {
-                vc += 2; bi += 1
-            } else if b0 < 128 {
-                vc += 1; bi += 1
-            } else {
-                let cw = U.cp_width(U.utf8_decode_at(ln, bi))
-                vc += if cw <= 0 { 1 } else { cw }
-                bi = U.vim_cluster_next_off(ln, bi)
+                cw = 2
+            } else if b0 >= 128 {
+                let cw0 = U.cp_width(U.utf8_decode_at(ln, bi))
+                cw = if cw0 <= 0 { 1 } else { cw0 }
+                nxt_bi = U.vim_cluster_next_off(ln, bi)
             }
+            raw_vc += cw
+            if do_bri_vc == 1 && bri_w_vc > 0 && text_w_vc > 0 {
+                var k_cw: i64 = 0
+                while k_cw < cw {
+                    if disp_vc > 0 && (disp_vc % text_w_vc) == 0 { disp_vc += bri_w_vc }
+                    disp_vc += 1
+                    k_cw += 1
+                }
+            } else {
+                disp_vc += cw
+            }
+            bi = nxt_bi
         }
-        if want_end == 1 { return V.mk_int(vc + 1) }
-        return V.mk_int(vc + 1)
+        let ivt_w = ST.extmark_inline_vt_width(b, tr - 1, lim)
+        disp_vc += ivt_w
+        raw_vc += ivt_w
+        if want_end == 1 { return V.mk_int(disp_vc + 1) }
+        let cur_md_vc = ST.get_mode()
+        if str.eq(cur_md_vc, "i") == 0 && tc < ll && str.byte_at(ln, tc) == 9 && tab_as_ci == 0 {
+            let tw_tab = ts - (raw_vc % ts)
+            return V.mk_int(disp_vc + tw_tab)
+        }
+        return V.mk_int(disp_vc + 1)
     }
     if str.eq(name, "visualmode") == 1 {
         let md = ST.get_mode()

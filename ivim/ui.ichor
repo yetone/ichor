@@ -174,6 +174,48 @@ fn render_expr_cmdline_row(row: i64, expr_s: str, d_fg: i64, d_bg: i64, h_tmp: V
     var i: i64 = 0
     while i < n && col < g_cols {
         let ch = str.byte_at(expr_s, i)
+        if ch == 39 || ch == 34 {
+            let q = ch
+            let st = i; i += 1
+            while i < n {
+                let c2 = str.byte_at(expr_s, i)
+                if q == 34 && c2 == 92 && i + 1 < n { i += 2; continue }
+                if c2 == q {
+                    if q == 39 && i + 1 < n && str.byte_at(expr_s, i + 1) == 39 { i += 2; continue }
+                    i += 1; break
+                }
+                i += 1
+            }
+            hl_resolve(0, "Constant", h_tmp)
+            let sfg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+            let sbg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+            col += put_text(row, col, g_cols - col, str.slice(expr_s, st, i), sfg, sbg, h_tmp[2])
+            continue
+        }
+        if ch == 40 || ch == 41 {
+            hl_resolve(0, "Special", h_tmp)
+            let pfg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+            let pbg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+            col += put_text(row, col, g_cols - col, str.slice(expr_s, i, i + 1), pfg, pbg, h_tmp[2])
+            i += 1
+            continue
+        }
+        if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95 {
+            let st = i
+            while i < n {
+                let c2 = str.byte_at(expr_s, i)
+                if (c2 >= 65 && c2 <= 90) || (c2 >= 97 && c2 <= 122) || (c2 >= 48 && c2 <= 57) || c2 == 95 { i += 1 } else { break }
+            }
+            if i < n && str.byte_at(expr_s, i) == 40 {
+                hl_resolve(0, "Identifier", h_tmp)
+                let ffg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
+                let fbg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
+                col += put_text(row, col, g_cols - col, str.slice(expr_s, st, i), ffg, fbg, h_tmp[2])
+            } else {
+                col += put_text(row, col, g_cols - col, str.slice(expr_s, st, i), d_fg, d_bg, 0)
+            }
+            continue
+        }
         if ch >= 48 && ch <= 57 {
             let st = i
             while i < n && str.byte_at(expr_s, i) >= 48 && str.byte_at(expr_s, i) <= 57 { i += 1 }
@@ -4374,7 +4416,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         }
     }
 
-    // Insert-mode temporary overlay character at cursor (e.g., `<C-K>` digraph `?`/`c1`, `<C-R>` `"`)
+    // Insert-mode temporary overlay character at cursor (e.g., `<C-K>` digraph `?`/`c1`, `<C-R>` `"`, or pending multi-char imap)
     if is_cur == 1 {
         let och = ST.ins_overlay_ch()
         if str.len(och) > 0 && g_cursor_row >= ty && g_cursor_row < ty + th && g_cursor_col >= tx && g_cursor_col < tx + tw {
@@ -4383,6 +4425,11 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
             let ok_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
             let ok_at = h_tmp[2]
             put_cell(g_cursor_row, g_cursor_col, och, ok_fg, ok_bg, ok_at)
+        } else {
+            let imp = ST.ins_map_pending()
+            if str.len(imp) > 0 && g_cursor_row >= ty && g_cursor_row < ty + th && g_cursor_col >= tx && g_cursor_col < tx + tw {
+                let _ = put_text(g_cursor_row, g_cursor_col, tx + tw - g_cursor_col, imp, d_fg, d_bg, 0)
+            }
         }
     }
 

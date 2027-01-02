@@ -599,6 +599,7 @@ static mut g_sign_def_texthl: StrVec = 0
 static mut g_sign_def_linehl: StrVec = 0
 static mut g_sign_def_numhl: StrVec = 0
 static mut g_ins_overlay_ch: str = ""
+static mut g_ins_map_pending: str = ""
 static mut g_start_epoch_ms: i64 = 0
 
 static mut g_wm_win: Vec[i64] = 0
@@ -1383,6 +1384,7 @@ pub fn init() {
     g_sign_def_linehl = StrVec.with_capacity(16)
     g_sign_def_numhl = StrVec.with_capacity(16)
     g_ins_overlay_ch = ""
+    g_ins_map_pending = ""
     g_start_epoch_ms = pos.epoch_ms()
     g_wm_win = Vec.with_capacity(16)
     g_wm_id = Vec.with_capacity(16)
@@ -2422,6 +2424,13 @@ pub fn ins_overlay_ch() -> str { g_ins_overlay_ch }
 pub fn set_ins_overlay_ch(s: str) {
     if str.eq(g_ins_overlay_ch, s) == 0 {
         g_ins_overlay_ch = s
+        g_ui_rev += 1
+    }
+}
+pub fn ins_map_pending() -> str { g_ins_map_pending }
+pub fn set_ins_map_pending(s: str) {
+    if str.eq(g_ins_map_pending, s) == 0 {
+        g_ins_map_pending = s
         g_ui_rev += 1
     }
 }
@@ -17151,6 +17160,33 @@ pub fn extmark_get_range(b_raw: i64, ns: i64, srow: i64, scol: i64, erow: i64, e
 }
 
 // Zero-allocation extmark index collector for hot TUI rendering (no V.deepcopy / V.mk_list!)
+pub fn extmark_inline_vt_width(b_raw: i64, row0: i64, max_col: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 || g_em_id.len() == 0 { return 0 }
+    var total_w: i64 = 0
+    var i: i64 = 0
+    while i < g_em_id.len() {
+        if g_em_dead[i] == 0 && g_em_buf[i] == b && g_em_row[i] == row0 && (g_em_flags[i] & 16) != 0 && g_em_col[i] <= max_col {
+            let opt_d = g_em_opts[i]
+            if V.kind(opt_d) == VK_TABLE && V.tbl_has_s(opt_d, "virt_text") == 1 {
+                let vt = V.tbl_get_s(opt_d, "virt_text")
+                if V.kind(vt) == VK_TABLE {
+                    var vi: i64 = 1
+                    while vi <= V.tbl_len(vt) {
+                        let ch = V.tbl_get_i(vt, vi)
+                        if V.kind(ch) == VK_TABLE && V.tbl_len(ch) >= 1 {
+                            total_w += U.strwidth(V.as_str(V.tbl_get_i(ch, 1)))
+                        }
+                        vi += 1
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    total_w
+}
+
 pub fn extmark_collect_range(b_raw: i64, srow: i64, erow: i64, out_idx: Vec[i64]) {
     let b = resolve_buf(b_raw)
     if g_em_id.len() > 64 {

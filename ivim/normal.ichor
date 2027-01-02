@@ -62,6 +62,7 @@ static mut g_icm_last_cmd: str = ""    // last cmdline previewed by inccommand
 static mut g_ins_expr_mode: i64 = 0  // <C-r>=expr<CR> in insert mode
 static mut g_ins_expr_buf: str = ""
 static mut g_ins_cv_mode: i64 = 0    // 0=off, 1=expect_first, 2=dec(3), 3=oct(3), 4=hex(2), 5=u4(4), 6=U8(8), 7=<C-S-V>
+static mut g_in_stuffed_ins: i64 = 0
 static mut g_ins_cv_val: i64 = 0
 static mut g_ins_cv_cnt: i64 = 0
 static mut g_ins_dig_mode: i64 = 0   // 0=off, 1=expect_c1 ('?'), 2=expect_c2 (c1)
@@ -187,6 +188,11 @@ pub fn flush_pending_map(ex_fn: fn(str) -> i64, lua_fn: fn(i64, i64) -> i64, exp
 
 pub fn sync_showcmd() {
     let m = ST.get_mode()
+    if (str.eq(m, "i") == 1 || str.eq(m, "R") == 1 || str.eq(m, "Rv") == 1) && str.len(g_map_pending) > 0 {
+        ST.set_ins_map_pending(g_map_pending)
+    } else {
+        ST.set_ins_map_pending("")
+    }
     if str.eq(m, U.utf8_encode(22)) == 1 {
         let b_sc = ST.cur_buf()
         let w_sc = ST.cur_win()
@@ -3353,9 +3359,13 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
     // <C-v> / <C-q> / <C-S-v> literal & numeric character insertion state machine
     if g_ins_cv_mode == 7 {
         g_ins_cv_mode = 0
-        let lit = if str.len(k_str) > 0 && (str.byte_at(k_str, 0) == K_SPECIAL || (str.len(k_str) == 1 && k < 32)) {
-            U.keytrans(k_str)
-        } else { k_str }
+        var lit = k_str
+        if str.len(k_str) == 1 && k >= 0 && k < 32 {
+            let cc = if k == 0 { "@" } else if k <= 26 { U.utf8_encode(64 + k) } else if k == 27 { "[" } else if k == 28 { "\\" } else if k == 29 { "]" } else if k == 30 { "^" } else { "_" }
+            lit = str.concat("<C-", str.concat(cc, ">"))
+        } else if str.len(k_str) > 0 && str.byte_at(k_str, 0) == K_SPECIAL {
+            lit = U.keytrans(k_str)
+        }
         ins_literal_text(b, w, lit)
         return
     }
@@ -3542,6 +3552,21 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
             g_ins_cv_mode = 7; return
         }
     }
+    if k == 1 && str.len(k_str) == 1 { // <C-A> insert previously inserted text (.) and stay in Insert mode
+        let prev_ins = ST.reg_get_text(".")
+        if str.len(prev_ins) > 0 {
+            let lv = ST.split_str_lines(prev_ins)
+            let nl = V.tbl_len(lv)
+            let _ = ST.buf_set_text(b, r - 1, c, r - 1, c, lv)
+            if nl > 1 {
+                ST.win_set_cursor_insert(w, r + nl - 1, str.len(V.as_str(V.tbl_get_i(lv, nl))))
+            } else {
+                ST.win_set_cursor_insert(w, r, c + str.len(prev_ins))
+            }
+            g_ins_buf = str.concat(g_ins_buf, prev_ins)
+        }
+        return
+    }
     if k == 0 && str.len(k_str) == 1 { // <C-@> insert last inserted text (.) and leave Insert mode!
         let prev_ins = ST.reg_get_text(".")
         if str.len(prev_ins) > 0 {
@@ -3607,14 +3632,28 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
             ST.set_ins_overlay_ch("")
             if str.len(res_s) > 0 {
                 g_ins_ai_fresh = 0
-                let nr_e = ST.win_get_crow(w); let nc_e = ST.win_get_ccol(w)
-                let lv = ST.split_str_lines(res_s)
-                let nl = V.tbl_len(lv)
-                let _ = ST.buf_set_text(b, nr_e - 1, nc_e, nr_e - 1, nc_e, lv)
-                if nl > 1 {
-                    ST.win_set_cursor_insert(w, nr_e + nl - 1, str.len(V.as_str(V.tbl_get_i(lv, nl))))
+                var has_ctrl_e: i64 = 0
+                var ei_e: i64 = 0
+                while ei_e < str.len(res_s) {
+                    let eb_e = str.byte_at(res_s, ei_e) & 255
+                    if eb_e < 32 && eb_e != 10 { has_ctrl_e = 1; break }
+                    ei_e += 1
+                }
+                if has_ctrl_e == 1 {
+                    g_in_stuffed_ins += 1
+                    feed_keys_impl(res_s, 0, 1, ex_fn, lua_fn, expr_fn)
+                    g_in_stuffed_ins -= 1
                 } else {
-                    ST.win_set_cursor_insert(w, nr_e, nc_e + str.len(res_s))
+                    let nr_e = ST.win_get_crow(w); let nc_e = ST.win_get_ccol(w)
+                    let lv = ST.split_str_lines(res_s)
+                    let nl = V.tbl_len(lv)
+                    let _ = ST.buf_set_text(b, nr_e - 1, nc_e, nr_e - 1, nc_e, lv)
+                    g_ins_buf = str.concat(g_ins_buf, res_s)
+                    if nl > 1 {
+                        ST.win_set_cursor_insert(w, nr_e + nl - 1, str.len(V.as_str(V.tbl_get_i(lv, nl))))
+                    } else {
+                        ST.win_set_cursor_insert(w, nr_e, nc_e + str.len(res_s))
+                    }
                 }
             }
             return
@@ -3653,6 +3692,7 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
             let lv = ST.split_str_lines(rtxt)
             let nl = V.tbl_len(lv)
             let _ = ST.buf_set_text(b, r - 1, c, r - 1, c, lv)
+            g_ins_buf = str.concat(g_ins_buf, rtxt)
             if nl > 1 {
                 ST.win_set_cursor_insert(w, r + nl - 1, str.len(V.as_str(V.tbl_get_i(lv, nl))))
                 let added = nl - 1
@@ -4102,11 +4142,96 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
             ST.win_set_cursor_insert(w, r, prev_c)
             return
         }
+        let ts_bs0 = V.as_int(ST.get_option_val("tabstop", 1, b))
+        let ts_bs = if ts_bs0 > 0 { ts_bs0 } else { 8 }
+        let sw_bs0 = V.as_int(ST.get_option_val("shiftwidth", 1, b))
+        let sw_bs = if sw_bs0 > 0 { sw_bs0 } else { ts_bs }
+        let sts_bs = V.as_int(ST.get_option_val("softtabstop", 1, b))
+        let vsts_bs = V.as_str(ST.get_option_val("varsofttabstop", 1, b))
+        let smt_bs = V.as_bool_i64(ST.get_option_val("smarttab", 0, 0))
+        let is_list_bs = V.as_bool_i64(ST.get_option_val("list", 2, w))
+        let lcs_bs = if is_list_bs == 1 { V.as_str(ST.get_option_val("listchars", 2, w)) } else { "" }
+        let tab_ci_bs = if is_list_bs == 1 && str.contains(lcs_bs, "tab:") == 0 { 1 } else { 0 }
+        let revins_bs = V.as_bool_i64(ST.get_option_val("revins", 0, 0))
         if c > 0 {
+            var all_ws_bs: i64 = 1
+            var wi_bs: i64 = 0
+            while wi_bs < c && wi_bs < str.len(ln) {
+                let bch = str.byte_at(ln, wi_bs)
+                if bch != 32 && bch != 9 { all_ws_bs = 0; break }
+                wi_bs += 1
+            }
+            let prev_b_bs = str.byte_at(ln, c - 1)
+            let has_sts = if sts_bs > 0 || str.len(vsts_bs) > 0 { 1 } else { 0 }
+            let do_sts_bs = if (all_ws_bs == 1 && (smt_bs == 1 || has_sts == 1)) || (has_sts == 1 && (prev_b_bs == 32 || prev_b_bs == 9)) { 1 } else { 0 }
+            if do_sts_bs == 1 {
+                // Compute vcol at each byte index [0..c]
+                var b_vcs = Vec.with_capacity(c + 2)
+                var b_pos = Vec.with_capacity(c + 2)
+                var cur_vc_b: i64 = 0
+                var bi_b: i64 = 0
+                while bi_b < c {
+                    b_pos.push(bi_b); b_vcs.push(cur_vc_b)
+                    let b0 = str.byte_at(ln, bi_b)
+                    if b0 == 9 {
+                        cur_vc_b += if tab_ci_bs == 1 { 2 } else { ts_bs - (cur_vc_b % ts_bs) }
+                        bi_b += 1
+                    } else if b0 < 32 || b0 == 127 {
+                        cur_vc_b += 2; bi_b += 1
+                    } else if b0 < 128 {
+                        cur_vc_b += 1; bi_b += 1
+                    } else {
+                        let cw0 = U.cp_width(U.utf8_decode_at(ln, bi_b))
+                        cur_vc_b += if cw0 <= 0 { 1 } else { cw0 }
+                        bi_b = U.vim_cluster_next_off(ln, bi_b)
+                    }
+                }
+                b_pos.push(c); b_vcs.push(cur_vc_b)
+                let target_vc = prev_bs_stop(cur_vc_b, vsts_bs, sts_bs, sw_bs, ts_bs, all_ws_bs, smt_bs)
+                if is_rep == 1 {
+                    // Replace mode (before typing): move cursor left back to target_vc without deleting!
+                    var idx_r = b_pos.len() - 2
+                    while idx_r > 0 && b_vcs[idx_r] > target_vc {
+                        let pb_r = str.byte_at(ln, b_pos[idx_r - 1])
+                        if pb_r != 32 && pb_r != 9 { break }
+                        idx_r -= 1
+                    }
+                    ST.win_set_cursor_insert(w, r, b_pos[idx_r])
+                    return
+                }
+                // Walk backwards deleting whitespace until vc <= target_vc
+                var idx_b = b_pos.len() - 1
+                while idx_b > 0 && b_vcs[idx_b] > target_vc {
+                    let prev_idx = idx_b - 1
+                    let pb_i = str.byte_at(ln, b_pos[prev_idx])
+                    if pb_i != 32 && pb_i != 9 { break }
+                    idx_b = prev_idx
+                }
+                let del_s = b_pos[idx_b]
+                let land_vc = b_vcs[idx_b]
+                let pad_sp = if land_vc < target_vc && del_s < c && str.byte_at(ln, del_s) == 9 { target_vc - land_vc } else { 0 }
+                if pad_sp > 0 {
+                    let plv = V.mk_list(); V.tbl_set_i(plv, 1, V.mk_str(repeat_spaces_n(pad_sp)))
+                    let _ = ST.buf_set_text(b, r - 1, del_s, r - 1, c, plv)
+                    ST.win_set_cursor_insert(w, r, del_s + pad_sp)
+                } else if del_s < c {
+                    let _ = ST.buf_set_text(b, r - 1, del_s, r - 1, c, V.mk_list())
+                    ST.win_set_cursor_insert(w, r, del_s)
+                } else {
+                    let p = U.char_prev_off(ln, c)
+                    let _ = ST.buf_set_text(b, r - 1, p, r - 1, c, V.mk_list())
+                    ST.win_set_cursor_insert(w, r, p)
+                }
+                return
+            }
+            if is_rep == 1 {
+                ST.win_set_cursor_insert(w, r, U.char_prev_off(ln, c))
+                return
+            }
             let p = U.char_prev_off(ln, c)
             let _ = ST.buf_set_text(b, r - 1, p, r - 1, c, V.mk_list())
             ST.win_set_cursor_insert(w, r, p)
-        } else if r > 1 {
+        } else if r > 1 && revins_bs == 0 {
             let prev = ST.buf_get_line(b, r - 2)
             let nc = str.len(prev)
             let lv = V.mk_list(); V.tbl_set_i(lv, 1, V.mk_str(""))
@@ -4178,7 +4303,25 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
         }
         return
     }
-    if k == 6 { // <C-f> reindent current line (cindent)
+    if k == 6 { // <C-f> reindent current line (indentexpr or cindent)
+        let iexpr_cf = V.as_str(ST.get_option_val("indentexpr", 1, b))
+        if str.len(iexpr_cf) > 0 {
+            let new_ic = eval_indentexpr_cols(b, r - 1)
+            if new_ic >= 0 {
+                let ts_raw = V.as_int(ST.get_option_val("tabstop", 1, b))
+                let ts = if ts_raw > 0 { ts_raw } else { 8 }
+                let et = V.as_bool_i64(ST.get_option_val("expandtab", 1, b))
+                var m_cf = Vec.with_capacity(2); m_cf.push(0); m_cf.push(0)
+                measure_indent_at(ln, 0, ts, m_cf)
+                let old_b = m_cf[0]
+                let new_ind = format_indent_str(new_ic, ts, et)
+                let plv = V.mk_list(); V.tbl_set_i(plv, 1, V.mk_str(new_ind))
+                let _ = ST.buf_set_text(b, r - 1, 0, r - 1, old_b, plv)
+                let nc = if c + str.len(new_ind) - old_b >= 0 { c + str.len(new_ind) - old_b } else { 0 }
+                ST.win_set_cursor_insert(w, r, nc)
+            }
+            return
+        }
         let d_off = reindent_line_cindent(b, r - 1)
         let nc = if c + d_off >= 0 { c + d_off } else { 0 }
         ST.win_set_cursor_insert(w, r, nc)
@@ -4482,26 +4625,54 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
     // Printable ASCII / UTF-8 text
     if k >= 32 || str.len(k_str) > 1 {
         g_ins_ai_fresh = 0
+        var ins_txt = k_str
+        if g_dot_replaying == 0 && g_in_stuffed_ins == 0 && ST.is_noautocmd() == 0 && ST.has_autocmd_for("InsertCharPre") == 1 {
+            V.tbl_set_s(ST.vars_v(), "char", V.mk_str(ins_txt))
+            let _ = ex_fn("doautocmd <nomodeline> InsertCharPre")
+            ins_txt = V.as_str(V.tbl_get_s(ST.vars_v(), "char"))
+            if str.len(ins_txt) == 0 { return }
+            ln = ST.buf_get_line(b, r - 1)
+            c = ST.win_get_ccol(w)
+            if c > str.len(ln) { c = str.len(ln) }
+        }
         if is_vrep == 1 {
-            vr_put_char(b, w, k_str, 0)
+            vr_put_char(b, w, ins_txt, 0)
             if g_vblock_ins_mode == 0 && ST.pum_visible() == 0 {
-                ins_auto_wrap_if_needed(b, w, str.len(k_str), 1)
+                ins_auto_wrap_if_needed(b, w, str.len(ins_txt), 1)
             }
             return
         }
+        if is_rep == 1 {
+            if g_rep_hist_init == 0 {
+                g_rep_hist_line = StrVec.with_capacity(32); g_rep_hist_col = Vec.with_capacity(32); g_rep_hist_init = 1
+            }
+            g_rep_hist_line.push(ln); g_rep_hist_col.push(c)
+        }
         let in_cpo_dol = if g_cpo_dollar_row == r && c < g_cpo_dollar_end && c < str.len(ln) { 1 } else { 0 }
-        let ec = if (is_rep == 1 || in_cpo_dol == 1) && c < str.len(ln) { U.char_next_off(ln, c) } else { c }
-        let lv = V.mk_list(); V.tbl_set_i(lv, 1, V.mk_str(k_str))
+        let ec = if is_rep == 1 && c < str.len(ln) { U.grapheme_next_off(ln, c) }
+                 else if in_cpo_dol == 1 && c < str.len(ln) { U.char_next_off(ln, c) }
+                 else { c }
+        let lv = V.mk_list(); V.tbl_set_i(lv, 1, V.mk_str(ins_txt))
         let _ = ST.buf_set_text(b, r - 1, c, r - 1, ec, lv)
-        let new_c0 = c + str.len(k_str)
+        let new_c0 = c + str.len(ins_txt)
         if in_cpo_dol == 1 {
-            g_cpo_dollar_end += str.len(k_str) - (ec - c)
+            g_cpo_dollar_end += str.len(ins_txt) - (ec - c)
             if new_c0 >= g_cpo_dollar_end { g_cpo_dollar_row = 0; g_cpo_dollar_end = 0 }
         }
         ST.win_set_cursor_insert(w, r, new_c0)
-        let new_c = if is_rep == 0 && str.len(k_str) == 1 { apply_insert_indentexpr(b, w, r, new_c0, k) } else { new_c0 }
+        var new_c = new_c0
+        if is_rep == 0 && str.len(ins_txt) == 1 {
+            let ie_opt = V.as_str(ST.get_option_val("indentexpr", 1, b))
+            if str.len(ie_opt) > 0 {
+                new_c = apply_insert_indentexpr(b, w, r, new_c0, k)
+            } else if V.as_bool_i64(ST.get_option_val("cindent", 1, b)) == 1 && (k == 125 || k == 123 || k == 35 || k == 58) {
+                let d_ci = reindent_line_cindent(b, r - 1)
+                new_c = if new_c0 + d_ci >= 0 { new_c0 + d_ci } else { 0 }
+                ST.win_set_cursor_insert(w, r, new_c)
+            }
+        }
         if g_vblock_ins_mode == 0 && ST.pum_visible() == 0 {
-            ins_auto_wrap_if_needed(b, w, str.len(k_str), 0)
+            ins_auto_wrap_if_needed(b, w, str.len(ins_txt), 0)
         }
         if ST.pum_visible() == 1 && ST.pum_compl_mode() == 1 {
             let scol_f = ST.pum_start_col()
@@ -4523,8 +4694,8 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
                 ST.pum_hide()
             }
         }
-        g_ins_buf = str.concat(g_ins_buf, k_str)
-        if g_vblock_ins_mode != 0 { g_vblock_typed_any = 1; g_vblock_buf = str.concat(g_vblock_buf, k_str) }
+        g_ins_buf = str.concat(g_ins_buf, ins_txt)
+        if g_vblock_ins_mode != 0 { g_vblock_typed_any = 1; g_vblock_buf = str.concat(g_vblock_buf, ins_txt) }
         // 'showmatch': briefly jump cursor to matching '(', '[', '{' when typing ')', ']', '}'
         if is_rep == 0 && (k == 41 || k == 93 || k == 125) && V.as_bool_i64(ST.get_option_val("showmatch", 0, 0)) == 1 {
             let open_ch = if k == 41 { 40 } else if k == 93 { 91 } else { 123 }
@@ -4618,6 +4789,41 @@ fn eval_indentexpr_cols(b: i64, r0: i64) -> i64 {
     V.tbl_set_s(gv_ie, "lnum", prev_ln_ie)
     if str.len(ST.last_err()) > 0 { ST.clear_err(); return -1 }
     new_c
+}
+
+fn prev_bs_stop(cur_vc: i64, vsts_s: str, sts: i64, sw: i64, ts: i64, all_ws: i64, smt: i64) -> i64 {
+    if cur_vc <= 0 { return 0 }
+    if str.len(vsts_s) > 0 {
+        var stops = Vec.with_capacity(8)
+        var i: i64 = 0
+        let n = str.len(vsts_s)
+        while i < n {
+            var e = i
+            while e < n && str.byte_at(vsts_s, e) != 44 { e += 1 }
+            let v = str.to_i64(str.slice(vsts_s, i, e))
+            if v > 0 { stops.push(v) }
+            i = e + 1
+        }
+        if stops.len() > 0 {
+            var acc: i64 = 0
+            var si: i64 = 0
+            var prev_s: i64 = 0
+            while acc < cur_vc {
+                prev_s = acc
+                let step = if si < stops.len() { stops[si] } else { stops[stops.len() - 1] }
+                acc += step
+                si += 1
+            }
+            return prev_s
+        }
+    }
+    let step = if all_ws == 1 && smt == 1 && sw > 0 { sw }
+               else if sts > 0 { sts }
+               else if sw > 0 { sw }
+               else { ts }
+    if step <= 0 { return cur_vc - 1 }
+    let rem = cur_vc % step
+    if rem == 0 { cur_vc - step } else { cur_vc - rem }
 }
 
 fn apply_insert_indentexpr(b: i64, w: i64, r: i64, cur_c: i64, ch_byte: i64) -> i64 {
@@ -6461,7 +6667,7 @@ fn feed_keys_impl(raw_keys_in: str, remap: i64, force_flush: i64, ex_fn: fn(str)
             let no_i_abbr = if ST.keymap_has_any_abbr(pre_b, "i") == 0 { 1 } else { 0 }
             let no_i_ind_sm = if no_i_abbr == 1 && V.as_bool_i64(ST.get_option_val("showmatch", 0, 0)) == 0 && V.as_bool_i64(ST.get_option_val("cindent", 1, pre_b)) == 0 && V.as_bool_i64(ST.get_option_val("smartindent", 1, pre_b)) == 0 { 1 } else { 0 }
             let fast_ch_ok = if (k_code >= 33 && k_code <= 126 && is_abbr_kw_byte(k_code) == 1) || (k_code >= 32 && k_code <= 126 && no_i_ind_sm == 1) || (k_code == 32 && no_i_abbr == 1) { 1 } else { 0 }
-            if str.eq(m, "i") == 1 && is_lmap_active("i", pre_b) == 0 && ST.rec_reg() == 0 && ST.on_key_count() == 0 && ST.on_key_lua_cnt() == 0 && ST.pum_visible() == 0 && ST.ins_expr_err_active() == 0 && fast_ch_ok == 1 && g_ins_cg_pending == 0 && g_ins_ctrl_bs == 0 && g_ins_cr_pending == 0 && g_ins_expr_mode == 0 && g_ins_cv_mode == 0 && g_ins_dig_mode == 0 && g_ins_cx_pending == 0 && g_cpo_dollar_row == 0 && ST.showmatch_active() == 0 && V.as_int(ST.get_option_val("textwidth", 1, pre_b)) <= 0 && str.contains(V.as_str(ST.get_option_val("formatoptions", 1, pre_b)), "a") == 0 {
+            if str.eq(m, "i") == 1 && is_lmap_active("i", pre_b) == 0 && ST.rec_reg() == 0 && ST.on_key_count() == 0 && ST.on_key_lua_cnt() == 0 && ST.pum_visible() == 0 && ST.ins_expr_err_active() == 0 && fast_ch_ok == 1 && g_ins_cg_pending == 0 && g_ins_ctrl_bs == 0 && g_ins_cr_pending == 0 && g_ins_expr_mode == 0 && g_ins_cv_mode == 0 && g_ins_dig_mode == 0 && g_ins_cx_pending == 0 && g_cpo_dollar_row == 0 && ST.showmatch_active() == 0 && ST.has_autocmd_for("InsertCharPre") == 0 && V.as_int(ST.get_option_val("textwidth", 1, pre_b)) <= 0 && str.contains(V.as_str(ST.get_option_val("formatoptions", 1, pre_b)), "a") == 0 {
                 g_ins_ai_fresh = 0
                 var run_sb = StringBuilder.with_capacity(16)
                 run_sb.push_str(k_str)

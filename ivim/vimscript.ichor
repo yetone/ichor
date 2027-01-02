@@ -3615,7 +3615,10 @@ fn feed_via_host(keys: str, remap: i64, host: fn(i64, i64) -> i64) {
     let lua_c = |fv: i64, av: i64| -> i64 { LUA.call_val(fv, av, host) }
     let expr_c = |ex: str| -> str {
         let rv = eval_expr(ex, host)
-        if V.kind(rv) == VK_NIL || V.kind(rv) == VK_VIM_NIL { "" } else { V.as_str(rv) }
+        if V.kind(rv) == VK_NIL || V.kind(rv) == VK_VIM_NIL { return "" }
+        if V.kind(rv) == VK_BLOB { ST.set_err("E976: Using a Blob as a String"); return "" }
+        if V.kind(rv) == VK_FUNC { ST.set_err("E729: Using a Funcref as a String"); return "" }
+        V.as_str(rv)
     }
     NM.feed_keys_flush(keys, remap, ex_c, lua_c, expr_c)
 }

@@ -3779,6 +3779,10 @@ pub fn feed_keys_ex(raw_keys: str, remap: i64, do_sched: i64) {
             ST.set_err("E976: Using a Blob as a String")
             return ""
         }
+        if V.kind(rv) == VK_FUNC {
+            ST.set_err("E729: Using a Funcref as a String")
+            return ""
+        }
         if V.kind(rv) == VK_TABLE && V.tbl_is_list(rv) == 1 {
             let nl = V.tbl_len(rv)
             var sb = StringBuilder.with_capacity(nl * 16 + 8)
@@ -3836,6 +3840,10 @@ pub fn flush_pending_map() {
         if V.kind(rv) == VK_NIL || V.kind(rv) == VK_VIM_NIL { return "" }
         if V.kind(rv) == VK_BLOB {
             ST.set_err("E976: Using a Blob as a String")
+            return ""
+        }
+        if V.kind(rv) == VK_FUNC {
+            ST.set_err("E729: Using a Funcref as a String")
             return ""
         }
         if V.kind(rv) == VK_TABLE && V.tbl_is_list(rv) == 1 {
