@@ -4,11 +4,11 @@
 
 Live Wasm32 demo (generated directly from [`examples/ichorui_studio.ichor`](../examples/ichorui_studio.ichor)): **[ichorlang.org/ui.html](https://ichorlang.org/ui.html)**
 
-## Updating an app to v0.40.0
+## Updating an app to v0.42.0
 
-Import `std.ichorui` for widgets, `std.ichorui_rx` for reactive bindings and `std.ichorui_updater` for updates. Public constants use the `IUI_` prefix. Regenerate the HTML and Wasm together with `ichorui_pack` so the host uses the matching `iui_*` exports and `.iui-*` selectors.
+Import `std.ichorui` for widgets, `std.ichorui_rx` for reactive bindings and `std.ichorui_updater` for updates. Public constants use the `IUI_` prefix. Regenerate the HTML and Wasm together with `ichorui_pack` so the host uses the matching `iui_*` exports and `.iui-*` selectors (opcodes `1..71`, including `OP_SET_TRANSFORM = 70` and `OP_SET_SEL_ANIM = 71`).
 
-Set `ICHORUI_HEADLESS=1` to exercise native controls without showing windows. Use `ICHORUI_NO_DISPLAY=1` to skip native toolkit initialization and test layout alone. The AppKit production test accepts `ICHORUI_LEAK_CHECK=1` to pause for heap sampling. Each flag falls back to its legacy name only when the new variable is unset. Use `wasm_verify --ichorui` for the Wasm32 suite.
+Set `ICHORUI_HEADLESS=1` to exercise native controls without showing windows, `ICHORUI_NO_DISPLAY=1` to test layout alone, `ICHORUI_REDUCED_MOTION=1` to force reduced-motion instant settlement, and `ICHORUI_LEAK_CHECK=1` to pause AppKit production tests for `leaks`/`heap` sampling. Legacy `ICHOR_NUI_*` env vars remain supported as fallbacks. Use `wasm_verify --ichorui` for the Wasm32 suite.
 
 ---
 
@@ -45,7 +45,7 @@ A single `use std.ichorui as ui` import automatically selects:
 | `ui.state_new` / `std.ichorui_rx` v2 closures | Capturing-closure signals, effects & computed | Capturing-closure signals, effects & computed | Capturing-closure signals, effects & computed | First-class Wasm32 closures & linear-memory store |
 | `ui.table` / `ui.tree` / `ui.canvas` | Virtualized 10k multi-select & inline-edit `NSTableView` / Tree / CoreGraphics | Virtualized 10k multi-select & `GtkEntry` inline-edit Table / Tree / Cairo 2D | Owner-Draw 10k multi-select & `EDIT` inline-edit Table / Tree / GDI+ Canvas | Recycled DOM 10k multi-select & inline-edit Table / Tree / HiDPI `<canvas>` |
 | `ui.richtext` / draggable `hsplit`/`vsplit` | `NSAttributedString` TextKit + links / resize-cursor divider drag | `GtkTextView`/`GtkTextTag` + links / `GtkEventBox` divider drag | GDI+ ClearType runs + `IDC_HAND` links / `SetCapture` divider drag | Zero-`innerHTML` DOM runs + links / pointer-drag divider |
-| `ui.anim_tween` / `ui.anim_spring` / `set_opacity` / `set_scrollbar_style` | 60fps `NSTimer` + `NSView.alphaValue` + `NSScrollView` policy | 60fps `g_timeout_add` + `gtk_widget_set_opacity` + `GtkScrolledWindow` policy | 60fps `SetTimer` + layered alpha + Win32 scrollbar policy | `requestAnimationFrame` (0 idle) + CSS `opacity` + thin/hidden scrollbars |
+| `ui.anim_tween` / `ui.anim_spring` / `set_transform` / `set_selection_animated` / `set_opacity` / `set_scrollbar_style` | Refresh-adaptive (`display_refresh_hz()`, 60–240Hz) `NSTimer` + GPU `CATransform3D` (`CENTER`/`BOTTOM_RIGHT`/`TOP`) + `CALayer` Sliding Selection Pill + HUD spring + `NSWorkspace` Reduced Motion | Refresh-adaptive (`gdk_monitor_get_refresh_rate`) `g_timeout_add` + anchored transforms + Cairo Sliding Selection Pill + HUD fade + `gtk-enable-animations` | Refresh-adaptive (`EnumDisplaySettingsW`) `SetTimer` + DPI-aware transforms + GDI+ Sliding Selection Pill + HUD fade + `SPI_GETCLIENTAREAANIMATION` | `requestAnimationFrame` (0 idle) + GPU `translate3d`/`scale` + `.iui-sel-pill` + `prefers-reduced-motion` sync |
 | `ui.destroy_widget` / `modal_window` / `post_event` | `NSView` teardown / Modal / GCD `dispatch_async_f` | GTK teardown / Modal / `g_idle_add` | `DestroyWindow` / Modal / `PostMessageW` | DOM teardown / `<dialog>` / microtask dispatch |
 | `ui.enable_drop` / `context_menu_*` / `set_a11y_*` / `is_ime_composing` | `NSPasteboard` drop / `NSMenu` / VoiceOver / `NSTextInputClient` | URI drop / `GtkMenu` / ATK / GTK IM | `WM_DROPFILES` / `TrackPopupMenu` / UIA / IMM32 | HTML5 Drop / Popup Menu / ARIA / `compositionstart` |
 | `std.ichorui_updater` + `std.ed25519` | SemVer 2.0 + pinned Ed25519 `SHA256SUMS.txt.sig` + Apple-notarized DMG swap | SemVer 2.0 + pinned Ed25519 + atomic ELF swap | SemVer 2.0 + pinned Ed25519 + atomic `.exe` swap | SemVer 2.0 + pinned Ed25519 manifest check + reload |
@@ -76,17 +76,17 @@ ICHORUI_HEADLESS=1 ./build/ichor run tests/ichorui_test.ichor
 
 ---
 
-## Measured Production Footprint & Verification (`v0.37.0`, v1.0 5-Tab `examples/ichorui_studio.ichor`)
+## Measured Production Footprint & Verification (`v0.42.0`, 6-Tab `examples/ichorui_studio.ichor`)
 
-Verified deterministically across all 5 build targets with bit-identical cross-host rebuilds:
+Verified deterministically across all 5 build targets with 24/24 bit-identical cross-host rebuilds:
 
-| Metric | macOS ARM64 (`mica.local` / `mote.local`) | Linux x86-64 (`xiaomi-gpu` WSL2 Ubuntu 24.04) | Linux ARM64 (cross + QEMU 8.2.2) | Windows 11 x86-64 (`xiaomi-gpu`, zero MSVC) | Web Wasm32 (Chromium Playwright) |
+| Metric | macOS ARM64 (`mica.local` / `hq.local`) | Linux x86-64 (`xiaomi-gpu` WSL2 Ubuntu 24.04) | Linux ARM64 (cross + QEMU 8.2.2) | Windows 11 x86-64 (`xiaomi-gpu`, zero MSVC) | Web Wasm32 (Chromium Playwright) |
 |---|---:|---:|---:|---:|---:|
-| **Standalone v1.0 Studio Size** | **662 KiB** (`677,581 B`, Mach-O) | **621 KiB** (`636,072 B`, ELF64) | **645 KiB** (`660,640 B`, ELF64) | **805 KiB** (`824,832 B`, PE32+ `.exe`) | **61 KiB** (`62,711 B` `.wasm`) + 98 KiB HTML |
-| **10,000-Row Multi-Select & Inline Edit** | **PASS** (8 reused views, Return/Esc) | **PASS** (live GTK3 + `GtkEntry`) | **PASS** (QEMU headless) | **PASS** (Owner-Draw + UTF-16 `EDIT`) | **PASS** (22–24 recycled DOM rows) |
-| **RichText + Draggable SplitPane** | **PASS** (`NSAttributedString`, 0 surviving handles) | **PASS** (`GtkTextTag`, 2,500 objects finalized) | **PASS** (QEMU headless) | **PASS** (GDI+ pixels, **0 GDI delta**) | **PASS** (13 runs, 2 links, drag `42% → 54.6%`) |
-| **60fps Spring/Tween + Lifecycle** | **PASS** (`leaks` 0 new roots across 1,500 cycles) | **PASS** (source removed at idle) | **PASS** (QEMU headless) | **PASS** (layered alpha, timer stopped) | **PASS** (60fps, 0 idle rAF, 1,400 closure recycles) |
-| **Automated Production E2E** | **11/11 `run_all` + 11/11 v1.0 PASS** (incl. visible AppKit) | **11/11 PASS** (incl. `35/35 soundness` + fatal-warnings GTK3) | **4/4 QEMU PASS** + 2× byte-identical | **13/13 PASS** (zero `0xC0000139`, bit-exact) | **9/9 Node `0` + Chromium 0 errors / 0 gradients** |
+| **Standalone Studio Size** | **694 KiB** (`710,625 B`, Mach-O) | **693 KiB** (`710,096 B`, ELF64) | **645 KiB** (`660,936 B`, ELF64) | **898 KiB** (`919,552 B`, PE32+ `.exe`) | **67 KiB** (`69,019 B` `.wasm`) + 102 KiB HTML |
+| **10,000-Row Multi-Select & Inline Edit** | **PASS** (8 reused views, Return/Esc) | **PASS** (live GTK3 + `GtkEntry`) | **PASS** (QEMU headless) | **PASS** (Owner-Draw + UTF-16 `EDIT`) | **PASS** (recycled DOM rows + sliding pill) |
+| **RichText + Draggable SplitPane** | **PASS** (`NSAttributedString`, 0 surviving handles) | **PASS** (`GtkTextTag`, 4,500 GObjects finalized) | **PASS** (QEMU headless) | **PASS** (GDI+ pixels, **0 GDI delta**) | **PASS** (13 runs, 2 links, pointer drag) |
+| **High-Refresh Transform + Sliding Pill + Lifecycle** | **PASS** (`leaks` 0 new roots across 1,000 HUD cycles; HQ 120Hz timer P50 `8.337 ms`, `0.0%` idle CPU) | **PASS** (`fatal-warnings` live Xvfb, all sources removed at idle) | **PASS** (QEMU headless) | **PASS** (GDI `11 → 11` delta `0` across 1,500 cycles, timer stopped) | **PASS** (GPU `translate3d`/`scale`, 0 idle rAF, 0 gradients × 8 themes) |
+| **Automated Production E2E** | **11/11 `run_all` + 14/14 AppKit PASS** (incl. visible AppKit) | **14/14 GTK3 PASS** (incl. `35/35 soundness` + fatal-warnings) | **7/7 QEMU PASS** + 2× byte-identical | **15/15 PASS** (zero `0xC0000139`, bit-exact) | **12/12 Node `0n` + Chromium 0 errors / 0 gradients** |
 
 ## Honest Current Scope & Limitations
 
