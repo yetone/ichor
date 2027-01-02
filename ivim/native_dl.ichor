@@ -1186,6 +1186,75 @@ pub fn iconv_bytes(src: Bytes, from_enc: str, to_enc: str, out_ok: Vec[i64]) -> 
     res
 }
 
+static mut g_ndl_raw_active: i64 = 0
+static mut g_ndl_orig_termios: i64 = 0
+static mut g_fp_tcgetattr: i64 = 0
+static mut g_fp_tcsetattr: i64 = 0
+static mut g_fp_cfmakeraw: i64 = 0
+
+pub fn term_enter_raw_now(fd: i64) -> i64 {
+    if fd < 0 { return 0 }
+    if g_ndl_raw_active == 1 { return 1 }
+    if g_fp_tcgetattr == 0 {
+        let h = if is_macos() == 1 { dl_open("/usr/lib/libSystem.B.dylib", 0) } else { dl_open("libc.so.6", 0) }
+        let h2 = if h != 0 { h } else { dl_open("", 0) }
+        if h2 != 0 {
+            g_fp_tcgetattr = dl_sym(h2, "tcgetattr")
+            g_fp_tcsetattr = dl_sym(h2, "tcsetattr")
+            g_fp_cfmakeraw = dl_sym(h2, "cfmakeraw")
+        }
+    }
+    if g_fp_tcgetattr == 0 || g_fp_tcsetattr == 0 || g_fp_cfmakeraw == 0 {
+        return pos.term_enter_raw(fd)
+    }
+    if g_ndl_orig_termios == 0 { g_ndl_orig_termios = alloc_bytes(128) }
+    let raw_t = alloc_bytes(128)
+    let so = alloc_bytes(32)
+    let rbuf = alloc_bytes(16)
+    mem_store32(so, 0, fd); mem_store64(so, 8, g_ndl_orig_termios)
+    var at2 = Vec.with_capacity(2); at2.push(FT_I32); at2.push(FT_PTR)
+    var av2 = Vec.with_capacity(2); av2.push(so); av2.push(so + 8)
+    let rc1 = call_raw(g_fp_tcgetattr, FT_I32, at2, av2, rbuf)
+    if rc1 != 0 || mem_load32(rbuf, 0) != 0 {
+        free_ptr(raw_t); free_ptr(so); free_ptr(rbuf); return 0
+    }
+    var ci: i64 = 0
+    while ci < 128 { mem_store8(raw_t, ci, mem_load8(g_ndl_orig_termios, ci)); ci += 1 }
+    mem_store64(so, 0, raw_t)
+    var at1 = Vec.with_capacity(1); at1.push(FT_PTR)
+    var av1 = Vec.with_capacity(1); av1.push(so)
+    let _ = call_raw(g_fp_cfmakeraw, FT_VOID, at1, av1, rbuf)
+    if is_macos() == 1 {
+        mem_store8(raw_t, 48, 1) // macOS VMIN=16 at c_cc(32)+16
+        mem_store8(raw_t, 49, 0) // macOS VTIME=17 at c_cc(32)+17
+    } else {
+        mem_store8(raw_t, 23, 1) // Linux VMIN=6 at c_cc(17)+6
+        mem_store8(raw_t, 22, 0) // Linux VTIME=5 at c_cc(17)+5
+    }
+    mem_store32(so, 0, fd); mem_store32(so, 8, 0); mem_store64(so, 16, raw_t) // TCSANOW = 0 (preserve pre-typed input!)
+    var at3 = Vec.with_capacity(3); at3.push(FT_I32); at3.push(FT_I32); at3.push(FT_PTR)
+    var av3 = Vec.with_capacity(3); av3.push(so); av3.push(so + 8); av3.push(so + 16)
+    let rc2 = call_raw(g_fp_tcsetattr, FT_I32, at3, av3, rbuf)
+    let ok_s = if rc2 == 0 && mem_load32(rbuf, 0) == 0 { 1 } else { 0 }
+    free_ptr(raw_t); free_ptr(so); free_ptr(rbuf)
+    if ok_s == 1 { g_ndl_raw_active = 1 }
+    ok_s
+}
+
+pub fn term_leave_raw_now(fd: i64) -> i64 {
+    if g_ndl_raw_active == 0 || g_ndl_orig_termios == 0 || g_fp_tcsetattr == 0 { return pos.term_leave_raw(fd) }
+    let so = alloc_bytes(32)
+    let rbuf = alloc_bytes(16)
+    mem_store32(so, 0, fd); mem_store32(so, 8, 0); mem_store64(so, 16, g_ndl_orig_termios)
+    var at3 = Vec.with_capacity(3); at3.push(FT_I32); at3.push(FT_I32); at3.push(FT_PTR)
+    var av3 = Vec.with_capacity(3); av3.push(so); av3.push(so + 8); av3.push(so + 16)
+    let rc = call_raw(g_fp_tcsetattr, FT_I32, at3, av3, rbuf)
+    let ok_s = if rc == 0 && mem_load32(rbuf, 0) == 0 { 1 } else { 0 }
+    free_ptr(so); free_ptr(rbuf)
+    g_ndl_raw_active = 0
+    ok_s
+}
+
 // Open FIFO with O_WRONLY (1 on macOS & Linux) and write data without truncating or reading.
 pub fn write_fifo(path: str, data: str) -> i64 {
     if g_fp_open == 0 {

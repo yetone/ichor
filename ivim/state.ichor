@@ -1044,6 +1044,7 @@ static mut g_ba_on_reload: Vec[i64] = 0
 static mut g_ba_utf_sizes: Vec[i64] = 0
 static mut g_ba_preview: Vec[i64] = 0
 static mut g_ba_in_preview: i64 = 0
+static mut g_ba_suppress_rpc_lines: i64 = 0
 static mut g_ba_dead: Vec[i64] = 0
 static mut g_ba_ev_buf: Vec[i64] = 0
 static mut g_ba_ev_tick: Vec[i64] = 0
@@ -2913,6 +2914,62 @@ pub fn ba_defer_flush_dec() { if g_ba_defer_flush > 0 { g_ba_defer_flush -= 1 } 
 pub fn ba_defer_flush() -> i64 { g_ba_defer_flush }
 pub fn ba_suppress_all_inc() { g_ba_suppress_all += 1 }
 pub fn ba_suppress_all_dec() { if g_ba_suppress_all > 0 { g_ba_suppress_all -= 1 } }
+pub fn ba_suppress_rpc_lines_inc() { g_ba_suppress_rpc_lines += 1 }
+pub fn ba_suppress_rpc_lines_dec() { if g_ba_suppress_rpc_lines > 0 { g_ba_suppress_rpc_lines -= 1 } }
+pub fn buf_has_rpc_attach(b_raw: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return 0 }
+    var i: i64 = 0
+    while i < g_ba_buf.len() {
+        if g_ba_dead[i] == 0 && g_ba_buf[i] == b && g_ba_chan[i] > 0 {
+            let is_lua_cb = if V.kind(g_ba_on_lines[i]) == VK_FUNC || V.kind(g_ba_on_bytes[i]) == VK_FUNC || V.kind(g_ba_on_tick[i]) == VK_FUNC || V.kind(g_ba_on_detach[i]) == VK_FUNC || V.kind(g_ba_on_reload[i]) == VK_FUNC { 1 } else { 0 }
+            if is_lua_cb == 0 { return 1 }
+        }
+        i += 1
+    }
+    0
+}
+pub fn buf_has_lua_bytes_attach(b_raw: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 { return 0 }
+    var i: i64 = 0
+    while i < g_ba_buf.len() {
+        if g_ba_dead[i] == 0 && g_ba_buf[i] == b && V.kind(g_ba_on_bytes[i]) == VK_FUNC { return 1 }
+        i += 1
+    }
+    0
+}
+pub fn rpc_push_buf_lines_ev(b_raw: i64, tick_val: i64, s: i64, e: i64, rep_lv: i64) {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 || g_ba_suppress_all != 0 { return }
+    let rn = V.tbl_len(rep_lv)
+    var i: i64 = 0
+    while i < g_ba_buf.len() {
+        if g_ba_dead[i] == 0 && g_ba_buf[i] == b && g_ba_chan[i] > 0 {
+            let is_lua_cb = if V.kind(g_ba_on_lines[i]) == VK_FUNC || V.kind(g_ba_on_bytes[i]) == VK_FUNC || V.kind(g_ba_on_tick[i]) == VK_FUNC || V.kind(g_ba_on_detach[i]) == VK_FUNC || V.kind(g_ba_on_reload[i]) == VK_FUNC { 1 } else { 0 }
+            if is_lua_cb == 0 {
+                let copy_lv = V.mk_list_cap(rn)
+                var ri: i64 = 1
+                while ri <= rn { V.tbl_push(copy_lv, V.mk_str(V.as_str(V.tbl_get_i(rep_lv, ri)))); ri += 1 }
+                let ea = V.mk_list()
+                V.tbl_push(ea, V.mk_ext(0, b))
+                V.tbl_push(ea, V.mk_int(tick_val))
+                V.tbl_push(ea, V.mk_int(s))
+                V.tbl_push(ea, V.mk_int(e))
+                V.tbl_push(ea, copy_lv)
+                V.tbl_push(ea, V.mk_bool(0))
+                rpc_ev_push(g_ba_chan[i], "nvim_buf_lines_event", ea)
+            }
+        }
+        i += 1
+    }
+}
+pub fn rpc_push_buf_lines_range(b_raw: i64, s: i64, e: i64) {
+    let b = resolve_buf(b_raw)
+    if buf_is_valid(b) == 0 || g_ba_suppress_all != 0 { return }
+    let lv = buf_get_lines(b, s, e)
+    rpc_push_buf_lines_ev(b, g_buf_tick[b - 1], s, e, lv)
+}
 pub fn set_ba_in_preview(v: i64) { g_ba_in_preview = v }
 pub fn ba_in_preview() -> i64 { g_ba_in_preview }
 pub fn buf_has_preview_attach(b_raw: i64) -> i64 {
@@ -6665,7 +6722,7 @@ fn buf_apply_lines_raw(bi: i64, s: i64, e: i64, rep_lv: i64) {
             let is_lua_cb = if V.kind(g_ba_on_lines[bai]) == VK_FUNC || V.kind(g_ba_on_bytes[bai]) == VK_FUNC || V.kind(g_ba_on_tick[bai]) == VK_FUNC { 1 } else { 0 }
             if is_lua_cb == 1 {
                 has_lua_ba = 1
-            } else if g_ba_chan[bai] > 0 {
+            } else if g_ba_chan[bai] > 0 && g_ba_suppress_rpc_lines == 0 {
                 let rep_copy = V.mk_list_cap(rep_n)
                 var ri: i64 = 1
                 while ri <= rep_n {
@@ -7414,6 +7471,23 @@ pub fn buf_undo(b_raw: i64) -> i64 {
                 k_m += 1
             }
             g_buf_hold_tick -= 1
+        } else if buf_has_rpc_attach(b) == 1 && buf_has_lua_bytes_attach(b) == 0 {
+            while uid >= 0 && g_un_group[uid] == grp {
+                let st = g_un_start[uid]
+                let old_lv = g_un_old[uid]
+                let new_lv = g_un_new[uid]
+                let new_n = V.tbl_len(new_lv)
+                g_em_suppress_row_adj = 1
+                g_em_last_uid = -1
+                buf_apply_lines_raw(bi, st, st + new_n, old_lv)
+                g_em_suppress_row_adj = 0
+                extmark_undo_uid(b, uid)
+                undo_adjust_marks(bi, uid)
+                last_r = g_un_row[uid]; last_c = g_un_col[uid]
+                last_want = g_un_want[uid]; last_voff = g_un_voff[uid]
+                g_buf_undo_cur[bi] = g_un_parent[uid]
+                uid = g_buf_undo_cur[bi]
+            }
         } else {
             let pre_lv = buf_get_lines(b, 0, -1)
             let pre_n = g_buf_lcnt[bi]
@@ -7689,7 +7763,16 @@ fn buf_push_changedtick_ev(b: i64, tick: i64) {
     var has_tk: i64 = 0
     var i: i64 = 0
     while i < g_ba_buf.len() {
-        if g_ba_dead[i] == 0 && g_ba_buf[i] == b && V.kind(g_ba_on_tick[i]) == VK_FUNC { has_tk = 1; break }
+        if g_ba_dead[i] == 0 && g_ba_buf[i] == b {
+            let is_lua_cb = if V.kind(g_ba_on_lines[i]) == VK_FUNC || V.kind(g_ba_on_bytes[i]) == VK_FUNC || V.kind(g_ba_on_tick[i]) == VK_FUNC || V.kind(g_ba_on_detach[i]) == VK_FUNC || V.kind(g_ba_on_reload[i]) == VK_FUNC { 1 } else { 0 }
+            if V.kind(g_ba_on_tick[i]) == VK_FUNC { has_tk = 1 }
+            else if is_lua_cb == 0 && g_ba_chan[i] > 0 {
+                let ea = V.mk_list()
+                V.tbl_push(ea, V.mk_ext(0, b))
+                V.tbl_push(ea, V.mk_int(tick))
+                rpc_ev_push(g_ba_chan[i], "nvim_buf_changedtick_event", ea)
+            }
+        }
         i += 1
     }
     if has_tk == 1 {
@@ -9371,6 +9454,19 @@ pub fn buf_find_exact_path(nm: str) -> i64 {
 pub fn buf_find_by_name(nm: str) -> i64 {
     var cnt = Vec.with_capacity(1); cnt.push(0)
     buf_find_by_name_ex(nm, cnt)
+}
+
+pub fn buf_is_chan_attached(b_raw: i64, chan: i64) -> i64 {
+    let b = resolve_buf(b_raw)
+    var i: i64 = 0
+    while i < g_ba_buf.len() {
+        if g_ba_dead[i] == 0 && g_ba_buf[i] == b && g_ba_chan[i] == chan {
+            let is_lua_cb = if V.kind(g_ba_on_lines[i]) == VK_FUNC || V.kind(g_ba_on_bytes[i]) == VK_FUNC || V.kind(g_ba_on_tick[i]) == VK_FUNC || V.kind(g_ba_on_detach[i]) == VK_FUNC || V.kind(g_ba_on_reload[i]) == VK_FUNC { 1 } else { 0 }
+            if is_lua_cb == 0 { return 1 }
+        }
+        i += 1
+    }
+    0
 }
 
 pub fn buf_attach_add_ext3(b: i64, chan: i64, on_lines: i64, on_bytes: i64, on_tick: i64, on_detach: i64, on_reload: i64, utf_sizes: i64, preview: i64) {
@@ -17175,8 +17271,10 @@ pub fn buf_move_lines_with_extmarks(b_raw: i64, r1_0: i64, r2_0: i64, dest_0: i6
     let moved = V.mk_list()
     var mr = r1_0
     while mr <= r2_0 { V.tbl_push(moved, V.mk_str(buf_get_line(b, mr))); mr += 1 }
+    let old_tick_mv = g_buf_tick[b - 1]
     undo_group_begin()
     g_em_suppress_row_adj = 1
+    g_ba_suppress_rpc_lines = 1
     buf_tick_bump(b)
     buf_tick_bump(b)
     let _ = buf_set_lines(b, r1_0, r2_0 + 1, V.mk_list(), 1)
@@ -17184,9 +17282,36 @@ pub fn buf_move_lines_with_extmarks(b_raw: i64, r1_0: i64, r2_0: i64, dest_0: i6
     let ins_at = if dest_0 > r2_0 { dest_0 - cnt } else { dest_0 }
     let _ = buf_set_lines(b, ins_at, ins_at, moved, 1)
     buf_tick_hold_dec()
+    g_ba_suppress_rpc_lines = 0
     let mv_uid = g_em_last_uid
     g_em_suppress_row_adj = 0
     undo_group_end()
+    // Emit Neovim-exact RPC nvim_buf_lines_event order for :move: insert at dest_0 (tick+2), then delete at del_s (tick+3)
+    if g_ba_suppress_all == 0 {
+        let del_s_mv = if dest_0 < r1_0 { r1_0 + cnt } else { r1_0 }
+        var rbi: i64 = 0
+        while rbi < g_ba_buf.len() {
+            if g_ba_dead[rbi] == 0 && g_ba_buf[rbi] == b && g_ba_chan[rbi] > 0 {
+                let is_lua_cb = if V.kind(g_ba_on_lines[rbi]) == VK_FUNC || V.kind(g_ba_on_bytes[rbi]) == VK_FUNC || V.kind(g_ba_on_tick[rbi]) == VK_FUNC { 1 } else { 0 }
+                if is_lua_cb == 0 {
+                    let ins_copy = V.mk_list_cap(cnt)
+                    var ri_m: i64 = 1
+                    while ri_m <= cnt { V.tbl_push(ins_copy, V.mk_str(V.as_str(V.tbl_get_i(moved, ri_m)))); ri_m += 1 }
+                    let ea1 = V.mk_list()
+                    V.tbl_push(ea1, V.mk_ext(0, b)); V.tbl_push(ea1, V.mk_int(old_tick_mv + 2))
+                    V.tbl_push(ea1, V.mk_int(dest_0)); V.tbl_push(ea1, V.mk_int(dest_0))
+                    V.tbl_push(ea1, ins_copy); V.tbl_push(ea1, V.mk_bool(0))
+                    rpc_ev_push(g_ba_chan[rbi], "nvim_buf_lines_event", ea1)
+                    let ea2 = V.mk_list()
+                    V.tbl_push(ea2, V.mk_ext(0, b)); V.tbl_push(ea2, V.mk_int(old_tick_mv + 3))
+                    V.tbl_push(ea2, V.mk_int(del_s_mv)); V.tbl_push(ea2, V.mk_int(del_s_mv + cnt))
+                    V.tbl_push(ea2, V.mk_list()); V.tbl_push(ea2, V.mk_bool(0))
+                    rpc_ev_push(g_ba_chan[rbi], "nvim_buf_lines_event", ea2)
+                }
+            }
+            rbi += 1
+        }
+    }
     g_em_idx_dirty = 1
     var i: i64 = 0
     while i < g_em_id.len() {
@@ -20101,12 +20226,16 @@ pub fn fold_mark_create(b_raw: i64, w_raw: i64, r1_in: i64, r2_in: i64) {
         let cms = V.as_str(get_option_val("commentstring", 1, b))
         let op_s = fold_wrap_comment(cms, mks.get(0))
         let cl_s = fold_wrap_comment(cms, mks.get(1))
-        let l1 = buf_get_line(b, r1 - 1)
-        let lv1 = V.mk_list(); V.tbl_set_i(lv1, 1, V.mk_str(str.concat(l1, op_s)))
-        let _ = buf_set_lines(b, r1 - 1, r1, lv1, 1)
-        let l2 = buf_get_line(b, r2 - 1)
-        let lv2 = V.mk_list(); V.tbl_set_i(lv2, 1, V.mk_str(str.concat(l2, cl_s)))
-        let _ = buf_set_lines(b, r2 - 1, r2, lv2, 1)
+        let lv_f = V.mk_list()
+        var rf = r1
+        while rf <= r2 {
+            var ln_f = buf_get_line(b, rf - 1)
+            if rf == r1 { ln_f = str.concat(ln_f, op_s) }
+            if rf == r2 { ln_f = str.concat(ln_f, cl_s) }
+            V.tbl_push(lv_f, V.mk_str(ln_f))
+            rf += 1
+        }
+        let _ = buf_set_lines(b, r1 - 1, r2, lv_f, 1)
         fold_from_marker_win(w)
         return
     }
@@ -20666,10 +20795,91 @@ pub fn fold_move_range(b_raw: i64, line1: i64, line2: i64, dest: i64) {
     }
 }
 
+fn fold_strip_marker_once(ln: str, wrapped: str, bare: str) -> str {
+    let wl = str.len(wrapped)
+    if wl > 0 {
+        var i: i64 = 0
+        while i + wl <= str.len(ln) {
+            if str.eq(str.slice(ln, i, i + wl), wrapped) == 1 {
+                return str.concat(str.slice(ln, 0, i), str.slice(ln, i + wl, str.len(ln)))
+            }
+            i += 1
+        }
+    }
+    let bl = str.len(bare)
+    if bl > 0 {
+        var i: i64 = 0
+        while i + bl <= str.len(ln) {
+            if str.eq(str.slice(ln, i, i + bl), bare) == 1 {
+                var e = i + bl
+                while e < str.len(ln) && str.byte_at(ln, e) >= 48 && str.byte_at(ln, e) <= 57 { e += 1 }
+                return str.concat(str.slice(ln, 0, i), str.slice(ln, e, str.len(ln)))
+            }
+            i += 1
+        }
+    }
+    ln
+}
+
+fn fold_strip_all_markers(ln_in: str, op_s: str, cl_s: str, m_op: str, m_cl: str) -> str {
+    var s = ln_in
+    var guard: i64 = 0
+    while guard < 16 {
+        let s1 = fold_strip_marker_once(s, op_s, m_op)
+        let s2 = fold_strip_marker_once(s1, cl_s, m_cl)
+        if str.eq(s2, s) == 1 { break }
+        s = s2
+        guard += 1
+    }
+    s
+}
+
 pub fn fold_del_at_win(w_raw: i64, row: i64, recursive: i64) {
     let w = resolve_win(w_raw)
     if win_is_valid(w) == 0 { return }
     let b = g_win_buf[w - 1000]
+    let fm_d = V.as_str(get_option_val("foldmethod", 2, w))
+    if str.eq(fm_d, "marker") == 1 {
+        fold_from_marker_win(w)
+        var target_s: i64 = -1; var target_e: i64 = -1
+        var best_span: i64 = if recursive == 1 { -1 } else { 1000000000 }
+        var fi: i64 = 0
+        while fi < g_folds_buf.len() {
+            if g_folds_dead[fi] == 0 && g_folds_win[fi] == w && g_folds_buf[fi] == b && row >= g_folds_s[fi] && row <= g_folds_e[fi] {
+                let sp = g_folds_e[fi] - g_folds_s[fi]
+                if recursive == 1 {
+                    if sp >= best_span { best_span = sp; target_s = g_folds_s[fi]; target_e = g_folds_e[fi] }
+                } else {
+                    if sp <= best_span { best_span = sp; target_s = g_folds_s[fi]; target_e = g_folds_e[fi] }
+                }
+            }
+            fi += 1
+        }
+        if target_s >= 1 && target_e >= target_s {
+            var mks = StrVec.with_capacity(2)
+            fold_marker_split(V.as_str(get_option_val("foldmarker", 2, w)), mks)
+            let cms = V.as_str(get_option_val("commentstring", 1, b))
+            let op_s = fold_wrap_comment(cms, mks.get(0))
+            let cl_s = fold_wrap_comment(cms, mks.get(1))
+            let lv_d = V.mk_list()
+            var r_d = target_s
+            while r_d <= target_e {
+                var ln_d = buf_get_line(b, r_d - 1)
+                if recursive == 1 {
+                    ln_d = fold_strip_all_markers(ln_d, op_s, cl_s, mks.get(0), mks.get(1))
+                } else {
+                    if r_d == target_s { ln_d = fold_strip_marker_once(ln_d, op_s, mks.get(0)) }
+                    if r_d == target_e { ln_d = fold_strip_marker_once(ln_d, cl_s, mks.get(1)) }
+                }
+                V.tbl_push(lv_d, V.mk_str(ln_d))
+                r_d += 1
+            }
+            let _ = buf_set_lines(b, target_s - 1, target_e, lv_d, 1)
+            fold_from_marker_win(w)
+            g_ui_rev += 1
+        }
+        return
+    }
     if recursive == 1 {
         var i: i64 = 0
         while i < g_folds_buf.len() {
@@ -20708,6 +20918,39 @@ pub fn fold_del_at(b: i64, row: i64, recursive: i64) {
 }
 
 pub fn fold_del_all_win(w_raw: i64) {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 1 {
+        let b = g_win_buf[w - 1000]
+        if str.eq(V.as_str(get_option_val("foldmethod", 2, w)), "marker") == 1 {
+            fold_from_marker_win(w)
+            var min_s: i64 = 1000000000; var max_e: i64 = 0
+            var fi: i64 = 0
+            while fi < g_folds_buf.len() {
+                if g_folds_dead[fi] == 0 && g_folds_win[fi] == w && g_folds_buf[fi] == b {
+                    if g_folds_s[fi] < min_s { min_s = g_folds_s[fi] }
+                    if g_folds_e[fi] > max_e { max_e = g_folds_e[fi] }
+                }
+                fi += 1
+            }
+            if max_e >= min_s {
+                var mks = StrVec.with_capacity(2)
+                fold_marker_split(V.as_str(get_option_val("foldmarker", 2, w)), mks)
+                let cms = V.as_str(get_option_val("commentstring", 1, b))
+                let op_s = fold_wrap_comment(cms, mks.get(0))
+                let cl_s = fold_wrap_comment(cms, mks.get(1))
+                let lv_a = V.mk_list()
+                var ra = min_s
+                while ra <= max_e {
+                    V.tbl_push(lv_a, V.mk_str(fold_strip_all_markers(buf_get_line(b, ra - 1), op_s, cl_s, mks.get(0), mks.get(1))))
+                    ra += 1
+                }
+                let _ = buf_set_lines(b, min_s - 1, max_e, lv_a, 1)
+                fold_from_marker_win(w)
+                g_ui_rev += 1
+                return
+            }
+        }
+    }
     fold_clear_win(w_raw)
     g_ui_rev += 1
 }
@@ -23004,7 +23247,23 @@ fn term_sync_buf_lines(ti: i64) {
     let bi = b - 1
     let old_cnt = g_buf_lcnt[bi]
     let new_cnt = out_i - 1
-    bdir_set_from_lv(bi, lv)
+    if buf_has_attach(b) == 1 {
+        var pfx: i64 = 0
+        while pfx < old_cnt && pfx < new_cnt && str.eq(buf_get_line(b, pfx), V.as_str(V.tbl_get_i(lv, pfx + 1))) == 1 { pfx += 1 }
+        var sfx: i64 = 0
+        while pfx + sfx < old_cnt && pfx + sfx < new_cnt && str.eq(buf_get_line(b, old_cnt - 1 - sfx), V.as_str(V.tbl_get_i(lv, new_cnt - sfx))) == 1 { sfx += 1 }
+        if pfx < old_cnt - sfx || pfx < new_cnt - sfx {
+            let diff_lv = V.mk_list()
+            var di_t = pfx
+            while di_t < new_cnt - sfx {
+                V.tbl_push(diff_lv, V.tbl_get_i(lv, di_t + 1))
+                di_t += 1
+            }
+            buf_apply_lines_raw(bi, pfx, old_cnt - sfx, diff_lv)
+        }
+    } else {
+        bdir_set_from_lv(bi, lv)
+    }
     // Keep windows pinned at bottom following new output, and clamp if terminal shrunk
     var wi: i64 = 0
     while wi < g_win_valid.len() {

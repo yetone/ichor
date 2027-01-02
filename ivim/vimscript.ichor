@@ -6072,7 +6072,10 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 let _ = pos.unlink(tmpf)
             }
             ST.set_in_filter(1)
-            let _ = ST.buf_set_lines(b, r1 - 1, r2, lv, 1)
+            ST.undo_group_begin()
+            let _ = ST.buf_set_lines(b, r2, r2, lv, 1)
+            let _ = ST.buf_set_lines(b, r1 - 1, r2, V.mk_list(), 1)
+            ST.undo_group_end()
             ST.set_in_filter(0)
             let n_ins_f = V.tbl_len(lv)
             let _ = ST.buf_set_mark(b, "[", r1, 0)
@@ -6322,7 +6325,10 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             ST.fold_from_indent(b)
         }
         let et = V.as_bool_i64(ST.get_option_val("expandtab", 1, b))
-        ST.undo_group_begin()
+        var out_rt = StrVec.with_capacity(if rr2 >= rr1 { rr2 - rr1 + 1 } else { 1 })
+        var first_rt: i64 = -1
+        var last_rt: i64 = -1
+        var first_rt_old_ll: i64 = 0
         var rr = rr1
         while rr <= rr2 && rr <= ST.buf_line_count(b) {
             let ln = ST.buf_get_line(b, rr - 1)
@@ -6369,13 +6375,27 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 }
             }
             let new_ln = sb.finish()
+            out_rt.push(new_ln)
             if str.eq(new_ln, ln) == 0 {
-                let lv = V.mk_list(); V.tbl_set_i(lv, 1, V.mk_str(new_ln))
-                let _ = ST.buf_set_text(b, rr - 1, 0, rr - 1, ll, lv)
+                if first_rt < 0 { first_rt = rr; first_rt_old_ll = ll }
+                last_rt = rr
             }
             rr += 1
         }
-        ST.undo_group_end()
+        if first_rt > 0 {
+            if first_rt == last_rt {
+                let lv = V.mk_list(); V.tbl_set_i(lv, 1, V.mk_str(out_rt.get(first_rt - rr1)))
+                let _ = ST.buf_set_text(b, first_rt - 1, 0, first_rt - 1, first_rt_old_ll, lv)
+            } else {
+                let lv = V.mk_list()
+                var ri_r = first_rt
+                while ri_r <= last_rt {
+                    V.tbl_push(lv, V.mk_str(out_rt.get(ri_r - rr1)))
+                    ri_r += 1
+                }
+                let _ = ST.buf_set_lines(b, first_rt - 1, last_rt, lv, 1)
+            }
+        }
         return 0
     }
     if str.eq(cname, "caddexpr") == 1 || str.eq(cname, "cadde") == 1 {
@@ -14646,7 +14666,7 @@ fn exec_substitute(b: i64, r1: i64, r2: i64, raw: str, host: fn(i64, i64) -> i64
     if do_confirm_fast == 0 && is_expr_rep == 0 && str.contains(pat, "\\n") == 0 && str.contains(pat, "\\_") == 0 &&
        str.contains(pat, "\\@") == 0 && str.contains(pat, "\\%") == 0 &&
        str.contains(rep, "\\r") == 0 && str.contains(rep, "\\n") == 0 &&
-       ST.buf_has_attach(b) == 0 && ST.buf_has_extmarks(b) == 0 {
+       ST.buf_has_lua_bytes_attach(b) == 0 && ST.buf_has_extmarks(b) == 0 {
         let lcnt_f = ST.buf_line_count(b)
         let rr1 = if r1 < 1 { 1 } else { r1 }
         let rr2 = if r2 > lcnt_f { lcnt_f } else { r2 }
@@ -14892,17 +14912,19 @@ fn exec_global(b: i64, r1: i64, r2: i64, raw: str, inv: i64, host: fn(i64, i64) 
     ST.set_wait_interrupted(0)
     var interrupted: i64 = 0
     if str.eq(cmd, "d") == 1 || str.eq(cmd, "delete") == 1 {
-        var k = matches.len() - 1
+        var k: i64 = 0
         var d_iter: i64 = 0
-        while k >= 0 {
+        while k < matches.len() {
             if d_iter > 0 && (d_iter & 15) == 0 {
                 let wpa = V.mk_list(); V.tbl_set_i(wpa, 1, V.mk_int(0))
                 let _ = host(HB_WAIT_POLL, wpa)
                 if ST.wait_interrupted() == 1 { interrupted = 1; break }
             }
-            let mr = matches[k]
-            let _ = ST.buf_set_lines(b, mr - 1, mr, V.mk_list(), 1)
-            k -= 1; d_iter += 1
+            let mr = matches[k] - k
+            if mr >= 1 && mr <= ST.buf_line_count(b) {
+                let _ = ST.buf_set_lines(b, mr - 1, mr, V.mk_list(), 1)
+            }
+            k += 1; d_iter += 1
         }
     } else {
         var k: i64 = 0

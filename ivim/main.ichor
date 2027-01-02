@@ -435,7 +435,7 @@ pub fn main() -> i64 {
         early_tui_fd = if pos.isatty(0) == 1 { 0 } else { ST.open_tty_rdwr() }
         if early_tui_fd >= 0 {
             ST.set_tui_in_fd(early_tui_fd)
-            let _ = pos.term_enter_raw(early_tui_fd)
+            let _ = NDL.term_enter_raw_now(early_tui_fd)
         }
     }
 
@@ -1212,6 +1212,6 @@ pub fn main() -> i64 {
     ST.term_cleanup_all()
     ENG.cleanup_async_procs()
     RPC.listen_cleanup()
-    if early_tui_fd >= 0 { let _ = pos.term_leave_raw(early_tui_fd); if early_tui_fd > 2 { pos.close_fd(early_tui_fd) } }
+    if early_tui_fd >= 0 { let _ = NDL.term_leave_raw_now(early_tui_fd); if early_tui_fd > 2 { pos.close_fd(early_tui_fd) } }
     ST.exit_code()
 }

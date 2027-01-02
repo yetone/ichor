@@ -2234,17 +2234,30 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let send_buf = V.as_bool_i64(a2)
         let utf_sz = if V.tbl_has_s(o, "utf_sizes") == 1 { V.as_bool_i64(V.tbl_get_s(o, "utf_sizes")) } else { 0 }
         let prev_fl = if V.tbl_has_s(o, "preview") == 1 { V.as_bool_i64(V.tbl_get_s(o, "preview")) } else { 0 }
-        ST.buf_attach_add_ext3(b, chan_id, V.tbl_get_s(o, "on_lines"), V.tbl_get_s(o, "on_bytes"), V.tbl_get_s(o, "on_changedtick"), V.tbl_get_s(o, "on_detach"), V.tbl_get_s(o, "on_reload"), utf_sz, prev_fl)
-        if chan_id > 0 && send_buf == 1 {
-            let lines = ST.buf_get_lines(b, 0, -1)
-            let ev_args = V.mk_list()
-            V.tbl_push(ev_args, V.mk_ext(0, b))
-            V.tbl_push(ev_args, V.mk_int(ST.buf_changedtick(b)))
-            V.tbl_push(ev_args, V.mk_int(0))
-            V.tbl_push(ev_args, V.mk_int(-1))
-            V.tbl_push(ev_args, lines)
-            V.tbl_push(ev_args, V.mk_bool(0))
-            ST.rpc_ev_push(chan_id, "nvim_buf_lines_event", ev_args)
+        let cb_l = V.tbl_get_s(o, "on_lines"); let cb_b = V.tbl_get_s(o, "on_bytes")
+        let cb_t = V.tbl_get_s(o, "on_changedtick"); let cb_d = V.tbl_get_s(o, "on_detach"); let cb_r = V.tbl_get_s(o, "on_reload")
+        let has_lua_cb = if V.kind(cb_l) == VK_FUNC || V.kind(cb_b) == VK_FUNC || V.kind(cb_t) == VK_FUNC || V.kind(cb_d) == VK_FUNC || V.kind(cb_r) == VK_FUNC { 1 } else { 0 }
+        if chan_id > 0 && has_lua_cb == 0 && ST.buf_is_chan_attached(b, chan_id) == 1 {
+            out[0] = VID_TRUE; return 1
+        }
+        ST.buf_attach_add_ext3(b, chan_id, cb_l, cb_b, cb_t, cb_d, cb_r, utf_sz, prev_fl)
+        if chan_id > 0 && has_lua_cb == 0 {
+            if send_buf == 1 {
+                let lines = ST.buf_get_lines(b, 0, -1)
+                let ev_args = V.mk_list()
+                V.tbl_push(ev_args, V.mk_ext(0, b))
+                V.tbl_push(ev_args, V.mk_int(ST.buf_changedtick(b)))
+                V.tbl_push(ev_args, V.mk_int(0))
+                V.tbl_push(ev_args, V.mk_int(-1))
+                V.tbl_push(ev_args, lines)
+                V.tbl_push(ev_args, V.mk_bool(0))
+                ST.rpc_ev_push(chan_id, "nvim_buf_lines_event", ev_args)
+            } else {
+                let ev_args = V.mk_list()
+                V.tbl_push(ev_args, V.mk_ext(0, b))
+                V.tbl_push(ev_args, V.mk_int(ST.buf_changedtick(b)))
+                ST.rpc_ev_push(chan_id, "nvim_buf_changedtick_event", ev_args)
+            }
         }
         out[0] = VID_TRUE; return 1
     }

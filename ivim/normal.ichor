@@ -2886,6 +2886,7 @@ fn apply_block_operator(op: i64, r1: i64, c1: i64, r2: i64, c2: i64) {
         ST.undo_group_begin()
         ST.buf_tick_bump(b)
         ST.buf_tick_hold_inc()
+        ST.ba_suppress_rpc_lines_inc()
         var dr = r1
         while dr <= r2 {
             let ln = ST.buf_get_line(b, dr); let ll = str.len(ln)
@@ -2924,7 +2925,9 @@ fn apply_block_operator(op: i64, r1: i64, c1: i64, r2: i64, c2: i64) {
             }
             dr += 1
         }
+        ST.ba_suppress_rpc_lines_dec()
         ST.buf_tick_hold_dec()
+        ST.rpc_push_buf_lines_range(b, r1, r2 + 1)
         let cur_c1 = if has_tab_blk == 1 { line_vcol_to_byte(ST.buf_get_line(b, r1), vc1, ts_b, 0) } else { c1 }
         if op == 99 {
             let ln1_c = ST.buf_get_line(b, r1)
@@ -6434,14 +6437,15 @@ fn feed_keys_impl(raw_keys_in: str, remap: i64, force_flush: i64, ex_fn: fn(str)
         if str.eq(m, "i") == 1 || str.eq(m, "R") == 1 || str.eq(m, "Rv") == 1 {
             // Neovim Insert-mode hot path: coalesce consecutive printable ASCII chars with no active mappings/abbrs/on_key/recording into a single buf_set_text edit!
             let no_i_abbr = if ST.keymap_has_any_abbr(pre_b, "i") == 0 { 1 } else { 0 }
-            let fast_ch_ok = if (k_code >= 33 && k_code <= 126 && is_abbr_kw_byte(k_code) == 1) || (k_code == 32 && no_i_abbr == 1) { 1 } else { 0 }
+            let no_i_ind_sm = if no_i_abbr == 1 && V.as_bool_i64(ST.get_option_val("showmatch", 0, 0)) == 0 && V.as_bool_i64(ST.get_option_val("cindent", 1, pre_b)) == 0 && V.as_bool_i64(ST.get_option_val("smartindent", 1, pre_b)) == 0 { 1 } else { 0 }
+            let fast_ch_ok = if (k_code >= 33 && k_code <= 126 && is_abbr_kw_byte(k_code) == 1) || (k_code >= 32 && k_code <= 126 && no_i_ind_sm == 1) || (k_code == 32 && no_i_abbr == 1) { 1 } else { 0 }
             if str.eq(m, "i") == 1 && is_lmap_active("i", pre_b) == 0 && ST.rec_reg() == 0 && ST.on_key_count() == 0 && ST.on_key_lua_cnt() == 0 && ST.pum_visible() == 0 && ST.ins_expr_err_active() == 0 && fast_ch_ok == 1 && g_ins_cg_pending == 0 && g_ins_ctrl_bs == 0 && g_ins_cr_pending == 0 && g_ins_expr_mode == 0 && g_ins_cv_mode == 0 && g_ins_dig_mode == 0 && g_ins_cx_pending == 0 && g_cpo_dollar_row == 0 && ST.showmatch_active() == 0 && V.as_int(ST.get_option_val("textwidth", 1, pre_b)) <= 0 && str.contains(V.as_str(ST.get_option_val("formatoptions", 1, pre_b)), "a") == 0 {
                 g_ins_ai_fresh = 0
                 var run_sb = StringBuilder.with_capacity(16)
                 run_sb.push_str(k_str)
                 while i < n {
                     let nb = str.byte_at(raw_keys, i)
-                    let nb_ok = if (nb >= 33 && nb <= 126 && is_abbr_kw_byte(nb) == 1) || (nb == 32 && no_i_abbr == 1) { 1 } else { 0 }
+                    let nb_ok = if (nb >= 33 && nb <= 126 && is_abbr_kw_byte(nb) == 1) || (nb >= 32 && nb <= 126 && no_i_ind_sm == 1) || (nb == 32 && no_i_abbr == 1) { 1 } else { 0 }
                     if nb_ok == 0 { break }
                     if remap == 1 && ST.keymap_find_exact(ST.cur_buf(), "i", str.slice(raw_keys, i, i + 1)) >= 0 { break }
                     run_sb.push_byte(nb)
@@ -9233,14 +9237,36 @@ fn do_put_cmd(is_after: i64, cursor_after: i64, adjust_indent: i64, is_vis: i64,
         let nr_lns = V.tbl_len(rlv)
         // Neovim visual charwise paste: delete selection first, then insert pasted text!
         if rt == 1 {
+            let old_tick_vp = ST.buf_changedtick(b)
+            let emit_split_rpc = if ST.buf_has_rpc_attach(b) == 1 && over_nl == 1 && r1 == r2 && c1 == 0 && r2 + 1 < n_buf { 1 } else { 0 }
+            let next_ln_vp = if emit_split_rpc == 1 { ST.buf_get_line(b, r2 + 1) } else { "" }
             let del_rows_p = (del_er - r1) + (if ec2 > 0 { 1 } else { 0 })
             let bumps_p = del_rows_p + nr_lns
             var bpi: i64 = 0
             while bpi < bumps_p { ST.buf_tick_bump(b); bpi += 1 }
             ST.buf_tick_hold_inc()
+            if emit_split_rpc == 1 { ST.ba_suppress_rpc_lines_inc() }
             let _ = ST.buf_set_text(b, r1, c1, del_er, ec2, V.mk_list())
             let _ = ST.buf_set_text(b, r1, c1, r1, c1, rlv)
+            if emit_split_rpc == 1 { ST.ba_suppress_rpc_lines_dec() }
             ST.buf_tick_hold_dec()
+            if emit_split_rpc == 1 {
+                let lv_e = V.mk_list(); V.tbl_push(lv_e, V.mk_str(""))
+                let lv_nx = V.mk_list(); V.tbl_push(lv_nx, V.mk_str(next_ln_vp))
+                ST.rpc_push_buf_lines_ev(b, old_tick_vp + 1, r1, r1 + 1, lv_e)
+                ST.rpc_push_buf_lines_ev(b, old_tick_vp + 2, r1, r1 + 1, lv_nx)
+                ST.rpc_push_buf_lines_ev(b, old_tick_vp + 3, r1 + 1, r1 + 2, V.mk_list())
+                ST.rpc_push_buf_lines_ev(b, old_tick_vp + 3, r1, r1 + 1, lv_e)
+                let ins_vp = V.mk_list()
+                var rpi: i64 = 0
+                while rpi < cnt {
+                    var li_v: i64 = 1
+                    while li_v <= ln_cnt { V.tbl_push(ins_vp, V.tbl_get_i(lv, li_v)); li_v += 1 }
+                    rpi += 1
+                }
+                V.tbl_push(ins_vp, V.mk_str(next_ln_vp))
+                ST.rpc_push_buf_lines_ev(b, old_tick_vp + 4, r1 + 1, r1 + 1, ins_vp)
+            }
         } else {
             let _ = ST.buf_set_text(b, r1, c1, del_er, ec2, V.mk_list())
             ST.buf_tick_bump(b)
