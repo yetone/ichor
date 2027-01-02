@@ -334,6 +334,8 @@ static mut g_bc_top: i64 = 0
 static mut g_bc_fast_av: i64 = 0
 static mut g_bc_fast_av_busy: i64 = 0
 static mut g_bc_fast_aoff: i64 = -1
+static mut g_fn_next_singleton: i64 = 0
+static mut g_fn_ipairs_next_singleton: i64 = 0
 static mut g_jit_res: Vec[i64] = 0
 
 // Bytecode compiler active scope stack (parallel flat arrays for zero-alloc compilation)
@@ -912,6 +914,8 @@ pub fn init() {
     g_bc_top = 0
     g_bc_fast_av = V.mk_list_cap(8)
     g_bc_fast_aoff = V.tbl_ensure_dense_cap(g_bc_fast_av, 8)
+    g_fn_next_singleton = V.mk_func(BI_NEXT, "next")
+    g_fn_ipairs_next_singleton = V.mk_func(BI_IPAIRS_NEXT, "ipairs_next")
     g_jit_res = Vec.with_capacity(1); g_jit_res.push(VID_NIL)
     g_cc_parent = Vec.with_capacity(32)
     g_cc_pid = Vec.with_capacity(32)
@@ -2314,7 +2318,7 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             return call_val(mm, ca, host)
         }
         g_mret.clear()
-        let nf = V.mk_func(BI_NEXT, "next")
+        let nf = g_fn_next_singleton
         g_mret.push(nf); g_mret.push(a1); g_mret.push(VID_NIL)
         return nf
     }
@@ -2333,7 +2337,7 @@ fn call_stdlib(fid: i64, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             return call_val(mm, ca, host)
         }
         g_mret.clear()
-        let nf = V.mk_func(BI_IPAIRS_NEXT, "ipairs_next")
+        let nf = g_fn_ipairs_next_singleton
         g_mret.push(nf); g_mret.push(a1); g_mret.push(V.mk_int(0))
         return nf
     }
@@ -6287,7 +6291,37 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
             var handled: i64 = 0
             if V.kind(callee) == VK_FUNC {
                 let fid = V.func_id(callee)
-                if fid >= 1204 && fid <= 1208 && nargs <= 8 && g_bc_fast_aoff >= 0 && g_bc_fast_av_busy == 0 {
+                if fid == BI_TBL_INS && nargs == 2 {
+                    V.tbl_push(g_bc_regs[arg_bp], g_bc_regs[arg_bp + 1])
+                    if b == 0 {
+                        var zi_bi = frame_sp
+                        while zi_bi < g_bc_sp && zi_bi < g_bc_regs.len() { g_bc_regs[zi_bi] = VID_NIL; zi_bi += 1 }
+                        g_bc_sp = frame_sp
+                    }
+                    r0 = VID_NIL
+                    if c == 0 || c > 2 { g_mret.clear() }
+                    handled = 1
+                } else if fid == BI_PAIRS && nargs >= 1 && V.kind(get_mm(g_bc_regs[arg_bp], "__pairs")) != VK_FUNC {
+                    let t_p = g_bc_regs[arg_bp]
+                    if b == 0 {
+                        var zi_bi = frame_sp
+                        while zi_bi < g_bc_sp && zi_bi < g_bc_regs.len() { g_bc_regs[zi_bi] = VID_NIL; zi_bi += 1 }
+                        g_bc_sp = frame_sp
+                    }
+                    r0 = g_fn_next_singleton
+                    g_mret.clear(); g_mret.push(r0); g_mret.push(t_p); g_mret.push(VID_NIL)
+                    handled = 1
+                } else if fid == BI_IPAIRS && nargs >= 1 && V.kind(get_mm(g_bc_regs[arg_bp], "__ipairs")) != VK_FUNC {
+                    let t_p = g_bc_regs[arg_bp]
+                    if b == 0 {
+                        var zi_bi = frame_sp
+                        while zi_bi < g_bc_sp && zi_bi < g_bc_regs.len() { g_bc_regs[zi_bi] = VID_NIL; zi_bi += 1 }
+                        g_bc_sp = frame_sp
+                    }
+                    r0 = g_fn_ipairs_next_singleton
+                    g_mret.clear(); g_mret.push(r0); g_mret.push(t_p); g_mret.push(V.mk_int(0))
+                    handled = 1
+                } else if fid >= 1204 && fid <= 1208 && nargs <= 8 && g_bc_fast_aoff >= 0 && g_bc_fast_av_busy == 0 {
                     var ai_f: i64 = 0
                     while ai_f < nargs {
                         V.tbl_arr_set(g_bc_fast_aoff, ai_f, g_bc_regs[arg_bp + ai_f])
@@ -6418,7 +6452,7 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
                     var cli = bp + a
                     while cli < frame_sp && cli < g_bc_regs.len() { g_bc_regs[cli] = VID_NIL; cli += 1 }
                 }
-                let free_av = if ck == VK_FUNC && V.func_id(callee) >= 1000 { 1 } else { 0 }
+                let free_av = if ck == VK_FUNC && V.func_id(callee) >= 1 { 1 } else { 0 }
                 r0 = call_val(callee, av, host)
                 if free_av == 1 { V.tbl_free(av) }
             }
@@ -6791,7 +6825,20 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
             var handled: i64 = 0
             if V.kind(iter_fn) == VK_FUNC {
                 let fid = V.func_id(iter_fn)
-                if fid < 0 {
+                if fid == BI_NEXT {
+                    let ent = V.tbl_lua_next(g_bc_regs[bp + a + 1], g_bc_regs[bp + a + 2])
+                    g_mret.clear()
+                    if ent < 0 { g_mret.push(VID_NIL); r0 = VID_NIL }
+                    else { let ek = V.ent_key(ent); g_mret.push(ek); g_mret.push(V.ent_val(ent)); r0 = ek }
+                    handled = 1
+                } else if fid == BI_IPAIRS_NEXT {
+                    let idx_i = V.as_int(g_bc_regs[bp + a + 2]) + 1
+                    let iv_i = V.tbl_get_i(g_bc_regs[bp + a + 1], idx_i)
+                    g_mret.clear()
+                    if V.kind(iv_i) == VK_NIL { g_mret.push(VID_NIL); r0 = VID_NIL }
+                    else { let ki_i = V.mk_int(idx_i); g_mret.push(ki_i); g_mret.push(iv_i); r0 = ki_i }
+                    handled = 1
+                } else if fid < 0 {
                     let cid = (0 - fid) - 1
                     if g_cl_proto[cid] >= 0 {
                         r0 = bc_exec_direct(cid, iter_fn, bp + a + 1, 2, host)
@@ -6804,7 +6851,9 @@ fn bc_run_frame_at(pid_in: i64, uv_off_in: i64, bp_in: i64, va_bp_in: i64, va_n_
                 V.tbl_set_i(av, 1, g_bc_regs[bp + a + 1])
                 V.tbl_set_i(av, 2, g_bc_regs[bp + a + 2])
                 V.tbl_set_argn(av, 2)
+                let free_tf = if V.kind(iter_fn) == VK_FUNC && V.func_id(iter_fn) >= 1 { 1 } else { 0 }
                 r0 = call_val(iter_fn, av, host)
+                if free_tf == 1 { V.tbl_free(av) }
             }
             if g_err_flag == 1 || g_yield_flag == 1 { return VID_NIL }
             if V.kind(r0) != VK_NIL {

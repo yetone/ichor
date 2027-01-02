@@ -546,7 +546,18 @@ pub fn listen_start_ex(addr_in: str) -> str {
         while str.len(base) > 1 && str.byte_at(base, str.len(base) - 1) == 47 {
             base = str.slice(base, 0, str.len(base) - 1)
         }
-        let pfx = if str.len(addr) > 0 { addr } else { "nvim" }
+        var pfx = addr
+        if str.len(pfx) == 0 {
+            let app_r = if pos.has_env("NVIM_APPNAME") == 1 && str.len(pos.getenv("NVIM_APPNAME")) > 0 { pos.getenv("NVIM_APPNAME") } else { "nvim" }
+            var psb = StringBuilder.with_capacity(str.len(app_r) + 2)
+            var pi_r: i64 = 0
+            while pi_r < str.len(app_r) {
+                let pb_r = str.byte_at(app_r, pi_r)
+                if pb_r == 47 || pb_r == 92 { psb.push_byte(45) } else { psb.push_byte(pb_r) }
+                pi_r += 1
+            }
+            pfx = psb.finish()
+        }
         let seq = g_srv_seq
         g_srv_seq += 1
         addr = str.concat(base, str.concat("/", str.concat(pfx, str.concat(".", str.concat(str.from_i64(pos.getpid()), str.concat(".", str.from_i64(seq)))))))

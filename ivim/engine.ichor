@@ -1263,9 +1263,39 @@ pub fn flush_scheduled() {
     }
 }
 
+pub fn has_active_spawn() -> i64 {
+    var si: i64 = 0
+    while si < g_sp_alive.len() {
+        if g_sp_alive[si] == 1 { return 1 }
+        si += 1
+    }
+    0
+}
+
 pub fn flush_scheduled_budget(max_ms: i64) -> i64 {
     let t0 = pos.epoch_ms()
     var ran: i64 = drain_feedkeys() + flush_buf_attach_events()
+    if max_ms > 0 {
+        var cbs: i64 = 0
+        while cbs < 512 && ST.sched_count() > 0 {
+            let cb = ST.sched_pop_one()
+            if cb == 0 { break }
+            let p_us = ST.undo_get_source(); let p_uc = ST.undo_get_chan()
+            let p_iel = ST.in_ex_lua_cmd()
+            ST.undo_set_source(0, 0)
+            ST.set_in_ex_lua_cmd(0)
+            LUA.clear_err()
+            let _ = LUA.call_val(cb, V.mk_list(), host_cb())
+            if LUA.has_err() == 1 { handle_sched_lua_err() }
+            ST.set_in_ex_lua_cmd(p_iel)
+            ST.undo_set_source(p_us, p_uc)
+            ran += 1
+            cbs += 1
+            ran += drain_feedkeys() + flush_buf_attach_events()
+            if (pos.epoch_ms() - t0) >= max_ms { break }
+        }
+        return ran
+    }
     var wave_rem = ST.sched_count()
     while wave_rem > 0 && ST.sched_count() > 0 {
         wave_rem -= 1
@@ -1282,7 +1312,6 @@ pub fn flush_scheduled_budget(max_ms: i64) -> i64 {
         ST.undo_set_source(p_us, p_uc)
         ran += 1
         ran += drain_feedkeys() + flush_buf_attach_events()
-        if max_ms > 0 && (pos.epoch_ms() - t0) >= max_ms { break }
     }
     ran
 }
@@ -7439,6 +7468,14 @@ fn dw_dispatch_cb(cb: i64, d: i64, k: str, vd: i64) -> i64 {
 fn eng_lua_func_desc(vid: i64) -> str { LUA.func_lua_desc(vid) }
 fn eng_lua_ref_desc(vid: i64) -> str { LUA.func_lua_ref_desc(vid) }
 fn eng_syn_stack_at(b: i64, l: i64, c: i64) -> i64 { UI.syn_stack_at(b, l, c) }
+fn eng_syn_concealed_at(b: i64, l: i64, c: i64) -> i64 { UI.syn_concealed_at(b, l, c) }
+
+pub fn apply_startup_ft_syn_defaults(is_u_none: i64) {
+    VS.ft_apply_startup_defaults(host_cb())
+    if is_u_none == 0 && VS.syn_off_explicit() == 0 && V.tbl_has_s(ST.vars_g(), "syntax_on") == 0 {
+        let _ = VS.exec_ex_line("syntax on", host_cb())
+    }
+}
 fn eng_fold_sync_win(w: i64) -> i64 { VS.ensure_fold_expr_win(w, host_cb()); 0 }
 fn eng_eval_foldtext(w: i64, b: i64, fc_s: i64, fc_e: i64, fc_lvl: i64) -> i64 {
     VS.eval_foldtext_for_win(w, b, fc_s, fc_e, fc_lvl, 0, host_cb())
@@ -7453,6 +7490,7 @@ pub fn init() {
     UI.set_fold_sync_cb(eng_fold_sync_win)
     UI.set_foldtext_cb(eng_eval_foldtext)
     ST.set_syn_stack_cb(eng_syn_stack_at)
+    ST.set_syn_concealed_cb(eng_syn_concealed_at)
     ST.set_ba_flush_cb(flush_ba_events_only)
     ST.dict_watcher_set_cb(dw_dispatch_cb)
     ST.set_lua_func_desc_cb(eng_lua_func_desc)
@@ -7875,7 +7913,7 @@ vim.wo = setmetatable({}, {
   __newindex = function(_, k, v) vim.api.nvim_set_option_value(k, v, { win = 0 }) end
 })
 local function _mk_lazy_opt(k)
-  return setmetatable({}, {
+  return setmetatable({ _ivim_lazy = true }, {
     __index = function(_, name) B.lazy_boot(10); return vim[k][name] end,
     __newindex = function(_, name, val) B.lazy_boot(10); vim[k][name] = val end
   })
@@ -8049,7 +8087,8 @@ vim.inspect = setmetatable({}, {
   __call = function(_, v, opts)
     if _ivim_inspect_mod == nil then
       local ok, mod = pcall(require, 'vim.inspect')
-      _ivim_inspect_mod = (ok and (type(mod) == 'table' or type(mod) == 'function')) and mod or false
+      local callable = ok and mod ~= vim.inspect and (type(mod) == 'function' or (type(mod) == 'table' and type((getmetatable(mod) or {}).__call) == 'function'))
+      _ivim_inspect_mod = callable and mod or false
     end
     if _ivim_inspect_mod then return _ivim_inspect_mod(v, opts) end
     return B.inspect(v)
@@ -8057,7 +8096,8 @@ vim.inspect = setmetatable({}, {
   __index = function(_, k)
     if _ivim_inspect_mod == nil then
       local ok, mod = pcall(require, 'vim.inspect')
-      _ivim_inspect_mod = (ok and (type(mod) == 'table' or type(mod) == 'function')) and mod or false
+      local callable = ok and mod ~= vim.inspect and (type(mod) == 'function' or (type(mod) == 'table' and type((getmetatable(mod) or {}).__call) == 'function'))
+      _ivim_inspect_mod = callable and mod or false
     end
     if type(_ivim_inspect_mod) == 'table' then return _ivim_inspect_mod[k] end
     return nil
@@ -8084,7 +8124,7 @@ end
 vim.schedule_wrap = function(fn) return function(...) local a = {...}; vim.schedule(function() fn(unpack(a)) end) end end
 vim.defer_fn = function(fn, ms)
   if type(fn) ~= 'function' then return end
-  B.timer_start(tonumber(ms) or 0, 0, fn)
+  B.timer_start(tonumber(ms) or 0, 0, vim.schedule_wrap(fn))
 end
 vim.log = { levels = { TRACE = 0, DEBUG = 1, INFO = 2, WARN = 3, ERROR = 4, OFF = 5 } }
 vim.notify = function(msg, level, opts)
@@ -12958,9 +12998,9 @@ local function make_opt_proxy(scope_opts)
     end
   })
 end
-vim.opt = make_opt_proxy({})
-vim.opt_local = make_opt_proxy({ scope = 'local' })
-vim.opt_global = make_opt_proxy({ scope = 'global' })
+if not vim.opt or rawget(vim.opt, '_ivim_lazy') then vim.opt = make_opt_proxy({}) end
+if not vim.opt_local or rawget(vim.opt_local, '_ivim_lazy') then vim.opt_local = make_opt_proxy({ scope = 'local' }) end
+if not vim.opt_global or rawget(vim.opt_global, '_ivim_lazy') then vim.opt_global = make_opt_proxy({ scope = 'global' }) end
 function vim.regex(pat)
   pat = tostring(pat or '')
   local in_cls, grp, magic, i, n = false, 0, 2, 1, #pat

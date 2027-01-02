@@ -423,6 +423,26 @@ pub fn main() -> i64 {
         startuptime_file = ""
     }
 
+    // Validate $NVIM_APPNAME per Neovim os/stdpaths.c:appname_is_valid
+    if pos.has_env("NVIM_APPNAME") == 1 {
+        let an_v = pos.getenv("NVIM_APPNAME")
+        let an_l = str.len(an_v)
+        if an_l > 0 {
+            var an_bad: i64 = 0
+            let b0_a = str.byte_at(an_v, 0)
+            if b0_a == 47 || b0_a == 92 || str.eq(an_v, ".") == 1 || str.eq(an_v, "..") == 1 ||
+               str.starts_with(an_v, "../") == 1 ||
+               (an_l >= 3 && str.eq(str.slice(an_v, an_l - 3, an_l), "/..") == 1) ||
+               str.contains(an_v, "/../") == 1 {
+                an_bad = 1
+            }
+            if an_bad == 1 {
+                let _ = pos.write_fd_str(2, str.concat("NVIM_APPNAME must be a relative path with no '..' components: ", str.concat(an_v, "\n")))
+                return 1
+            }
+        }
+    }
+
     // Set mode flags BEFORE ENG.init() so defaults.lua sees real headless/embed/TUI state!
     ST.init()
     ST.log_path_init()
@@ -696,7 +716,7 @@ pub fn main() -> i64 {
 
     // Load runtime plugins unless --noplugin / noloadplugins (non-after first, then re-read rtp for after/)
     if noplugin == 0 && V.is_truthy_vim(ST.get_option_val("loadplugins", 0, 0)) == 1 && ST.is_running() == 1 {
-        let _ = ENG.exec_ex("filetype plugin indent on")
+        ENG.apply_startup_ft_syn_defaults(if str.eq(cfg_file, "NONE") == 1 { 1 } else { 0 })
         let _ = ENG.exec_ex("packloadall!")
         let _ = ENG.exec_ex("IvimLoadPluginsMain plugin/**/*.vim plugin/**/*.lua")
         let _ = ENG.exec_ex("IvimLoadPluginsAfter plugin/**/*.vim plugin/**/*.lua")
@@ -704,8 +724,9 @@ pub fn main() -> i64 {
         ST.set_err("")
     }
 
-    // 2.5. Auto-read ShaDa when interactive or -i explicitly given (skip --clean / -i NONE / default headless)
-    let auto_shada = if (clean == 0 && headless == 0 && embed == 0 && ex_silent == 0) || (str.len(shada_cli) > 0 && str.eq(shada_cli, "NONE") == 0) { 1 } else { 0 }
+    // 2.5. Auto-read ShaDa unless --clean / -i NONE / -es (also works under --embed/--headless when -i not NONE!)
+    let shada_opt_val = V.as_str(ST.get_option_val("shadafile", 0, 0))
+    let auto_shada = if clean == 0 && ex_silent == 0 && str.eq(shada_cli, "NONE") == 0 && str.eq(shada_opt_val, "NONE") == 0 { 1 } else { 0 }
     if auto_shada == 1 {
         let _ = ST.shada_read("", 0)
     }
@@ -1161,7 +1182,8 @@ pub fn main() -> i64 {
             }
 
             while ST.is_running() == 1 {
-                let poll_ms = if ST.sched_count() > 0 || ST.input_has() == 1 { 1 }
+                let poll_ms = if ST.sched_count() > 0 || ST.input_has() == 1 { 0 }
+                              else if ENG.has_active_spawn() == 1 { 2 }
                               else if ST.term_has_active() == 1 { 25 }
                               else if ENG.has_pending_map() == 1 { 25 }
                               else { 50 }
@@ -1201,8 +1223,8 @@ pub fn main() -> i64 {
                 if ST.is_running() == 1 {
                     let rev0 = ST.ui_rev()
                     let trev0 = ST.term_vis_rev()
-                    let _ = ENG.flush_scheduled_budget(12)
                     let _ = ENG.poll_timers_and_procs()
+                    let _ = ENG.flush_scheduled_budget(12)
                     if ST.ui_rev() != rev0 {
                         UI.mark_dirty()
                         need_stl = 1

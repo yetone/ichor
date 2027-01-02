@@ -180,9 +180,24 @@ static mut g_m_text: str = ""
 static mut g_m_zs: i64 = -1
 static mut g_m_ze: i64 = -1
 static mut g_rx_steps: i64 = 0
-static mut g_rx_empty_c: Vec[i64] = 0
+static mut g_rx_cont: Vec[i64] = 0
+static mut g_rx_pos_stk: Vec[i64] = 0
+static mut g_rx_set_pv: Vec[i64] = 0
+static mut g_rx_pfx_stk: Vec[i64] = 0
+static mut g_rx_parse_pv: Vec[i64] = 0
 
-// Compiled regex single-entry hot cache + ASCII literal-prefix fast-skip
+// Compiled regex single-entry hot cache + multi-entry cache + ASCII literal-prefix fast-skip
+static mut g_rx_cmap: StrMap = 0
+static mut g_rx_c_roots: Vec[i64] = 0
+static mut g_rx_c_eics: Vec[i64] = 0
+static mut g_rx_c_igcs: Vec[i64] = 0
+static mut g_rx_c_errs: StrVec = 0
+static mut g_rx_c_pfxl: Vec[i64] = 0
+static mut g_rx_c_pb0: Vec[i64] = 0
+static mut g_rx_c_pb1: Vec[i64] = 0
+static mut g_rx_c_pb2: Vec[i64] = 0
+static mut g_rx_c_pb3: Vec[i64] = 0
+static mut g_rx_c_bols: Vec[i64] = 0
 static mut g_rx_c_valid: i64 = 0
 static mut g_rx_c_pat: str = ""
 static mut g_rx_c_ic: i64 = 0
@@ -220,21 +235,44 @@ fn utf8_char_step(s: str, pos: i64) -> i64 {
 fn rx_init() {
     if g_rx_init == 1 { return }
     g_rx_init = 1
-    g_rk = Vec.with_capacity(512)
-    g_ra = Vec.with_capacity(512)
-    g_rb = Vec.with_capacity(512)
-    g_rc = Vec.with_capacity(512)
-    g_rs = StrVec.with_capacity(512)
+    g_rk = Vec.with_capacity(2048)
+    g_ra = Vec.with_capacity(2048)
+    g_rb = Vec.with_capacity(2048)
+    g_rc = Vec.with_capacity(2048)
+    g_rs = StrVec.with_capacity(2048)
     g_m_start = Vec.with_capacity(16)
     g_m_end = Vec.with_capacity(16)
-    g_rx_empty_c = Vec.with_capacity(1)
+    g_rx_cont = Vec.with_capacity(256)
+    g_rx_pos_stk = Vec.with_capacity(256)
+    g_rx_set_pv = Vec.with_capacity(2); g_rx_set_pv.push(0)
+    g_rx_pfx_stk = Vec.with_capacity(32)
+    g_rx_parse_pv = Vec.with_capacity(2); g_rx_parse_pv.push(0)
+    g_rx_cmap = StrMap.with_capacity(256)
+    g_rx_c_roots = Vec.with_capacity(128)
+    g_rx_c_eics = Vec.with_capacity(128)
+    g_rx_c_igcs = Vec.with_capacity(128)
+    g_rx_c_errs = StrVec.with_capacity(128)
+    g_rx_c_pfxl = Vec.with_capacity(128)
+    g_rx_c_pb0 = Vec.with_capacity(128)
+    g_rx_c_pb1 = Vec.with_capacity(128)
+    g_rx_c_pb2 = Vec.with_capacity(128)
+    g_rx_c_pb3 = Vec.with_capacity(128)
+    g_rx_c_bols = Vec.with_capacity(128)
     var i: i64 = 0
     while i < 16 { g_m_start.push(-1); g_m_end.push(-1); i += 1 }
 }
 
+fn rx_reset_cache() {
+    g_rk.clear(); g_ra.clear(); g_rb.clear(); g_rc.clear(); g_rs.clear()
+    g_rx_cmap = StrMap.with_capacity(256)
+    g_rx_c_roots.clear(); g_rx_c_eics.clear(); g_rx_c_igcs.clear(); g_rx_c_errs.clear()
+    g_rx_c_pfxl.clear(); g_rx_c_pb0.clear(); g_rx_c_pb1.clear(); g_rx_c_pb2.clear(); g_rx_c_pb3.clear(); g_rx_c_bols.clear()
+    g_rx_c_valid = 0
+}
+
 fn rx_reset(default_ic: i64) {
     rx_init()
-    g_rk.clear(); g_ra.clear(); g_rb.clear(); g_rc.clear(); g_rs.clear()
+    if g_rk.len() > 65536 || g_rx_c_roots.len() > 1024 { rx_reset_cache() }
     g_rx_ic = default_ic
     g_rx_ign_comp = 0
     g_rx_magic = g_rx_def_magic
@@ -847,7 +885,8 @@ fn decode_set_item(set_s: str, pv: Vec[i64]) -> i64 {
 fn match_vim_set(set_s: str, neg: i64, ch: i64, ic: i64) -> i64 {
     if ch == 10 { return 0 }
     let n = str.len(set_s)
-    var pv = Vec.with_capacity(2); pv.push(0)
+    g_rx_set_pv[0] = 0
+    let pv = g_rx_set_pv
     var hit: i64 = 0
     while pv[0] < n {
         let i = pv[0]
@@ -904,13 +943,17 @@ fn match_vim_set(set_s: str, neg: i64, ch: i64, ic: i64) -> i64 {
     if neg == 1 { 1 - hit } else { hit }
 }
 
-// Continuation-passing backtracking matcher over AST node `nid` followed by continuation list `cont`
-fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
+// Zero-allocation continuation-passing backtracking matcher over AST node `nid`
+// using global continuation stack `g_rx_cont[cont_base..]` and position stack `g_rx_pos_stk`.
+fn rx_exec(nid: i64, text: str, pos: i64, cont_base: i64) -> i64 {
     g_rx_steps += 1
     if g_rx_steps > 50000 { return -1 }
     if nid < 0 {
-        if ci < cont.len() {
-            return rx_exec(cont[ci], text, pos, cont, ci + 1)
+        if g_rx_cont.len() > cont_base {
+            let nxt = g_rx_cont.pop()
+            let r = rx_exec(nxt, text, pos, cont_base)
+            g_rx_cont.push(nxt)
+            return r
         }
         return pos
     }
@@ -925,7 +968,7 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             let exp_cp = g_ra[nid]
             if b0 < 128 && exp_cp < 128 && (pos + 1 >= n || (str.byte_at(text, pos + 1) & 255) < 128) {
                 if b0 == exp_cp || (g_rx_ic == 1 && to_low(b0) == to_low(exp_cp)) {
-                    return rx_exec(-1, text, pos + 1, cont, ci)
+                    return rx_exec(-1, text, pos + 1, cont_base)
                 }
                 return -1
             }
@@ -936,7 +979,7 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             let base_end = U.vim_utf8_step(text, pos)
             let cl_end = U.vim_cluster_next_off(text, pos)
             if cl_end > base_end && comp_contains_all(str.slice(text, base_end, cl_end), p_comp) == 1 {
-                return rx_exec(-1, text, cl_end, cont, ci)
+                return rx_exec(-1, text, cl_end, cont_base)
             }
             return -1
         }
@@ -945,15 +988,15 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
         let base_end = U.vim_utf8_step(text, pos)
         let cl_end = U.vim_cluster_next_off(text, pos)
         if g_rx_ign_comp == 1 || (lflags & 1) != 0 {
-            return rx_exec(-1, text, cl_end, cont, ci)
+            return rx_exec(-1, text, cl_end, cont_base)
         }
         let t_comp = if cl_end > base_end { str.slice(text, base_end, cl_end) } else { "" }
         if str.len(p_comp) == 0 {
-            if cl_end == base_end { return rx_exec(-1, text, cl_end, cont, ci) }
+            if cl_end == base_end { return rx_exec(-1, text, cl_end, cont_base) }
             return -1
         }
         if str.eq(t_comp, p_comp) == 1 || (str.len(t_comp) == str.len(p_comp) && comp_contains_all(t_comp, p_comp) == 1) {
-            return rx_exec(-1, text, cl_end, cont, ci)
+            return rx_exec(-1, text, cl_end, cont_base)
         }
         return -1
     }
@@ -965,19 +1008,19 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             if str.len(p_comp) > 0 {
                 if cl_end <= base_end || comp_contains_all(str.slice(text, base_end, cl_end), p_comp) == 0 { return -1 }
             }
-            return rx_exec(-1, text, cl_end, cont, ci)
+            return rx_exec(-1, text, cl_end, cont_base)
         }
         return -1
     }
     if k == RN_BOL {
         if pos == 0 || (pos > 0 && str.byte_at(text, pos - 1) == 10) {
-            return rx_exec(-1, text, pos, cont, ci)
+            return rx_exec(-1, text, pos, cont_base)
         }
         return -1
     }
     if k == RN_EOL {
         if pos == n || str.byte_at(text, pos) == 10 {
-            return rx_exec(-1, text, pos, cont, ci)
+            return rx_exec(-1, text, pos, cont_base)
         }
         return -1
     }
@@ -986,13 +1029,13 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             let b0 = str.byte_at(text, pos) & 255
             if b0 < 128 && (pos + 1 >= n || (str.byte_at(text, pos + 1) & 255) < 128) {
                 if (g_rb[nid] == 1 && b0 == 10) || match_vim_class(g_ra[nid], b0) == 1 {
-                    return rx_exec(-1, text, pos + 1, cont, ci)
+                    return rx_exec(-1, text, pos + 1, cont_base)
                 }
                 return -1
             }
             let cp = rx_decode_cp(text, pos)
             if (g_rb[nid] == 1 && cp == 10) || match_vim_class(g_ra[nid], cp) == 1 {
-                return rx_exec(-1, text, U.vim_cluster_next_off(text, pos), cont, ci)
+                return rx_exec(-1, text, U.vim_cluster_next_off(text, pos), cont_base)
             }
         }
         return -1
@@ -1001,7 +1044,7 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
         if pos < n {
             let cp = rx_decode_cp(text, pos)
             if (g_rb[nid] == 1 && cp == 10) || match_vim_set(g_rs.get(nid), g_ra[nid], cp, g_rx_ic) == 1 {
-                return rx_exec(-1, text, U.vim_cluster_next_off(text, pos), cont, ci)
+                return rx_exec(-1, text, U.vim_cluster_next_off(text, pos), cont_base)
             }
         }
         return -1
@@ -1009,19 +1052,19 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
     if k == RN_WBS {
         let cur_c = if pos < n { utf_word_class(U.utf8_decode_at(text, pos)) } else { 0 }
         let prev_c = if pos > 0 { utf_word_class(U.utf8_decode_at(text, U.vim_cluster_prev_off(text, pos))) } else { 0 }
-        if cur_c >= 2 && cur_c != prev_c { return rx_exec(-1, text, pos, cont, ci) }
+        if cur_c >= 2 && cur_c != prev_c { return rx_exec(-1, text, pos, cont_base) }
         return -1
     }
     if k == RN_WBE {
         let cur_c = if pos < n { utf_word_class(U.utf8_decode_at(text, pos)) } else { 0 }
         let prev_c = if pos > 0 { utf_word_class(U.utf8_decode_at(text, U.vim_cluster_prev_off(text, pos))) } else { 0 }
-        if prev_c >= 2 && cur_c != prev_c { return rx_exec(-1, text, pos, cont, ci) }
+        if prev_c >= 2 && cur_c != prev_c { return rx_exec(-1, text, pos, cont_base) }
         return -1
     }
     if k == RN_ZS {
         let old = g_m_zs
         g_m_zs = pos
-        let r = rx_exec(-1, text, pos, cont, ci)
+        let r = rx_exec(-1, text, pos, cont_base)
         if r >= 0 { return r }
         g_m_zs = old
         return -1
@@ -1029,44 +1072,41 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
     if k == RN_ZE {
         let old = g_m_ze
         g_m_ze = pos
-        let r = rx_exec(-1, text, pos, cont, ci)
+        let r = rx_exec(-1, text, pos, cont_base)
         if r >= 0 { return r }
         g_m_ze = old
         return -1
     }
     if k == RN_SEQ {
-        var nc = Vec.with_capacity(cont.len() - ci + 2)
-        nc.push(g_rb[nid])
-        var j = ci
-        while j < cont.len() { nc.push(cont[j]); j += 1 }
-        return rx_exec(g_ra[nid], text, pos, nc, 0)
+        g_rx_cont.push(g_rb[nid])
+        let r = rx_exec(g_ra[nid], text, pos, cont_base)
+        let _ = g_rx_cont.pop()
+        return r
     }
     if k == RN_ALT {
-        let r1 = rx_exec(g_ra[nid], text, pos, cont, ci)
+        let r1 = rx_exec(g_ra[nid], text, pos, cont_base)
         if r1 >= 0 { return r1 }
-        return rx_exec(g_rb[nid], text, pos, cont, ci)
+        return rx_exec(g_rb[nid], text, pos, cont_base)
     }
     if k == RN_GROUP {
         let gid = g_rb[nid]
         if gid >= 1 && gid <= 9 {
             let os = g_m_start[gid]
             g_m_start[gid] = pos
-            var nc = Vec.with_capacity(cont.len() - ci + 2)
-            nc.push(g_rc[nid])
-            var j = ci
-            while j < cont.len() { nc.push(cont[j]); j += 1 }
-            let r = rx_exec(g_ra[nid], text, pos, nc, 0)
+            g_rx_cont.push(g_rc[nid])
+            let r = rx_exec(g_ra[nid], text, pos, cont_base)
+            let _ = g_rx_cont.pop()
             if r >= 0 { return r }
             g_m_start[gid] = os
             return -1
         }
-        return rx_exec(g_ra[nid], text, pos, cont, ci)
+        return rx_exec(g_ra[nid], text, pos, cont_base)
     }
     if k == RN_GROUP_END {
         let gid = g_ra[nid]
         let oe = g_m_end[gid]
         g_m_end[gid] = pos
-        let r = rx_exec(-1, text, pos, cont, ci)
+        let r = rx_exec(-1, text, pos, cont_base)
         if r >= 0 { return r }
         g_m_end[gid] = oe
         return -1
@@ -1083,15 +1123,14 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             let e_ok = if g_rx_vis_cur_r < g_rx_vis_r2 || (g_rx_vis_cur_r == g_rx_vis_r2 && pos <= g_rx_vis_c2) { 1 } else { 0 }
             if s_ok == 1 && e_ok == 1 { in_v = 1 }
         }
-        if in_v == 1 { return rx_exec(-1, text, pos, cont, ci) }
+        if in_v == 1 { return rx_exec(-1, text, pos, cont_base) }
         return -1
     }
     if k == RN_OPTSEQ {
         let opt_s = g_rs.get(nid)
         let olen = str.len(opt_s)
-        // Collect longest valid prefix offsets (UTF-8 char boundaries) matching text at pos
-        var offs = Vec.with_capacity(olen + 1)
-        offs.push(pos)
+        let pbase = g_rx_pos_stk.len()
+        g_rx_pos_stk.push(pos)
         var oi: i64 = 0
         var tp = pos
         while oi < olen && tp < n {
@@ -1101,16 +1140,18 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             let tnx = U.vim_utf8_step(text, tp)
             if char_eq_ic(tcp, ocp, g_rx_ic) == 0 { break }
             oi = onx; tp = tnx
-            offs.push(tp)
+            g_rx_pos_stk.push(tp)
         }
-        // Try longest match first, backtracking down to empty (0 chars)
-        var idx = offs.len() - 1
-        while idx >= 0 {
-            let r = rx_exec(-1, text, offs[idx], cont, ci)
-            if r >= 0 { return r }
+        let pend = g_rx_pos_stk.len()
+        var idx = pend - 1
+        var res: i64 = -1
+        while idx >= pbase {
+            let r = rx_exec(-1, text, g_rx_pos_stk[idx], cont_base)
+            if r >= 0 { res = r; break }
             idx -= 1
         }
-        return -1
+        while g_rx_pos_stk.len() > pbase { let _ = g_rx_pos_stk.pop() }
+        return res
     }
     if k == RN_COL_POS {
         let cmp = g_ra[nid]
@@ -1119,7 +1160,7 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
         if cmp == 0 { if pos == tgt { ok_c = 1 } }
         else if cmp < 0 { if pos < tgt { ok_c = 1 } }
         else { if pos > tgt { ok_c = 1 } }
-        if ok_c == 1 { return rx_exec(-1, text, pos, cont, ci) }
+        if ok_c == 1 { return rx_exec(-1, text, pos, cont_base) }
         return -1
     }
     if k == RN_BACKREF {
@@ -1133,25 +1174,26 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             if char_eq_ic(str.byte_at(text, pos + i), str.byte_at(sub, i), g_rx_ic) == 0 { return -1 }
             i += 1
         }
-        return rx_exec(-1, text, pos + sl, cont, ci)
+        return rx_exec(-1, text, pos + sl, cont_base)
     }
     if k == RN_LOOK {
         let inner = g_ra[nid]
         let lkind = g_rb[nid]
         let lb_max = g_rc[nid]
+        let sub_cb = g_rx_cont.len()
         if lkind == 1 { // \@= positive lookahead
-            let r = rx_exec(inner, text, pos, g_rx_empty_c, 0)
-            if r >= 0 { return rx_exec(-1, text, pos, cont, ci) }
+            let r = rx_exec(inner, text, pos, sub_cb)
+            if r >= 0 { return rx_exec(-1, text, pos, cont_base) }
             return -1
         }
         if lkind == 2 { // \@! negative lookahead
-            let r = rx_exec(inner, text, pos, g_rx_empty_c, 0)
-            if r < 0 { return rx_exec(-1, text, pos, cont, ci) }
+            let r = rx_exec(inner, text, pos, sub_cb)
+            if r < 0 { return rx_exec(-1, text, pos, cont_base) }
             return -1
         }
         if lkind == 5 { // \@> atomic group
-            let r = rx_exec(inner, text, pos, g_rx_empty_c, 0)
-            if r >= 0 { return rx_exec(-1, text, r, cont, ci) }
+            let r = rx_exec(inner, text, pos, sub_cb)
+            if r >= 0 { return rx_exec(-1, text, r, cont_base) }
             return -1
         }
         // \@<= (3) / \@<! (4) lookbehind (optionally capped to lb_max bytes before pos)
@@ -1160,14 +1202,14 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
         var found: i64 = 0
         var st = pos
         while st >= lo {
-            let e = rx_exec(inner, text, st, g_rx_empty_c, 0)
+            let e = rx_exec(inner, text, st, sub_cb)
             if e == pos { found = 1; break }
             if st == lo { break }
             st -= 1
             while st > lo && (str.byte_at(text, st) & 0xC0) == 0x80 { st -= 1 }
         }
         if (lkind == 3 && found == 1) || (lkind == 4 && found == 0) {
-            return rx_exec(-1, text, pos, cont, ci)
+            return rx_exec(-1, text, pos, cont_base)
         }
         return -1
     }
@@ -1193,41 +1235,45 @@ fn rx_exec(nid: i64, text: str, pos: i64, cont: Vec[i64], ci: i64) -> i64 {
             }
             if pure_ascii == 1 {
                 while reps >= qmin {
-                    let r = rx_exec(-1, text, pos + reps, cont, ci)
+                    let r = rx_exec(-1, text, pos + reps, cont_base)
                     if r >= 0 { return r }
                     reps -= 1
                 }
                 return -1
             }
         }
-        // Collect all reachable positions after 0..qmax repetitions of inner
-        var positions = Vec.with_capacity(32)
-        positions.push(pos)
+        // Collect all reachable positions after 0..qmax repetitions of inner on global g_rx_pos_stk
+        let pbase = g_rx_pos_stk.len()
+        g_rx_pos_stk.push(pos)
         var cur = pos
         var reps: i64 = 0
+        let sub_cb = g_rx_cont.len()
         while reps < qmax {
-            let nxt = rx_exec(inner, text, cur, g_rx_empty_c, 0)
+            let nxt = rx_exec(inner, text, cur, sub_cb)
             if nxt < 0 || nxt == cur { break }
             cur = nxt
             reps += 1
-            positions.push(cur)
+            g_rx_pos_stk.push(cur)
         }
+        let pcnt = g_rx_pos_stk.len() - pbase
+        var res: i64 = -1
         if greedy == 1 {
-            var idx = positions.len() - 1
+            var idx = pcnt - 1
             while idx >= qmin {
-                let r = rx_exec(-1, text, positions[idx], cont, ci)
-                if r >= 0 { return r }
+                let r = rx_exec(-1, text, g_rx_pos_stk[pbase + idx], cont_base)
+                if r >= 0 { res = r; break }
                 idx -= 1
             }
         } else {
             var idx = qmin
-            while idx < positions.len() {
-                let r = rx_exec(-1, text, positions[idx], cont, ci)
-                if r >= 0 { return r }
+            while idx < pcnt {
+                let r = rx_exec(-1, text, g_rx_pos_stk[pbase + idx], cont_base)
+                if r >= 0 { res = r; break }
                 idx += 1
             }
         }
-        return -1
+        while g_rx_pos_stk.len() > pbase { let _ = g_rx_pos_stk.pop() }
+        return res
     }
     return -1
 }
@@ -1238,17 +1284,17 @@ fn rx_extract_prefix(root: i64) {
     g_rx_c_bol = 0
     if root < 0 { return }
     // Collect up to 4 leading ASCII literal bytes (when case-sensitive & no ign_comp)
-    var stk = Vec.with_capacity(16)
-    stk.push(root)
-    while stk.len() > 0 && g_rx_c_pfx_len < 4 {
-        let nid = stk.pop()
+    g_rx_pfx_stk.clear()
+    g_rx_pfx_stk.push(root)
+    while g_rx_pfx_stk.len() > 0 && g_rx_c_pfx_len < 4 {
+        let nid = g_rx_pfx_stk.pop()
         if nid < 0 { continue }
         let k = g_rk[nid]
         if k == RN_SEQ {
-            stk.push(g_rb[nid])
-            stk.push(g_ra[nid])
+            g_rx_pfx_stk.push(g_rb[nid])
+            g_rx_pfx_stk.push(g_ra[nid])
         } else if k == RN_GROUP || k == RN_ZS || k == RN_ZE {
-            if k == RN_GROUP { stk.push(g_ra[nid]) }
+            if k == RN_GROUP { g_rx_pfx_stk.push(g_ra[nid]) }
         } else if k == RN_BOL && g_rx_c_pfx_len == 0 {
             g_rx_c_bol = 1
         } else if k == RN_LIT && g_rx_ic == 0 && g_rx_ign_comp == 0 && g_rb[nid] == 0 && str.len(g_rs.get(nid)) == 0 && g_ra[nid] >= 0 && g_ra[nid] < 128 {
@@ -1271,9 +1317,24 @@ fn rx_compile_cached(pat: str, ignore_case: i64) -> i64 {
         g_rx_err = g_rx_c_err
         return g_rx_c_root
     }
+    rx_init()
+    let ckey = str.concat(str.from_i64(ignore_case * 10 + g_rx_def_magic), str.concat("\x01", pat))
+    let slot = g_rx_cmap.get_or(ckey, -1)
+    if slot >= 0 {
+        let root = g_rx_c_roots[slot]
+        g_rx_c_valid = 1; g_rx_c_pat = pat; g_rx_c_ic = ignore_case; g_rx_c_magic = g_rx_def_magic
+        g_rx_c_root = root
+        g_rx_c_eff_ic = g_rx_c_eics[slot]; g_rx_c_ign_comp = g_rx_c_igcs[slot]; g_rx_c_err = g_rx_c_errs.get(slot)
+        g_rx_c_pfx_len = g_rx_c_pfxl[slot]
+        g_rx_c_pfx_b0 = g_rx_c_pb0[slot]; g_rx_c_pfx_b1 = g_rx_c_pb1[slot]
+        g_rx_c_pfx_b2 = g_rx_c_pb2[slot]; g_rx_c_pfx_b3 = g_rx_c_pb3[slot]
+        g_rx_c_bol = g_rx_c_bols[slot]
+        g_rx_ic = g_rx_c_eff_ic; g_rx_ign_comp = g_rx_c_ign_comp; g_rx_err = g_rx_c_err
+        return root
+    }
     rx_reset(ignore_case)
-    var pv = Vec.with_capacity(2); pv.push(0)
-    let root = parse_vim_alt(pat, pv, 0)
+    g_rx_parse_pv[0] = 0
+    let root = parse_vim_alt(pat, g_rx_parse_pv, 0)
     g_rx_c_valid = 1
     g_rx_c_pat = pat
     g_rx_c_ic = ignore_case
@@ -1283,6 +1344,16 @@ fn rx_compile_cached(pat: str, ignore_case: i64) -> i64 {
     g_rx_c_ign_comp = g_rx_ign_comp
     g_rx_c_err = g_rx_err
     if str.len(g_rx_err) == 0 { rx_extract_prefix(root) } else { g_rx_c_pfx_len = 0; g_rx_c_bol = 0 }
+    let nslot = g_rx_c_roots.len()
+    g_rx_cmap.insert(ckey, nslot)
+    g_rx_c_roots.push(root)
+    g_rx_c_eics.push(g_rx_c_eff_ic)
+    g_rx_c_igcs.push(g_rx_c_ign_comp)
+    g_rx_c_errs.push(g_rx_c_err)
+    g_rx_c_pfxl.push(g_rx_c_pfx_len)
+    g_rx_c_pb0.push(g_rx_c_pfx_b0); g_rx_c_pb1.push(g_rx_c_pfx_b1)
+    g_rx_c_pb2.push(g_rx_c_pfx_b2); g_rx_c_pb3.push(g_rx_c_pfx_b3)
+    g_rx_c_bols.push(g_rx_c_bol)
     root
 }
 
@@ -1325,7 +1396,9 @@ pub fn vim_search(pat: str, text: str, start_off: i64, ignore_case: i64) -> i64 
         var i: i64 = 0
         while i < 16 { g_m_start[i] = -1; g_m_end[i] = -1; i += 1 }
         g_m_zs = -1; g_m_ze = -1
-        let e = rx_exec(root, text, s, g_rx_empty_c, 0)
+        g_rx_cont.clear()
+        g_rx_pos_stk.clear()
+        let e = rx_exec(root, text, s, 0)
         if e >= 0 {
             g_m_start[0] = if g_m_zs >= 0 { g_m_zs } else { s }
             g_m_end[0] = if g_m_ze >= 0 { g_m_ze } else { e }

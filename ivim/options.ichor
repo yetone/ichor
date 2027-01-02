@@ -122,18 +122,6 @@ pub fn init() {
     g_opt_gvals = Vec.with_capacity(400)
     g_opt_by_name = StrMap.with_capacity(1024)
     register_all_013_options()
-    // Expand ~ in initial defaults for path options
-    var i: i64 = 0
-    while i < g_opt_names.len() {
-        let nm = g_opt_names.get(i)
-        if g_opt_types[i] == 2 && should_expand_env(nm) == 1 {
-            let ex = expand_env_tilde(V.raw_str(g_opt_defs[i]))
-            let nv = V.mk_str(ex)
-            g_opt_defs[i] = nv
-            g_opt_gvals[i] = nv
-        }
-        i += 1
-    }
 }
 
 pub fn find_idx(name: str) -> i64 {
@@ -182,6 +170,11 @@ pub fn set_global(name: str, vid: i64) {
     let idx = find_idx(name)
     if idx < 0 { return }
     g_opt_gvals[idx] = coerce_opt_val(idx, vid)
+}
+pub fn set_global_raw(name: str, vid: i64) {
+    let idx = find_idx(name)
+    if idx < 0 { return }
+    g_opt_gvals[idx] = vid
 }
 
 fn opt_str_cmp(a: str, b: str) -> i64 {
@@ -397,6 +390,10 @@ pub fn coerce_opt_val(idx: i64, vid: i64) -> i64 {
 // Neovim v0.13.0 operation support: "set", "append", "prepend", "remove"
 pub fn apply_op(idx: i64, cur_vid: i64, new_vid: i64, op: str) -> i64 {
     let ty = g_opt_types[idx]
+    if str.eq(op, "reset") == 1 {
+        if ty == 2 && V.kind(new_vid) == 5 { return new_vid }
+        return coerce_opt_val(idx, new_vid)
+    }
     if str.len(op) == 0 || str.eq(op, "set") == 1 {
         return coerce_opt_val(idx, new_vid)
     }
@@ -1064,7 +1061,8 @@ fn register_all_013_options() {
     reg_s("titlestring", "", 0, 0, "")
     reg_n("ttimeout", "", 0, 0, 0, 1)
     reg_n("ttimeoutlen", "ttm", 1, 0, 0, 50)
-    reg_n("ttyfast", "tf", 0, 0, 0, 1)
+    let ttyf_def = if pos.has_env("NVIM_NOTTYFAST") == 1 && str.len(pos.getenv("NVIM_NOTTYFAST")) > 0 { 0 } else { 1 }
+    reg_n("ttyfast", "tf", 0, 0, 0, ttyf_def)
     reg_s("undodir", "udir", 0, 0, "~/.local/state/ivim/undo//")
     reg_n("undofile", "udf", 0, 1, 0, 0)
     reg_n("undolevels", "ul", 1, 1, 1, 1000)

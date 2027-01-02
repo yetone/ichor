@@ -426,7 +426,10 @@ static mut g_syn_cl_buf: Vec[i64] = 0
 static mut g_syn_cl_name: StrVec = 0
 static mut g_syn_cl_members: StrVec = 0
 static mut g_syn_inc_stack: StrVec = 0
+static mut g_syn_allow_cache: StrMap = 0
+static mut g_syn_allow_ver: i64 = -1
 static mut g_buf_did_filetype: Vec[i64] = 0
+static mut g_buf_wininfo_opts: Vec[i64] = 0
 static mut g_textlock: i64 = 0
 static mut g_winnewpre_lock: i64 = 0
 static mut g_last_exec_reg: i64 = 0
@@ -1283,6 +1286,7 @@ pub fn init() {
     g_buf_vars = Vec.with_capacity(32)
     g_buf_opts = Vec.with_capacity(32)
     g_buf_did_filetype = Vec.with_capacity(32)
+    g_buf_wininfo_opts = Vec.with_capacity(32)
     g_buf_marks = Vec.with_capacity(32)
     g_buf_has_alpha_marks = Vec.with_capacity(32)
     g_buf_mark_voff = Vec.with_capacity(32)
@@ -1796,26 +1800,130 @@ pub fn init() {
     g_prev_win = w1
     win_layout_recompute()
     win_sync_snapshot(w1)
-    let rtp_cfg = stdpath("config")
-    let rtp_site = str.concat(stdpath("data"), "/site")
+    // Build exact Neovim XDG runtimepath / packpath & state dir defaults (unexpanded $VAR, escaped commas, deduplicated)
+    let xdg_esc_comma = |s_in: str| -> str {
+        if str.contains(s_in, ",") == 0 { return s_in }
+        var sb = StringBuilder.with_capacity(str.len(s_in) + 8)
+        var xi: i64 = 0
+        while xi < str.len(s_in) {
+            let xb = str.byte_at(s_in, xi)
+            if xb == 44 { sb.push_byte(92); sb.push_byte(44) } else { sb.push_byte(xb) }
+            xi += 1
+        }
+        sb.finish()
+    }
+    let xdg_app = if pos.has_env("NVIM_APPNAME") == 1 && str.len(pos.getenv("NVIM_APPNAME")) > 0 { pos.getenv("NVIM_APPNAME") } else { "nvim" }
+    let xdg_home = pos.getenv("HOME")
+    let has_cfg_h = if (pos.has_env("XDG_CONFIG_HOME") == 1 && str.len(pos.getenv("XDG_CONFIG_HOME")) > 0) || str.len(xdg_home) > 0 { 1 } else { 0 }
+    let has_data_h = if (pos.has_env("XDG_DATA_HOME") == 1 && str.len(pos.getenv("XDG_DATA_HOME")) > 0) || str.len(xdg_home) > 0 { 1 } else { 0 }
+    let has_state_h = if (pos.has_env("XDG_STATE_HOME") == 1 && str.len(pos.getenv("XDG_STATE_HOME")) > 0) || str.len(xdg_home) > 0 { 1 } else { 0 }
+    let rtp_cfg = if has_cfg_h == 1 { xdg_esc_comma(stdpath("config")) } else { "" }
+    let rtp_site = if has_data_h == 1 { xdg_esc_comma(str.concat(stdpath("data"), "/site")) } else { "" }
     let rtp_rt = if pos.has_env("VIMRUNTIME") == 1 && str.len(pos.getenv("VIMRUNTIME")) > 0 {
         g_vrt_explicit = 1
         pos.getenv("VIMRUNTIME")
     } else {
         g_vrt_explicit = 0
-        let drt = str.concat(stdpath("data"), "/ivim/runtime")
+        let drt = if has_data_h == 1 { str.concat(stdpath("data"), "/ivim/runtime") } else { "/usr/local/share/nvim/runtime" }
         let _ = pos.setenv("VIMRUNTIME", drt)
         drt
     }
-    let rtp_def = V.as_str(OPT.get_global("runtimepath"))
-    let rtp_site_after = str.concat(rtp_site, "/after")
-    let rtp_cfg_after = str.concat(rtp_cfg, "/after")
-    let rtp_full = V.mk_str(str.concat(rtp_cfg, str.concat(",", str.concat(rtp_site, str.concat(",", str.concat(rtp_rt, str.concat(",", str.concat(rtp_def, str.concat(",", str.concat(rtp_site_after, str.concat(",", rtp_cfg_after)))))))))))
-    OPT.set_global("runtimepath", rtp_full)
+    let rtp_lib = if str.len(rtp_rt) > 0 { str.concat(rtp_rt, "/../lib/nvim") } else { "/usr/local/lib/nvim" }
+    let raw_cdirs = if pos.has_env("XDG_CONFIG_DIRS") == 1 && str.len(pos.getenv("XDG_CONFIG_DIRS")) > 0 { pos.getenv("XDG_CONFIG_DIRS") } else { "/etc/xdg" }
+    let raw_ddirs = if pos.has_env("XDG_DATA_DIRS") == 1 && str.len(pos.getenv("XDG_DATA_DIRS")) > 0 { pos.getenv("XDG_DATA_DIRS") } else { "/usr/local/share:/usr/share" }
+    var cdirs_v = StrVec.with_capacity(8)
+    let cdirs_seen = StrMap.with_capacity(16)
+    var cdi: i64 = 0
+    while cdi <= str.len(raw_cdirs) {
+        var cdj = cdi
+        while cdj < str.len(raw_cdirs) && str.byte_at(raw_cdirs, cdj) != 58 { cdj += 1 }
+        var seg = str.slice(raw_cdirs, cdi, cdj)
+        while str.len(seg) > 1 && str.byte_at(seg, str.len(seg) - 1) == 47 { seg = str.slice(seg, 0, str.len(seg) - 1) }
+        if str.len(seg) > 0 {
+            let full_c = xdg_esc_comma(if str.eq(seg, "/") == 1 { str.concat("/", xdg_app) } else { str.concat(seg, str.concat("/", xdg_app)) })
+            if cdirs_seen.contains(full_c) == 0 { cdirs_seen.insert(full_c, 1); cdirs_v.push(full_c) }
+        }
+        cdi = cdj + 1
+    }
+    var ddirs_v = StrVec.with_capacity(8)
+    let ddirs_seen = StrMap.with_capacity(16)
+    var ddi: i64 = 0
+    while ddi <= str.len(raw_ddirs) {
+        var ddj = ddi
+        while ddj < str.len(raw_ddirs) && str.byte_at(raw_ddirs, ddj) != 58 { ddj += 1 }
+        var seg = str.slice(raw_ddirs, ddi, ddj)
+        while str.len(seg) > 1 && str.byte_at(seg, str.len(seg) - 1) == 47 { seg = str.slice(seg, 0, str.len(seg) - 1) }
+        if str.len(seg) > 0 {
+            let full_d = xdg_esc_comma(if str.eq(seg, "/") == 1 { str.concat("/", str.concat(xdg_app, "/site")) } else { str.concat(seg, str.concat("/", str.concat(xdg_app, "/site"))) })
+            if ddirs_seen.contains(full_d) == 0 { ddirs_seen.insert(full_d, 1); ddirs_v.push(full_d) }
+        }
+        ddi = ddj + 1
+    }
+    var rtp_pre = StrVec.with_capacity(16)
+    if str.len(rtp_cfg) > 0 { rtp_pre.push(rtp_cfg) }
+    var ri_c: i64 = 0
+    while ri_c < cdirs_v.len() { rtp_pre.push(cdirs_v.get(ri_c)); ri_c += 1 }
+    if str.len(rtp_site) > 0 { rtp_pre.push(rtp_site) }
+    var ri_d: i64 = 0
+    while ri_d < ddirs_v.len() { rtp_pre.push(ddirs_v.get(ri_d)); ri_d += 1 }
+    var rtp_sb = StringBuilder.with_capacity(512)
+    let rtp_added = StrMap.with_capacity(32)
+    var ri_p: i64 = 0
+    while ri_p < rtp_pre.len() {
+        let ent = rtp_pre.get(ri_p)
+        if rtp_added.contains(ent) == 0 {
+            rtp_added.insert(ent, 1)
+            if rtp_sb.len() > 0 { rtp_sb.push_byte(44) }
+            rtp_sb.push_str(ent)
+        }
+        ri_p += 1
+    }
+    let rtp_rt_esc = xdg_esc_comma(rtp_rt)
+    if str.len(rtp_rt_esc) > 0 && rtp_added.contains(rtp_rt_esc) == 0 {
+        rtp_added.insert(rtp_rt_esc, 1)
+        if rtp_sb.len() > 0 { rtp_sb.push_byte(44) }
+        rtp_sb.push_str(rtp_rt_esc)
+    }
+    let rtp_lib_esc = xdg_esc_comma(rtp_lib)
+    if str.len(rtp_lib_esc) > 0 && rtp_added.contains(rtp_lib_esc) == 0 {
+        rtp_added.insert(rtp_lib_esc, 1)
+        if rtp_sb.len() > 0 { rtp_sb.push_byte(44) }
+        rtp_sb.push_str(rtp_lib_esc)
+    }
+    var ri_a = rtp_pre.len() - 1
+    while ri_a >= 0 {
+        let aft = str.concat(rtp_pre.get(ri_a), "/after")
+        if rtp_added.contains(aft) == 0 {
+            rtp_added.insert(aft, 1)
+            if rtp_sb.len() > 0 { rtp_sb.push_byte(44) }
+            rtp_sb.push_str(aft)
+        }
+        ri_a -= 1
+    }
+    let rtp_full = V.mk_str(rtp_sb.finish())
+    OPT.set_global_raw("runtimepath", rtp_full)
     OPT.set_default("runtimepath", rtp_full)
     let _ = augroup_create("syntaxset", 0)
-    OPT.set_global("packpath", rtp_full)
+    OPT.set_global_raw("packpath", rtp_full)
     OPT.set_default("packpath", rtp_full)
+    if has_state_h == 1 {
+        let st_base = stdpath("state")
+        let st_esc = xdg_esc_comma(st_base)
+        let bdir_v = V.mk_str(str.concat(".,", str.concat(st_esc, "/backup//")))
+        let sdir_v = V.mk_str(str.concat(st_esc, "/swap//"))
+        let udir_v = V.mk_str(str.concat(st_esc, "/undo//"))
+        let vdir_v = V.mk_str(str.concat(st_base, "/view//"))
+        OPT.set_global_raw("backupdir", bdir_v); OPT.set_default("backupdir", bdir_v)
+        OPT.set_global_raw("directory", sdir_v); OPT.set_default("directory", sdir_v)
+        OPT.set_global_raw("undodir", udir_v); OPT.set_default("undodir", udir_v)
+        OPT.set_global_raw("viewdir", vdir_v); OPT.set_default("viewdir", vdir_v)
+    } else {
+        let dot_v = V.mk_str(".")
+        OPT.set_global_raw("backupdir", dot_v); OPT.set_default("backupdir", dot_v)
+        OPT.set_global_raw("directory", dot_v); OPT.set_default("directory", dot_v)
+        OPT.set_global_raw("undodir", dot_v); OPT.set_default("undodir", dot_v)
+        OPT.set_global_raw("viewdir", dot_v); OPT.set_default("viewdir", dot_v)
+    }
     let cdpath_env = pos.getenv("CDPATH")
     if str.len(cdpath_env) > 0 {
         var csb = StringBuilder.with_capacity(str.len(cdpath_env) + 4)
@@ -1827,7 +1935,7 @@ pub fn init() {
             ci_cd += 1
         }
         let cdv = V.mk_str(csb.finish())
-        OPT.set_global("cdpath", cdv)
+        OPT.set_global_raw("cdpath", cdv)
         OPT.set_default("cdpath", cdv)
     }
 
@@ -2072,7 +2180,11 @@ fn init_default_colorscheme_hls() {
     set_hl_rgb(0, "Type", 0xe0e2ea, -1, 0)
     set_hl_rgb(0, "Special", 0x8cf8f7, -1, 0)
     set_hl_rgb(0, "LineNr", 0x4f5258, -1, 0)
+    set_hl_link(0, "LineNrAbove", "LineNr")
+    set_hl_link(0, "LineNrBelow", "LineNr")
     set_hl_rgb(0, "CursorLineNr", 0xe0e2ea, -1, 1)
+    set_hl_link(0, "CursorLineSign", "SignColumn")
+    set_hl_link(0, "CursorLineFold", "FoldColumn")
     set_hl_rgb(0, "CursorLine", -1, 0x2c2e33, 0)
     set_hl_link(0, "CursorColumn", "CursorLine")
     set_hl_rgb(0, "Visual", -1, 0x4f5258, 0)
@@ -3917,6 +4029,8 @@ pub fn wm_grp_at(i: i64) -> str { g_wm_grp.get(i) }
 pub fn wm_pat_at(i: i64) -> str { g_wm_pat.get(i) }
 pub fn wm_prio_at(i: i64) -> i64 { g_wm_prio[i] }
 pub fn wm_pos_at(i: i64) -> i64 { g_wm_pos[i] }
+pub fn wm_conceal_at(i: i64) -> str { g_wm_conceal.get(i) }
+pub fn wm_has_conceal_at(i: i64) -> i64 { g_wm_has_c[i] }
 
 pub fn sign_define_entry(name: str, text: str, has_text: i64, texthl: str, has_texthl: i64, linehl: str, has_linehl: i64, numhl: str, has_numhl: i64) {
     if str.len(name) == 0 { return }
@@ -4670,6 +4784,8 @@ fn syn_ensure_init() {
     g_syn_cl_name = StrVec.with_capacity(16)
     g_syn_cl_members = StrVec.with_capacity(16)
     g_syn_inc_stack = StrVec.with_capacity(4)
+    g_syn_allow_cache = StrMap.with_capacity(256)
+    g_syn_allow_ver = -1
 }
 
 pub fn syn_inc_push(cl_name: str) {
@@ -5154,8 +5270,17 @@ pub fn syn_list_allows(b_raw: i64, csv: str, grp: str) -> i64 {
     if str.len(csv) == 0 || str.len(grp) == 0 { return 0 }
     syn_ensure_init()
     let b = resolve_buf(b_raw)
+    if g_syn_allow_ver != g_syn_seq {
+        g_syn_allow_cache = StrMap.with_capacity(256)
+        g_syn_allow_ver = g_syn_seq
+    }
+    let ckey = str.concat(str.from_i64(b), str.concat("\x01", str.concat(csv, str.concat("\x02", grp))))
+    let hit = g_syn_allow_cache.get_or(ckey, -1)
+    if hit >= 0 { return hit }
     let w = if str.byte_at(csv, 0) == 44 { csv } else { str.concat(",", str.concat(csv, ",")) }
-    syn_list_matches_grp_rec(b, w, grp, 0)
+    let res = syn_list_matches_grp_rec(b, w, grp, 0)
+    g_syn_allow_cache.insert(ckey, res)
+    res
 }
 
 pub fn syn_item_allowed(b_raw: i64, active_c: str, parent_grp: str, item_grp: str, item_containedin: str) -> i64 {
@@ -5235,7 +5360,33 @@ fn syn_byte_in_isk(c: i64, spec: str) -> i64 {
     res
 }
 
+static mut g_syn_isk_inited: i64 = 0
+static mut g_syn_isk_cb: i64 = -1
+static mut g_syn_isk_cseq: i64 = -1
+static mut g_syn_isk_cspec: str = ""
+static mut g_syn_isk_tbl: Vec[i64] = 0
+
 pub fn syn_is_kw_char(b: i64, c: i64) -> i64 {
+    if c >= 0 && c < 128 {
+        let spec = syn_get_iskeyword(b)
+        if g_syn_isk_inited == 0 || g_syn_isk_cb != b || g_syn_isk_cseq != g_syn_seq || str.eq(g_syn_isk_cspec, spec) == 0 {
+            if g_syn_isk_inited == 0 {
+                g_syn_isk_inited = 1
+                g_syn_isk_tbl = Vec.with_capacity(128)
+                var ii: i64 = 0
+                while ii < 128 { g_syn_isk_tbl.push(0); ii += 1 }
+            }
+            var ii: i64 = 0
+            while ii < 128 {
+                g_syn_isk_tbl[ii] = syn_byte_in_isk(ii, spec)
+                ii += 1
+            }
+            g_syn_isk_cb = b
+            g_syn_isk_cseq = g_syn_seq
+            g_syn_isk_cspec = spec
+        }
+        return g_syn_isk_tbl[c]
+    }
     syn_byte_in_isk(c, syn_get_iskeyword(b))
 }
 
@@ -5250,6 +5401,18 @@ fn syn_stack_cb_noop(b_raw: i64, lnum: i64, col1: i64) -> i64 { V.mk_list() }
 static mut g_syn_stack_cb: fn(i64, i64, i64) -> i64 = syn_stack_cb_noop
 static mut g_syn_stack_cb_set: i64 = 0
 pub fn set_syn_stack_cb(cb: fn(i64, i64, i64) -> i64) { g_syn_stack_cb = cb; g_syn_stack_cb_set = 1 }
+
+static mut g_syn_conc_cb: fn(i64, i64, i64) -> i64 = syn_stack_cb_noop
+static mut g_syn_conc_cb_set: i64 = 0
+pub fn set_syn_concealed_cb(cb: fn(i64, i64, i64) -> i64) { g_syn_conc_cb = cb; g_syn_conc_cb_set = 1 }
+pub fn syn_concealed_at(b_raw: i64, lnum: i64, col1: i64) -> i64 {
+    if g_syn_conc_cb_set == 1 { return g_syn_conc_cb(b_raw, lnum, col1) }
+    let sc_out = V.mk_list()
+    V.tbl_set_i(sc_out, 1, V.mk_int(0))
+    V.tbl_set_i(sc_out, 2, V.mk_str(""))
+    V.tbl_set_i(sc_out, 3, V.mk_int(0))
+    sc_out
+}
 
 pub fn syn_stack_at(b_raw: i64, lnum: i64, col1: i64) -> i64 {
     syn_ensure_init()
@@ -5716,6 +5879,7 @@ pub fn buf_create(listed: i64, scratch: i64) -> i64 {
     V.tbl_set_s(bo, "buflisted", V.mk_bool(if listed != 0 { 1 } else { 0 }))
     g_buf_opts.push(bo)
     g_buf_did_filetype.push(0)
+    g_buf_wininfo_opts.push(0)
     g_buf_marks.push(V.mk_empty_dict())
     g_buf_has_alpha_marks.push(0)
     g_buf_mark_voff.push(V.mk_empty_dict())
@@ -10009,6 +10173,9 @@ pub fn win_set_buf_ex(w_raw: i64, b_raw: i64, fire_winleave: i64) -> i64 {
                           str.eq(g_mode, "s") == 1 || str.eq(g_mode, "S") == 1 || str.eq(g_mode, U.utf8_encode(19)) == 1) {
         g_mode = "n"
     }
+    if old_b > 0 && buf_is_valid(old_b) == 1 {
+        win_save_buf_local_opts(w, old_b)
+    }
     win_clear_buf_local_opts(w)
     g_ui_rev += 1
     let old_eff = if w == g_cur_win && old_b != b { effective_cwd() } else { "" }
@@ -10025,6 +10192,7 @@ pub fn win_set_buf_ex(w_raw: i64, b_raw: i64, fire_winleave: i64) -> i64 {
         g_alt_buf = old_b
     }
     g_win_buf[w - 1000] = b
+    win_restore_buf_local_opts(w, b)
     fold_clear_win(w)
     if w - 1000 < g_win_fold_expr_tick.len() { g_win_fold_expr_tick[w - 1000] = -1 }
     if w - 1000 < g_win_fold_ind_tick.len() { g_win_fold_ind_tick[w - 1000] = -1 }
@@ -11643,6 +11811,49 @@ pub fn win_mark_buf_local_opt(w_raw: i64, opt_name: str, is_local: i64) {
         V.tbl_set_s(g_win_buf_local_opts[wi], opt_name, if is_local == 1 { V.mk_int(1) } else { VID_NIL })
     }
 }
+pub fn win_save_buf_local_opts(w_raw: i64, b_raw: i64) {
+    let w = resolve_win(w_raw)
+    let b = resolve_buf(b_raw)
+    if win_is_valid(w) == 0 || buf_is_valid(b) == 0 { return }
+    let wi = w - 1000
+    let bi = b - 1
+    if wi < 0 || wi >= g_win_buf_local_opts.len() || bi < 0 || bi >= g_buf_wininfo_opts.len() { return }
+    let blo = g_win_buf_local_opts[wi]
+    if V.tbl_count(blo) == 0 { return }
+    var sv = g_buf_wininfo_opts[bi]
+    if sv == 0 { sv = V.mk_empty_dict(); g_buf_wininfo_opts[bi] = sv }
+    var e = V.tbl_first_ent(blo)
+    while e >= 0 {
+        let kv = V.ent_key(e)
+        if V.kind(kv) == VK_STR {
+            let kn = V.raw_str(kv)
+            if V.tbl_has_s(g_win_opts[wi], kn) == 1 {
+                V.tbl_set_s(sv, kn, V.tbl_get_s(g_win_opts[wi], kn))
+            }
+        }
+        e = V.tbl_next_ent(e)
+    }
+}
+pub fn win_restore_buf_local_opts(w_raw: i64, b_raw: i64) {
+    let w = resolve_win(w_raw)
+    let b = resolve_buf(b_raw)
+    if win_is_valid(w) == 0 || buf_is_valid(b) == 0 { return }
+    let wi = w - 1000
+    let bi = b - 1
+    if wi < 0 || wi >= g_win_buf_local_opts.len() || bi < 0 || bi >= g_buf_wininfo_opts.len() { return }
+    let sv = g_buf_wininfo_opts[bi]
+    if sv == 0 || V.tbl_count(sv) == 0 { return }
+    var e = V.tbl_first_ent(sv)
+    while e >= 0 {
+        let kv = V.ent_key(e)
+        if V.kind(kv) == VK_STR {
+            let kn = V.raw_str(kv)
+            V.tbl_set_s(g_win_opts[wi], kn, V.ent_val(e))
+            V.tbl_set_s(g_win_buf_local_opts[wi], kn, V.mk_int(1))
+        }
+        e = V.tbl_next_ent(e)
+    }
+}
 pub fn win_clear_buf_local_opts(w_raw: i64) {
     let w = resolve_win(w_raw)
     if win_is_valid(w) == 0 { return }
@@ -11654,7 +11865,12 @@ pub fn win_clear_buf_local_opts(w_raw: i64) {
     while e >= 0 {
         let kv = V.ent_key(e)
         if V.kind(kv) == VK_STR {
-            V.tbl_set_s(g_win_opts[wi], V.raw_str(kv), VID_NIL)
+            let kn = V.raw_str(kv)
+            if V.tbl_has_s(g_win_allbuf_opts[wi], kn) == 1 {
+                V.tbl_set_s(g_win_opts[wi], kn, V.tbl_get_s(g_win_allbuf_opts[wi], kn))
+            } else {
+                V.tbl_set_s(g_win_opts[wi], kn, VID_NIL)
+            }
         }
         e = V.tbl_next_ent(e)
     }
@@ -12893,8 +13109,14 @@ pub fn win_split_tree_sized(vert: i64, scope: i64, after_in: i64, target_raw: i6
     // Neovim splits inherit window-local options (winbar, number, wrap, cursorline, winhighlight, etc.), win_dir, and location list from anchor window
     if anchor >= 1000 && win_is_valid(anchor) == 1 {
         let ai = anchor - 1000
-        g_win_opts[wi] = V.deepcopy(g_win_opts[ai])
         g_win_allbuf_opts[wi] = V.deepcopy(g_win_allbuf_opts[ai])
+        if g_win_buf[ai] == b {
+            g_win_opts[wi] = V.deepcopy(g_win_opts[ai])
+            g_win_buf_local_opts[wi] = V.deepcopy(g_win_buf_local_opts[ai])
+        } else {
+            g_win_opts[wi] = V.deepcopy(g_win_allbuf_opts[ai])
+            g_win_buf_local_opts[wi] = V.mk_empty_dict()
+        }
         V.tbl_set_s(g_win_opts[wi], "winfixbuf", VID_NIL)
         V.tbl_set_s(g_win_allbuf_opts[wi], "winfixbuf", VID_NIL)
         g_win_dir.set(wi, g_win_dir.get(ai))
@@ -13546,6 +13768,8 @@ pub fn win_close(w_raw: i64, force: i64) -> i64 {
         return 0
     }
     let tab = g_win_tab[wi]
+    let close_b = g_win_buf[wi]
+    if close_b > 0 && buf_is_valid(close_b) == 1 { win_save_buf_local_opts(w, close_b) }
     let normal_cnt = tab_normal_win_count(tab)
     if g_win_is_float[wi] == 0 && normal_cnt <= 1 {
         if tab_has_aucmd_win(tab) == 1 {
@@ -15042,6 +15266,7 @@ pub fn set_option_val_ex(name: str, val_vid: i64, scope_kind: i64, handle: i64, 
             set_err(str.concat("E474: Invalid value '", str.concat(aws, str.concat("', expected one of: single, double: ", str.concat(name, str.concat("=", aws))))))
             return VID_NIL
         }
+        g_ui_rev += 1
     }
     if str.eq(full, "backupcopy") == 1 {
         let bcs = V.as_str(nv)
@@ -15162,7 +15387,7 @@ pub fn set_option_val_ex(name: str, val_vid: i64, scope_kind: i64, handle: i64, 
             }
             opt_meta_record(str.concat("g:", full))
         } else {
-            OPT.set_global(full, nv)
+            if str.eq(op, "reset") == 1 { OPT.set_global_raw(full, nv) } else { OPT.set_global(full, nv) }
             if str.eq(full, "cmdheight") == 1 && tab_is_valid(g_cur_tab) == 1 {
                 V.tbl_set_s(g_tab_opts[g_cur_tab - 1], full, nv)
             }
@@ -15213,10 +15438,19 @@ pub fn set_option_val_ex(name: str, val_vid: i64, scope_kind: i64, handle: i64, 
                     if b >= 1 && b <= g_buf_did_filetype.len() { g_buf_did_filetype[b - 1] = 1 }
                     if str.len(V.as_str(nv)) > 0 {
                         au_ev_push("FileType", V.as_str(nv), b, 0)
+                    } else {
+                        syn_clear_buf(b)
+                        V.tbl_set_s(g_buf_vars[b - 1], "current_syntax", VID_NIL)
+                        V.tbl_set_s(g_buf_opts[b - 1], "syntax", V.mk_str(""))
                     }
                 }
-                if str.eq(full, "syntax") == 1 && str.len(V.as_str(nv)) > 0 {
-                    au_ev_push("Syntax", V.as_str(nv), b, 0)
+                if str.eq(full, "syntax") == 1 {
+                    if str.len(V.as_str(nv)) > 0 {
+                        au_ev_push("Syntax", V.as_str(nv), b, 0)
+                    } else {
+                        syn_clear_buf(b)
+                        V.tbl_set_s(g_buf_vars[b - 1], "current_syntax", VID_NIL)
+                    }
                 }
                 if str.eq(full, "spelllang") == 1 && str.len(V.as_str(nv)) > 0 {
                     au_ev_push("_IvimSpellLang", V.as_str(nv), b, 0)
@@ -15256,7 +15490,10 @@ pub fn set_option_val_ex(name: str, val_vid: i64, scope_kind: i64, handle: i64, 
             // Global-local window option (:set winbar=...): update global and clear current window's local override!
             OPT.set_global(full, nv)
             opt_meta_record(str.concat("g:", full))
-            if win_is_valid(w) == 1 { V.tbl_set_s(g_win_opts[w - 1000], full, VID_NIL) }
+            if win_is_valid(w) == 1 {
+                V.tbl_set_s(g_win_opts[w - 1000], full, VID_NIL)
+                win_mark_buf_local_opt(w, full, 0)
+            }
         } else {
             if win_is_valid(w) == 1 {
                 if local_only == 1 && OPT.opt_global_local(full) == 1 && OPT.opt_type(full) == 2 && str.len(V.as_str(nv)) == 0 {
@@ -15265,9 +15502,14 @@ pub fn set_option_val_ex(name: str, val_vid: i64, scope_kind: i64, handle: i64, 
                     V.tbl_set_s(g_win_opts[w - 1000], full, nv)
                 }
                 opt_meta_record(str.concat("w:", str.concat(str.from_i64(w), str.concat(":", full))))
-                if local_only == 0 && OPT.opt_global_local(full) == 0 {
-                    V.tbl_set_s(g_win_allbuf_opts[w - 1000], full, nv)
-                    opt_meta_record(str.concat("g:", full))
+                if local_only == 1 {
+                    win_mark_buf_local_opt(w, full, 1)
+                } else {
+                    if OPT.opt_global_local(full) == 0 {
+                        V.tbl_set_s(g_win_allbuf_opts[w - 1000], full, nv)
+                        opt_meta_record(str.concat("g:", full))
+                    }
+                    win_mark_buf_local_opt(w, full, 0)
                 }
             }
             if local_only == 0 && OPT.opt_global_local(full) == 1 {
@@ -17099,6 +17341,9 @@ pub fn extmark_set(b_raw: i64, ns: i64, row: i64, col: i64, opts_vid: i64) -> i6
         // If virt_lines_above was set alongside virt_lines, clear below bit 128 to match exact flags
         if (ef & 256) != 0 && (ef & 128) != 0 { ef = ef ^ 128 }
         if (ef & 16) != 0 && (ef & 8) == 0 { ef = ef ^ 16 }
+        if (ef & 8) != 0 && cp_opts != 0 && V.tbl_has_s(cp_opts, "virt_text_pos") == 0 {
+            V.tbl_set_s(cp_opts, "virt_text_pos", V.mk_str("eol"))
+        }
     }
     let has_end = if has_er == 1 || has_ec == 1 { 1 } else { 0 }
     if has_ec == 0 && has_er == 1 { ecol = 0 }
@@ -18384,6 +18629,10 @@ pub fn hl_reset_default() {
     let is_light = str.eq(V.as_str(get_option_val("background", 0, 0)), "light")
     if is_light == 1 {
         set_hl_rgb(0, "Normal", 0x14161b, 0xffffff, 0)
+        set_hl_rgb(0, "Visual", -1, 0x9b9ea4, 0)
+        set_hl_rgb(0, "LineNr", 0x9b9ea4, -1, 0)
+        set_hl_rgb(0, "Conceal", 0x9b9ea4, -1, 0)
+        set_hl_rgb(0, "NonText", 0x9b9ea4, -1, 0)
     } else {
         set_hl_rgb(0, "Normal", 0xe0e2ea, 0x14161b, 0)
     }
@@ -18400,7 +18649,23 @@ pub fn hl_resolve_link_id(hid: i64) -> i64 {
     var hops: i64 = 0
     while hops < 16 {
         let dv = g_hl_map.get_or(str.concat("0:", cur), 0)
-        if dv == 0 || V.tbl_has_s(dv, "link") == 0 { break }
+        if dv == 0 {
+            if str.starts_with(cur, "@") == 1 {
+                var ld: i64 = -1
+                var di: i64 = str.len(cur) - 1
+                while di > 1 {
+                    if str.byte_at(cur, di) == 46 { ld = di; break }
+                    di -= 1
+                }
+                if ld > 1 {
+                    cur = hl_canon_name(str.slice(cur, 0, ld))
+                    hops += 1
+                    continue
+                }
+            }
+            break
+        }
+        if V.tbl_has_s(dv, "link") == 0 { break }
         let tgt = hl_canon_name(V.as_str(V.tbl_get_s(dv, "link")))
         if str.len(tgt) == 0 || str.eq(tgt, cur) == 1 { break }
         cur = tgt

@@ -894,17 +894,36 @@ fn tokenize_syntax(ft: str, ln: str, tags: Vec[i64]) {
     }
 }
 
-fn syn_push_hl_span(ns: i64, winhl: str, grp: str, s: i64, e: i64, force_clear: i64, skw_s: Vec[i64], skw_e: Vec[i64], skw_fg: Vec[i64], skw_bg: Vec[i64], skw_at: Vec[i64], h_tmp: Vec[i64]) {
-    if e <= s || str.len(grp) == 0 { return }
-    hl_resolve_win(ns, winhl, grp, h_tmp)
-    if h_tmp[0] >= 0 || h_tmp[1] >= 0 || h_tmp[2] != 0 || force_clear == 1 {
-        skw_s.push(s); skw_e.push(e)
-        skw_fg.push(h_tmp[0]); skw_bg.push(h_tmp[1]); skw_at.push(h_tmp[2])
+static mut g_skw_sp_inited: i64 = 0
+static mut g_skw_sp: Vec[i64] = 0
+fn skw_sp_ensure() {
+    if g_skw_sp_inited == 0 {
+        g_skw_sp_inited = 1
+        g_skw_sp = Vec.with_capacity(16)
     }
 }
 
+fn syn_push_hl_span(ns: i64, winhl: str, grp: str, s: i64, e: i64, force_clear: i64, skw_s: Vec[i64], skw_e: Vec[i64], skw_fg: Vec[i64], skw_bg: Vec[i64], skw_at: Vec[i64], h_tmp: Vec[i64]) {
+    if e <= s || str.len(grp) == 0 { return }
+    hl_resolve_win(ns, winhl, grp, h_tmp)
+    if h_tmp[0] >= 0 || h_tmp[1] >= 0 || h_tmp[2] != 0 || (h_tmp.len() >= 4 && h_tmp[3] >= 0) || force_clear == 1 {
+        skw_sp_ensure()
+        while g_skw_sp.len() < skw_s.len() { g_skw_sp.push(-1) }
+        skw_s.push(s); skw_e.push(e)
+        skw_fg.push(h_tmp[0]); skw_bg.push(h_tmp[1]); skw_at.push(h_tmp[2])
+        g_skw_sp.push(if h_tmp.len() >= 4 { h_tmp[3] } else { -1 })
+    }
+}
+
+static mut g_syn_rec_cs: Vec[i64] = 0
+static mut g_syn_rec_ce: Vec[i64] = 0
+static mut g_syn_rec_cc: StrVec = 0
+
 fn syn_push_conceal_span(ns: i64, winhl: str, s: i64, e: i64, cch: str, cn_s: Vec[i64], cn_e: Vec[i64], cn_ch: StrVec, cn_fg: Vec[i64], cn_bg: Vec[i64], cn_at: Vec[i64], cn_sp: Vec[i64], c_hl: Vec[i64]) {
     if e <= s { return }
+    if g_syn_rec == 1 {
+        g_syn_rec_cs.push(s); g_syn_rec_ce.push(e); g_syn_rec_cc.push(cch)
+    }
     hl_resolve_win(ns, winhl, "Conceal", c_hl)
     cn_s.push(s); cn_e.push(e); cn_ch.push(cch)
     cn_fg.push(c_hl[0]); cn_bg.push(c_hl[1]); cn_at.push(c_hl[2]); cn_sp.push(c_hl[3])
@@ -927,6 +946,9 @@ fn syn_rec_ensure() {
         g_syn_rec_s = Vec.with_capacity(64)
         g_syn_rec_e = Vec.with_capacity(64)
         g_syn_rec_g = StrVec.with_capacity(64)
+        g_syn_rec_cs = Vec.with_capacity(16)
+        g_syn_rec_ce = Vec.with_capacity(16)
+        g_syn_rec_cc = StrVec.with_capacity(16)
         g_syn_cache_act_r = Vec.with_capacity(8)
     }
 }
@@ -1027,12 +1049,57 @@ fn syn_find_region_end(sp_self: str, ep_all: str, eoff_all: str, skip_p: str, se
     0
 }
 
+static mut g_sc_inited: i64 = 0
+static mut g_sc_buf: i64 = -1
+static mut g_sc_ver: i64 = -1
+static mut g_sc_map: StrMap = 0
+static mut g_sc_kw_pool: Vec[i64] = 0
+static mut g_sc_kw_off: Vec[i64] = 0
+static mut g_sc_kw_len: Vec[i64] = 0
+static mut g_sc_m_pool: Vec[i64] = 0
+static mut g_sc_m_off: Vec[i64] = 0
+static mut g_sc_m_len: Vec[i64] = 0
+static mut g_sc_r_pool: Vec[i64] = 0
+static mut g_sc_r_off: Vec[i64] = 0
+static mut g_sc_r_len: Vec[i64] = 0
+static mut g_sc_tm_ns: Vec[i64] = 0
+static mut g_sc_tm_ne: Vec[i64] = 0
+static mut g_sc_tr_ns: Vec[i64] = 0
+static mut g_sc_tr_ne: Vec[i64] = 0
+static mut g_sc_off4: Vec[i64] = 0
+static mut g_sc_ng_off4: Vec[i64] = 0
+
+fn syn_cand_ensure(b: i64) {
+    let ver = ST.syn_version()
+    if g_sc_inited == 0 {
+        g_sc_inited = 1
+        g_sc_map = StrMap.with_capacity(64)
+        g_sc_kw_pool = Vec.with_capacity(256); g_sc_kw_off = Vec.with_capacity(32); g_sc_kw_len = Vec.with_capacity(32)
+        g_sc_m_pool = Vec.with_capacity(256); g_sc_m_off = Vec.with_capacity(32); g_sc_m_len = Vec.with_capacity(32)
+        g_sc_r_pool = Vec.with_capacity(256); g_sc_r_off = Vec.with_capacity(32); g_sc_r_len = Vec.with_capacity(32)
+        g_sc_tm_ns = Vec.with_capacity(64); g_sc_tm_ne = Vec.with_capacity(64)
+        g_sc_tr_ns = Vec.with_capacity(64); g_sc_tr_ne = Vec.with_capacity(64)
+        g_sc_off4 = Vec.with_capacity(4); g_sc_off4.push(0); g_sc_off4.push(0); g_sc_off4.push(0); g_sc_off4.push(0)
+        g_sc_ng_off4 = Vec.with_capacity(4); g_sc_ng_off4.push(0); g_sc_ng_off4.push(0); g_sc_ng_off4.push(0); g_sc_ng_off4.push(0)
+        g_sc_buf = b; g_sc_ver = ver
+        return
+    }
+    if g_sc_buf != b || g_sc_ver != ver {
+        g_sc_map = StrMap.with_capacity(64)
+        g_sc_kw_pool.clear(); g_sc_kw_off.clear(); g_sc_kw_len.clear()
+        g_sc_m_pool.clear(); g_sc_m_off.clear(); g_sc_m_len.clear()
+        g_sc_r_pool.clear(); g_sc_r_off.clear(); g_sc_r_len.clear()
+        g_sc_buf = b; g_sc_ver = ver
+    }
+}
+
 fn syn_try_nextgroup(b: i64, ns: i64, winhl: str, ln: str, span_e: i64, start_pos: i64, ng_csv_in: str, sw_in: i64, row_conceal: i64, dep: i64, skw_s: Vec[i64], skw_e: Vec[i64], skw_fg: Vec[i64], skw_bg: Vec[i64], skw_at: Vec[i64], cn_s: Vec[i64], cn_e: Vec[i64], cn_ch: StrVec, cn_fg: Vec[i64], cn_bg: Vec[i64], cn_at: Vec[i64], cn_sp: Vec[i64], q_s: Vec[i64], q_e: Vec[i64], q_cont: StrVec, q_pgrp: StrVec, q_dep: Vec[i64], h_tmp: Vec[i64], c_hl: Vec[i64], end_se: Vec[i64], end_eoff: StrVec, act_r: Vec[i64]) -> i64 {
+    syn_cand_ensure(b)
     let ll = str.len(ln)
     let n_skw = ST.syn_kw_count()
     let n_sm = ST.syn_m_count()
     let n_sr = ST.syn_r_count()
-    var off4 = Vec.with_capacity(4); off4.push(0); off4.push(0); off4.push(0); off4.push(0)
+    let off4 = g_sc_ng_off4
     var cur_p = start_pos
     var cur_ng = ng_csv_in
     var cur_sw = sw_in
@@ -1182,64 +1249,73 @@ fn syn_try_nextgroup(b: i64, ns: i64, winhl: str, ln: str, span_e: i64, start_po
 
 fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64, is_top: i64, active_c: str, parent_grp: str, dep: i64, row_conceal: i64, syn_tags: Vec[i64], skw_s: Vec[i64], skw_e: Vec[i64], skw_fg: Vec[i64], skw_bg: Vec[i64], skw_at: Vec[i64], cn_s: Vec[i64], cn_e: Vec[i64], cn_ch: StrVec, cn_fg: Vec[i64], cn_bg: Vec[i64], cn_at: Vec[i64], cn_sp: Vec[i64], q_s: Vec[i64], q_e: Vec[i64], q_cont: StrVec, q_pgrp: StrVec, q_dep: Vec[i64], h_tmp: Vec[i64], c_hl: Vec[i64], end_se: Vec[i64], end_eoff: StrVec, act_r: Vec[i64]) {
     if span_e <= span_s { return }
+    syn_cand_ensure(b)
     let ll = str.len(ln)
-    let n_skw = ST.syn_kw_count()
-    let n_sm = ST.syn_m_count()
-    let n_sr = ST.syn_r_count()
-    var off4 = Vec.with_capacity(4); off4.push(0); off4.push(0); off4.push(0); off4.push(0)
-
-    var cand_kw = Vec.with_capacity(16)
-    var ki: i64 = 0
-    while ki < n_skw {
-        if ST.syn_kw_buf_at(ki) == b {
-            let ok_kw = if is_top == 1 {
-                if ST.syn_kw_contained_at(ki) == 0 { 1 } else { 0 }
-            } else {
-                ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_kw_grp_at(ki), ST.syn_kw_containedin_at(ki))
+    let off4 = g_sc_off4
+    let sc_key = if is_top == 1 { "\x00TOP" } else { str.concat(active_c, str.concat("\x01", parent_grp)) }
+    var sc_slot = g_sc_map.get_or(sc_key, -1)
+    if sc_slot < 0 {
+        let n_skw = ST.syn_kw_count()
+        let n_sm = ST.syn_m_count()
+        let n_sr = ST.syn_r_count()
+        let kw_o = g_sc_kw_pool.len()
+        var ki: i64 = 0
+        while ki < n_skw {
+            if ST.syn_kw_buf_at(ki) == b {
+                let ok_kw = if is_top == 1 {
+                    if ST.syn_kw_contained_at(ki) == 0 { 1 } else { 0 }
+                } else {
+                    ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_kw_grp_at(ki), ST.syn_kw_containedin_at(ki))
+                }
+                if ok_kw == 1 { g_sc_kw_pool.push(ki) }
             }
-            if ok_kw == 1 { cand_kw.push(ki) }
+            ki += 1
         }
-        ki += 1
+        let m_o = g_sc_m_pool.len()
+        var mi: i64 = 0
+        while mi < n_sm {
+            if ST.syn_m_buf_at(mi) == b && str.len(ST.syn_m_pat_at(mi)) > 0 {
+                let ok_m = if is_top == 1 {
+                    if ST.syn_m_contained_at(mi) == 0 { 1 } else { 0 }
+                } else {
+                    ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_m_grp_at(mi), ST.syn_m_containedin_at(mi))
+                }
+                if ok_m == 1 { g_sc_m_pool.push(mi) }
+            }
+            mi += 1
+        }
+        let r_o = g_sc_r_pool.len()
+        var ri: i64 = 0
+        while ri < n_sr {
+            if ST.syn_r_buf_at(ri) == b && str.len(ST.syn_r_start_at(ri)) > 0 {
+                let ok_r = if is_top == 1 {
+                    if ST.syn_r_contained_at(ri) == 0 { 1 } else { 0 }
+                } else {
+                    ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_r_grp_at(ri), ST.syn_r_containedin_at(ri))
+                }
+                if ok_r == 1 { g_sc_r_pool.push(ri) }
+            }
+            ri += 1
+        }
+        sc_slot = g_sc_kw_off.len()
+        g_sc_kw_off.push(kw_o); g_sc_kw_len.push(g_sc_kw_pool.len() - kw_o)
+        g_sc_m_off.push(m_o); g_sc_m_len.push(g_sc_m_pool.len() - m_o)
+        g_sc_r_off.push(r_o); g_sc_r_len.push(g_sc_r_pool.len() - r_o)
+        g_sc_map.insert(sc_key, sc_slot)
     }
 
-    var cand_m = Vec.with_capacity(16)
-    var mi: i64 = 0
-    while mi < n_sm {
-        if ST.syn_m_buf_at(mi) == b && str.len(ST.syn_m_pat_at(mi)) > 0 {
-            let ok_m = if is_top == 1 {
-                if ST.syn_m_contained_at(mi) == 0 { 1 } else { 0 }
-            } else {
-                ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_m_grp_at(mi), ST.syn_m_containedin_at(mi))
-            }
-            if ok_m == 1 { cand_m.push(mi) }
-        }
-        mi += 1
-    }
-
-    var cand_r = Vec.with_capacity(16)
-    var ri: i64 = 0
-    while ri < n_sr {
-        if ST.syn_r_buf_at(ri) == b && str.len(ST.syn_r_start_at(ri)) > 0 {
-            let ok_r = if is_top == 1 {
-                if ST.syn_r_contained_at(ri) == 0 { 1 } else { 0 }
-            } else {
-                ST.syn_item_allowed(b, active_c, parent_grp, ST.syn_r_grp_at(ri), ST.syn_r_containedin_at(ri))
-            }
-            if ok_r == 1 { cand_r.push(ri) }
-        }
-        ri += 1
-    }
-
-    let nkw = cand_kw.len()
-    let nm = cand_m.len()
-    let nr = cand_r.len()
+    let kw_off = g_sc_kw_off[sc_slot]; let nkw = g_sc_kw_len[sc_slot]
+    let m_off = g_sc_m_off[sc_slot]; let nm = g_sc_m_len[sc_slot]
+    let r_off = g_sc_r_off[sc_slot]; let nr = g_sc_r_len[sc_slot]
     if nkw == 0 && nm == 0 && nr == 0 { return }
 
     // Left-to-right scanner with per-rule next-match cache; earliest start wins, keywords beat match/region on ties!
-    var tm_ns = Vec.with_capacity(nm + 1); var tm_ne = Vec.with_capacity(nm + 1)
-    var i: i64 = 0; while i < nm { tm_ns.push(-2); tm_ne.push(0); i += 1 }
-    var tr_ns = Vec.with_capacity(nr + 1); var tr_ne = Vec.with_capacity(nr + 1)
-    i = 0; while i < nr { tr_ns.push(-2); tr_ne.push(0); i += 1 }
+    g_sc_tm_ns.clear(); g_sc_tm_ne.clear()
+    var i: i64 = 0; while i < nm { g_sc_tm_ns.push(-2); g_sc_tm_ne.push(0); i += 1 }
+    g_sc_tr_ns.clear(); g_sc_tr_ne.clear()
+    i = 0; while i < nr { g_sc_tr_ns.push(-2); g_sc_tr_ne.push(0); i += 1 }
+    let tm_ns = g_sc_tm_ns; let tm_ne = g_sc_tm_ne
+    let tr_ns = g_sc_tr_ns; let tr_ne = g_sc_tr_ne
 
     var kw_ns: i64 = -2; var kw_ne: i64 = 0; var kw_ki: i64 = -1
     var pos = span_s
@@ -1263,7 +1339,7 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
                             var best_ki: i64 = -1
                             var ci: i64 = 0
                             while ci < nkw {
-                                let idx = cand_kw[ci]
+                                let idx = g_sc_kw_pool[kw_off + ci]
                                 if ST.syn_match_opt_kw(ST.syn_kw_word_at(idx), word) == 1 { best_ki = idx }
                                 ci += 1
                             }
@@ -1281,7 +1357,7 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
         var k: i64 = 0
         while k < nm {
             if tm_ns[k] != -1 && tm_ns[k] < pos {
-                let idx = cand_m[k]
+                let idx = g_sc_m_pool[m_off + k]
                 if RX.vim_search(ST.syn_m_pat_at(idx), ln, pos, 0) == 1 {
                     let ts = RX.last_match_start(0)
                     var te = RX.last_match_end(0)
@@ -1297,7 +1373,7 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
                 }
             }
             if tm_ns[k] >= pos && tm_ns[k] < span_e {
-                let ms = tm_ns[k]; let me = tm_ne[k]; let sq = ST.syn_m_seq_at(cand_m[k])
+                let ms = tm_ns[k]; let me = tm_ne[k]; let sq = ST.syn_m_seq_at(g_sc_m_pool[m_off + k])
                 if ms < bms || (ms == bms && bk != 3 && sq > bseq) {
                     bk = 1; bci = k; bms = ms; bme = me; bseq = sq
                 }
@@ -1307,7 +1383,7 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
         k = 0
         while k < nr {
             if tr_ns[k] != -1 && tr_ns[k] < pos {
-                let idx = cand_r[k]
+                let idx = g_sc_r_pool[r_off + k]
                 if RX.vim_search(ST.syn_r_start_at(idx), ln, pos, 0) == 1 {
                     let ts = RX.last_match_start(0)
                     var te = RX.last_match_end(0)
@@ -1323,7 +1399,7 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
                 }
             }
             if tr_ns[k] >= pos && tr_ns[k] < span_e {
-                let ms = tr_ns[k]; let me = tr_ne[k]; let sq = ST.syn_r_seq_at(cand_r[k])
+                let ms = tr_ns[k]; let me = tr_ne[k]; let sq = ST.syn_r_seq_at(g_sc_r_pool[r_off + k])
                 if ms < bms || (ms == bms && bk != 3 && sq > bseq) {
                     bk = 2; bci = k; bms = ms; bme = me; bseq = sq
                 }
@@ -1341,7 +1417,7 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
                 pos = syn_try_nextgroup(b, ns, winhl, ln, span_e, pos, kng, ST.syn_kw_skipwhite_at(bci), row_conceal, dep, skw_s, skw_e, skw_fg, skw_bg, skw_at, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, q_s, q_e, q_cont, q_pgrp, q_dep, h_tmp, c_hl, end_se, end_eoff, act_r)
             }
         } else if bk == 1 {
-            let smi = cand_m[bci]
+            let smi = g_sc_m_pool[m_off + bci]
             let sgrp = ST.syn_m_grp_at(smi)
             if bme > bms {
                 var skip_sm: i64 = 0
@@ -1372,7 +1448,7 @@ fn syn_scan_span(b: i64, ns: i64, winhl: str, ln: str, span_s: i64, span_e: i64,
                 pos = bms + 1
             }
         } else {
-            let sri = cand_r[bci]
+            let sri = g_sc_r_pool[r_off + bci]
             let rgrp = ST.syn_r_grp_at(sri)
             var sbms = bms; var sbme = bme; var shs = bms; var she = bme
             let soff_s = ST.syn_r_soff_at(sri)
@@ -1565,10 +1641,11 @@ pub fn syn_stack_at(b_raw: i64, lnum: i64, col1: i64) -> i64 {
             r0 += 1
         }
         g_syn_rec_s.clear(); g_syn_rec_e.clear(); g_syn_rec_g.clear()
+        g_syn_rec_cs.clear(); g_syn_rec_ce.clear(); g_syn_rec_cc.clear()
         g_syn_rec = 1
         let tln = ST.buf_get_line(b, lnum - 1)
         d_s.clear(); d_e.clear(); d_fg.clear(); d_bg.clear(); d_at.clear()
-        syn_apply_line(b, 0, "", tln, str.len(tln), 0, d_tags, d_s, d_e, d_fg, d_bg, d_at, d_cs, d_ce, d_cc, d_cfg, d_cbg, d_cat, d_csp, h_tmp, g_syn_cache_act_r)
+        syn_apply_line(b, 0, "", tln, str.len(tln), 1, d_tags, d_s, d_e, d_fg, d_bg, d_at, d_cs, d_ce, d_cc, d_cfg, d_cbg, d_cat, d_csp, h_tmp, g_syn_cache_act_r)
         g_syn_rec = 0
         g_syn_cache_b = b
         g_syn_cache_tick = tick
@@ -1598,6 +1675,30 @@ pub fn syn_stack_at(b_raw: i64, lnum: i64, col1: i64) -> i64 {
     out
 }
 
+pub fn syn_concealed_at(b_raw: i64, lnum: i64, col1: i64) -> i64 {
+    let sc_out = V.mk_list()
+    V.tbl_set_i(sc_out, 1, V.mk_int(0))
+    V.tbl_set_i(sc_out, 2, V.mk_str(""))
+    V.tbl_set_i(sc_out, 3, V.mk_int(0))
+    if V.as_int(ST.get_option_val("conceallevel", 2, ST.cur_win())) == 0 { return sc_out }
+    let b = ST.resolve_buf(b_raw)
+    if ST.buf_is_valid(b) == 0 || lnum < 1 || lnum > ST.buf_line_count(b) || col1 < 1 { return sc_out }
+    if ST.syn_buf_has_rules(b) == 0 { return sc_out }
+    let _ = syn_stack_at(b, lnum, col1)
+    let pos0 = col1 - 1
+    var i: i64 = 0
+    while i < g_syn_rec_cs.len() {
+        if pos0 >= g_syn_rec_cs[i] && pos0 < g_syn_rec_ce[i] {
+            V.tbl_set_i(sc_out, 1, V.mk_int(1))
+            V.tbl_set_i(sc_out, 2, V.mk_str(g_syn_rec_cc.get(i)))
+            V.tbl_set_i(sc_out, 3, V.mk_int(i + 1))
+            return sc_out
+        }
+        i += 1
+    }
+    sc_out
+}
+
 fn parse_listchar(lcs: str, key: str) -> str {
     let n = str.len(lcs)
     let kn = str.len(key)
@@ -1611,6 +1712,30 @@ fn parse_listchar(lcs: str, key: str) -> str {
         i = j + 1
     }
     ""
+}
+
+fn grapheme_cycle(s: str, idx: i64) -> str {
+    let n = str.len(s)
+    if n == 0 { return " " }
+    var cnt: i64 = 0
+    var p: i64 = 0
+    while p < n {
+        let np = U.grapheme_next_off(s, p)
+        if np <= p { p += 1 } else { p = np }
+        cnt += 1
+    }
+    if cnt <= 0 { return " " }
+    let tgt = idx % cnt
+    var cur: i64 = 0
+    p = 0
+    while p < n {
+        let np = U.grapheme_next_off(s, p)
+        let e = if np <= p { p + 1 } else { np }
+        if cur == tgt { return str.slice(s, p, e) }
+        p = e
+        cur += 1
+    }
+    " "
 }
 
 fn parse_foldcolumn_width(fdc: str, w: i64) -> i64 {
@@ -2087,8 +2212,10 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
     let lcs_eol = if show_list == 1 { parse_listchar(lcs_opt, "eol") } else { "" }
     let lcs_tab = if show_list == 1 { parse_listchar(lcs_opt, "tab") } else { "" }
     let lcs_space = if show_list == 1 { parse_listchar(lcs_opt, "space") } else { "" }
+    let lcs_multispace = if show_list == 1 { parse_listchar(lcs_opt, "multispace") } else { "" }
     let lcs_trail = if show_list == 1 { parse_listchar(lcs_opt, "trail") } else { "" }
     let lcs_lead = if show_list == 1 { parse_listchar(lcs_opt, "lead") } else { "" }
+    let lcs_leadmultispace = if show_list == 1 { parse_listchar(lcs_opt, "leadmultispace") } else { "" }
     let lcs_nbsp = if show_list == 1 { parse_listchar(lcs_opt, "nbsp") } else { "" }
     let lcs_ext = if show_list == 1 { parse_listchar(lcs_opt, "extends") } else { "" }
     var lcs_tab1 = ""; var lcs_tab2 = ""; var lcs_tab3 = ""
@@ -2808,7 +2935,9 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 let ffg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
                 let fbg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
                 let fat = h_tmp[2]
-                let fch = parse_fillchar(fcs, "fold", "·")
+                let is_amb_dbl_f = if str.eq(V.as_str(ST.get_option_val("ambiwidth", 0, 0)), "double") == 1 { 1 } else { 0 }
+                let fold_def_ch = if U.cp_width_ambi(0x00b7, is_amb_dbl_f) == 1 { "·" } else { "-" }
+                let fch = parse_fillchar(fcs, "fold", fold_def_ch)
                 if text_w > 0 { fill_rect(srow, tx + gutter_w, 1, text_w, fch, ffg, fbg, fat) }
                 let ft_res = if g_foldtext_cb_set == 1 { g_foldtext_cb(w, b, fc_s, fc_e, fc_lvl) } else { 0 }
                 if V.kind(ft_res) == VK_TABLE && text_w > 0 {
@@ -2986,11 +3115,12 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
             // Line number column
             if num_w > 0 && fold_w + sign_w < tw {
                 var disp_n = lnum1
-                if show_rnu == 1 && !(show_num == 1 && is_crow == 1) {
+                let is_hybrid_cur = if show_num == 1 && show_rnu == 1 && is_crow == 1 { 1 } else { 0 }
+                if show_rnu == 1 && is_hybrid_cur == 0 {
                     disp_n = fold_vis_dist(w, lnum1, crow)
                 }
                 let ns_str = str.from_i64(disp_n)
-                let pad = num_w - 1 - str.len(ns_str)
+                let pad = if is_hybrid_cur == 1 { 0 } else { num_w - 1 - str.len(ns_str) }
                 let draw_nw = if fold_w + sign_w + num_w <= tw { num_w } else { tw - fold_w - sign_w }
                 fill_rect(srow, tx + fold_w + sign_w, 1, draw_nw, " ", nfg, nbg, nat)
                 let npad = if pad > 0 { pad } else { 0 }
@@ -3052,6 +3182,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         // Explicit buffer :syntax highlights + conceal spans (keywords, matches, regions, containedin, nextgroup, clusters)
         var skw_s = Vec.with_capacity(4); var skw_e = Vec.with_capacity(4)
         var skw_fg = Vec.with_capacity(4); var skw_bg = Vec.with_capacity(4); var skw_at = Vec.with_capacity(4)
+        skw_sp_ensure(); g_skw_sp.clear()
         var cn_s = Vec.with_capacity(4)
         var cn_e = Vec.with_capacity(4)
         var cn_ch = StrVec.with_capacity(4)
@@ -3071,20 +3202,28 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
         var eol_nl_fg: i64 = -1; var eol_nl_bg: i64 = -1; var eol_nl_at: i64 = 0; var eol_nl_sp: i64 = -1
         var eol_nl_prio: i64 = -1
         // Window match list overlays (matchaddpos / matchadd)
+        var wm_c_hl = Vec.with_capacity(4); wm_c_hl.push(-1); wm_c_hl.push(-1); wm_c_hl.push(0); wm_c_hl.push(-1)
         var wmi: i64 = 0
         while wmi < ST.wm_count() {
             if ST.wm_win_at(wmi) == w && ST.wm_id_at(wmi) > 0 {
                 let mpv = ST.wm_pos_at(wmi)
-                hl_resolve_win(ns, winhl, ST.wm_grp_at(wmi), h_tmp)
+                let wm_grp = ST.wm_grp_at(wmi)
+                let wm_is_conc = if row_conceal == 1 && str.eq(wm_grp, "Conceal") == 1 { 1 } else { 0 }
+                let wm_cch = if wm_is_conc == 1 { ST.wm_conceal_at(wmi) } else { "" }
+                hl_resolve_win(ns, winhl, wm_grp, h_tmp)
                 if mpv > 0 {
                     var pi: i64 = 1
                     while pi <= V.tbl_len(mpv) {
                         let it = V.tbl_get_i(mpv, pi)
                         if V.kind(it) == VK_INT {
                             if V.as_int(it) == lnum1 && ll > 0 {
-                                em_s.push(0); em_e.push(ll)
-                                em_fg.push(h_tmp[0]); em_bg.push(h_tmp[1]); em_at.push(h_tmp[2]); em_sp.push(h_tmp[3])
-                                em_pr.push(ST.wm_prio_at(wmi)); em_wm.push(1)
+                                if wm_is_conc == 1 {
+                                    syn_push_conceal_span(ns, winhl, 0, ll, wm_cch, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, wm_c_hl)
+                                } else {
+                                    em_s.push(0); em_e.push(ll)
+                                    em_fg.push(h_tmp[0]); em_bg.push(h_tmp[1]); em_at.push(h_tmp[2]); em_sp.push(h_tmp[3])
+                                    em_pr.push(ST.wm_prio_at(wmi)); em_wm.push(1)
+                                }
                             }
                         } else if V.kind(it) == VK_TABLE && V.tbl_len(it) >= 1 && V.as_int(V.tbl_get_i(it, 1)) == lnum1 {
                             var ms: i64 = 0; var me: i64 = ll
@@ -3100,9 +3239,13 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                                 if me > ll { me = ll }
                             }
                             if me > ms {
-                                em_s.push(ms); em_e.push(me)
-                                em_fg.push(h_tmp[0]); em_bg.push(h_tmp[1]); em_at.push(h_tmp[2]); em_sp.push(h_tmp[3])
-                                em_pr.push(ST.wm_prio_at(wmi)); em_wm.push(1)
+                                if wm_is_conc == 1 {
+                                    syn_push_conceal_span(ns, winhl, ms, me, wm_cch, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, wm_c_hl)
+                                } else {
+                                    em_s.push(ms); em_e.push(me)
+                                    em_fg.push(h_tmp[0]); em_bg.push(h_tmp[1]); em_at.push(h_tmp[2]); em_sp.push(h_tmp[3])
+                                    em_pr.push(ST.wm_prio_at(wmi)); em_wm.push(1)
+                                }
                             }
                         }
                         pi += 1
@@ -3145,9 +3288,13 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                                     let ms = br_c - 1
                                     let me = U.char_next_off(ln, ms)
                                     if me > ms {
-                                        em_s.push(ms); em_e.push(me)
-                                        em_fg.push(h_tmp[0]); em_bg.push(h_tmp[1]); em_at.push(h_tmp[2]); em_sp.push(h_tmp[3])
-                                        em_pr.push(ST.wm_prio_at(wmi)); em_wm.push(1)
+                                        if wm_is_conc == 1 {
+                                            syn_push_conceal_span(ns, winhl, ms, me, wm_cch, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, wm_c_hl)
+                                        } else {
+                                            em_s.push(ms); em_e.push(me)
+                                            em_fg.push(h_tmp[0]); em_bg.push(h_tmp[1]); em_at.push(h_tmp[2]); em_sp.push(h_tmp[3])
+                                            em_pr.push(ST.wm_prio_at(wmi)); em_wm.push(1)
+                                        }
                                     }
                                 }
                                 if bend >= wplen { break }
@@ -3160,9 +3307,13 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                                 if RX.vim_search(wpat, ln, wm_off, 0) == 1 {
                                     let ms = RX.last_match_start(0); let me = RX.last_match_end(0)
                                     if me > ms {
-                                        em_s.push(ms); em_e.push(me)
-                                        em_fg.push(h_tmp[0]); em_bg.push(h_tmp[1]); em_at.push(h_tmp[2]); em_sp.push(h_tmp[3])
-                                        em_pr.push(ST.wm_prio_at(wmi)); em_wm.push(1)
+                                        if wm_is_conc == 1 {
+                                            syn_push_conceal_span(ns, winhl, ms, me, wm_cch, cn_s, cn_e, cn_ch, cn_fg, cn_bg, cn_at, cn_sp, wm_c_hl)
+                                        } else {
+                                            em_s.push(ms); em_e.push(me)
+                                            em_fg.push(h_tmp[0]); em_bg.push(h_tmp[1]); em_at.push(h_tmp[2]); em_sp.push(h_tmp[3])
+                                            em_pr.push(ST.wm_prio_at(wmi)); em_wm.push(1)
+                                        }
                                         wm_off = me
                                     } else { wm_off = ms + 1 }
                                     wm_g += 1
@@ -3815,6 +3966,9 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                     cfg = if skw_fg[best_sk] >= 0 { skw_fg[best_sk] } else { row_fg }
                     cbg = if skw_bg[best_sk] >= 0 { skw_bg[best_sk] } else { row_bg }
                     cat = row_at | skw_at[best_sk]
+                    if g_skw_sp_inited == 1 && best_sk < g_skw_sp.len() && g_skw_sp[best_sk] >= 0 {
+                        csp = g_skw_sp[best_sk]
+                    }
                 }
 
                 // Extmark hl_group spans (non-matchadd)
@@ -3984,8 +4138,16 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                 } else if b0 == 32 && show_list == 1 {
                     var sp_ch = " "
                     var sp_hl: i64 = 0
+                    var sp_rs = bi
+                    while sp_rs > 0 && str.byte_at(ln, sp_rs - 1) == 32 { sp_rs -= 1 }
+                    var sp_re = bi + 1
+                    while sp_re < ll && str.byte_at(ln, sp_re) == 32 { sp_re += 1 }
+                    let sp_rlen = sp_re - sp_rs
+                    let sp_roff = bi - sp_rs
                     if bi >= trail_start && str.len(lcs_trail) > 0 { sp_ch = lcs_trail; sp_hl = 1 }
+                    else if bi < lead_end && sp_rlen >= 2 && str.len(lcs_leadmultispace) > 0 { sp_ch = grapheme_cycle(lcs_leadmultispace, sp_roff); sp_hl = 1 }
                     else if bi < lead_end && str.len(lcs_lead) > 0 { sp_ch = lcs_lead; sp_hl = 1 }
+                    else if sp_rlen >= 2 && str.len(lcs_multispace) > 0 { sp_ch = grapheme_cycle(lcs_multispace, sp_roff); sp_hl = 1 }
                     else if str.len(lcs_space) > 0 { sp_ch = lcs_space; sp_hl = 1 }
                     if sub_row >= skip_sr && screen_x + 1 <= draw_tw {
                         let s_fg = if sp_hl == 1 { ws_fg } else { cfg }
@@ -3994,7 +4156,7 @@ fn render_window(w: i64, is_cur: i64, is_float: i64) {
                         put_cell_sp(cur_srow, tx + draw_gw + screen_x, sp_ch, s_fg, s_bg, s_at, csp)
                     }
                     screen_x += 1
-                } else if cp == 0x00A0 && show_list == 1 && str.len(lcs_nbsp) > 0 {
+                } else if (cp == 0x00A0 || cp == 0x202F) && show_list == 1 && str.len(lcs_nbsp) > 0 {
                     if sub_row >= skip_sr && screen_x + 1 <= draw_tw {
                         let s_fg = ws_fg
                         let s_bg = if ws_bg >= 0 { ws_bg } else { cbg }
@@ -4534,11 +4696,15 @@ fn render_win_chrome(w: i64, is_cur: i64, tx: i64, ty: i64, tw: i64, th: i64, ns
 
     // Vertical 2D WinSeparator on right edge if not touching screen edge (extend across winbar & upper window's statusline!)
     if tx + tw < g_cols {
+        let fcs_sep = V.as_str(ST.get_option_val("fillchars", 2, w))
+        let is_amb_dbl_v = if str.eq(V.as_str(ST.get_option_val("ambiwidth", 0, 0)), "double") == 1 { 1 } else { 0 }
+        let vert_def_ch = if U.cp_width_ambi(0x2502, is_amb_dbl_v) == 1 { "│" } else { "|" }
+        let vsep_ch = parse_fillchar(fcs_sep, "vert", vert_def_ch)
         let sep_top_y = ST.win_get_y(w)
         let end_y = if has_win_sl == 1 && ty + th < bottom_limit - 1 { ty + th } else { ty + th - 1 }
         var ry = sep_top_y
         while ry <= end_y && ry < bottom_limit {
-            put_cell(ry, tx + tw, "│", sep_fg, sep_bg, sep_at)
+            put_cell(ry, tx + tw, vsep_ch, sep_fg, sep_bg, sep_at)
             ry += 1
         }
     }

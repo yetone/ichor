@@ -155,9 +155,70 @@ pub fn vim_cluster_prev_off(s: str, off: i64) -> i64 {
     i
 }
 
+static mut g_cw_inited: i64 = 0
+static mut g_cw_lo: Vec[i64] = 0
+static mut g_cw_hi: Vec[i64] = 0
+static mut g_cw_w: Vec[i64] = 0
+
+fn cw_ensure() {
+    if g_cw_inited == 0 {
+        g_cw_inited = 1
+        g_cw_lo = Vec.with_capacity(8)
+        g_cw_hi = Vec.with_capacity(8)
+        g_cw_w = Vec.with_capacity(8)
+    }
+}
+
+pub fn cw_clear() {
+    cw_ensure()
+    g_cw_lo.clear(); g_cw_hi.clear(); g_cw_w.clear()
+}
+
+pub fn cw_add(lo: i64, hi: i64, w: i64) {
+    cw_ensure()
+    g_cw_lo.push(lo); g_cw_hi.push(hi); g_cw_w.push(w)
+}
+
+pub fn cw_count() -> i64 { if g_cw_inited == 0 { 0 } else { g_cw_lo.len() } }
+pub fn cw_lo_at(i: i64) -> i64 { g_cw_lo[i] }
+pub fn cw_hi_at(i: i64) -> i64 { g_cw_hi[i] }
+pub fn cw_w_at(i: i64) -> i64 { g_cw_w[i] }
+
+pub fn cw_lookup(cp: i64) -> i64 {
+    if g_cw_inited == 0 { return 0 }
+    var i: i64 = 0
+    while i < g_cw_lo.len() {
+        if cp >= g_cw_lo[i] && cp <= g_cw_hi[i] { return g_cw_w[i] }
+        i += 1
+    }
+    0
+}
+
+pub fn is_ambi_cp(cp: i64) -> i64 {
+    if cp == 0x00a1 || cp == 0x00a4 || cp == 0x00a7 || cp == 0x00a8 || cp == 0x00aa ||
+       cp == 0x00ad || cp == 0x00ae || cp == 0x00b0 || cp == 0x00b1 || cp == 0x00b4 ||
+       cp == 0x00b6 || cp == 0x00b7 || cp == 0x00ba || cp == 0x00bc || cp == 0x00bd ||
+       cp == 0x00be || cp == 0x00bf || cp == 0x00d7 || cp == 0x00f7 ||
+       (cp >= 0x2010 && cp <= 0x2027) || (cp >= 0x2190 && cp <= 0x2199) ||
+       (cp >= 0x2500 && cp <= 0x257f) || (cp >= 0x2580 && cp <= 0x259f) ||
+       (cp >= 0x25a0 && cp <= 0x25ff) || (cp >= 0x2600 && cp <= 0x26ff) {
+        return 1
+    }
+    0
+}
+
+pub fn cp_width_ambi(cp: i64, is_double: i64) -> i64 {
+    let ov = cw_lookup(cp)
+    if ov > 0 { return ov }
+    if is_double == 1 && is_ambi_cp(cp) == 1 { return 2 }
+    cp_width(cp)
+}
+
 pub fn cp_width(cp: i64) -> i64 {
     if cp == 0 { return 0 }
     if cp < 32 || (cp >= 0x7f && cp < 0xa0) { return 2 } // ^X display width in Vim
+    let ov = cw_lookup(cp)
+    if ov > 0 { return ov }
     // Combining marks (zero width)
     if is_composing_cp(cp) == 1 || cp == 0x200b || cp == 0x200c || cp == 0x200d || cp == 0xfeff {
         return 0

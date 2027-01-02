@@ -157,6 +157,31 @@ static mut g_addr_mark_row: i64 = 0
 static mut g_ft_detect: i64 = 0
 static mut g_ft_plugin: i64 = 0
 static mut g_ft_indent: i64 = 0
+static mut g_ft_detect_off_exp: i64 = 0
+static mut g_ft_plugin_off_exp: i64 = 0
+static mut g_ft_indent_off_exp: i64 = 0
+static mut g_syn_off_exp: i64 = 0
+pub fn syn_off_explicit() -> i64 { g_syn_off_exp }
+pub fn ft_apply_startup_defaults(host: fn(i64, i64) -> i64) {
+    if g_ft_detect_off_exp == 0 {
+        g_ft_detect = 1
+        if V.tbl_has_s(ST.vars_g(), "did_load_filetypes") == 0 {
+            let _ = exec_ex_line("runtime! filetype.lua", host)
+        }
+    }
+    if g_ft_plugin_off_exp == 0 {
+        g_ft_plugin = 1
+        if g_ft_detect == 1 && V.tbl_has_s(ST.vars_g(), "did_load_ftplugin") == 0 {
+            let _ = exec_ex_line("runtime! ftplugin.vim", host)
+        }
+    }
+    if g_ft_indent_off_exp == 0 {
+        g_ft_indent = 1
+        if g_ft_detect == 1 && V.tbl_has_s(ST.vars_g(), "did_indent_on") == 0 {
+            let _ = exec_ex_line("runtime! indent.vim", host)
+        }
+    }
+}
 static mut g_cur_frame_escaped: Vec[i64] = 0
 
 fn mark_cur_frame_escaped() {
@@ -3783,6 +3808,15 @@ fn expand_bar_lines(raw_lines: i64) -> i64 {
             }
             if toks >= 3 { is_au_body = 1 }
         }
+        var is_syn_bar: i64 = 0
+        if str.eq(w, "syntax") == 1 || str.eq(w, "syn") == 1 {
+            let sw_b = first_word(rest)
+            if str.eq(sw_b, "match") == 1 || str.eq(sw_b, "region") == 1 || str.eq(sw_b, "keyword") == 1 ||
+               str.eq(sw_b, "cluster") == 1 || str.eq(sw_b, "sync") == 1 || str.eq(sw_b, "include") == 1 ||
+               str.eq(sw_b, "spell") == 1 || str.eq(sw_b, "iskeyword") == 1 || str.eq(sw_b, "foldlevel") == 1 {
+                is_syn_bar = 1
+            }
+        }
         // Skip splitting lines that take raw command bodies or comments
         if str.len(cl) == 0 || str.byte_at(cl, 0) == 34 || str.contains(ln, "|") == 0 || is_sub_delim == 1 ||
            str.eq(w, "help") == 1 || str.eq(w, "help!") == 1 || str.eq(w, "h") == 1 || str.eq(w, "h!") == 1 ||
@@ -3793,7 +3827,7 @@ fn expand_bar_lines(raw_lines: i64) -> i64 {
            str.eq(w, "command") == 1 || str.eq(w, "command!") == 1 || str.eq(w, "com") == 1 || str.eq(w, "com!") == 1 ||
            str.eq(w, "comm") == 1 || str.eq(w, "comm!") == 1 || str.eq(w, "comma") == 1 || str.eq(w, "comma!") == 1 ||
            str.eq(w, "comman") == 1 || str.eq(w, "comman!") == 1 ||
-           str.eq(w, "autocmd") == 1 || str.eq(w, "au") == 1 || is_au_body == 1 || is_menu_cmd(w) == 1 || str.eq(w, "syntax") == 1 || str.eq(w, "syn") == 1 || (str.contains(w, "map") == 1 && str.contains(w, "clear") == 0) || str.starts_with(cl, "%s") == 1 {
+           str.eq(w, "autocmd") == 1 || str.eq(w, "au") == 1 || is_au_body == 1 || is_menu_cmd(w) == 1 || is_syn_bar == 1 || (str.contains(w, "map") == 1 && str.contains(w, "clear") == 0) || str.starts_with(cl, "%s") == 1 {
             V.tbl_push(out, V.mk_str(ln))
             i += 1; continue
         }
@@ -5868,13 +5902,30 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             mod_vert = 0; mod_horiz = 1; s = trim_left_ws_and_crlf(after_word(s))
         } else { break }
     }
+    // Helper prefix of non-state command modifiers that must survive verbose/silent recursion
+    var rec_pfx = ""
+    if mod_noa == 1 { rec_pfx = str.concat(rec_pfx, "noautocmd ") }
+    if mod_noswap == 1 { rec_pfx = str.concat(rec_pfx, "noswapfile ") }
+    if mod_confirm == 1 { rec_pfx = str.concat(rec_pfx, "confirm ") }
+    if mod_browse == 1 { rec_pfx = str.concat(rec_pfx, "browse ") }
+    if mod_ka == 1 { rec_pfx = str.concat(rec_pfx, "keepalt ") }
+    if mod_tab >= 0 { rec_pfx = str.concat(rec_pfx, str.concat(str.from_i64(mod_tab), "tab ")) }
+    if mod_vert == 1 { rec_pfx = str.concat(rec_pfx, "vertical ") }
+    if mod_horiz == 1 { rec_pfx = str.concat(rec_pfx, "horizontal ") }
+    if str.len(mod_split_s) > 0 { rec_pfx = str.concat(rec_pfx, str.concat(mod_split_s, " ")) }
+    if str.len(mod_filter_pat) > 0 {
+        rec_pfx = str.concat(rec_pfx, if mod_filter_inv == 1 { "filter! /" } else { "filter /" })
+        rec_pfx = str.concat(rec_pfx, str.concat(mod_filter_pat, "/ "))
+    }
+    let s_with_mods = if str.len(rec_pfx) > 0 { str.concat(rec_pfx, s) } else { s }
+
     if mod_verb >= 0 && str.len(s) > 0 {
         let cname_chk = first_word(s)
         // For echo / lua / user commands etc., temporarily set &verbose (except commands that read mod_verb directly for Last set!)
         if str.eq(cname_chk, "set") == 0 && str.eq(cname_chk, "se") == 0 && str.eq(cname_chk, "setlocal") == 0 && str.eq(cname_chk, "setl") == 0 && str.eq(cname_chk, "setglobal") == 0 && str.eq(cname_chk, "setg") == 0 && str.eq(cname_chk, "hi") == 0 && str.eq(cname_chk, "highlight") == 0 && str.eq(cname_chk, "map") == 0 && str.eq(cname_chk, "nmap") == 0 && str.eq(cname_chk, "imap") == 0 && str.eq(cname_chk, "vmap") == 0 && str.eq(cname_chk, "au") == 0 && str.eq(cname_chk, "autocmd") == 0 && str.eq(cname_chk, "com") == 0 && str.eq(cname_chk, "command") == 0 && str.eq(cname_chk, "fu") == 0 && str.eq(cname_chk, "function") == 0 && ST.ucmd_find(b, cname_chk) < 0 {
             let prev_v = ST.get_option_val("verbose", 0, 0)
             let _ = ST.set_option_val("verbose", V.mk_int(mod_verb), 0, 0, "set")
-            let vrc = exec_ex_line(s, host)
+            let vrc = exec_ex_line(s_with_mods, host)
             let _ = ST.set_option_val("verbose", prev_v, 0, 0, "set")
             return vrc
         }
@@ -5892,7 +5943,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         var uc_cand = first_word(str.slice(s, m_cp, str.len(s)))
         if str.len(uc_cand) > 0 && str.byte_at(uc_cand, str.len(uc_cand) - 1) == 33 { uc_cand = str.slice(uc_cand, 0, str.len(uc_cand) - 1) }
         if str.len(uc_cand) > 0 && ST.ucmd_find(b, uc_cand) >= 0 { m_skip_uc = 1 }
-        if m_skip_uc == 0 && str.len(cname_mchk) > 0 {
+        if m_skip_uc == 0 && (str.len(cname_mchk) > 0 || str.len(uc_cand) > 0) {
             o_sil = ST.mod_silent(); o_unsil = ST.mod_unsilent(); o_sand = ST.mod_sandbox()
             o_hide = ST.mod_hide(); o_kj = ST.mod_keepjumps(); o_km = ST.mod_keepmarks()
             o_kp = ST.mod_keeppatterns(); o_lm = ST.mod_lockmarks()
@@ -5905,7 +5956,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             if mod_kp == 1 { ST.set_mod_keeppatterns(o_kp + 1) }
             if mod_lm == 1 { ST.set_mod_lockmarks(o_lm + 1) }
             if mod_sil_err == 1 { g_silent_err_depth += 1 }
-            let mrc = exec_ex_line(s, host)
+            let mrc = exec_ex_line(s_with_mods, host)
             if mod_sil_err == 1 { g_silent_err_depth -= 1 }
             ST.set_mod_silent(o_sil); ST.set_mod_unsilent(o_unsil); ST.set_mod_sandbox(o_sand)
             ST.set_mod_hide(o_hide); ST.set_mod_keepjumps(o_kj); ST.set_mod_keepmarks(o_km)
@@ -12977,7 +13028,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 sb_r.push_str(nr.get(ni_pl))
                 ni_pl += 1
             }
-            let _ = ST.set_option_val("runtimepath", V.mk_str(sb_r.finish()), 0, 0, "set")
+            let _ = ST.set_option_val("runtimepath", V.mk_str(sb_r.finish()), 0, 0, "reset")
         }
         if bang == 0 {
             var si_pl: i64 = 0
@@ -13091,8 +13142,8 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
     if str.eq(cname, "filetype") == 1 || str.eq(cname, "filet") == 1 {
         if str.len(arg) == 0 {
             let d_s = if g_ft_detect == 1 { "ON" } else { "OFF" }
-            let p_s = if g_ft_plugin == 1 { "ON" } else { "OFF" }
-            let i_s = if g_ft_indent == 1 { "ON" } else { "OFF" }
+            let p_s = if g_ft_plugin == 1 { if g_ft_detect == 1 { "ON" } else { "(on)" } } else { "OFF" }
+            let i_s = if g_ft_indent == 1 { if g_ft_detect == 1 { "ON" } else { "(on)" } } else { "OFF" }
             ST.emit_msg(str.concat("filetype detection:", str.concat(d_s, str.concat("  plugin:", str.concat(p_s, str.concat("  indent:", i_s))))), 0)
         } else {
             let is_off = str.contains(arg, "off")
@@ -13101,8 +13152,9 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             let has_in = str.contains(arg, "indent")
             if is_on == 1 {
                 g_ft_detect = 1
-                if has_pl == 1 { g_ft_plugin = 1 }
-                if has_in == 1 { g_ft_indent = 1 }
+                g_ft_detect_off_exp = 0
+                if has_pl == 1 { g_ft_plugin = 1; g_ft_plugin_off_exp = 0 }
+                if has_in == 1 { g_ft_indent = 1; g_ft_indent_off_exp = 0 }
                 if V.tbl_has_s(ST.vars_g(), "did_load_filetypes") == 0 {
                     let _ = exec_ex_line("runtime! filetype.lua", host)
                 }
@@ -13113,11 +13165,12 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                     let _ = exec_ex_line("runtime! indent.vim", host)
                 }
             } else if is_off == 1 {
-                if has_pl == 1 { g_ft_plugin = 0 }
-                if has_in == 1 { g_ft_indent = 0 }
-                if has_pl == 0 && has_in == 0 { g_ft_detect = 0; g_ft_plugin = 0; g_ft_indent = 0 }
+                if has_pl == 1 { g_ft_plugin = 0; g_ft_plugin_off_exp = 1 }
+                if has_in == 1 { g_ft_indent = 0; g_ft_indent_off_exp = 1 }
+                if has_pl == 0 && has_in == 0 { g_ft_detect = 0; g_ft_detect_off_exp = 1 }
             } else if str.contains(arg, "detect") == 1 {
                 g_ft_detect = 1
+                g_ft_detect_off_exp = 0
                 if V.tbl_has_s(ST.vars_g(), "did_load_filetypes") == 0 {
                     let _ = exec_ex_line("runtime! filetype.lua", host)
                 }
@@ -13247,6 +13300,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         let sw = first_word(sa)
         let srest = AC.trim_ws(after_word(sa))
         if str.eq(sw, "on") == 1 || str.eq(sw, "enable") == 1 {
+            g_syn_off_exp = 0
             let _ = ST.augroup_create("syntaxset", 0)
             V.tbl_set_s(ST.vars_g(), "syntax_on", V.mk_int(1))
             var sbi: i64 = 1
@@ -13264,6 +13318,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         } else if str.eq(sw, "off") == 1 || str.eq(sw, "clear") == 1 {
             ST.syn_clear_buf(b)
             if str.eq(sw, "off") == 1 {
+                g_syn_off_exp = 1
                 V.tbl_set_s(ST.vars_g(), "syntax_on", VID_NIL)
                 let _ = ST.set_option_val("syntax", V.mk_str(""), 1, b, "set")
             }
@@ -14978,16 +15033,15 @@ fn exec_set_cmd(arg: str, sc_in: i64, mod_verb: i64, host: fn(i64, i64) -> i64) 
                     let onm = OPT.name_at(oi)
                     if str.eq(onm, "lines") == 0 && str.eq(onm, "columns") == 0 &&
                        str.eq(onm, "shell") == 0 && str.eq(onm, "encoding") == 0 &&
-                       str.eq(onm, "runtimepath") == 0 && str.eq(onm, "packpath") == 0 &&
                        str.eq(onm, "shadafile") == 0 && str.eq(onm, "modified") == 0 &&
                        str.eq(onm, "buftype") == 0 && str.eq(onm, "filetype") == 0 {
-                        let _ = ST.set_option_val(onm, OPT.get_default(onm), OPT.opt_scope(onm), 0, "set")
+                        let _ = ST.set_option_val(onm, OPT.get_default(onm), OPT.opt_scope(onm), 0, "reset")
                     }
                     oi += 1
                 }
                 ST.win_layout_recompute()
             } else {
-                let _ = ST.set_option_val_ex(nm, OPT.get_default(nm), if sc_in == -2 { OPT.opt_scope(nm) } else { sc_in }, 0, "set", if sc_in == -2 { 1 } else { 0 })
+                let _ = ST.set_option_val_ex(nm, OPT.get_default(nm), if sc_in == -2 { OPT.opt_scope(nm) } else { sc_in }, 0, "reset", if sc_in == -2 { 1 } else { 0 })
             }
         } else if str.byte_at(tok, str.len(tok) - 1) == 33 { // opt! toggle
             let nm = str.slice(tok, 0, str.len(tok) - 1)

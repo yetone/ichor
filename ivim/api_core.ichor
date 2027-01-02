@@ -3168,18 +3168,18 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
     if str.eq(method, "nvim_get_hl_id_by_name") == 1 { out[0] = V.mk_int(ST.hl_id_by_name(V.as_str(a1))); return 1 }
     if str.eq(method, "nvim_get_hl_by_name") == 1 {
         if V.kind(a1) != VK_STR {
-            set_api_err("Wrong type for argument 1 when calling nvim_get_hl_by_name, expecting String")
+            set_api_err_quiet("Wrong type for argument 1 when calling nvim_get_hl_by_name, expecting String")
             out[0] = VID_NIL; return 1
         }
         let nm = V.raw_str(a1)
         if str.len(nm) == 0 {
-            set_api_err("Invalid highlight name")
+            set_api_err_quiet("Invalid highlight name")
             out[0] = VID_NIL; return 1
         }
         if str.starts_with(nm, "@") == 1 {
             let _ = ST.hl_id_by_name(nm)
         } else if ST.hl_exists(nm) == 0 {
-            set_api_err(str.concat("Invalid highlight name: '", str.concat(nm, "'")))
+            set_api_err_quiet(str.concat("Invalid highlight name: '", str.concat(nm, "'")))
             out[0] = VID_NIL; return 1
         }
         let want_rgb = V.as_bool_i64(a2)
@@ -6552,6 +6552,11 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return V.mk_int(0)
     }
     if str.eq(name, "stdpath") == 1 {
+        if V.kind(a1) == VK_TABLE {
+            if V.tbl_is_list(a1) == 1 { ST.set_err("E730: Using a List as a String") }
+            else { ST.set_err("E731: Using a Dictionary as a String") }
+            return V.mk_str("")
+        }
         let what = V.as_str(a1)
         if str.eq(what, "config_dirs") == 1 || str.eq(what, "data_dirs") == 1 {
             let app = if pos.has_env("NVIM_APPNAME") == 1 && str.len(pos.getenv("NVIM_APPNAME")) > 0 { pos.getenv("NVIM_APPNAME") } else { "nvim" }
@@ -6903,11 +6908,40 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return ST.syn_stack_at(ST.cur_buf(), V.as_int(a1), V.as_int(a2))
     }
     if str.eq(name, "synconcealed") == 1 {
-        let sc_out = V.mk_list()
-        V.tbl_set_i(sc_out, 1, V.mk_int(0))
-        V.tbl_set_i(sc_out, 2, V.mk_str(""))
-        V.tbl_set_i(sc_out, 3, V.mk_int(0))
-        return sc_out
+        return ST.syn_concealed_at(ST.cur_buf(), V.as_int(a1), V.as_int(a2))
+    }
+    if str.eq(name, "setcellwidths") == 1 {
+        if V.kind(a1) != VK_TABLE || V.tbl_is_list(a1) == 0 {
+            ST.set_err("E714: List required")
+            return V.mk_int(0)
+        }
+        U.cw_clear()
+        var ci_w: i64 = 1
+        while ci_w <= V.tbl_len(a1) {
+            let item = V.tbl_get_i(a1, ci_w)
+            if V.kind(item) == VK_TABLE && V.tbl_len(item) == 3 {
+                let lo = V.as_int(V.tbl_get_i(item, 1))
+                let hi = V.as_int(V.tbl_get_i(item, 2))
+                let cw = V.as_int(V.tbl_get_i(item, 3))
+                if cw == 1 || cw == 2 { U.cw_add(lo, hi, cw) }
+            }
+            ci_w += 1
+        }
+        ST.ui_rev_bump()
+        return V.mk_int(0)
+    }
+    if str.eq(name, "getcellwidths") == 1 {
+        let out_cw = V.mk_list()
+        var ci_w: i64 = 0
+        while ci_w < U.cw_count() {
+            let item = V.mk_list()
+            V.tbl_push(item, V.mk_int(U.cw_lo_at(ci_w)))
+            V.tbl_push(item, V.mk_int(U.cw_hi_at(ci_w)))
+            V.tbl_push(item, V.mk_int(U.cw_w_at(ci_w)))
+            V.tbl_push(out_cw, item)
+            ci_w += 1
+        }
+        return out_cw
     }
     if str.eq(name, "diff_hlID") == 1 { return V.mk_int(0) }
     if str.eq(name, "diff_filler") == 1 { return V.mk_int(ST.diff_filler_before(ST.cur_win(), resolve_line_spec(a1))) }
@@ -7996,6 +8030,63 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             return V.mk_int(ST.win_get_ccol(w) + 1)
         }
         return V.mk_int(0)
+    }
+    if str.eq(name, "charcol") == 1 {
+        let w = ST.cur_win(); let b = ST.cur_buf()
+        var tr = ST.win_get_crow(w)
+        var byte_off: i64 = -1
+        var want_end: i64 = 0
+        if V.kind(a1) == VK_TABLE && V.tbl_len(a1) >= 2 {
+            let lr_v = V.tbl_get_i(a1, 1)
+            let cr_v = V.tbl_get_i(a1, 2)
+            tr = if V.kind(lr_v) == VK_STR {
+                let ls_v = V.raw_str(lr_v)
+                if str.eq(ls_v, ".") == 1 { ST.win_get_crow(w) }
+                else if str.eq(ls_v, "$") == 1 { ST.buf_line_count(b) }
+                else { str.to_i64(ls_v) }
+            } else { V.as_int(lr_v) }
+            if tr < 1 || tr > ST.buf_line_count(b) { return V.mk_int(0) }
+            if V.kind(cr_v) == VK_STR && str.eq(V.raw_str(cr_v), "$") == 1 {
+                want_end = 1
+            } else if V.kind(cr_v) == VK_STR && str.eq(V.raw_str(cr_v), ".") == 1 {
+                byte_off = ST.win_get_ccol(w)
+            } else {
+                let c1 = V.as_int(cr_v)
+                if c1 <= 0 { return V.mk_int(0) }
+                byte_off = c1 - 1
+            }
+        } else {
+            let s = V.as_str(a1)
+            if str.eq(s, ".") == 1 { byte_off = ST.win_get_ccol(w) }
+            else if str.eq(s, "$") == 1 { want_end = 1 }
+            else if str.eq(s, "v") == 1 {
+                let md = ST.get_mode()
+                if str.eq(md, "v") == 1 || str.eq(md, "V") == 1 || (str.len(md) == 1 && (str.byte_at(md, 0) == 22 || str.byte_at(md, 0) == 19)) || str.eq(md, "s") == 1 || str.eq(md, "S") == 1 {
+                    byte_off = ST.vis_anchor_col()
+                } else {
+                    byte_off = ST.win_get_ccol(w)
+                }
+            } else { return V.mk_int(0) }
+        }
+        if tr < 1 || tr > ST.buf_line_count(b) { return V.mk_int(0) }
+        let ln_cc = ST.buf_get_line(b, tr - 1)
+        let llen_cc = str.len(ln_cc)
+        if want_end == 1 {
+            return V.mk_int(U.str_utfindex(ln_cc, llen_cc, 0) + 1)
+        }
+        if byte_off >= llen_cc {
+            return V.mk_int(U.str_utfindex(ln_cc, llen_cc, 0) + 1)
+        }
+        var bi_cc: i64 = 0
+        var idx_cc: i64 = 0
+        while bi_cc < llen_cc {
+            let sl_cc = U.utf8_seq_len(str.byte_at(ln_cc, bi_cc))
+            let nxt_cc = if bi_cc + sl_cc <= llen_cc { bi_cc + sl_cc } else { bi_cc + 1 }
+            if byte_off < nxt_cc { break }
+            idx_cc += 1
+            bi_cc = nxt_cc
+        }
+        return V.mk_int(idx_cc + 1)
     }
     if str.eq(name, "virtcol") == 1 {
         let w = ST.cur_win(); let b = ST.cur_buf()
