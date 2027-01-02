@@ -1,11 +1,11 @@
 <p align="center">
   <a href="https://ichorlang.org">
-    <img src="assets/ichor-logo.png" alt="ICHOR [0.41] — 0% LLVM, 0% MSVC, Self-Hosted Systems Language, IchorUI, IchorCast, ivim & Browser" width="100%" />
+    <img src="assets/ichor-logo.png" alt="ICHOR [0.41] — 0% LLVM, 0% MSVC, Self-Hosted Systems Language, IchorUI, IchorCast & ivim" width="100%" />
   </a>
 </p>
 
 <p align="center">
-  <strong>0% LLVM · 0% Clang · 0% MSVC · 4-Target Bit-Identical Self-Hosted Native Compiler (macOS ARM64 · Linux x86-64/ARM64 · Windows x64 · Wasm32) · Wave 9 Codegen (<code>-11.5%</code> insns &amp; <code>1.30×</code> cycles vs Clang <code>-O3</code>) · IchorUI · IchorCast (50/50 Raycast Extensions) · ivim (12/12 vs Neovim v0.13.0) · Ichor Browser · 35/35 Soundness Audit</strong>
+  <strong>0% LLVM · 0% Clang · 0% MSVC · 4-Target Bit-Identical Self-Hosted Native Compiler (macOS ARM64 · Linux x86-64/ARM64 · Windows x64 · Wasm32) · Wave 9 Codegen (<code>-11.5%</code> insns &amp; <code>1.30×</code> cycles vs Clang <code>-O3</code>) · IchorUI · IchorCast (50/50 Raycast Extensions) · ivim (12/12 vs Neovim v0.13.0) · 35/35 Soundness Audit</strong>
 </p>
 
 <p align="center">
@@ -31,7 +31,6 @@ Every product in the Ichor ecosystem is compiled by the zero-LLVM self-hosted co
 | **IchorCast (`v0.41.0`)** | Pure-Ichor native launcher: **50/50** unmodified official Raycast extensions (`245/245` commands), read-only Raycast migration (`~mg`), 8 Studio themes, Apple notarized DMG + Ed25519 auto-updater (`~up`) | [**macOS Notarized DMG**](https://github.com/yetone/ichor/releases/download/v0.41.0/IchorCast-0.41.0-arm64.dmg) · [Live Wasm](https://ichorlang.org/ichorcast.html) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorcast-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorcast-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorcast-0.41.0-windows-x64.exe) |
 | **IchorUI Studio (`v0.41.0`)** | Zero-Electron cross-platform system-native UI framework (`AppKit`, `GTK3`, `Win32`, `Wasm32`) with first-class Wasm32 closures, reactive data-binding, and 10,000-row virtual tables ([`docs/ICHORUI.md`](docs/ICHORUI.md)) | [Live Wasm (`63 KiB`)](https://ichorlang.org/ui.html) · [`darwin-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorui_studio-0.41.0-darwin-arm64) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorui_studio-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorui_studio-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichorui_studio-0.41.0-windows-x64.exe) |
 | **`ivim` (`v0.41.0`)** | Pure-Ichor Neovim v0.13.0 compatible editor beating official Neovim + LuaJIT on **12/12** benchmark dimensions via pure-Ichor ARM64 JIT + 512-line paged rope (`429/492` upstream specs PASS, [`docs/IVIM.md`](docs/IVIM.md)) | [`darwin-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ivim-0.41.0-darwin-arm64) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ivim-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ivim-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ivim-0.41.0-windows-x64.exe) |
-| **Ichor Browser (`v0.41.0`)** | Pure-Ichor web browser engine (`v0.9.1` Chrome 159 visual parity on Reddit & X, Shadow DOM, CSS Scoping/Selectors L4, Flexbox/Grid, SVG, TLS 1.3, ES2025 JS VM & SPA runtime, [`docs/BROWSER.md`](docs/BROWSER.md)) | [`darwin-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-browser-0.41.0-darwin-arm64) · [`linux-x64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-browser-0.41.0-linux-x64) · [`linux-arm64`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-browser-0.41.0-linux-arm64) · [`windows-x64.exe`](https://github.com/yetone/ichor/releases/download/v0.41.0/ichor-browser-0.41.0-windows-x64.exe) |
 
 Verify any release download locally:
 ```sh
@@ -111,7 +110,7 @@ PATH=/nonexistent ./build/bootstrap --verify
 - Memory safety uses conservative escape-aware RAII + flow-sensitive `take` move tracking rather than a full Rust lifetime borrow checker; escaping cyclic graphs or unproved aliasing conservatively retain allocations rather than risking UAF/double-free.
 - Static `with` clauses enforce compile-time capability checking rather than resumable algebraic effect handlers.
 - Native OS threads + atomics + `Mutex`/`RwLock`/`CondVar`/`Channel` are implemented (`with sys.Thread`), while `async`/`await` coroutines, a static `Send`/`Sync` race-freedom proof, full DWARF/PDB line tables, and a package registry are not yet built.
-- Note on repository purity: the Ichor compiler, runtime, stdlib, IchorUI, IchorCast native app, ivim, Ichor Browser, and `ichorlang.org` are written in pure `.ichor`; `raycast/ext_worker/` provides the Node/Bun compatibility host required to run unmodified third-party JavaScript/TypeScript Raycast extensions, and `scripts/` provides Apple Developer ID notarization & Ed25519 release signing/verification tooling.
+- Note on repository purity: the Ichor compiler, runtime, stdlib, IchorUI, IchorCast native app, ivim, and `ichorlang.org` are written in pure `.ichor`; `raycast/ext_worker/` provides the Node/Bun compatibility host required to run unmodified third-party JavaScript/TypeScript Raycast extensions, and `scripts/` provides Apple Developer ID notarization & Ed25519 release signing/verification tooling.
 
 ## License
 
