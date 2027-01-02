@@ -4,6 +4,32 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.40.0] - 2027-01-02
+
+### Summary — **`IchorUI`** Brand & Full-Repo Rename + **50/50** Official Raycast Extensions Compatibility + Auto-Detected Raycast Config & Extensions Migration (Notarized + Ed25519 Signed)
+
+Renamed Ichor's zero-LLVM, zero-Electron cross-platform system-native UI framework from `NUI` to **`IchorUI`** across the entire repository (`std.ichorui`, `std.ichorui_rx`, `std.ichorui_updater`, `IUI_*`, `examples/ichorui_studio.ichor`, `docs/ICHORUI.md`, `ichorlang.org/ui.html`), batch-tested and hardened **`50/50` unmodified official Raycast extensions** (`245/245` commands bundled, `50/50` Node & Bun crash-free launch, `25/25` GTK3 & `25/25` macOS AppKit native `ext_bridge`), and added **auto-detected read-only Raycast configuration & extension migration (`~mg`)**:
+
+- **Full-Repo Rename `NUI → IchorUI` (`55` files, `16` renames)**:
+  - Renamed modules (`std/ichorui.ichor`, `std/ichorui.wasm32.ichor`, `std/ichorui_rx.ichor`, `std/ichorui_updater.ichor`, `std/ichorui_updater.wasm32.ichor`), `examples/ichorui_studio.ichor`, `bench/ichorui_vs_electron.ichor`, `docs/ICHORUI.md`, and all `tests/ichorui_*.ichor` suites; migrated public constants (`NUI_* → IUI_*`), Wasm32 exports (`nui_* → iui_*`), CSS classes (`.nui-* → .iui-*`), native class prefixes, CI, and Pages (`https://ichorlang.org/ui.html` + `ichorui_studio.wasm`).
+  - Preserved short-term backward compatibility: fallback support for legacy `ICHOR_NUI_*` env vars, `wasm_verify --nui` alias alongside `--ichorui`, and a zero-JavaScript `site/nui.html → ui.html` redirect page.
+- **50 Official Raycast Extensions Batch Compatibility (`raycast/extensions@27f6de4`, [`raycast/ext_worker/VALIDATION.md`](raycast/ext_worker/VALIDATION.md))**:
+  - **Before → After** across 50 unmodified official extensions (`245` commands):
+    - Strict Install & Bundle (Stage A): `0/50 → 50/50` (`47/50 → 50/50` all commands bundled, `245/245`).
+    - Crash-Free Launch (Stage B): Node `40/50 → 50/50`, Bun `40/50 → 50/50`.
+    - Interactive Cycle (Stage C): `35/50 → 45/50` (100% of applicable view commands; remaining 5 are 3 `no-view` + 2 required-preferences prompts).
+    - Native `ext_bridge` E2E (Stage D): WSL2 GTK3 `19/25 → 25/25`, macOS AppKit `18/25 → 25/25`.
+  - Fixed systemic gaps across `installer.mjs`, `api.cjs`, `renderer.cjs`, `native.mjs`, `oauth.cjs`, `images.cjs`, `system-macos.js`, `window.cjs`, `worker.mjs`, and `raycast/ext_bridge.ichor`: installed `package.json` preservation, Swift/Rust import bundling stubs (`2 → 0`), GraphQL fallback (`1 → 0`), React OAuth async launch crashes (`4 → 0`), command metadata / Snippet / direct React component calls (`3 → 0`), empty-section native selection (`2 → 0`), and initial dropdown `onChange` dispatch (`1 → 0`, restoring Hacker News to 30 live stories) — with **`+0 B`** binary size impact on macOS, Linux x64, Linux ARM64, and Wasm32.
+- **Auto-Detected Raycast Config & Extensions Migration ([`raycast/migrate.ichor`](raycast/migrate.ichor), [`raycast/ext_worker/migrate.mjs`](raycast/ext_worker/migrate.mjs), [`raycast/app.ichor`](raycast/app.ichor), [`tests/raycast_migrate_test.ichor`](tests/raycast_migrate_test.ichor))**:
+  - Zero-subprocess startup detection surfaces **`Migrate from Raycast`** (`~mg`, `⌘K`, Preferences, App Menu, dismissible) whenever Raycast is installed.
+  - **Strictly read-only** on Raycast directories (never accesses Keychain or attempts to decrypt Raycast's SQLCipher DBs; verified on HQ real Raycast `2.18.0.0` with `0` metadata changes across 1,524 files/dirs): imports safe plist preferences (`compact` mode, appearance), discovers Store extension slugs, copies `@raycast.schemaVersion 1` scripts, imports local & Store extensions via `installer.mjs`, and imports unencrypted `.rayconfig` exports (Snippets, Quicklinks, Floating Notes, Aliases, Preferences, Clipboard exclusions) across all 5 targets (incl. Windows & Wasm32) with 100% idempotent deduplication and graceful error messaging for password-encrypted `.rayconfig` files.
+- **Full Cross-Platform Verification Matrix**:
+  - **macOS ARM64 (`mica.local`)**: `bootstrap --verify`, full `tests/run_all.ichor` (**11/11** incl. `35/35 soundness`, `12/12 browser`, `12/12 ivim`), **13/13** AppKit native suites (headless + visible), `codesign --verify --strict`, `ext_worker` **53/53** (`41` worker/installer/window + `12` migration), bit-identical Mach-O digests with WSL2 cross-builds.
+  - **Linux x64 GTK3 + Web Wasm32 (`xiaomi-gpu` WSL2 Ubuntu 24.04)**: `bootstrap --verify`, **13/13** GTK3/Xvfb suites (incl. live `G_DEBUG=fatal-warnings` + `35/35 soundness`), **53/53** `ext_worker` + migration tests, **10/10** Node Wasm32 suites (`0n`), `wasm_verify` (`--ichorui`, `--nui`, `--raycast`), **20/20** byte-identical 5-target rebuilds, and **Chromium Playwright** on `ui.html` & `ichorcast.html` (`0` errors, `0` background images, `/nui.html` redirect verified).
+  - **Windows 11 x64 (`xiaomi-gpu` native)**: `stage0 == stage1`, **14/14** native Win32 binaries PASS (incl. live `ichorui_win_prod_test.exe`, `raycast_migrate_test.exe`, `ivim.exe`, `0` `0xC0000139`), **4/4** native EXEs bit-identical to WSL2 cross-builds.
+
+---
+
 ## [0.39.0] - 2027-01-02
 
 ### Summary — `ivim` Beats Official `Neovim v0.13.0` + `LuaJIT 2.1.1795877850` on **12/12** Benchmark Dimensions (100% Pure-Ichor ARM64 JIT, Paged Rope, Zero-Copy Slices & Runtime-First Startup)
