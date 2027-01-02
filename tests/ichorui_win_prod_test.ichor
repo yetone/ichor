@@ -1,53 +1,78 @@
 // Windows 11 x64. Run with a temporary USERPROFILE and ICHORUI_HEADLESS=0.
-// Use hidden HWNDs and memory DCs. Headless mode would bypass native post_event.
+// Use memory DCs and only show the HUD while checking its native transitions.
 use std.ichorui as ui
+use ui.backend_windows as win32
 
-extern "user32.dll" {
-    fn IsWindow(hwnd: i64) -> i64
-    fn IsWindowEnabled(hwnd: i64) -> i64
-    fn GetWindow(hwnd: i64, cmd: i64) -> i64
-    fn GetWindowLongW(hwnd: i64, index: i64) -> i64
-    fn GetLayeredWindowAttributes(hwnd: i64, color: i64, alpha: i64, flags: i64) -> i64
-    fn GetCapture() -> i64
-    fn ReleaseCapture() -> i64
-    fn GetFocus() -> i64
-    fn SetFocus(hwnd: i64) -> i64
-    fn GetKeyboardState(keys: i64) -> i64
-    fn SetKeyboardState(keys: i64) -> i64
-    fn GetWindowTextW(hwnd: i64, text: i64, cap: i64) -> i64
-    fn SetWindowTextW(hwnd: i64, text: i64) -> i64
-    fn GetPropA(hwnd: i64, key: str) -> i64
-    fn GetWindowRect(hwnd: i64, rect: i64) -> i64
-    fn GetClientRect(hwnd: i64, rect: i64) -> i64
-    fn GetWindowDpiAwarenessContext(hwnd: i64) -> i64
-    fn AreDpiAwarenessContextsEqual(a: i64, b: i64) -> i64
-    fn GetDpiForWindow(hwnd: i64) -> i64
-    fn SendMessageW(hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64
-    fn PostMessageW(hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64
-    fn PeekMessageW(msg: i64, hwnd: i64, lo: i64, hi: i64, flags: i64) -> i64
-    fn DispatchMessageW(msg: i64) -> i64
-    fn GetDC(hwnd: i64) -> i64
-    fn ReleaseDC(hwnd: i64, dc: i64) -> i64
-    fn GetGuiResources(process: i64, kind: i64) -> i64
-    fn SetTimer(hwnd: i64, id: i64, ms: i64, callback: i64) -> i64
-    fn KillTimer(hwnd: i64, id: i64) -> i64
-    fn EndMenu() -> i64
+// Resolve the test probes dynamically too, so the executable exercises the same
+// loader constraints as the application. Cache GetPixel for the scan loops.
+static mut win_user: i64 = 0
+static mut win_gdi: i64 = 0
+static mut win_kernel: i64 = 0
+static mut win_read_pixel: i64 = 0
+
+fn win_probe(dll: i64, name: str) -> i64 with sys.Ffi {
+    assert dll != 0
+    let fp = __raw.ptr_to_i64(__libc.win_get_proc(__raw.i64_to_ptr(dll), name))
+    if fp == 0 { eprintln(name); assert 0 }
+    fp
 }
-extern "gdi32.dll" {
-    fn GetObjectW(obj: i64, bytes: i64, buf: i64) -> i64
-    fn CreateCompatibleDC(dc: i64) -> i64
-    fn CreateCompatibleBitmap(dc: i64, w: i64, h: i64) -> i64
-    fn SelectObject(dc: i64, obj: i64) -> i64
-    fn GetPixel(dc: i64, x: i64, y: i64) -> i64
-    fn DeleteObject(obj: i64) -> i64
-    fn DeleteDC(dc: i64) -> i64
+
+fn win_init_probes() with sys.Ffi {
+    win_user = __raw.ptr_to_i64(__libc.win_load_lib("user32.dll"))
+    win_gdi = __raw.ptr_to_i64(__libc.win_load_lib("gdi32.dll"))
+    win_kernel = __raw.ptr_to_i64(__libc.win_load_lib("kernel32.dll"))
+    win_read_pixel = win_probe(win_gdi, "GetPixel")
 }
-extern "kernel32.dll" {
-    fn GetCurrentProcess() -> i64
-    fn GlobalAlloc(flags: i64, size: i64) -> i64
-    fn GlobalLock(mem: i64) -> i64
-    fn GlobalUnlock(mem: i64) -> i64
+
+fn win_IsWindow(hwnd: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "IsWindow"), hwnd) }
+fn win_IsWindowEnabled(hwnd: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "IsWindowEnabled"), hwnd) }
+fn win_GetWindow(hwnd: i64, cmd: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "GetWindow"), hwnd, cmd) }
+fn win_GetWindowLongW(hwnd: i64, index: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "GetWindowLongW"), hwnd, index) }
+fn win_GetLayeredWindowAttributes(hwnd: i64, color: i64, alpha: i64, flags: i64) -> i64 with sys.Ffi { __raw.call_c4_i64(win_probe(win_user, "GetLayeredWindowAttributes"), hwnd, color, alpha, flags) }
+fn win_GetCapture() -> i64 with sys.Ffi { __raw.call_c0_i64(win_probe(win_user, "GetCapture")) }
+fn win_ReleaseCapture() -> i64 with sys.Ffi { __raw.call_c0_i64(win_probe(win_user, "ReleaseCapture")) }
+fn win_GetFocus() -> i64 with sys.Ffi { __raw.call_c0_i64(win_probe(win_user, "GetFocus")) }
+fn win_SetFocus(hwnd: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "SetFocus"), hwnd) }
+fn win_GetKeyboardState(keys: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "GetKeyboardState"), keys) }
+fn win_SetKeyboardState(keys: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "SetKeyboardState"), keys) }
+fn win_GetWindowTextW(hwnd: i64, text: i64, cap: i64) -> i64 with sys.Ffi { __raw.call_c3_i64(win_probe(win_user, "GetWindowTextW"), hwnd, text, cap) }
+fn win_SetWindowTextW(hwnd: i64, text: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "SetWindowTextW"), hwnd, text) }
+fn win_GetPropA(hwnd: i64, key: str) -> i64 with sys.Ffi {
+    let name = __raw.stack_alloc(64)
+    assert str.len(key) < 64
+    var i: i64 = 0
+    while i < str.len(key) { __raw.store8(name, i, str.byte_at(key, i)); i += 1 }
+    __raw.store8(name, i, 0)
+    __raw.call_c2_i64(win_probe(win_user, "GetPropA"), hwnd, __raw.ptr_to_i64(name))
 }
+fn win_GetWindowRect(hwnd: i64, rect: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "GetWindowRect"), hwnd, rect) }
+fn win_GetClientRect(hwnd: i64, rect: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "GetClientRect"), hwnd, rect) }
+fn win_GetWindowDpiAwarenessContext(hwnd: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "GetWindowDpiAwarenessContext"), hwnd) }
+fn win_AreDpiAwarenessContextsEqual(a: i64, b: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "AreDpiAwarenessContextsEqual"), a, b) }
+fn win_GetDpiForWindow(hwnd: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "GetDpiForWindow"), hwnd) }
+fn win_SendMessageW(hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64 with sys.Ffi { __raw.call_c4_i64(win_probe(win_user, "SendMessageW"), hwnd, msg, wp, lp) }
+fn win_PostMessageW(hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64 with sys.Ffi { __raw.call_c4_i64(win_probe(win_user, "PostMessageW"), hwnd, msg, wp, lp) }
+fn win_PeekMessageW(msg: i64, hwnd: i64, lo: i64, hi: i64, flags: i64) -> i64 with sys.Ffi { __raw.call_c5_i64(win_probe(win_user, "PeekMessageW"), msg, hwnd, lo, hi, flags) }
+fn win_DispatchMessageW(msg: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "DispatchMessageW"), msg) }
+fn win_GetDC(hwnd: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_user, "GetDC"), hwnd) }
+fn win_ReleaseDC(hwnd: i64, dc: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "ReleaseDC"), hwnd, dc) }
+fn win_GetGuiResources(process: i64, kind: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "GetGuiResources"), process, kind) }
+fn win_SetTimer(hwnd: i64, id: i64, ms: i64, callback: i64) -> i64 with sys.Ffi { __raw.call_c4_i64(win_probe(win_user, "SetTimer"), hwnd, id, ms, callback) }
+fn win_KillTimer(hwnd: i64, id: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_user, "KillTimer"), hwnd, id) }
+fn win_EndMenu() -> i64 with sys.Ffi { __raw.call_c0_i64(win_probe(win_user, "EndMenu")) }
+
+fn win_GetObjectW(obj: i64, bytes: i64, buf: i64) -> i64 with sys.Ffi { __raw.call_c3_i64(win_probe(win_gdi, "GetObjectW"), obj, bytes, buf) }
+fn win_CreateCompatibleDC(dc: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_gdi, "CreateCompatibleDC"), dc) }
+fn win_CreateCompatibleBitmap(dc: i64, w: i64, h: i64) -> i64 with sys.Ffi { __raw.call_c3_i64(win_probe(win_gdi, "CreateCompatibleBitmap"), dc, w, h) }
+fn win_SelectObject(dc: i64, obj: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_gdi, "SelectObject"), dc, obj) }
+fn win_GetPixel(dc: i64, x: i64, y: i64) -> i64 with sys.Ffi { __raw.call_c3_i64(win_read_pixel, dc, x, y) }
+fn win_DeleteObject(obj: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_gdi, "DeleteObject"), obj) }
+fn win_DeleteDC(dc: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_gdi, "DeleteDC"), dc) }
+
+fn win_GetCurrentProcess() -> i64 with sys.Ffi { __raw.call_c0_i64(win_probe(win_kernel, "GetCurrentProcess")) }
+fn win_GlobalAlloc(flags: i64, size: i64) -> i64 with sys.Ffi { __raw.call_c2_i64(win_probe(win_kernel, "GlobalAlloc"), flags, size) }
+fn win_GlobalLock(mem: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_kernel, "GlobalLock"), mem) }
+fn win_GlobalUnlock(mem: i64) -> i64 with sys.Ffi { __raw.call_c1_i64(win_probe(win_kernel, "GlobalUnlock"), mem) }
 
 const POST_ID: i64 = 0x100000123
 static mut main_tid: i64 = 0
@@ -106,9 +131,9 @@ fn pump(expect_quit: i64) with sys.Ffi {
     let addr = __raw.ptr_to_i64(msg)
     var quits: i64 = 0
     var count: i64 = 0
-    while PeekMessageW(addr, 0, 0, 0, 1) != 0 {
+    while win_PeekMessageW(addr, 0, 0, 0, 1) != 0 {
         if __raw.load32(msg, 8) == 0x12 { quits += 1 }
-        else { let _ = DispatchMessageW(addr) }
+        else { let _ = win_DispatchMessageW(addr) }
         count += 1
         assert count < 1000
     }
@@ -119,17 +144,17 @@ fn test_windows(win: i64, root: i64) {
     let hud = ui.hud_window("HUD", 320, 180)
     let modal = ui.modal_window(win, "Owned", 240, 140)
     let hm = ui.native_handle(modal)
-    assert ui.window_count() == 3 && IsWindow(ui.native_handle(hud)) != 0
-    assert GetWindow(hm, 4) == ui.native_handle(win) // GW_OWNER
-    assert IsWindowEnabled(ui.native_handle(win)) == 0
+    assert ui.window_count() == 3 && win_IsWindow(ui.native_handle(hud)) != 0
+    assert win_GetWindow(hm, 4) == ui.native_handle(win) // GW_OWNER
+    assert win_IsWindowEnabled(ui.native_handle(win)) == 0
     ui.post_event(modal, POST_ID, 99) // Pending work must not reach a closed window.
     ui.close_window(modal)
     ui.close_window(modal)
-    assert ui.window_count() == 2 && IsWindow(hm) == 0 && IsWindowEnabled(ui.native_handle(win)) != 0
+    assert ui.window_count() == 2 && win_IsWindow(hm) == 0 && win_IsWindowEnabled(ui.native_handle(win)) != 0
     ui.close_window(hud)
     ui.destroy_widget(modal)
     ui.destroy_widget(hud)
-    assert ui.window_count() == 1 && IsWindow(ui.native_handle(win)) != 0
+    assert ui.window_count() == 1 && win_IsWindow(ui.native_handle(win)) != 0
     pump(0)
     // DefWindowProc also destroys owned windows on a system close.
     let owner = ui.window("Secondary", 320, 240)
@@ -138,11 +163,11 @@ fn test_windows(win: i64, root: i64) {
     let ho = ui.native_handle(owner)
     let hw = ui.native_handle(owned)
     let he = ui.native_handle(child)
-    assert ui.window_count() == 3 && IsWindow(he) != 0
-    let _ = SendMessageW(ho, 0x0010, 0, 0) // WM_CLOSE
-    assert IsWindow(ho) == 0 && IsWindow(hw) == 0 && IsWindow(he) == 0
+    assert ui.window_count() == 3 && win_IsWindow(he) != 0
+    let _ = win_SendMessageW(ho, 0x0010, 0, 0) // WM_CLOSE
+    assert win_IsWindow(ho) == 0 && win_IsWindow(hw) == 0 && win_IsWindow(he) == 0
     assert ui.native_handle(owned) == 0 && ui.native_handle(child) == 0
-    assert ui.window_count() == 1 && IsWindow(ui.native_handle(win)) != 0
+    assert ui.window_count() == 1 && win_IsWindow(ui.native_handle(win)) != 0
     ui.destroy_widget(owned)
     ui.destroy_widget(owner)
     pump(0)
@@ -153,9 +178,9 @@ fn test_windows(win: i64, root: i64) {
         let btn = ui.button(card, "Recycle", 0)
         let hc = ui.native_handle(card)
         let hb = ui.native_handle(btn)
-        assert IsWindow(hc) != 0 && IsWindow(hb) != 0
+        assert win_IsWindow(hc) != 0 && win_IsWindow(hb) != 0
         ui.destroy_widget(card)
-        assert IsWindow(hc) == 0 && IsWindow(hb) == 0
+        assert win_IsWindow(hc) == 0 && win_IsWindow(hb) == 0
         assert ui.live_widget_count() == live
         i += 1
     }
@@ -181,37 +206,37 @@ fn test_posts(win: i64) {
 }
 
 fn check_dpi(hwnd: i64, edit: i64) with sys.Ffi {
-    let context = GetWindowDpiAwarenessContext(hwnd)
-    let v2 = AreDpiAwarenessContextsEqual(context, -4)
+    let context = win_GetWindowDpiAwarenessContext(hwnd)
+    let v2 = win_AreDpiAwarenessContextsEqual(context, -4)
     if v2 == 0 { eprintln(str.concat("window DPI context ", str.from_i64(context))) }
     expect_num("DPI awareness v2", v2, 1)
-    let dpi = GetDpiForWindow(hwnd)
+    let dpi = win_GetDpiForWindow(hwnd)
     if dpi <= 0 { eprintln(str.concat("GetDpiForWindow ", str.from_i64(dpi))) }
     assert dpi > 0
     let rect = __raw.stack_alloc(16)
     let child = __raw.stack_alloc(16)
     let font = __raw.stack_alloc(92)
-    expect_num("GetWindowRect window", GetWindowRect(hwnd, __raw.ptr_to_i64(rect)), 1)
+    expect_num("GetWindowRect window", win_GetWindowRect(hwnd, __raw.ptr_to_i64(rect)), 1)
     var d: i64 = 96
     var height: i64 = 0
     while d <= 192 {
-        let _ = SendMessageW(hwnd, 0x02E0, (d << 16) | d, __raw.ptr_to_i64(rect))
-        expect_num("GetWindowRect edit", GetWindowRect(edit, __raw.ptr_to_i64(child)), 1)
+        let _ = win_SendMessageW(hwnd, 0x02E0, (d << 16) | d, __raw.ptr_to_i64(rect))
+        expect_num("GetWindowRect edit", win_GetWindowRect(edit, __raw.ptr_to_i64(child)), 1)
         expect_num("edit width", __raw.load32(child, 8) - __raw.load32(child, 0), 160 * d / 96)
-        let hf = SendMessageW(edit, 0x0031, 0, 0) // WM_GETFONT
+        let hf = win_SendMessageW(edit, 0x0031, 0, 0) // WM_GETFONT
         if hf == 0 { eprintln("WM_GETFONT returned NULL") }
-        expect_num("GetObjectW LOGFONTW", GetObjectW(hf, 92, __raw.ptr_to_i64(font)), 92)
+        expect_num("GetObjectW LOGFONTW", win_GetObjectW(hf, 92, __raw.ptr_to_i64(font)), 92)
         expect_num("LOGFONTW.lfQuality", __raw.load8(font, 26), 5) // CLEARTYPE_QUALITY
         let h = (0 - __raw.load32(font, 0)) & 0xFFFFFFFF
         if d == 96 { height = h; expect_num("96 DPI font height", height, 16) }
         else { expect_num("192 DPI font height", h, height * 2) }
         d += 96
     }
-    let _ = SendMessageW(hwnd, 0x02E0, (dpi << 16) | dpi, __raw.ptr_to_i64(rect))
+    let _ = win_SendMessageW(hwnd, 0x02E0, (dpi << 16) | dpi, __raw.ptr_to_i64(rect))
 }
 
 fn check_edit_metadata(hwnd: i64, key: str, expected: str) with sys.Ffi {
-    let addr = GetPropA(hwnd, key)
+    let addr = win_GetPropA(hwnd, key)
     assert addr != 0
     let p = __raw.i64_to_ptr(addr)
     var i: i64 = 0
@@ -242,11 +267,11 @@ fn test_edit(win: i64, root: i64) {
     check_edit_metadata(ui.native_handle(edit), "Ichor.AccessibleName", "Search files")
     check_edit_metadata(ui.native_handle(edit), "Ichor.AccessibleRole", "searchbox")
     assert ui.is_ime_composing(edit) == 0
-    let _ = SendMessageW(ui.native_handle(edit), 0x010D, 0, 0)
+    let _ = win_SendMessageW(ui.native_handle(edit), 0x010D, 0, 0)
     expect_num("WM_IME_STARTCOMPOSITION", ui.is_ime_composing(edit), 1)
     ui.simulate_text(edit, "中文")
     expect_num("changes during composition", edits, 0)
-    let _ = SendMessageW(ui.native_handle(edit), 0x010E, 0, 0)
+    let _ = win_SendMessageW(ui.native_handle(edit), 0x010E, 0, 0)
     expect_num("WM_IME_ENDCOMPOSITION", ui.is_ime_composing(edit), 0)
     expect_num("committed changes", edits, 1)
     expect_event(IUI_EV_CHANGE, 11, edit, str.len("中文"))
@@ -257,8 +282,8 @@ fn test_edit(win: i64, root: i64) {
 // Build an actual HDROP. The offsets include a 20-byte DROPFILES header,
 // two UTF-16 paths (one containing a surrogate pair), then a second NUL.
 fn send_drop(hwnd: i64) with sys.Ffi {
-    let mem = GlobalAlloc(0x42, 44) // GMEM_MOVEABLE | GMEM_ZEROINIT
-    let addr = GlobalLock(mem)
+    let mem = win_GlobalAlloc(0x42, 44) // GMEM_MOVEABLE | GMEM_ZEROINIT
+    let addr = win_GlobalLock(mem)
     assert addr != 0
     let p = __raw.i64_to_ptr(addr)
     __raw.store32(p, 0, 20)
@@ -268,19 +293,19 @@ fn send_drop(hwnd: i64) with sys.Ffi {
     __raw.store32(p, 28, 0x00440000)
     __raw.store32(p, 32, 0x005C003A)
     __raw.store32(p, 36, 0xDC31D83D)
-    let _ = GlobalUnlock(mem)
-    let _ = SendMessageW(hwnd, 0x0233, mem, 0) // WM_DROPFILES transfers ownership
+    let _ = win_GlobalUnlock(mem)
+    let _ = win_SendMessageW(hwnd, 0x0233, mem, 0) // WM_DROPFILES transfers ownership
 }
 
 fn cancel_popup(hwnd: i64, msg: i64, id: i64, tick: i64) -> i64 {
-    let _ = KillTimer(hwnd, id)
-    let _ = EndMenu()
+    let _ = win_KillTimer(hwnd, id)
+    let _ = win_EndMenu()
     0
 }
 
 fn arm_popup_timeout(hwnd: i64) with sys.Ffi {
     let cb = __raw.ptr_to_i64(__raw.fn_ptr(cancel_popup))
-    assert SetTimer(hwnd, 999, 500, cb) != 0
+    assert win_SetTimer(hwnd, 999, 500, cb) != 0
 }
 
 fn tray_present(hwnd: i64) -> i64 with sys.Ffi {
@@ -301,7 +326,7 @@ fn tray_present(hwnd: i64) -> i64 with sys.Ffi {
 fn test_shell(win: i64) {
     let hwnd = ui.native_handle(win)
     ui.enable_drop(win, 21)
-    assert (GetWindowLongW(hwnd, -20) & 16) != 0 // WS_EX_ACCEPTFILES
+    assert (win_GetWindowLongW(hwnd, -20) & 16) != 0 // WS_EX_ACCEPTFILES
     send_drop(hwnd)
     assert last_id == 21 && last_wid == win && drops == 1
     assert str.eq(ui.drop_paths(), "C:\\文\nD:\\🐱") == 1
@@ -317,7 +342,7 @@ fn test_shell(win: i64) {
     } else {
         println("INFO  Explorer tray rectangle unavailable in this Windows session")
     }
-    let _ = SendMessageW(hwnd, 0x8066, 1, 0x0202) // WM_LBUTTONUP
+    let _ = win_SendMessageW(hwnd, 0x8066, 1, 0x0202) // WM_LBUTTONUP
     assert ui.last_event_kind() == IUI_EV_TRAY && last_id == 23 && last_wid == win
     ui.context_menu_begin(win)
     ui.context_menu_add("Inspect", "I", 24)
@@ -325,17 +350,17 @@ fn test_shell(win: i64) {
     // Target only this HWND. EndMenu bounds the nested native menu loop if
     // this Windows session has no interactive desktop to handle the keys.
     arm_popup_timeout(hwnd)
-    let _ = PostMessageW(hwnd, 0x0100, 0x28, 1)
-    let _ = PostMessageW(hwnd, 0x0100, 0x0D, 1)
+    let _ = win_PostMessageW(hwnd, 0x0100, 0x28, 1)
+    let _ = win_PostMessageW(hwnd, 0x0100, 0x0D, 1)
     ui.context_menu_show(win, 10, 10)
-    let _ = KillTimer(hwnd, 999)
+    let _ = win_KillTimer(hwnd, 999)
     expect_event(IUI_EV_CTX_MENU, 24, win, 1)
     println("PASS  context menu keyboard selection")
     println("PASS  native UTF-16 HDROP, simulate_drop, tray callback")
 }
 
 fn mouse_point(hwnd: i64, x: i64, y: i64) -> i64 {
-    let d = GetDpiForWindow(hwnd)
+    let d = win_GetDpiForWindow(hwnd)
     assert d > 0
     return (((y * d + 95) / 96) << 16) | ((x * d + 95) / 96)
 }
@@ -343,8 +368,8 @@ fn mouse_point(hwnd: i64, x: i64, y: i64) -> i64 {
 fn modified_click(wid: i64, x: i64, y: i64, mods: i64) {
     let hwnd = ui.native_handle(wid)
     let point = mouse_point(hwnd, x, y)
-    let _ = SendMessageW(hwnd, 0x0201, mods | 1, point)
-    let _ = SendMessageW(hwnd, 0x0202, mods, point)
+    let _ = win_SendMessageW(hwnd, 0x0201, mods | 1, point)
+    let _ = win_SendMessageW(hwnd, 0x0202, mods, point)
 }
 
 fn click(wid: i64, x: i64, y: i64) { modified_click(wid, x, y, 0) }
@@ -360,7 +385,7 @@ fn find_run(dc: i64, w: i64, h: i64, y0: i64, color: i64) -> i64 {
     while y < h {
         var x: i64 = 0
         while x < w {
-            if GetPixel(dc, x, y) == color { return (y << 16) | x }
+            if win_GetPixel(dc, x, y) == color { return (y << 16) | x }
             x += 2
         }
         y += 2
@@ -370,23 +395,45 @@ fn find_run(dc: i64, w: i64, h: i64, y0: i64, color: i64) -> i64 {
     return -1
 }
 
+// A column through the unused space after the text must contain at most
+// one row of selection color. A second static fill would widen this band.
+fn win_find_pill(dc: i64, x: i64, h: i64, pitch: i64, color: i64) -> i64 {
+    var first: i64 = -1
+    var last: i64 = -1
+    var y: i64 = 0
+    while y < h {
+        if win_GetPixel(dc, x, y) == color {
+            if first < 0 { first = y }
+            last = y
+        }
+        y += 1
+    }
+    if first >= 0 { assert last - first >= pitch / 2 && last - first < pitch }
+    first
+}
+
 fn sample_client(wid: i64, x: i64, y: i64, find_color: i64) -> i64 with sys.Ffi {
+    win_render_client(wid, x, y, find_color, 0)
+}
+
+fn win_render_client(wid: i64, x: i64, y: i64, find_color: i64, pitch: i64) -> i64 with sys.Ffi {
     let h = ui.native_handle(wid)
-    let d = GetDpiForWindow(h)
+    let d = win_GetDpiForWindow(h)
     let rc = __raw.stack_alloc(16)
-    assert GetClientRect(h, __raw.ptr_to_i64(rc)) != 0
-    let screen = GetDC(0)
-    let dc = CreateCompatibleDC(screen)
-    let bmp = CreateCompatibleBitmap(screen, __raw.load32(rc, 8), __raw.load32(rc, 12))
+    assert win_GetClientRect(h, __raw.ptr_to_i64(rc)) != 0
+    let screen = win_GetDC(0)
+    let dc = win_CreateCompatibleDC(screen)
+    let bmp = win_CreateCompatibleBitmap(screen, __raw.load32(rc, 8), __raw.load32(rc, 12))
     assert dc != 0 && bmp != 0
-    let old = SelectObject(dc, bmp)
-    let _ = SendMessageW(h, 0x0318, dc, 4)
+    let old = win_SelectObject(dc, bmp)
+    let _ = win_SendMessageW(h, 0x0318, dc, 4)
     var color: i64 = 0
-    if find_color < 0 { color = GetPixel(dc, x * d / 96, y * d / 96) & 0xFFFFFFFF }
+    if pitch > 0 { color = win_find_pill(dc, x * d / 96, __raw.load32(rc, 12), pitch, find_color) }
+    else if find_color < 0 { color = win_GetPixel(dc, x * d / 96, y * d / 96) & 0xFFFFFFFF }
     else { color = find_run(dc, __raw.load32(rc, 8), __raw.load32(rc, 12), y, find_color) }
-    let _ = SelectObject(dc, old)
-    assert DeleteObject(bmp) != 0 && DeleteDC(dc) != 0
-    let _ = ReleaseDC(0, screen)
+    let _ = win_SelectObject(dc, old)
+    assert win_DeleteObject(bmp) != 0 && win_DeleteDC(dc) != 0
+    let _ = win_ReleaseDC(0, screen)
     assert color != 0xFFFFFFFF
     color
 }
@@ -412,7 +459,7 @@ fn test_image(win: i64, root: i64) {
     ui.set_size(image, 80, 80)
     ui.relayout(win)
     let h = ui.native_handle(image)
-    assert IsWindow(h) != 0
+    assert win_IsWindow(h) != 0
     expect_num("initial PNG load", ui.image_loaded(image), 1)
     let center = pixel(image, 40, 40)
     expect_num("PNG center", center, 0xCC6633)
@@ -429,36 +476,36 @@ fn test_image(win: i64, root: i64) {
     ui.image_set_path(image, path)
     assert ui.image_loaded(image) == 1
     ui.destroy_widget(image)
-    assert IsWindow(h) == 0 && os.unlink(path) == 0
+    assert win_IsWindow(h) == 0 && os.unlink(path) == 0
     println("PASS  PNG aspect fit, BMP/TIFF/JPEG, path replacement and disposal (file unlocked)")
 }
 
 fn check_scrollbars(wid: i64, overflow: i64) {
     let hwnd = ui.native_handle(wid)
-    assert IsWindow(hwnd) != 0
+    assert win_IsWindow(hwnd) != 0
     let vertical = 0x00200000 // WS_VSCROLL
     ui.set_scrollbar_style(wid, IUI_SCROLL_ALWAYS)
-    expect_num("ALWAYS vertical", GetWindowLongW(hwnd, -16) & vertical, vertical)
+    expect_num("ALWAYS vertical", win_GetWindowLongW(hwnd, -16) & vertical, vertical)
     ui.set_scrollbar_style(wid, IUI_SCROLL_HIDDEN)
-    expect_num("HIDDEN both axes", GetWindowLongW(hwnd, -16) & 0x00300000, 0)
+    expect_num("HIDDEN both axes", win_GetWindowLongW(hwnd, -16) & 0x00300000, 0)
     ui.set_scrollbar_style(wid, IUI_SCROLL_THIN)
-    expect_num("THIN native vertical", GetWindowLongW(hwnd, -16) & vertical, overflow * vertical)
+    expect_num("THIN native vertical", win_GetWindowLongW(hwnd, -16) & vertical, overflow * vertical)
     ui.set_scrollbar_style(wid, IUI_SCROLL_AUTO)
-    expect_num("AUTO vertical", GetWindowLongW(hwnd, -16) & vertical, overflow * vertical)
+    expect_num("AUTO vertical", win_GetWindowLongW(hwnd, -16) & vertical, overflow * vertical)
 }
 
 fn check_scroll_motion(view: i64, content: i64) with sys.Ffi {
     let before = __raw.stack_alloc(16)
     let after = __raw.stack_alloc(16)
-    assert GetWindowRect(content, __raw.ptr_to_i64(before)) != 0
-    let _ = SendMessageW(view, 0x0115, 7, 0) // SB_BOTTOM
-    let _ = SendMessageW(view, 0x0114, 7, 0) // SB_RIGHT
-    assert GetWindowRect(content, __raw.ptr_to_i64(after)) != 0
+    assert win_GetWindowRect(content, __raw.ptr_to_i64(before)) != 0
+    let _ = win_SendMessageW(view, 0x0115, 7, 0) // SB_BOTTOM
+    let _ = win_SendMessageW(view, 0x0114, 7, 0) // SB_RIGHT
+    assert win_GetWindowRect(content, __raw.ptr_to_i64(after)) != 0
     assert __raw.load32(before, 0) != __raw.load32(after, 0)
     assert __raw.load32(before, 4) != __raw.load32(after, 4)
-    let _ = SendMessageW(view, 0x0115, 6, 0)
-    let _ = SendMessageW(view, 0x0114, 6, 0)
-    assert GetWindowRect(content, __raw.ptr_to_i64(after)) != 0
+    let _ = win_SendMessageW(view, 0x0115, 6, 0)
+    let _ = win_SendMessageW(view, 0x0114, 6, 0)
+    assert win_GetWindowRect(content, __raw.ptr_to_i64(after)) != 0
     assert __raw.load64(before, 0) == __raw.load64(after, 0)
 }
 
@@ -470,7 +517,7 @@ fn test_scrollbars(win: i64, root: i64) {
     ui.set_size(child, 320, 240)
     ui.relayout(win)
     check_scrollbars(scroll, 1)
-    expect_num("AUTO horizontal", GetWindowLongW(ui.native_handle(scroll), -16) & 0x00100000, 0x00100000)
+    expect_num("AUTO horizontal", win_GetWindowLongW(ui.native_handle(scroll), -16) & 0x00100000, 0x00100000)
     check_scroll_motion(ui.native_handle(scroll), ui.native_handle(child))
     ui.destroy_widget(scroll)
     let area = ui.textarea(root, "0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6", 0)
@@ -500,42 +547,42 @@ fn test_richtext(win: i64, root: i64) {
     ui.set_theme(win, IUI_THEME_ICHOR)
     let rt = styled_text(root)
     let hwnd = ui.native_handle(rt)
-    assert IsWindow(hwnd) != 0
+    assert win_IsWindow(hwnd) != 0
     let first = sample_client(rt, 0, 0, 0x223344)
     let _ = sample_client(rt, 0, 0, 0x00FF00)
     let _ = sample_client(rt, 0, 0, 0x222BC4) // Ichor link accent
     let link = sample_client(rt, 0, 0, 0xAB5612)
     assert (link >> 16) > (first >> 16)
-    let _ = SendMessageW(hwnd, 0x0202, 0, link)
+    let _ = win_SendMessageW(hwnd, 0x0202, 0, link)
     expect_event(IUI_EV_LINK, 41, rt, 72)
     // A second hit well beyond the height of a single line must still
     // resolve to the same span. The next span has a different payload.
-    let continuation = sample_client(rt, 0, (link >> 16) + 32 * GetDpiForWindow(hwnd) / 96, 0xAB5612)
-    let _ = SendMessageW(hwnd, 0x0202, 0, continuation)
+    let continuation = sample_client(rt, 0, (link >> 16) + 32 * win_GetDpiForWindow(hwnd) / 96, 0xAB5612)
+    let _ = win_SendMessageW(hwnd, 0x0202, 0, continuation)
     expect_event(IUI_EV_LINK, 41, rt, 72)
     let next = sample_client(rt, 0, 0, 0x7722BB)
-    let _ = SendMessageW(hwnd, 0x0202, 0, next)
+    let _ = win_SendMessageW(hwnd, 0x0202, 0, next)
     expect_event(IUI_EV_LINK, 41, rt, 73)
-    let _ = SendMessageW(hwnd, 0x0202, 0, first)
+    let _ = win_SendMessageW(hwnd, 0x0202, 0, first)
     assert last_id == 0
     ui.set_height(rt, 48)
     ui.relayout(win)
     check_scrollbars(rt, 1)
-    let _ = SendMessageW(hwnd, 0x0115, 7, 0)
+    let _ = win_SendMessageW(hwnd, 0x0115, 7, 0)
     let scrolled = sample_client(rt, 0, 0, 0x7722BB)
-    let _ = SendMessageW(hwnd, 0x0202, 0, scrolled)
+    let _ = win_SendMessageW(hwnd, 0x0202, 0, scrolled)
     expect_event(IUI_EV_LINK, 41, rt, 73)
     ui.richtext_clear(rt)
     ui.richtext_commit(rt)
     let _ = pixel(rt, 1, 1)
-    let _ = SendMessageW(hwnd, 0x0202, 0, link)
+    let _ = win_SendMessageW(hwnd, 0x0202, 0, link)
     assert last_id == 0
     ui.destroy_widget(rt)
-    assert IsWindow(hwnd) == 0
+    assert win_IsWindow(hwnd) == 0
     println("PASS  RichText styled pixels, newline, wrapped and distinct link hits, clear")
 
-    let process = GetCurrentProcess()
-    let before = GetGuiResources(process, 0)
+    let process = win_GetCurrentProcess()
+    let before = win_GetGuiResources(process, 0)
     assert before > 0
     var i: i64 = 0
     while i < 500 {
@@ -543,10 +590,10 @@ fn test_richtext(win: i64, root: i64) {
         let h = ui.native_handle(widget)
         let _ = pixel(widget, 1, 1)
         ui.destroy_widget(widget)
-        assert IsWindow(h) == 0
+        assert win_IsWindow(h) == 0
         i += 1
     }
-    let after = GetGuiResources(process, 0)
+    let after = win_GetGuiResources(process, 0)
     println(str.concat("RichText GDI handles before ", str.from_i64(before)))
     println(str.concat("RichText GDI handles after  ", str.from_i64(after)))
     expect_num("500 RichText cycles GDI delta", after - before, 0)
@@ -555,9 +602,9 @@ fn test_richtext(win: i64, root: i64) {
 
 fn check_band(h: i64, vertical: i64) with sys.Ffi {
     let rc = __raw.stack_alloc(16)
-    assert GetClientRect(h, __raw.ptr_to_i64(rc)) != 0
+    assert win_GetClientRect(h, __raw.ptr_to_i64(rc)) != 0
     let thickness = if vertical == 1 { __raw.load32(rc, 12) } else { __raw.load32(rc, 8) }
-    let expected = 6 * GetDpiForWindow(h) / 96
+    let expected = 6 * win_GetDpiForWindow(h) / 96
     assert thickness >= expected && thickness <= expected + 1
 }
 
@@ -574,47 +621,270 @@ fn test_split(root: i64, vertical: i64) {
     check_band(h, vertical)
     let start = mouse_point(h, 3, 3)
     let moved = if vertical == 1 { mouse_point(h, 3, 23) } else { mouse_point(h, 43, 3) }
-    let _ = SendMessageW(h, 0x0201, 1, start)
-    assert GetCapture() == h
-    let _ = SendMessageW(h, 0x0200, 1, moved)
+    let _ = win_SendMessageW(h, 0x0201, 1, start)
+    assert win_GetCapture() == h
+    let _ = win_SendMessageW(h, 0x0200, 1, moved)
     let ratio = ui.split_ratio_bp(split)
     assert ratio >= 5900 && ratio <= 6100
     expect_event(IUI_EV_SPLIT_RESIZE, 42, split, ratio)
     if vertical == 1 { expect_num("live height", ui.rect_h(first), 200 * ratio / 10000) }
     else { expect_num("live width", ui.rect_w(first), 400 * ratio / 10000) }
-    let _ = SendMessageW(h, 0x0200, 1, (3000 << 16) | 3000)
+    let _ = win_SendMessageW(h, 0x0200, 1, (3000 << 16) | 3000)
     expect_num("maximum split", ui.split_ratio_bp(split), 8000)
     expect_event(IUI_EV_SPLIT_RESIZE, 42, split, 8000)
-    let _ = SendMessageW(h, 0x0200, 1, 0xF000F000) // signed client coordinates
+    let _ = win_SendMessageW(h, 0x0200, 1, 0xF000F000) // signed client coordinates
     expect_num("minimum split", ui.split_ratio_bp(split), 2000)
     expect_event(IUI_EV_SPLIT_RESIZE, 42, split, 2000)
-    let _ = SendMessageW(h, 0x0202, 0, start)
-    assert GetCapture() != h
-    let _ = SendMessageW(h, 0x0203, 1, start)
+    let _ = win_SendMessageW(h, 0x0202, 0, start)
+    assert win_GetCapture() != h
+    let _ = win_SendMessageW(h, 0x0203, 1, start)
     expect_num("double-click reset", ui.split_ratio_bp(split), 5000)
     expect_event(IUI_EV_SPLIT_RESIZE, 42, split, 5000)
-    let _ = SendMessageW(h, 0x0201, 1, start)
-    assert ReleaseCapture() != 0 // WM_CAPTURECHANGED ends the drag.
-    let _ = SendMessageW(h, 0x0200, 1, moved)
+    let _ = win_SendMessageW(h, 0x0201, 1, start)
+    assert win_ReleaseCapture() != 0 // WM_CAPTURECHANGED ends the drag.
+    let _ = win_SendMessageW(h, 0x0200, 1, moved)
     expect_num("lost capture", ui.split_ratio_bp(split), 5000)
     ui.set_split_resizable(split, 0)
-    assert IsWindow(h) == 0
+    assert win_IsWindow(h) == 0
     ui.set_split_resizable(split, 1)
     let replacement = ui.native_handle(split)
-    assert IsWindow(replacement) != 0
+    assert win_IsWindow(replacement) != 0
     ui.destroy_widget(split)
-    assert IsWindow(replacement) == 0
+    assert win_IsWindow(replacement) == 0
     println("PASS  native divider capture, live layout, clamps, reset and destruction")
 }
 
 fn check_alpha(win: i64, alpha: i64) with sys.Ffi {
+    expect_num("window alpha", win_read_alpha(win), alpha)
+}
+
+fn win_read_alpha(win: i64) -> i64 with sys.Ffi {
     let h = ui.native_handle(win)
-    assert (GetWindowLongW(h, -20) & 0x80000) != 0 // WS_EX_LAYERED
+    assert (win_GetWindowLongW(h, -20) & 0x80000) != 0 // WS_EX_LAYERED
     let data = __raw.stack_alloc(8)
     let addr = __raw.ptr_to_i64(data)
-    assert GetLayeredWindowAttributes(h, 0, addr, addr + 4) != 0
+    assert win_GetLayeredWindowAttributes(h, 0, addr, addr + 4) != 0
     assert (__raw.load32(data, 4) & 2) != 0 // LWA_ALPHA
-    expect_num("window alpha", __raw.load8(data, 0), alpha)
+    __raw.load8(data, 0)
+}
+
+fn win_probe_reduced() -> i64 with sys.Ffi {
+    let enabled = __raw.stack_alloc(4)
+    let spi = win_probe(win_user, "SystemParametersInfoW")
+    if __raw.call_c4_i64(spi, 0x1042, 0, __raw.ptr_to_i64(enabled), 0) == 0 { return 0 }
+    if __raw.load32(enabled, 0) == 0 { 1 } else { 0 }
+}
+
+fn win_probe_hz() -> i64 with sys.Ffi {
+    let mode = __raw.stack_alloc(220)
+    __raw.memset(mode, 0, 220)
+    __raw.store32(mode, 68, 220) // DEVMODEW.dmSize and zero dmDriverExtra
+    let query = win_probe(win_user, "EnumDisplaySettingsW")
+    var expected: i64 = 60
+    if __raw.call_c3_i64(query, 0, -1, __raw.ptr_to_i64(mode)) != 0 {
+        let hz = __raw.load32(mode, 184) & 0xFFFFFFFF
+        if hz > 60 { expected = if hz > 240 { 240 } else { hz } }
+    }
+    expected
+}
+
+fn win_test_motion_init() {
+    let flag = os.getenv("ICHORUI_REDUCED_MOTION")
+    if str.len(flag) != 0 {
+        expect_num("reduced motion override", ui.is_reduced_motion(), str.eq(flag, "1"))
+        ui.clipboard_dispose(flag)
+    } else {
+        expect_num("SPI_GETCLIENTAREAANIMATION", ui.is_reduced_motion(), win_probe_reduced())
+    }
+    // Exercise both modes independently of the test machine's preference.
+    ui.set_reduced_motion(0)
+    let hz = win32.display_refresh_hz()
+    assert hz >= 60 && hz <= 240
+    expect_num("current display mode", hz, win_probe_hz())
+    expect_num("public refresh rate", ui.display_refresh_hz(), hz)
+    expect_num("60 Hz timer request", win32.win_motion_interval(60), 16)
+    expect_num("120 Hz timer request", win32.win_motion_interval(120), 8)
+    expect_num("144 Hz timer request", win32.win_motion_interval(144), 6)
+    expect_num("240 Hz timer request", win32.win_motion_interval(240), 4)
+    println(str.concat("PASS  reduced motion preference, display Hz ", str.from_i64(hz)))
+}
+
+// Compare actual screen-space edges. Taking the untransformed HWND as the
+// reference includes frame insets, scroll origins and DPI rounding at both edges.
+fn win_frame(id: i64) -> Vec with sys.Ffi {
+    let rc = __raw.stack_alloc(16)
+    assert win_GetWindowRect(ui.native_handle(id), __raw.ptr_to_i64(rc)) != 0
+    let frame = Vec.with_capacity(4)
+    frame.push(__raw.load32(rc, 0))
+    frame.push(__raw.load32(rc, 4))
+    frame.push((__raw.load32(rc, 8) - frame[0]) & 0xFFFFFFFF)
+    frame.push((__raw.load32(rc, 12) - frame[1]) & 0xFFFFFFFF)
+    frame
+}
+
+fn win_assert_frame(id: i64, base: Vec, dx: i64, dy: i64, w: i64, h: i64) {
+    let actual = win_frame(id)
+    expect_num("visual left", actual[0], (base[0] + dx) & 0xFFFFFFFF)
+    expect_num("visual top", actual[1], (base[1] + dy) & 0xFFFFFFFF)
+    expect_num("visual width", actual[2], w)
+    expect_num("visual height", actual[3], h)
+}
+
+fn win_assert_model(id: i64, x: i64, y: i64, w: i64, h: i64) {
+    expect_num("unchanged layout x", ui.rect_x(id), x)
+    expect_num("unchanged layout y", ui.rect_y(id), y)
+    expect_num("unchanged layout width", ui.rect_w(id), w)
+    expect_num("unchanged layout height", ui.rect_h(id), h)
+}
+
+fn win_check_transform(win: i64, id: i64, dpi: i64) {
+    let base = win_frame(id)
+    let bw = base[2]
+    let bh = base[3]
+    assert dpi > 0 && bw > 0 && bh > 0
+    let x = ui.rect_x(id)
+    let y = ui.rect_y(id)
+    let w = ui.rect_w(id)
+    let h = ui.rect_h(id)
+    // A top-level HWND translates without resizing its non-client frame.
+    let vw = if id == win { bw } else { bw * 750 / 1000 }
+    let vh = if id == win { bh } else { bh * 750 / 1000 }
+    ui.set_transform(id, 12500, -8500, 750)
+    var anchor = IUI_ANCHOR_CENTER
+    while anchor <= IUI_ANCHOR_TOP {
+        ui.set_transform_anchor(id, anchor)
+        var dx = 12500 * dpi / 96000
+        var dy = -8500 * dpi / 96000
+        if anchor == IUI_ANCHOR_BOTTOM_RIGHT { dx += bw - vw; dy += bh - vh }
+        else {
+            dx += (bw - vw) / 2
+            if anchor == IUI_ANCHOR_CENTER { dy += (bh - vh) / 2 }
+        }
+        win_assert_frame(id, base, dx, dy, vw, vh)
+        win_assert_model(id, x, y, w, h)
+        ui.relayout(win)
+        win_assert_frame(id, base, dx, dy, vw, vh)
+        win_assert_model(id, x, y, w, h)
+        anchor += 1
+    }
+    ui.set_transform(id, 0, 0, 1000)
+    win_assert_frame(id, base, 0, 0, bw, bh)
+    win_assert_model(id, x, y, w, h)
+}
+
+fn win_send_dpi(hwnd: i64, dpi: i64) with sys.Ffi {
+    let bounds = __raw.stack_alloc(16)
+    assert win_GetWindowRect(hwnd, __raw.ptr_to_i64(bounds)) != 0
+    let _ = win_SendMessageW(hwnd, 0x02E0, (dpi << 16) | dpi, __raw.ptr_to_i64(bounds))
+}
+
+fn win_test_transforms(win: i64, root: i64) {
+    let child = ui.button(root, "Transform", 0)
+    let overlay = ui.popover(win, 181, 89)
+    let content = ui.label(overlay, "Overlay content")
+    ui.set_visible(overlay, 1)
+    ui.set_size(child, 157, 47)
+    ui.relayout(win)
+    let hwnd = ui.native_handle(win)
+    let dpi = win_GetDpiForWindow(hwnd)
+    win_check_transform(win, child, dpi)
+    win_check_transform(win, overlay, dpi)
+    win_check_transform(win, win, dpi)
+    // The label is a sibling HWND of the popover on Win32.
+    let base = win_frame(content)
+    ui.set_transform(overlay, 9000, 4000, 1000)
+    ui.relayout(win)
+    win_assert_frame(content, base, 9 * dpi / 96, 4 * dpi / 96, base[2], base[3])
+    ui.set_transform(overlay, 0, 0, 1000)
+    win_assert_frame(content, base, 0, 0, base[2], base[3])
+    // Exercise fractional DPI even on a 100% test desktop.
+    win_send_dpi(hwnd, 144)
+    win_check_transform(win, child, 144)
+    win_check_transform(win, overlay, 144)
+    win_send_dpi(hwnd, dpi)
+    ui.destroy_widget(overlay)
+    ui.destroy_widget(child)
+    println("PASS  child, overlay and top-level HWND transforms, three anchors, relayout and exact reset")
+}
+
+fn win_assert_idle(hwnd: i64) with sys.Ffi, sys.Thread {
+    expect_num("animation clock stopped", win32.win_motion_running(), 0)
+    let msg = __raw.stack_alloc(48)
+    let addr = __raw.ptr_to_i64(msg)
+    // KillTimer may leave one already posted message, but cannot produce more.
+    let _ = win_PeekMessageW(addr, hwnd, 0x0113, 0x0113, 1)
+    thread.sleep_ms(64)
+    expect_num("native idle WM_TIMER", win_PeekMessageW(addr, hwnd, 0x0113, 0x0113, 1), 0)
+}
+
+fn win_test_hud() {
+    let hud = ui.hud_window("Windows motion", 240, 110)
+    let hwnd = ui.native_handle(hud)
+    let base = win_frame(hud)
+    let w = base[2]
+    let h = base[3]
+    let offset = 6 * win_GetDpiForWindow(hwnd) / 96
+    let visible = 0x10000000
+    ui.show_window(hud)
+    assert (win_GetWindowLongW(hwnd, -16) & visible) != 0 && win32.win_motion_running() == 1
+    check_alpha(hud, 0)
+    win_assert_frame(hud, base, 0, offset, w, h)
+    win32.win_motion_step(18)
+    let entering = win_read_alpha(hud)
+    let intermediate = win_frame(hud)
+    let dy = intermediate[1] - base[1]
+    assert entering > 0 && entering < 255 && dy > 0 && dy < offset
+    win32.win_motion_step(62)
+    assert win_read_alpha(hud) > entering
+    win32.win_motion_step(60)
+    check_alpha(hud, 255)
+    win_assert_frame(hud, base, 0, 0, w, h)
+    assert win32.win_motion_running() == 0
+    ui.hide_window(hud)
+    win32.win_motion_step(40)
+    let fading = win_read_alpha(hud)
+    assert fading > 0 && fading < 255 && (win_GetWindowLongW(hwnd, -16) & visible) != 0
+    ui.show_window(hud)
+    check_alpha(hud, fading)
+    win32.win_motion_step(60) // Past the original hide deadline.
+    assert (win_GetWindowLongW(hwnd, -16) & visible) != 0 && win_read_alpha(hud) > fading
+    win32.win_motion_step(80)
+    check_alpha(hud, 255)
+    win_assert_frame(hud, base, 0, 0, w, h)
+    ui.hide_window(hud)
+    win32.win_motion_step(89)
+    assert (win_GetWindowLongW(hwnd, -16) & visible) != 0
+    win32.win_motion_step(1)
+    assert (win_GetWindowLongW(hwnd, -16) & visible) == 0 && ui.is_window_visible(hud) == 0
+    check_alpha(hud, 255)
+    win_assert_idle(hwnd)
+    ui.set_reduced_motion(1)
+    ui.show_window(hud)
+    assert (win_GetWindowLongW(hwnd, -16) & visible) != 0 && win32.win_motion_running() == 0
+    check_alpha(hud, 255)
+    win_assert_frame(hud, base, 0, 0, w, h)
+    ui.hide_window(hud)
+    assert (win_GetWindowLongW(hwnd, -16) & visible) == 0 && win32.win_motion_running() == 0
+    check_alpha(hud, 255)
+    ui.set_reduced_motion(0)
+    ui.show_window(hud)
+    ui.destroy_widget(hud)
+    assert win_IsWindow(hwnd) == 0 && win32.win_motion_running() == 0
+    // Also drive the borderless path with actual WM_TIMER messages.
+    let panel = ui.window("Borderless", 240, 110)
+    let hp = ui.native_handle(panel)
+    ui.set_borderless(panel, 1)
+    ui.show_window(panel)
+    check_alpha(panel, 0)
+    assert win_pump_motion(hp) >= 2
+    check_alpha(panel, 255)
+    ui.hide_window(panel)
+    assert win_pump_motion(hp) > 0
+    assert (win_GetWindowLongW(hp, -16) & visible) == 0
+    check_alpha(panel, 255)
+    win_assert_idle(hp)
+    ui.destroy_widget(panel)
+    println("PASS  layered HUD spring, fade, mid-hide reversal, reduced motion and in-flight destruction")
 }
 
 fn test_animation(win: i64) {
@@ -622,39 +892,186 @@ fn test_animation(win: i64) {
     check_alpha(win, 102)
     let anim = ui.anim_tween(win, IUI_ANIM_OPACITY, 400, 800, 160, IUI_EASE_LINEAR, 43)
     assert ui.anim_is_running(anim) == 1
-    check_animation_timer(win)
+    win_check_animation_timer(win)
     let other = ui.window("Animation owner", 200, 120)
     let a = ui.anim_tween(other, IUI_ANIM_OPACITY, 0, 1000, 300, IUI_EASE_LINEAR, 0)
     let b = ui.anim_tween(win, IUI_ANIM_OPACITY, 1000, 800, 160, IUI_EASE_LINEAR, 43)
     ui.close_window(other)
     assert ui.anim_is_running(a) == 0 && ui.anim_is_running(b) == 1
     ui.destroy_widget(other)
-    check_animation_timer(win)
+    win_check_animation_timer(win)
 }
 
-fn check_animation_timer(win: i64) with sys.Ffi, sys.Thread {
-    let h = ui.native_handle(win)
+fn win_pump_motion(h: i64) -> i64 with sys.Ffi, sys.Thread {
     let msg = __raw.stack_alloc(48)
     let addr = __raw.ptr_to_i64(msg)
     var frames: i64 = 0
     var waits: i64 = 0
-    while ui.anim_active_count() > 0 && waits < 1000 {
-        if PeekMessageW(addr, h, 0x0113, 0x0113, 1) != 0 {
+    while win32.win_motion_running() == 1 && waits < 1000 {
+        if win_PeekMessageW(addr, h, 0x0113, 0x0113, 1) != 0 {
             expect_num("animation timer ID", __raw.load64(msg, 16), 0x49554941)
-            let _ = DispatchMessageW(addr)
+            let _ = win_DispatchMessageW(addr)
             frames += 1
         }
         thread.sleep_ms(2)
         waits += 1
     }
+    assert win32.win_motion_running() == 0
+    frames
+}
+
+fn win_check_animation_timer(win: i64) with sys.Ffi, sys.Thread {
+    let h = ui.native_handle(win)
+    let frames = win_pump_motion(h)
     assert frames >= 2 && ui.anim_active_count() == 0
     expect_event(IUI_EV_ANIM, 43, win, 800)
     expect_num("completed opacity", ui.get_opacity(win), 800)
     check_alpha(win, 204)
-    thread.sleep_ms(64)
-    expect_num("idle WM_TIMER", PeekMessageW(addr, h, 0x0113, 0x0113, 1), 0)
+    win_assert_idle(h)
     ui.set_opacity(win, 1000)
     println(str.concat("PASS  layered window alpha, convergence, idle timer stopped, frames ", str.from_i64(frames)))
+}
+
+fn win_pill_top(wid: i64, pitch: i64) -> i64 {
+    win_render_client(wid, 100, 0, 0x171438, pitch)
+}
+
+fn win_make_selection(win: i64, root: i64, kind: i64) -> i64 {
+    let id = if kind == 0 { ui.list(root, 0) } else if kind == 1 { ui.grid(root, 2, 0) } else { ui.table(root, 0, 0) }
+    ui.set_flex(id, 0)
+    ui.set_size(id, 208, 208)
+    if kind == 2 { let _ = ui.table_add_col(id, "Name", 1) }
+    var row: i64 = 0
+    while row < 4 {
+        if kind == 2 { let _ = ui.table_add_row(id, "Item") }
+        else {
+            let item = if kind == 1 { IUI_RITEM_GRID } else { IUI_RITEM_ROW }
+            let _ = ui.add_rich_item(id, item, "", "Item", "", "", "", -1)
+        }
+        row += 1
+    }
+    ui.relayout(win)
+    ui.set_selected(id, 0)
+    ui.set_selection_animated(id, 1)
+    assert ui.is_selection_animated(id) == 1
+    id
+}
+
+fn win_check_pill(win: i64, root: i64, kind: i64) {
+    let id = win_make_selection(win, root, kind)
+    let hwnd = ui.native_handle(id)
+    let dpi = win_GetDpiForWindow(hwnd)
+    let pitch = if kind == 2 { 30 * dpi / 96 } else { 48 * dpi / 96 }
+    let header = if kind == 2 { 32 * dpi / 96 } else { 0 }
+    let origin = win_pill_top(id, pitch)
+    assert origin >= header && origin < header + pitch / 4 && win32.win_motion_running() == 0
+    let inset = if kind == 2 { 34 } else { 2 }
+    assert pixel(id, 3, inset) != 0x171438 // Rounded corner, outside the fill.
+    // Exercise both the native selection notification and the public setter.
+    if kind == 2 { ui.table_select_row(id, 3, 1) }
+    else {
+        let _ = win_SendMessageW(hwnd, 0x0186, 3, 0) // LB_SETCURSEL
+        let _ = win_SendMessageW(ui.native_handle(win), 0x0111, (1 << 16) | id, hwnd)
+    }
+    assert ui.get_selected(id) == 3 && win32.win_motion_running() == 1
+    expect_num("glide starts at previous selection", win_pill_top(id, pitch), origin)
+    win32.win_motion_step(16)
+    let first = win_pill_top(id, pitch)
+    ui.set_transform(id, 0, 0, 950)
+    expect_num("resize preserves mid-glide position", win_pill_top(id, pitch), first)
+    ui.set_transform(id, 0, 0, 1000)
+    win32.win_motion_step(16)
+    let second = win_pill_top(id, pitch)
+    assert first > origin && second > first && second < origin + 3 * pitch
+    ui.set_selected(id, 1)
+    expect_num("retarget preserves visual position", win_pill_top(id, pitch), second)
+    win32.win_motion_step(16)
+    let back = win_pill_top(id, pitch)
+    assert back < second && back > origin + pitch
+    win32.win_motion_step(69)
+    expect_num("settled selection", win_pill_top(id, pitch), origin + pitch)
+    ui.set_selected(id, 2)
+    assert win_pump_motion(ui.native_handle(win)) > 0
+    expect_num("timer-driven selection", win_pill_top(id, pitch), origin + 2 * pitch)
+    win_assert_idle(ui.native_handle(win))
+    ui.set_selected(id, 3)
+    ui.set_selected(id, -1)
+    assert win_pill_top(id, pitch) == -1 && win32.win_motion_running() == 0
+    ui.set_selected(id, 0)
+    ui.set_selected(id, 2)
+    win32.win_motion_step(8)
+    ui.set_reduced_motion(1)
+    expect_num("reduce during glide", win_pill_top(id, pitch), origin + 2 * pitch)
+    assert win32.win_motion_running() == 0
+    ui.set_selected(id, 0)
+    ui.set_selected(id, 3)
+    expect_num("reduced motion selection", win_pill_top(id, pitch), origin + 3 * pitch)
+    assert win32.win_motion_running() == 0
+    ui.set_reduced_motion(0)
+    ui.set_selected(id, 0)
+    ui.set_selection_animated(id, 0)
+    assert win32.win_motion_running() == 0
+    let center = if kind == 2 { 47 } else { 24 }
+    expect_num("static accent restored", pixel(id, 1, center), 0x222BC4)
+    ui.set_selection_animated(id, 1)
+    ui.set_selected(id, 2)
+    if kind == 2 { ui.table_clear(id) } else { ui.list_clear(id) }
+    assert win_pill_top(id, pitch) == -1 && win32.win_motion_running() == 0
+    ui.destroy_widget(id)
+}
+
+fn win_test_pills(win: i64, root: i64) {
+    ui.set_theme(win, IUI_THEME_ICHOR)
+    var kind: i64 = 0
+    while kind < 3 {
+        win_check_pill(win, root, kind)
+        kind += 1
+    }
+    // Share the clock across core and native slots, finishing in both orders.
+    let a = win_make_selection(win, root, 0)
+    let b = win_make_selection(win, root, 2)
+    ui.set_selected(a, 3)
+    ui.set_selected(b, 3)
+    let short = ui.anim_tween(b, IUI_ANIM_TX, 0, 8000, 16, IUI_EASE_LINEAR, 0)
+    win32.win_motion_step(16)
+    assert ui.anim_is_running(short) == 0 && ui.get_tx(b) == 8000 && win32.win_motion_running() == 1
+    ui.destroy_widget(a)
+    assert win32.win_motion_running() == 1
+    let longer = ui.anim_tween(b, IUI_ANIM_TX, 8000, 0, 100, IUI_EASE_LINEAR, 0)
+    win32.win_motion_step(69)
+    assert ui.anim_is_running(longer) == 1 && win32.win_motion_running() == 1
+    win32.win_motion_step(31)
+    assert ui.anim_is_running(longer) == 0 && ui.get_tx(b) == 0 && win32.win_motion_running() == 0
+    ui.destroy_widget(b)
+    println("PASS  list, grid and table pill pixels, glide, retarget, idle, reduced motion, clear")
+    let process = win_GetCurrentProcess()
+    let before = win_GetGuiResources(process, 0)
+    let live = ui.live_widget_count()
+    assert before > 0
+    var i: i64 = 0
+    while i < 500 {
+        kind = 0
+        while kind < 3 {
+            let id = win_make_selection(win, root, kind)
+            let hwnd = ui.native_handle(id)
+            ui.set_selected(id, 3)
+            win32.win_motion_step(16)
+            assert win32.win_motion_running() == 1
+            let y = if kind == 2 { 77 } else { 72 }
+            expect_num("intermediate pill paint", pixel(id, 100, y), 0x171438)
+            ui.destroy_widget(id)
+            assert win_IsWindow(hwnd) == 0 && win32.win_motion_running() == 0
+            kind += 1
+        }
+        i += 1
+    }
+    expect_num("live widgets after pill cycles", ui.live_widget_count(), live)
+    let after = win_GetGuiResources(process, 0)
+    println(str.concat("Pill GDI handles before ", str.from_i64(before)))
+    println(str.concat("Pill GDI handles after  ", str.from_i64(after)))
+    expect_num("500 pill cycles per kind GDI delta", after - before, 0)
+    win_assert_idle(ui.native_handle(win))
+    println("PASS  500 create/animate/paint/destroy cycles per list, grid and table, GDI delta 0")
 }
 
 fn populate_list(wid: i64, kind: i64) {
@@ -666,11 +1083,11 @@ fn populate_list(wid: i64, kind: i64) {
     }
     let hwnd = ui.native_handle(wid)
     let flags = 0x00200000 | 0x51 // WS_VSCROLL | LBS_NOTIFY | OWNERDRAWFIXED | HASSTRINGS
-    assert (GetWindowLongW(hwnd, -16) & flags) == flags
-    expect_num("LB_GETCOUNT", SendMessageW(hwnd, 0x018B, 0, 0), 60)
+    assert (win_GetWindowLongW(hwnd, -16) & flags) == flags
+    expect_num("LB_GETCOUNT", win_SendMessageW(hwnd, 0x018B, 0, 0), 60)
     ui.set_selected(wid, 30)
     ui.scroll_to_selected(wid)
-    expect_num("LB_GETTOPINDEX", SendMessageW(hwnd, 0x018E, 0, 0), 30)
+    expect_num("LB_GETTOPINDEX", win_SendMessageW(hwnd, 0x018E, 0, 0), 30)
 }
 
 // SetKeyboardState affects this thread's input queue only. Restore it
@@ -678,18 +1095,18 @@ fn populate_list(wid: i64, kind: i64) {
 fn ctrl_a(hwnd: i64) with sys.Ffi {
     let keys = __raw.stack_alloc(256)
     let addr = __raw.ptr_to_i64(keys)
-    assert GetKeyboardState(addr) != 0
+    assert win_GetKeyboardState(addr) != 0
     let saved = __raw.load8(keys, 0x11)
     __raw.store8(keys, 0x11, 0x80)
-    assert SetKeyboardState(addr) != 0
-    let _ = SendMessageW(hwnd, 0x0100, 0x41, 1)
+    assert win_SetKeyboardState(addr) != 0
+    let _ = win_SendMessageW(hwnd, 0x0100, 0x41, 1)
     __raw.store8(keys, 0x11, saved)
-    assert SetKeyboardState(addr) != 0
+    assert win_SetKeyboardState(addr) != 0
 }
 
 fn test_table_input(table: i64) with sys.Ffi {
     let h = ui.native_handle(table)
-    let _ = SendMessageW(h, 0x0115, 6, 0) // SB_TOP
+    let _ = win_SendMessageW(h, 0x0115, 6, 0) // SB_TOP
     ui.table_set_multi_select(table, 1)
     click(table, 10, 45)
     modified_click(table, 10, 105, 8) // MK_CONTROL
@@ -707,7 +1124,7 @@ fn test_table_input(table: i64) with sys.Ffi {
     ctrl_a(h)
     expect_num("Ctrl+A count", ui.table_selected_count(table), 10000)
     assert ui.table_is_selected(table, 9999) == 1
-    let _ = SendMessageW(h, 0x0115, 6, 0)
+    let _ = win_SendMessageW(h, 0x0115, 6, 0)
     let x = ui.rect_w(table) / 2
     click(table, x, 75)
     expect_num("plain click count", ui.table_selected_count(table), 1)
@@ -717,37 +1134,37 @@ fn test_table_input(table: i64) with sys.Ffi {
     ui.table_set_edit_event(table, 44)
     assert ui.table_begin_edit(table, 1, 0) == 0
     assert ui.table_begin_edit(table, 1, 1) == 1
-    let edit = GetWindow(h, 5) // GW_CHILD
-    assert IsWindow(edit) != 0 && GetFocus() == edit
+    let edit = win_GetWindow(h, 5) // GW_CHILD
+    assert win_IsWindow(edit) != 0 && win_GetFocus() == edit
     let text = __raw.stack_alloc(16)
     let addr = __raw.ptr_to_i64(text)
-    expect_num("prefill length", GetWindowTextW(edit, addr, 8), 3)
+    expect_num("prefill length", win_GetWindowTextW(edit, addr, 8), 3)
     assert __raw.load32(text, 0) == 0x006F0052 && __raw.load32(text, 4) == 0x77 // Row
     __raw.store32(text, 0, 0xD83D6587) // 文🐱 followed by NUL
     __raw.store32(text, 4, 0xDC31)
-    assert SetWindowTextW(edit, addr) != 0
-    let _ = SendMessageW(edit, 0x0100, 0x0D, 1)
+    assert win_SetWindowTextW(edit, addr) != 0
+    let _ = win_SendMessageW(edit, 0x0100, 0x0D, 1)
     expect_event(IUI_EV_CELL_EDIT, 44, table, 257)
-    assert IsWindow(edit) == 0 && ui.table_editing_row(table) == -1
+    assert win_IsWindow(edit) == 0 && ui.table_editing_row(table) == -1
     assert str.eq(ui.table_cell(table, 1, 1), "文🐱") == 1
     assert str.eq(ui.table_cell(table, 1, 0), "10001") == 1
     assert ui.table_last_edit_row(table) == 1 && ui.table_last_edit_col(table) == 1
 
-    let _ = SendMessageW(h, 0x0100, 0x71, 1) // F2
-    let second = GetWindow(h, 5)
-    assert IsWindow(second) != 0 && ui.table_editing_col(table) == 1
+    let _ = win_SendMessageW(h, 0x0100, 0x71, 1) // F2
+    let second = win_GetWindow(h, 5)
+    assert win_IsWindow(second) != 0 && ui.table_editing_col(table) == 1
     __raw.store32(text, 0, 0)
-    assert SetWindowTextW(second, addr) != 0
-    let _ = SendMessageW(second, 0x0100, 0x1B, 1)
-    assert IsWindow(second) == 0 && ui.table_editing_row(table) == -1
+    assert win_SetWindowTextW(second, addr) != 0
+    let _ = win_SendMessageW(second, 0x0100, 0x1B, 1)
+    assert win_IsWindow(second) == 0 && ui.table_editing_row(table) == -1
     assert str.eq(ui.table_cell(table, 1, 1), "文🐱") == 1
 
-    let _ = SendMessageW(h, 0x0203, 1, mouse_point(h, x, 105))
-    let third = GetWindow(h, 5)
-    assert IsWindow(third) != 0 && ui.table_editing_row(table) == 2
-    assert SetWindowTextW(third, addr) != 0
-    let _ = SetFocus(h)
-    assert IsWindow(third) == 0 && ui.table_editing_row(table) == -1
+    let _ = win_SendMessageW(h, 0x0203, 1, mouse_point(h, x, 105))
+    let third = win_GetWindow(h, 5)
+    assert win_IsWindow(third) != 0 && ui.table_editing_row(table) == 2
+    assert win_SetWindowTextW(third, addr) != 0
+    let _ = win_SetFocus(h)
+    assert win_IsWindow(third) == 0 && ui.table_editing_row(table) == -1
     assert str.eq(ui.table_cell(table, 2, 1), "Row") == 1
     expect_num("one committed cell event", cell_edits, 1)
     println("PASS  inline EDIT UTF-16 prefill/commit, F2/Escape and double-click/focus loss")
@@ -791,7 +1208,7 @@ fn test_views(win: i64, root: i64) {
     assert ui.table_sort_col(table) == 0 && ui.table_sort_asc(table) == 1
     assert str.eq(ui.table_cell(table, 0, 0), "10000") == 1
     assert str.eq(ui.table_cell(table, 9999, 0), "19999") == 1
-    let _ = SendMessageW(ui.native_handle(table), 0x0115, 7, 0) // WM_VSCROLL, SB_BOTTOM
+    let _ = win_SendMessageW(ui.native_handle(table), 0x0115, 7, 0) // WM_VSCROLL, SB_BOTTOM
     click(table, 10, 45)
     assert ui.get_selected(table) > 9800 && ui.get_selected(table) < 10000
     expect_event(IUI_EV_SELECT, 33, table, ui.get_selected(table))
@@ -840,7 +1257,7 @@ fn test_views(win: i64, root: i64) {
     colors.push(0x140C0B); colors.push(0xE0ECF2)
     colors.push(0x261B1A); colors.push(0x2E1E1E)
     colors.push(0x40342E); colors.push(0x282828)
-    let process = GetCurrentProcess()
+    let process = win_GetCurrentProcess()
     var before: i64 = 0
     var pass: i64 = 0
     while pass < 2 {
@@ -858,7 +1275,7 @@ fn test_views(win: i64, root: i64) {
         }
         // Let GDI cache fonts on the first pass. Repeating identical paints
         // must not increase the process's live GDI object count.
-        let objects = GetGuiResources(process, 0)
+        let objects = win_GetGuiResources(process, 0)
         if pass == 0 { before = objects; assert before > 0 }
         else { assert objects <= before }
         pass += 1
@@ -901,8 +1318,12 @@ fn test_message_loop() {
 }
 
 pub fn main() -> i64 {
+    let initial_hz = ui.display_refresh_hz()
     assert ui.platform() == IUI_PLAT_WINDOWS && ui.backend_active() == 1
+    expect_num("refresh rate before initialization", initial_hz, ui.display_refresh_hz())
     assert ui.is_headless() == 0
+    win_init_probes()
+    win_test_motion_init()
     main_tid = thread.current_id()
     ui.set_handler(on_event)
     let win = ui.window("IchorUI Windows production", 640, 880)
@@ -917,6 +1338,9 @@ pub fn main() -> i64 {
     test_split(root, 1)
     test_scrollbars(win, root)
     test_animation(win)
+    win_test_transforms(win, root)
+    win_test_hud()
+    win_test_pills(win, root)
     test_views(win, root)
     ui.close_window(win)
     ui.destroy_widget(win)

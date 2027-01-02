@@ -142,6 +142,10 @@ static mut g_release_dc: i64 = 0
 static mut g_get_long: i64 = 0
 static mut g_set_long: i64 = 0
 static mut g_set_layered: i64 = 0
+static mut g_window_rect: i64 = 0
+static mut g_user32_lib: i64 = 0
+static mut g_display_settings: i64 = 0
+static mut g_motion_pref: i64 = 0
 static mut g_show_scroll: i64 = 0
 static mut g_ticks: i64 = 0
 static mut g_text_metrics: i64 = 0
@@ -477,6 +481,7 @@ fn win32_wndproc(hwnd: i64, msg: i64, wparam: i64, lparam: i64) -> i64 {
                 }
             } else if (k == WK_LIST || k == WK_GRID) && code == 1 {
                 let idx = ffi_c4_i64(g_send_msg, ch_hwnd, LB_GETCURSEL, 0, 0)
+                win_sync_pill(wid)
                 if idx >= 0 {
                     L.set_selected(wid, idx)
                     emit_event(wid, WIN_EV_SELECT, eid, idx)
@@ -570,6 +575,25 @@ fn make_font(pt: i64, weight: i64, face: str) -> i64 with sys.Ffi {
     h
 }
 
+// The refresh-rate query can run before the UI is initialized.
+fn win_user_library() -> Ptr with sys.Ffi {
+    if g_user32_lib == 0 {
+        g_user32_lib = __raw.ptr_to_i64(__libc.win_load_lib("user32.dll"))
+        g_display_settings = wproc(__raw.i64_to_ptr(g_user32_lib), "EnumDisplaySettingsW")
+    }
+    __raw.i64_to_ptr(g_user32_lib)
+}
+
+// Initialize the core's lazy environment cache once in init. Native paint
+// callbacks can then read the live preference (including programmatic
+// changes) without reading the environment or maintaining a second cache.
+fn win_motion_preference(system_reduced: i64) -> i64 {
+    if system_reduced == 1 { win_iui.set_reduced_motion(1) }
+    win_iui.is_reduced_motion()
+}
+
+fn win_reduced_motion() -> i64 with sys.Ffi { ffi_c1_i64(g_motion_pref, 0) }
+
 pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_dispatch_fn = cb
     g_has_dispatch = 1
@@ -578,7 +602,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
 
     g_headless = win_iui.is_headless()
 
-    let h_u32 = __libc.win_load_lib("user32.dll")
+    let h_u32 = win_user_library()
     if __raw.is_null(h_u32) == 1 { return 0 }
     // Set this before loading controls or shell extensions. Hosts can have
     // already fixed process awareness, so also opt the UI thread into PMv2.
@@ -589,6 +613,17 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     }
     let thread_dpi = wproc(h_u32, "SetThreadDpiAwarenessContext")
     if thread_dpi != 0 { let _ = __raw.call_c1_i64(thread_dpi, -4) }
+    g_motion_pref = __raw.ptr_to_i64(__raw.fn_ptr(win_motion_preference))
+    let _ = win_iui.is_reduced_motion()
+    if os.has_env("ICHORUI_REDUCED_MOTION") == 0 {
+        let spi = wproc(h_u32, "SystemParametersInfoW")
+        let enabled = __raw.stack_alloc(4)
+        __raw.store32(enabled, 0, 1)
+        // SPI_GETCLIENTAREAANIMATION. A failed query leaves the default alone.
+        if spi != 0 && __raw.call_c4_i64(spi, 0x1042, 0, __raw.ptr_to_i64(enabled), 0) != 0 && __raw.load32(enabled, 0) == 0 {
+            let _ = ffi_c1_i64(g_motion_pref, 1)
+        }
+    }
     let h_gdi = __libc.win_load_lib("gdi32.dll")
     let h_k32 = __libc.win_load_lib("kernel32.dll")
     let h_cc = __libc.win_load_lib("comctl32.dll")
@@ -612,6 +647,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_get_long = wproc(h_u32, "GetWindowLongW")
     g_set_long = wproc(h_u32, "SetWindowLongW")
     g_set_layered = wproc(h_u32, "SetLayeredWindowAttributes")
+    g_window_rect = wproc(h_u32, "GetWindowRect")
     g_show_scroll = wproc(h_u32, "ShowScrollBar")
     g_ticks = wproc(h_k32, "GetTickCount64")
     g_text_metrics = wproc(h_gdi, "GetTextMetricsW")
@@ -725,7 +761,8 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     if g_set_cursor == 0 || g_cursor_pos == 0 || g_to_client == 0 || g_capture == 0 || g_get_capture == 0 ||
        g_release_capture == 0 || g_get_dc == 0 || g_release_dc == 0 || g_get_long == 0 || g_set_long == 0 ||
        g_set_layered == 0 || g_show_scroll == 0 || g_ticks == 0 || g_text_metrics == 0 || g_extent_ex == 0 || g_set_timer == 0 ||
-       g_kill_timer == 0 || g_set_subclass == 0 || g_def_subclass == 0 { return 0 }
+       g_kill_timer == 0 || g_set_subclass == 0 || g_def_subclass == 0 ||
+       g_set_win_pos == 0 || g_window_rect == 0 { return 0 }
     init_views(h_u32)
     g_a11y_name_key = utf16_alloc("Ichor.AccessibleName")
     g_a11y_role_key = utf16_alloc("Ichor.AccessibleRole")
@@ -770,6 +807,7 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
 
     g_timer_evs = Vec.with_capacity(16)
     g_timer_wins = Vec.with_capacity(16)
+    g_win_huds = Vec.with_capacity(4)
     g_win_ready = 1
     1
 }
@@ -849,7 +887,7 @@ pub fn create_widget(wid: i64) with sys.Ffi {
         }
         if owner != 0 { let _ = __raw.call_c2_i64(g_enable_win, owner, 0) }
         set_theme(wid, L.get_dark(wid))
-        if g_running != 0 && g_headless == 0 { win_show_hwnd(hwnd) }
+        if g_running != 0 && g_headless == 0 { win_show_hwnd(wid, hwnd) }
         return
     }
 
@@ -1023,6 +1061,7 @@ pub fn clear_items(wid: i64) with sys.Ffi {
         let _ = __raw.call_c4_i64(g_send_msg, h, CB_RESETCONTENT, 0, 0)
     } else if L.kind(wid) == WK_LIST || L.kind(wid) == WK_GRID {
         let _ = __raw.call_c4_i64(g_send_msg, h, LB_RESETCONTENT, 0, 0)
+        win_sync_pill(wid)
     }
 }
 
@@ -1039,35 +1078,106 @@ fn native_parent(wid: i64) -> i64 {
     p
 }
 
+// Round both edges before scaling. This preserves the layout solver's exact
+// bounds at identity, even for fractional DPI and scrolled descendants.
+fn win_position_child(wid: i64, hwnd: i64) with sys.Ffi {
+    let k = L.kind(wid)
+    var rh = if k == WK_TABS { 32 } else if k == WK_SELECT { 200 } else { L.rect_h(wid) }
+    var rw = L.rect_w(wid)
+    var x = L.abs_x(wid)
+    var y = L.abs_y(wid)
+    if k == WK_HSPLIT || k == WK_VSPLIT {
+        x += L.split_divider_x(wid)
+        y += L.split_divider_y(wid)
+        rw = L.split_divider_w(wid)
+        rh = L.split_divider_h(wid)
+    }
+    let dpi = dpi_of(wid)
+    var left = x * dpi / 96
+    var top = y * dpi / 96
+    var width = (x + rw) * dpi / 96 - left
+    var height = (y + rh) * dpi / 96 - top
+
+    // A popover or card and its contents are sibling HWNDs. Compose the
+    // transforms of flattened ancestors up to the native parent.
+    var p = wid
+    while p != 0 {
+        let scale = L.get_scale(p)
+        if scale != 1000 {
+            let ax = if p == wid { left } else { L.abs_x(p) * dpi / 96 }
+            let ay = if p == wid { top } else { L.abs_y(p) * dpi / 96 }
+            let aw = if p == wid { width } else { (L.abs_x(p) + L.rect_w(p)) * dpi / 96 - ax }
+            let ah = if p == wid { height } else { (L.abs_y(p) + L.rect_h(p)) * dpi / 96 - ay }
+            let dx = aw - aw * scale / 1000
+            let dy = ah - ah * scale / 1000
+            let anchor = L.get_transform_anchor(p)
+            left = ax + (left - ax) * scale / 1000 + (if anchor == IUI_ANCHOR_BOTTOM_RIGHT { dx } else { dx / 2 })
+            top = ay + (top - ay) * scale / 1000 + (if anchor == IUI_ANCHOR_BOTTOM_RIGHT { dy } else if anchor == IUI_ANCHOR_TOP { 0 } else { dy / 2 })
+            width = width * scale / 1000
+            height = height * scale / 1000
+        }
+        left += L.get_tx(p) * dpi / 96000
+        top += L.get_ty(p) * dpi / 96000
+        p = L.parent(p)
+        if L.kind(p) == WK_WINDOW || L.kind(p) == WK_SCROLL { break }
+    }
+    if L.kind(p) == WK_SCROLL {
+        left -= L.abs_x(p) * dpi / 96 + L.get_aux2_h(p)
+        top -= L.abs_y(p) * dpi / 96 + L.get_aux_h(p)
+    }
+    let _ = __raw.call_c7_i64(g_set_win_pos, hwnd, 0, left, top, width, height, 0x14) // NOZORDER | NOACTIVATE
+}
+
+fn win_move_subtree(id: i64) with sys.Ffi {
+    let hwnd = L.get_native_h(id)
+    if hwnd != 0 { win_position_child(id, hwnd) }
+    if L.kind(id) == WK_SCROLL { return }
+    var child = L.first_child(id)
+    while child != 0 {
+        win_move_subtree(child)
+        child = L.next_sibling(child)
+    }
+}
+
+// Move top-level frames by the change in visual offset. Keeping their outer
+// size intact avoids WM_SIZE feedback into the DPI-aware client layout.
+fn win_position_window(win: i64) with sys.Ffi {
+    let dx = scaled(win, L.get_tx(win)) / 1000
+    let dy = scaled(win, L.get_ty(win) + win_value(win, W_HUD_Y)) / 1000
+    let mx = dx - win_value(win, W_OFFSET_X)
+    let my = dy - win_value(win, W_OFFSET_Y)
+    if mx == 0 && my == 0 { return }
+    let hwnd = L.get_native_h(win)
+    let rect = __raw.stack_alloc(16)
+    if hwnd == 0 || __raw.call_c2_i64(g_window_rect, hwnd, __raw.ptr_to_i64(rect)) == 0 { return }
+    let x = __raw.load32(rect, 0) + mx
+    let y = __raw.load32(rect, 4) + my
+    win_store(win, W_OFFSET_X, dx)
+    win_store(win, W_OFFSET_Y, dy)
+    if __raw.call_c7_i64(g_set_win_pos, hwnd, 0, x, y, 0, 0, 0x15) == 0 {
+        win_store(win, W_OFFSET_X, dx - mx)
+        win_store(win, W_OFFSET_Y, dy - my)
+    }
+}
+
+pub fn set_widget_transform(id: i64, tx_fp: i64, ty_fp: i64, scale_permille: i64, anchor: i64) with sys.Ffi {
+    if g_win_ready == 0 || L.valid(id) == 0 { return }
+    L.set_transform(id, tx_fp, ty_fp, scale_permille)
+    L.set_transform_anchor(id, anchor)
+    if L.kind(id) == WK_WINDOW { win_position_window(id) }
+    else { win_move_subtree(id) }
+}
+
 fn apply_layout_rec(wid: i64) with sys.Ffi {
     if L.valid(wid) == 0 { return }
     let k = L.kind(wid)
     let h = L.get_native_h(wid)
-    if h != 0 && k != WK_WINDOW {
+    if h != 0 && k == WK_WINDOW { win_position_window(wid) }
+    else if h != 0 {
         let vis = L.is_effectively_visible(wid)
         let _ = __raw.call_c2_i64(g_show_win, h, if vis == 1 { 5 } else { 0 })
         if vis == 1 {
-            var rh = if k == WK_TABS { 32 } else if k == WK_SELECT { 200 } else { L.rect_h(wid) }
-            var rw = L.rect_w(wid)
-            var x = L.abs_x(wid)
-            var y = L.abs_y(wid)
-            if k == WK_HSPLIT || k == WK_VSPLIT {
-                x += L.split_divider_x(wid)
-                y += L.split_divider_y(wid)
-                rw = L.split_divider_w(wid)
-                rh = L.split_divider_h(wid)
-            }
-            let dpi = dpi_of(wid)
-            var left = x * dpi / 96
-            var top = y * dpi / 96
-            let width = (x + rw) * dpi / 96 - left
-            let height = (y + rh) * dpi / 96 - top
-            let p = native_parent(wid)
-            if L.kind(p) == WK_SCROLL {
-                left -= L.abs_x(p) * dpi / 96 + L.get_aux2_h(p)
-                top -= L.abs_y(p) * dpi / 96 + L.get_aux_h(p)
-            }
-            let _ = __raw.call_c6_i64(g_move_win, h, left, top, width, height, 1)
+            win_position_child(wid, h)
             if k == WK_SCROLL { update_viewport(wid) }
         }
     }
@@ -1142,6 +1252,7 @@ pub fn set_selected(wid: i64, idx: i64) with sys.Ffi {
         let _ = __raw.call_c4_i64(g_send_msg, h, CB_SETCURSEL, idx, 0)
     } else if L.kind(wid) == WK_LIST || L.kind(wid) == WK_GRID {
         let _ = __raw.call_c4_i64(g_send_msg, h, LB_SETCURSEL, idx, 0)
+        win_sync_pill(wid)
     } else if L.kind(wid) == WK_TABLE || L.kind(wid) == WK_TREE {
         if L.kind(wid) == WK_TREE { L.tree_set_selected_node(wid, L.tree_vis_node(wid, idx)) }
         reveal_selection(wid)
@@ -1193,7 +1304,7 @@ pub fn set_theme(win: i64, theme: i64) with sys.Ffi {
     if hwnd == 0 { return }
     let dark = if theme == 0 || theme == 3 { 0 } else { 1 }
     refresh_controls(win, 0)
-    // Windows 11 native immersive dark titlebar + HUD rounded corners & Acrylic backdrop
+    // Keep the HUD's solid theme surface and request only rounded corners.
     if g_dwm_set_attr != 0 {
         let val = __raw.stack_alloc(8)
         __raw.store32(val, 0, dark)
@@ -1201,8 +1312,6 @@ pub fn set_theme(win: i64, theme: i64) with sys.Ffi {
         if L.get_hud(win) == 1 {
             __raw.store32(val, 0, 2) // DWMWCP_ROUND
             let _ = __raw.call_c4_i64(g_dwm_set_attr, hwnd, 33, __raw.ptr_to_i64(val), 4)
-            __raw.store32(val, 0, 3) // DWMSBT_TRANSIENTWINDOW (Acrylic)
-            let _ = __raw.call_c4_i64(g_dwm_set_attr, hwnd, 38, __raw.ptr_to_i64(val), 4)
         }
     }
     let _ = __raw.call_c3_i64(g_inval_rect, hwnd, 0, 1)
@@ -1362,7 +1471,14 @@ fn pump_messages() with sys.Ffi {
     __raw.free(msg)
 }
 
-fn win_show_hwnd(hwnd: i64) with sys.Ffi {
+fn win_uses_hud_motion(win: i64) -> i64 {
+    if L.get_hud(win) == 1 || L.get_borderless(win) == 1 || win_value(win, W_HUD_PHASE) != 0 { return 1 }
+    0
+}
+
+fn win_show_hwnd(win: i64, hwnd: i64) with sys.Ffi {
+    if win_uses_hud_motion(win) == 1 { win_transition_hud(win, hwnd, 1) }
+    if g_headless == 1 { return }
     let _ = __raw.call_c2_i64(g_show_win, hwnd, 5)
     let _ = __raw.call_c1_i64(g_update_win, hwnd)
 }
@@ -1395,7 +1511,7 @@ pub fn run(win: i64) -> i64 {
         if L.is_window_open(i) == 1 && win_value(i, W_VISIBLE) == 1 {
             if i != win { L.request_layout(i) }
             let hwnd = L.get_native_h(i)
-            if hwnd != 0 { win_show_hwnd(hwnd) }
+            if hwnd != 0 { win_show_hwnd(i, hwnd) }
         }
         i += 1
     }
@@ -1528,10 +1644,9 @@ pub fn show_window(win: i64) with sys.Ffi {
     let hwnd = L.get_native_h(win)
     win_store(win, W_VISIBLE, 1)
     sync_modal_owner(L.modal_parent(win))
-    if hwnd != 0 && g_headless == 0 {
-        let _ = __raw.call_c2_i64(g_show_win, hwnd, 5)
-        if g_set_fg_win != 0 { let _ = __raw.call_c1_i64(g_set_fg_win, hwnd) }
-    }
+    if hwnd == 0 { return }
+    win_show_hwnd(win, hwnd)
+    if g_headless == 0 && g_set_fg_win != 0 { let _ = __raw.call_c1_i64(g_set_fg_win, hwnd) }
 }
 
 pub fn hide_window(win: i64) with sys.Ffi {
@@ -1539,7 +1654,9 @@ pub fn hide_window(win: i64) with sys.Ffi {
     let hwnd = L.get_native_h(win)
     win_store(win, W_VISIBLE, 0)
     sync_modal_owner(L.modal_parent(win))
-    if hwnd != 0 && g_headless == 0 { let _ = __raw.call_c2_i64(g_show_win, hwnd, 0) }
+    if hwnd == 0 { return }
+    if win_uses_hud_motion(win) == 1 { win_transition_hud(win, hwnd, -1) }
+    else if g_headless == 0 { let _ = __raw.call_c2_i64(g_show_win, hwnd, 0) }
 }
 
 pub fn is_window_visible(win: i64) -> i64 { win_value(win, W_VISIBLE) }
@@ -1629,7 +1746,16 @@ const W_TRAY_EV: i64 = 80
 const W_TRAY_ADDED: i64 = 88
 const W_HOTKEY: i64 = 96
 const W_DRAINING: i64 = 104
-const W_STATE_BYTES: i64 = 112
+const W_OFFSET_X: i64 = 112
+const W_OFFSET_Y: i64 = 120
+const W_HUD_PHASE: i64 = 128 // 1 entering, -1 exiting, 0 idle
+const W_HUD_AGE: i64 = 136
+const W_HUD_ALPHA: i64 = 144
+const W_HUD_Y: i64 = 152
+const W_HUD_FROM_ALPHA: i64 = 160
+const W_HUD_FROM_Y: i64 = 168
+const W_STATE_BYTES: i64 = 176
+static mut g_win_huds: Vec = 0
 
 fn win_value(win: i64, field: i64) -> i64 with sys.Ffi {
     let state = L.get_aux_h(win)
@@ -1649,6 +1775,7 @@ fn attach_window(win: i64, hwnd: i64) with sys.Ffi {
     __raw.memset(state, 0, W_STATE_BYTES)
     __raw.store64(state, W_HWND, hwnd)
     __raw.store64(state, W_VISIBLE, 1)
+    __raw.store64(state, W_HUD_ALPHA, 255)
     L.set_aux_h(win, __raw.ptr_to_i64(state))
     if g_post_lock != 0 {
         let _ = __raw.call_c1_i64(g_lock_ex, g_post_lock)
@@ -1811,6 +1938,7 @@ static mut gp_draw: i64 = 0
 static mut gp_interpolation: i64 = 0
 static mut gp_pixel_offset: i64 = 0
 static mut gp_smoothing: i64 = 0
+static mut gp_clip_rect: i64 = 0
 static mut gp_brush: i64 = 0
 static mut gp_delete_brush: i64 = 0
 static mut gp_rect: i64 = 0
@@ -1846,6 +1974,7 @@ fn init_gdiplus() with sys.Ffi {
         gp_interpolation = wproc(gp, "GdipSetInterpolationMode")
         gp_pixel_offset = wproc(gp, "GdipSetPixelOffsetMode")
         gp_smoothing = wproc(gp, "GdipSetSmoothingMode")
+        gp_clip_rect = wproc(gp, "GdipSetClipRectI")
         gp_brush = wproc(gp, "GdipCreateSolidFill")
         gp_delete_brush = wproc(gp, "GdipDeleteBrush")
         gp_rect = wproc(gp, "GdipFillRectangleI")
@@ -2091,6 +2220,7 @@ static mut g_view_set_scroll: i64 = 0
 static mut g_view_get_scroll: i64 = 0
 
 fn init_views(user: Ptr) with sys.Ffi {
+    g_win_pills = Vec.with_capacity(8)
     g_view_set_scroll = wproc(user, "SetScrollInfo")
     g_view_get_scroll = wproc(user, "GetScrollInfo")
 }
@@ -2131,7 +2261,10 @@ fn view_scroll(wid: i64, target: i64) with sys.Ffi {
     let top = scroll_position(target, count, page)
     L.set_aux_h(wid, top)
     set_scroll_range(wid, 1, count, page, top)
-    if L.kind(wid) == WK_TABLE { position_editor(wid) }
+    if L.kind(wid) == WK_TABLE {
+        position_editor(wid)
+        win_sync_pill(wid)
+    }
     invalidate(hwnd)
 }
 
@@ -2214,12 +2347,15 @@ fn paint_table(wid: i64, dc: i64, w: i64, h: i64) {
     let n = L.table_row_count(wid)
     var row = L.get_aux_h(wid)
     var y = head
+    let pill = win_pill_state(wid)
     while row < n && y < h {
         let selected = L.table_is_selected(wid, row)
-        if selected == 1 {
+        // Multi-selection retains a static highlight for secondary rows.
+        if selected == 1 && (pill == 0 || row != L.get_selected(wid)) {
             fill_rect(dc, 0, y, w, rh, palette(wid, 4))
             fill_rect(dc, 0, y, scaled(wid, 3), rh, accent)
         }
+        if pill != 0 { win_paint_pill(wid, pill, dc, row, 0, y, w, rh) }
         // One model lookup per visible row. Parse its tab separators once.
         let cells = L.table_row_raw(wid, row)
         let len = str.len(cells)
@@ -2348,6 +2484,7 @@ fn view_click(wid: i64, hwnd: i64, x: i64, y: i64, mods: i64, msg: i64) {
                 L.table_toggle_row(wid, row)
                 table_store(wid, T_ANCHOR, row)
             }
+            win_sync_pill(wid)
             invalidate(hwnd)
             emit_event(wid, WIN_EV_SELECT, L.get_ev_id(wid), row)
             return
@@ -2526,9 +2663,11 @@ fn draw_list(info: i64) -> i64 with sys.Ffi {
     let pad = scaled(wid, 10)
     let bold = ui_font(wid, 1)
     let small = win_value(L.window_of(wid), W_SMALL)
-    fill_rect(dc, x, y, w, h, palette(wid, if sel == 1 { 4 } else { 0 }))
+    let pill = win_pill_state(wid)
+    fill_rect(dc, x, y, w, h, palette(wid, if sel == 1 && pill == 0 { 4 } else { 0 }))
     if idx >= L.item_count(wid) { return 1 }
-    if sel == 1 { fill_rect(dc, x, y, scaled(wid, 3), h, palette(wid, 3)) }
+    if pill != 0 { win_paint_pill(wid, pill, dc, idx, x, y, w, h) }
+    else if sel == 1 { fill_rect(dc, x, y, scaled(wid, 3), h, palette(wid, 3)) }
     let title = L.item_text(wid, idx)
     if L.item_kind(wid, idx) == RITEM_SECTION {
         draw_text(dc, title, x + pad, y, w - pad * 2, h, bold, palette(wid, 7), 0)
@@ -2692,9 +2831,13 @@ fn control_proc(hwnd: i64, message: i64, wp: i64, lp: i64, subclass: i64, data: 
     let msg = message & 0xFFFFFFFF
     if g_scroll_sync != hwnd && (msg == WM_SIZE || msg == 12 || msg == 0xC2 || msg == LB_ADDSTRING || msg == LB_RESETCONTENT || msg == WM_SETFONT) {
         let wid = ffi_c1_i64(g_get_ctl_id, hwnd)
-        if L.get_native_h(wid) == hwnd && (L.kind(wid) == WK_LIST || L.kind(wid) == WK_TEXTAREA) {
+        let k = L.kind(wid)
+        if L.get_native_h(wid) == hwnd && (k == WK_LIST || k == WK_GRID || k == WK_TEXTAREA) {
             let result = ffi_c4_i64(g_def_subclass, hwnd, msg, wp, lp)
-            if L.get_native_h(wid) == hwnd { native_scrollbars(wid, hwnd) }
+            if L.get_native_h(wid) == hwnd {
+                if k != WK_GRID { native_scrollbars(wid, hwnd) }
+                if L.is_selection_animated(wid) == 1 { win_sync_pill(wid) }
+            }
             return result
         }
     }
@@ -2879,6 +3022,7 @@ fn remove_controls(wid: i64, destroy_hwnd: i64) with sys.Ffi {
     let win = L.window_of(wid)
     if L.get_focused_wid(win) == wid { L.set_focused_wid(win, 0) }
     if wid == g_clip_search { g_clip_search = 0; clip_replace_query("") }
+    win_dispose_pill(wid)
     if L.kind(wid) == WK_RICHTEXT { dispose_richtext(wid) }
     if L.kind(wid) == WK_TABLE { dispose_table(wid) }
     if L.kind(wid) == WK_HSPLIT || L.kind(wid) == WK_VSPLIT { stop_drag(hwnd) }
@@ -2925,6 +3069,7 @@ fn window_destroyed(win: i64, hwnd: i64) {
     }
     if g_popup_win == win { clear_popup() }
     if win_value(win, W_TRAY_ADDED) != 0 { set_tray(win, "", 0) }
+    win_forget_hud(win)
     remove_controls(win, 0)
     set_metadata(hwnd, g_a11y_name_key, "")
     set_metadata(hwnd, g_a11y_role_key, "")
@@ -2946,8 +3091,8 @@ fn window_destroyed(win: i64, hwnd: i64) {
         }
     }
     if g_anim_hwnd == hwnd {
-        set_anim_running(0)
-        if g_active_win != 0 { set_anim_running(win_iui.anim_active_count()) }
+        win_stop_clock()
+        set_anim_running(win_iui.anim_active_count())
     }
     emit_event(win, WIN_EV_CLOSE, L.get_ev_id(win), 0)
     if L.open_window_count() <= 0 {
@@ -2996,41 +3141,148 @@ fn erase_window(hwnd: i64, dc: i64) -> i64 with sys.Ffi {
 static mut g_anim_hwnd: i64 = 0
 static mut g_last_tick: i64 = 0
 
+fn win_stop_clock() with sys.Ffi {
+    if g_anim_hwnd == 0 { return }
+    let _ = __raw.call_c2_i64(g_kill_timer, g_anim_hwnd, ANIM_TIMER_ID)
+    g_anim_hwnd = 0
+}
+
+pub fn win_motion_running() -> i64 { if g_anim_hwnd != 0 { 1 } else { 0 } }
+
+pub fn win_motion_interval(hz: i64) -> i64 {
+    if hz < 60 { return 16 }
+    let ms = 1000 / hz
+    if ms < 4 { 4 } else { ms }
+}
+
 pub fn set_anim_running(active: i64) with sys.Ffi {
-    if active <= 0 {
-        if g_anim_hwnd != 0 {
-            let _ = __raw.call_c2_i64(g_kill_timer, g_anim_hwnd, ANIM_TIMER_ID)
-            g_anim_hwnd = 0
-        }
+    if g_win_ready == 0 || g_headless == 1 { return }
+    if active <= 0 && win_iui.anim_active_count() == 0 && win_pills_active() == 0 && g_win_huds.len() == 0 {
+        win_stop_clock()
         return
     }
     if g_anim_hwnd != 0 { return }
     let hwnd = L.get_native_h(g_active_win)
     if hwnd == 0 { return }
+    let interval = win_motion_interval(display_refresh_hz())
     g_last_tick = __raw.call_c0_i64(g_ticks)
-    if __raw.call_c4_i64(g_set_timer, hwnd, ANIM_TIMER_ID, 16, 0) != 0 { g_anim_hwnd = hwnd }
+    if __raw.call_c4_i64(g_set_timer, hwnd, ANIM_TIMER_ID, interval, 0) != 0 { g_anim_hwnd = hwnd }
 }
 
 fn animation_tick(hwnd: i64) {
     if hwnd != g_anim_hwnd { return }
     let now = ffi_c0_i64(g_ticks)
     let dt = now - g_last_tick
-    if dt <= 0 { return }
     g_last_tick = now
+    win_motion_step(dt)
+}
+
+pub fn win_motion_step(dt_ms: i64) {
+    if g_win_ready == 0 { return }
+    let dt = if dt_ms < 1 { 1 } else if dt_ms > 100 { 100 } else { dt_ms }
+    win_step_pills(dt)
+    win_step_huds(dt)
     let _ = win_iui.anim_step(dt)
+}
+
+// The transient HUD fade multiplies the user's opacity without changing it.
+fn win_apply_alpha(id: i64, hwnd: i64) with sys.Ffi {
+    let style = __raw.call_c2_i64(g_get_long, hwnd, -20)
+    if (style & WS_EX_LAYERED) == 0 {
+        let _ = __raw.call_c3_i64(g_set_long, hwnd, -20, style | WS_EX_LAYERED)
+    }
+    let alpha = (L.get_opacity(id) * win_value(id, W_HUD_ALPHA) + 500) / 1000
+    let _ = __raw.call_c4_i64(g_set_layered, hwnd, 0, alpha, 2)
+}
+
+fn win_forget_hud(win: i64) {
+    if win_value(win, W_HUD_PHASE) == 0 { return }
+    win_store(win, W_HUD_PHASE, 0)
+    var i: i64 = 0
+    while i < g_win_huds.len() {
+        if g_win_huds[i] == win {
+            let last = g_win_huds.pop()
+            if i < g_win_huds.len() { g_win_huds[i] = last }
+            break
+        }
+        i += 1
+    }
+    if g_win_huds.len() == 0 { set_anim_running(0) }
+}
+
+fn win_hud_frame(win: i64, hwnd: i64, alpha: i64, y: i64) with sys.Ffi {
+    win_store(win, W_HUD_ALPHA, alpha)
+    win_store(win, W_HUD_Y, y)
+    win_apply_alpha(win, hwnd)
+    win_position_window(win)
+}
+
+fn win_finish_hud(win: i64, hwnd: i64, phase: i64) with sys.Ffi {
+    win_forget_hud(win)
+    if phase < 0 && g_headless == 0 {
+        let _ = __raw.call_c2_i64(g_show_win, hwnd, 0)
+        // SW_HIDE can synchronously run a blur handler that reopens the HUD.
+        if L.get_native_h(win) != hwnd || win_value(win, W_VISIBLE) == 1 { return }
+    }
+    win_hud_frame(win, hwnd, 255, 0)
+}
+
+fn win_transition_hud(win: i64, hwnd: i64, phase: i64) with sys.Ffi {
+    if g_headless == 1 || win_reduced_motion() == 1 {
+        win_finish_hud(win, hwnd, phase)
+        return
+    }
+    let old = win_value(win, W_HUD_PHASE)
+    if old == phase { return }
+    if old == 0 {
+        // W_VISIBLE expresses intent before run(), when the HWND is hidden.
+        let visible = (__raw.call_c2_i64(g_get_long, hwnd, -16) & WS_VISIBLE) != 0
+        if phase > 0 && visible { return }
+        if phase < 0 && !visible { return }
+        if phase > 0 { win_hud_frame(win, hwnd, 0, 6000) }
+        g_win_huds.push(win)
+    }
+    // Reverse in place from the currently displayed frame.
+    win_store(win, W_HUD_PHASE, phase)
+    win_store(win, W_HUD_AGE, 0)
+    win_store(win, W_HUD_FROM_ALPHA, win_value(win, W_HUD_ALPHA))
+    win_store(win, W_HUD_FROM_Y, win_value(win, W_HUD_Y))
+    set_anim_running(1)
+    if g_anim_hwnd == 0 { win_finish_hud(win, hwnd, phase) }
+}
+
+fn win_step_huds(dt: i64) with sys.Ffi {
+    var i = g_win_huds.len()
+    while i > 0 {
+        i -= 1
+        if i >= g_win_huds.len() { continue }
+        let win = g_win_huds[i]
+        let hwnd = L.get_native_h(win)
+        let phase = win_value(win, W_HUD_PHASE)
+        let age = win_value(win, W_HUD_AGE) + dt
+        let alpha = win_value(win, W_HUD_FROM_ALPHA)
+        let y = win_value(win, W_HUD_FROM_Y)
+        win_store(win, W_HUD_AGE, age)
+        if win_reduced_motion() == 1 {
+            win_finish_hud(win, hwnd, phase)
+        } else if phase > 0 {
+            let t = win_spring(age, 140)
+            win_hud_frame(win, hwnd, alpha + (255 - alpha) * t / 1000, y * (1000 - t) / 1000)
+            if age >= 140 { win_forget_hud(win) }
+        } else if age >= 90 {
+            win_hud_frame(win, hwnd, 0, y)
+            win_finish_hud(win, hwnd, phase)
+        } else {
+            win_hud_frame(win, hwnd, alpha * (90 - age) / 90, y)
+        }
+    }
 }
 
 pub fn set_widget_opacity(id: i64, permille: i64) with sys.Ffi {
     L.set_opacity(id, permille)
     let hwnd = L.get_native_h(id)
     if hwnd == 0 { return }
-    if L.kind(id) == WK_WINDOW {
-        let style = __raw.call_c2_i64(g_get_long, hwnd, -20)
-        if (style & WS_EX_LAYERED) == 0 {
-            let _ = __raw.call_c3_i64(g_set_long, hwnd, -20, style | WS_EX_LAYERED)
-        }
-        let _ = __raw.call_c4_i64(g_set_layered, hwnd, 0, (L.get_opacity(id) * 255 + 500) / 1000, 2)
-    }
+    if L.kind(id) == WK_WINDOW { win_apply_alpha(id, hwnd) }
     let _ = __raw.call_c3_i64(g_inval_rect, hwnd, 0, 1)
 }
 
@@ -3142,6 +3394,7 @@ const T_EDITOR: i64 = 0
 const T_ANCHOR: i64 = 8
 const T_COLUMN: i64 = 16
 const T_WHEEL: i64 = 24
+const T_PILL: i64 = 32
 
 fn table_value(id: i64, offset: i64) -> i64 {
     let state = L.get_aux2_h(id)
@@ -3155,8 +3408,8 @@ fn table_store(id: i64, offset: i64, value: i64) with sys.Ffi {
 }
 
 fn init_table_state(id: i64) with sys.Ffi {
-    let state = __raw.alloc(32)
-    __raw.memset(state, 0, 32)
+    let state = __raw.alloc(40)
+    __raw.memset(state, 0, 40)
     L.set_aux2_h(id, __raw.ptr_to_i64(state))
     table_store(id, T_ANCHOR, -1)
     table_store(id, T_COLUMN, -1)
@@ -3174,6 +3427,7 @@ fn dispose_table(id: i64) {
 pub fn update_table_selection(id: i64) with sys.Ffi {
     if L.kind(id) != WK_TABLE { return }
     table_store(id, T_ANCHOR, L.get_selected(id))
+    win_sync_pill(id)
     invalidate(L.get_native_h(id))
 }
 
@@ -3385,7 +3639,10 @@ pub fn set_widget_scrollbar_style(id: i64, style: i64) with sys.Ffi {
     if k == WK_SCROLL { update_viewport(id); apply_layout_rec(L.first_child(id)) }
     else if k == WK_TABLE || k == WK_TREE { update_view(id) }
     else if k == WK_RICHTEXT { reflow_richtext(id) }
-    else if k == WK_LIST || k == WK_TEXTAREA { native_scrollbars(id, hwnd) }
+    else if k == WK_LIST || k == WK_TEXTAREA {
+        native_scrollbars(id, hwnd)
+        if k == WK_LIST { win_sync_pill(id) }
+    }
     else { return }
     invalidate(hwnd)
 }
@@ -3664,6 +3921,201 @@ fn rich_message(id: i64, hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64 {
     1
 }
 
-pub fn set_widget_transform(id: i64, tx_fp: i64, ty_fp: i64, scale_permille: i64, anchor: i64) with sys.Ffi {}
-pub fn set_widget_sel_anim(id: i64, on: i64) with sys.Ffi {}
-pub fn display_refresh_hz() -> i64 with sys.Ffi { 60 }
+// Critically damped step response 1 - (1 + z) exp(-z), z = 7t.
+// Approximate exp(-z/128) by its [1/1] Padé form, then square seven
+// times. Fixed-point arithmetic keeps the native clock free of CRT imports.
+fn win_spring(elapsed: i64, duration: i64) -> i64 {
+    if elapsed >= duration { return 1000 }
+    if elapsed <= 0 { return 0 }
+    let z = elapsed * 7000000 / duration
+    var decay = (256000000 - z) * 1000000 / (256000000 + z)
+    var i: i64 = 0
+    while i < 7 {
+        decay = (decay * decay + 500000) / 1000000
+        i += 1
+    }
+    1000 - ((1000000 + z) * decay + 500000000) / 1000000000
+}
+
+// Three (x, y, width, height) rectangles in thousandths of a device pixel.
+// Store content coordinates so native scrolling moves the entire trajectory.
+const P_CUR: i64 = 0
+const P_FROM: i64 = 32
+const P_GOAL: i64 = 64
+const P_ROW: i64 = 96
+const P_AGE: i64 = 104
+const P_SLOT: i64 = 112 // one-based index in the active set, zero when settled
+const P_BYTES: i64 = 120
+static mut g_win_pills: Vec = 0
+
+fn win_pill_state(id: i64) -> i64 {
+    let k = L.kind(id)
+    if k == WK_TABLE { return table_value(id, T_PILL) }
+    if k == WK_LIST || k == WK_GRID { return L.get_aux2_h(id) }
+    0
+}
+
+fn win_pills_active() -> i64 {
+    if g_win_ready == 0 { return 0 }
+    g_win_pills.len()
+}
+
+fn win_stop_pill(p: Ptr) with sys.Ffi {
+    let slot = __raw.load64(p, P_SLOT)
+    if slot == 0 { return }
+    __raw.store64(p, P_SLOT, 0)
+    let last = g_win_pills.pop()
+    if slot <= g_win_pills.len() {
+        g_win_pills[slot - 1] = last
+        __raw.store64(__raw.i64_to_ptr(win_pill_state(last)), P_SLOT, slot)
+    }
+    if g_win_pills.len() == 0 { set_anim_running(0) }
+}
+
+fn win_snap_pill(p: Ptr) with sys.Ffi {
+    __raw.memcpy(p, __raw.add(p, P_GOAL), 32)
+    win_stop_pill(p)
+}
+
+fn win_dispose_pill(id: i64) with sys.Ffi {
+    let addr = win_pill_state(id)
+    if addr == 0 { return }
+    win_stop_pill(__raw.i64_to_ptr(addr))
+    if L.kind(id) == WK_TABLE { table_store(id, T_PILL, 0) }
+    else { L.set_aux2_h(id, 0) }
+    free_buffer(addr)
+}
+
+fn win_sync_pill(id: i64) with sys.Ffi {
+    let addr = win_pill_state(id)
+    if addr == 0 { return }
+    let p = __raw.i64_to_ptr(addr)
+    let hwnd = L.get_native_h(id)
+    let prev = __raw.load64(p, P_ROW)
+    let table = L.kind(id) == WK_TABLE
+    // The native LISTBOX has no selection after LB_RESETCONTENT even if
+    // the model still remembers its old index.
+    let row = if table { L.get_selected(id) } else { ffi_c4_i64(g_send_msg, hwnd, LB_GETCURSEL, 0, 0) }
+    let count = if table { L.table_row_count(id) } else { L.item_count(id) }
+    if row < 0 || row >= count {
+        __raw.store64(p, P_ROW, -1)
+        win_stop_pill(p)
+        if prev >= 0 { invalidate(hwnd) }
+        return
+    }
+    let rh = if table { view_row_height(id) } else { row_height(id) }
+    let dx = scaled(id, 3)
+    let dy = scaled(id, 2)
+    let w = view_extent(hwnd, 8) - dx * 2
+    let h = rh - dy * 2
+    let animate = g_headless == 0 && win_reduced_motion() == 0 && prev >= 0
+    if animate && prev == row && __raw.load64(p, P_GOAL + 16) == w * 1000 && __raw.load64(p, P_GOAL + 24) == h * 1000 { return }
+    __raw.store64(p, P_ROW, row)
+    __raw.store64(p, P_GOAL, dx * 1000)
+    __raw.store64(p, P_GOAL + 8, (row * rh + dy) * 1000)
+    __raw.store64(p, P_GOAL + 16, w * 1000)
+    __raw.store64(p, P_GOAL + 24, h * 1000)
+    if animate && prev != row {
+        // Retarget from the visible subpixel rectangle, including mid-glide.
+        __raw.memcpy(__raw.add(p, P_FROM), p, 32)
+        __raw.store64(p, P_AGE, 0)
+        if __raw.load64(p, P_SLOT) == 0 {
+            g_win_pills.push(id)
+            __raw.store64(p, P_SLOT, g_win_pills.len())
+            set_anim_running(1)
+            if g_anim_hwnd == 0 { win_snap_pill(p) }
+        }
+    } else if animate && __raw.load64(p, P_SLOT) != 0 {
+        // A concurrent width animation should not interrupt the vertical glide.
+        __raw.store64(p, P_FROM + 16, w * 1000)
+        __raw.store64(p, P_CUR + 16, w * 1000)
+    } else {
+        win_snap_pill(p)
+    }
+    invalidate(hwnd)
+}
+
+fn win_step_pills(dt: i64) with sys.Ffi {
+    var i = win_pills_active()
+    while i > 0 {
+        i -= 1
+        let id = g_win_pills[i]
+        let p = __raw.i64_to_ptr(win_pill_state(id))
+        let age = __raw.load64(p, P_AGE) + dt
+        __raw.store64(p, P_AGE, age)
+        let t = if win_reduced_motion() == 1 { 1000 } else { win_spring(age, 85) }
+        var off: i64 = 0
+        while off < 32 {
+            let start = __raw.load64(p, P_FROM + off)
+            let goal = __raw.load64(p, P_GOAL + off)
+            __raw.store64(p, P_CUR + off, start + (goal - start) * t / 1000)
+            off += 8
+        }
+        if t == 1000 { win_stop_pill(p) }
+        invalidate(L.get_native_h(id))
+    }
+}
+
+// WM_DRAWITEM can repaint a single row. Clip the same rounded shape to
+// each intersecting row so the next item never overwrites earlier text.
+fn win_paint_pill(id: i64, addr: i64, dc: i64, row: i64, x: i64, y: i64, w: i64, h: i64) with sys.Ffi {
+    let p = __raw.i64_to_ptr(addr)
+    if __raw.load64(p, P_ROW) < 0 { return }
+    // The preference can change between WM_TIMER and WM_DRAWITEM.
+    if __raw.load64(p, P_SLOT) != 0 && win_reduced_motion() == 1 {
+        win_snap_pill(p)
+    }
+    let top = y + (__raw.load64(p, P_CUR + 8) + 500) / 1000 - row * h
+    let height = (__raw.load64(p, P_CUR + 24) + 500) / 1000
+    if top >= y + h || top + height <= y { return }
+    let left = x + (__raw.load64(p, P_CUR) + 500) / 1000
+    let width = (__raw.load64(p, P_CUR + 16) + 500) / 1000
+    if width <= 0 || height <= 0 { return }
+    let color = palette(id, 4)
+    let gfx = gp_graphics(dc)
+    var painted: i64 = 0
+    if gfx != 0 {
+        if gp_smoothing != 0 { let _ = __raw.call_c2_i32(gp_smoothing, gfx, 4) }
+        if gp_clip_rect != 0 && (__raw.call_c6_i64(gp_clip_rect, gfx, x, y, w, h, 1) & 0xFFFFFFFF) == 0 {
+            let diameter = scaled(id, 14)
+            painted = canvas_shape(gfx, CANVAS_RRECT, left, top, width, height, if diameter < width { diameter } else { width }, 0xFF000000 | color)
+        }
+        let _ = __raw.call_c1_i32(gp_delete_graphics, gfx)
+    }
+    if painted == 0 {
+        let a = if top < y { y } else { top }
+        let b = if top + height > y + h { y + h } else { top + height }
+        fill_rect(dc, left, a, width, b - a, color)
+    }
+}
+
+pub fn set_widget_sel_anim(id: i64, on: i64) with sys.Ffi {
+    let k = L.kind(id)
+    let hwnd = L.get_native_h(id)
+    if hwnd == 0 || (k != WK_LIST && k != WK_GRID && k != WK_TABLE) { return }
+    if on == 0 { win_dispose_pill(id) }
+    else {
+        if win_pill_state(id) == 0 {
+            let p = __raw.alloc(P_BYTES)
+            __raw.memset(p, 0, P_BYTES)
+            __raw.store64(p, P_ROW, -1)
+            if k == WK_TABLE { table_store(id, T_PILL, __raw.ptr_to_i64(p)) }
+            else { L.set_aux2_h(id, __raw.ptr_to_i64(p)) }
+        }
+        win_sync_pill(id)
+    }
+    invalidate(hwnd)
+}
+
+pub fn display_refresh_hz() -> i64 with sys.Ffi {
+    if g_user32_lib == 0 && __raw.target_os() == 3 { let _ = win_user_library() }
+    if g_display_settings == 0 { return 60 }
+    let mode = __raw.stack_alloc(220)
+    __raw.memset(mode, 0, 220)
+    __raw.store32(mode, 68, 220) // WORD dmSize = 220, WORD dmDriverExtra = 0
+    if __raw.call_c3_i64(g_display_settings, 0, -1, __raw.ptr_to_i64(mode)) == 0 { return 60 }
+    let hz = __raw.load32(mode, 184) & 0xFFFFFFFF
+    if hz < 60 { return 60 }
+    if hz > 240 { return 240 }
+    hz
+}
