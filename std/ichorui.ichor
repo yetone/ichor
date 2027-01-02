@@ -2378,6 +2378,32 @@ pub fn register_hotkey(win: i64, mods: i64, keycode: i64, ev_id: i64) -> i64 {
     0
 }
 
+pub fn set_hotkey_capture(win: i64, on: i64, ev_id: i64) with sys.Ffi {
+    if g_backend_ok == 0 { return }
+    if __raw.target_os() == 1 { mac.set_hotkey_capture(win, on, ev_id) }
+}
+
+pub fn accessibility_granted() -> i64 with sys.Ffi {
+    if g_backend_ok == 0 { return 1 }
+    if __raw.target_os() == 1 { return mac.accessibility_granted() }
+    1
+}
+
+fn backend_request_accessibility() -> i64 with sys.Ffi {
+    if g_backend_ok == 0 { return 1 }
+    if __raw.target_os() == 1 { return mac.request_accessibility() }
+    1
+}
+
+pub fn request_accessibility() -> i64 {
+    if g_backend_ok == 0 { return 1 }
+    let ok = backend_request_accessibility()
+    if ok == 0 && iui_target_os() == 1 {
+        let _ = open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+    }
+    ok
+}
+
 pub fn set_tray(win: i64, title: str, ev_id: i64) with sys.Ffi {
     if g_backend_ok == 0 { return }
     let os_id = __raw.target_os()

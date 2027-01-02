@@ -398,3 +398,53 @@ test("Bun can scan and migrate the same fixture twice", {
   assert.equal(run(["migrate-config"], options).scripts.copied, 1);
   assert.equal(run(["migrate-config"], options).scripts.skipped, 1);
 });
+
+test("migrate-all --stream emits live progress lines and bundles prebuilt extensions without npm", t => {
+  const { config, prefs, env, out } = fixture(t);
+  plist(join(prefs, "com.raycast.macos.plist"), "<key>raycastPreferredWindowMode</key><string>compact</string>");
+  put(join(config, "scripts/hello.sh"), script, 0o755);
+  const extDir = join(config, "extensions", uuid);
+  // Simulate a Raycast Store pre-bundled extension whose package.json declares
+  // dependencies already inlined into run.js; npm must not even be invoked.
+  put(join(extDir, "package.json"), JSON.stringify({
+    name: "prebuilt", title: "Prebuilt", commands: [{ name: "run", mode: "no-view" }],
+    dependencies: { "@raycast/api": "^1.0.0", "nonexistent-inline-dep": "^9.9.9" },
+  }));
+  put(join(extDir, "run.js"), command);
+  const result = spawnSync("node", [join(here, "migrate.mjs"), "migrate-all", "--stream"], {
+    env, cwd: env.HOME, encoding: "utf8", timeout: 30000,
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const lines = result.stdout.trim().split("\n").map(l => JSON.parse(l));
+  assert(lines.length >= 3, "expected progress lines before final result");
+  assert(lines.slice(0, -1).every(l => typeof l.progress === "string" && l.progress.length > 0));
+  const final = lines.at(-1);
+  assert.equal(final.scripts.copied, 1);
+  assert.equal(final.installed, 1);
+  assert.equal(final.failed, 0);
+  assert.equal(final.preferences.compact, true);
+  assert.deepEqual(readdirSync(join(out, "raycast-extensions")), ["prebuilt"]);
+});
+
+test("read-only bundled ext_worker uses writable ICHORCAST_RUNTIME_DIR without mutating app bundle", t => {
+  const { config, env, out } = fixture(t);
+  extension(join(config, "extensions", uuid), "bundled-ok");
+  const roWorker = join(env.HOME, "AppBundleWorker");
+  mkdirSync(roWorker, { recursive: true });
+  for (const f of ["bootstrap.mjs", "installer.mjs", "migrate.mjs", "native.mjs", "package.json", "package-lock.json"]) {
+    put(join(roWorker, f), readFileSync(join(here, f)), 0o444);
+  }
+  // Point writable runtime cache to existing node_modules via symlink inside test HOME,
+  // proving installer/migrate never attempt to write into roWorker.
+  const rtCache = join(out, "ext_runtime");
+  mkdirSync(rtCache, { recursive: true });
+  symlinkSync(join(here, "node_modules"), join(rtCache, "node_modules"), "dir");
+  const result = spawnSync("node", [join(roWorker, "migrate.mjs"), "migrate-extensions", "--only", "local"], {
+    env, cwd: env.HOME, encoding: "utf8", timeout: 30000,
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.installed, 1);
+  assert.equal(existsSync(join(roWorker, "node_modules")), false);
+  assert.deepEqual(readdirSync(join(out, "raycast-extensions")), ["bundled-ok"]);
+});

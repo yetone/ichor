@@ -77,6 +77,11 @@ pub const RC_EV_MNU_MIGRATE: i64    = 151
 // 150..155 are also used by the desktop extension bridge.
 const RC_EV_POP_HIDDEN: i64        = 156
 const RC_EV_TOAST_HIDDEN: i64      = 157
+const RC_EV_MIG_POLL: i64          = 158
+const RC_EV_PREF_HK_REC: i64       = 159
+const RC_EV_PREF_HK_RST: i64       = 160
+const RC_EV_HOTKEY_CAP: i64        = 161
+const RC_EV_PREF_AX: i64           = 162
 
 // Navigation Stack View IDs
 pub const VIEW_ROOT: i64          = 0
@@ -128,6 +133,14 @@ pub const ST_MIG_DONE: i64 = 167
 const ST_HUD_ROOT: i64 = 168
 const ST_HERO_SHOWN: i64 = 169
 const ST_LIVE: i64 = 170
+const ST_PREF_HK_BTN: i64 = 171
+const ST_PREF_HINT: i64 = 172
+const ST_HK_MODS: i64 = 173
+const ST_HK_CODE: i64 = 174
+const ST_HK_CAP: i64 = 175
+const ST_PREF_AX_SUB: i64 = 176
+const ST_PREF_AX_BTN: i64 = 177
+const ST_LAST_SLOT: i64 = 177
 
 // Root Item Kinds
 const IK_SECTION: i64  = 0
@@ -175,6 +188,7 @@ const CMD_FX_RATES: i64    = 31
 const CMD_THEMES: i64      = 32
 const CMD_CHECK_UPDATE: i64 = 33
 const CMD_MIGRATE: i64      = 34
+const CMD_ACCESSIBILITY: i64 = 35
 
 // ===========================================================================
 // State Slot Indices (allocated via ui.state_new in build_app — 100% Wasm32-safe!)
@@ -838,8 +852,22 @@ pub fn push_view(new_v: i64) {
     if new_v == VIEW_THEMES {
         ui.state_set(ST_THEME_PREV, ui.state_get(ST_THEME_ID))
     }
+    if new_v == VIEW_PREFS {
+        refresh_hotkey_ui()
+        refresh_accessibility_ui()
+    }
     if new_v == VIEW_KILL_PROC { refresh_processes() }
-    if new_v == VIEW_MIGRATE { let _ = migrate.scan() }
+    if new_v == VIEW_MIGRATE {
+        if ui.is_headless() == 0 && (ui.platform() == IUI_PLAT_MACOS || ui.platform() == IUI_PLAT_LINUX) {
+            if migrate.is_busy() == 0 {
+                if migrate.start_async(0, "", "", RC_EV_MIG_POLL) == 1 {
+                    ui.set_loading(ui.state_get(ST_WIN), 1)
+                }
+            }
+        } else {
+            let _ = migrate.scan()
+        }
+    }
     if new_v == VIEW_EXT_RUN {
         let ph = ui.state_get(ST_PLUG_H)
         plugins.run_extension(ph, ui.state_get(ST_CCTX), ui.state_get(ST_ACTIVE_EXT), "", ui.now_unix())
@@ -853,6 +881,7 @@ pub fn push_view(new_v: i64) {
 }
 
 fn pop_view() {
+    cancel_hotkey_capture()
     leave_clipboard()
     close_popover()
     if ui.state_get(ST_CUR_VIEW) == VIEW_THEMES {
@@ -1387,10 +1416,133 @@ fn win_layout_hint(lid: i64) -> str {
     "Quarter"
 }
 
+fn hotkey_key_name(code: i64) -> str {
+    if code == 49 { return "Space" }
+    if code == 36 { return "↵" }
+    if code == 48 { return "⇥" }
+    if code == 51 { return "⌫" }
+    if code == 50 { return "`" }
+    if code == 0 { return "A" }
+    if code == 1 { return "S" }
+    if code == 2 { return "D" }
+    if code == 3 { return "F" }
+    if code == 4 { return "H" }
+    if code == 5 { return "G" }
+    if code == 6 { return "Z" }
+    if code == 7 { return "X" }
+    if code == 8 { return "C" }
+    if code == 9 { return "V" }
+    if code == 11 { return "B" }
+    if code == 12 { return "Q" }
+    if code == 13 { return "W" }
+    if code == 14 { return "E" }
+    if code == 15 { return "R" }
+    if code == 16 { return "Y" }
+    if code == 17 { return "T" }
+    if code == 31 { return "O" }
+    if code == 32 { return "U" }
+    if code == 34 { return "I" }
+    if code == 35 { return "P" }
+    if code == 37 { return "L" }
+    if code == 38 { return "J" }
+    if code == 40 { return "K" }
+    if code == 45 { return "N" }
+    if code == 46 { return "M" }
+    if code == 18 { return "1" }
+    if code == 19 { return "2" }
+    if code == 20 { return "3" }
+    if code == 21 { return "4" }
+    if code == 23 { return "5" }
+    if code == 22 { return "6" }
+    if code == 26 { return "7" }
+    if code == 28 { return "8" }
+    if code == 25 { return "9" }
+    if code == 29 { return "0" }
+    if code == 27 { return "-" }
+    if code == 24 { return "=" }
+    if code == 33 { return "[" }
+    if code == 30 { return "]" }
+    if code == 42 { return "\\" }
+    if code == 41 { return ";" }
+    if code == 39 { return "'" }
+    if code == 43 { return "," }
+    if code == 47 { return "." }
+    if code == 44 { return "/" }
+    if code == 122 { return "F1" }
+    if code == 120 { return "F2" }
+    if code == 99 { return "F3" }
+    if code == 118 { return "F4" }
+    if code == 96 { return "F5" }
+    if code == 97 { return "F6" }
+    if code == 98 { return "F7" }
+    if code == 100 { return "F8" }
+    if code == 101 { return "F9" }
+    if code == 109 { return "F10" }
+    if code == 103 { return "F11" }
+    if code == 111 { return "F12" }
+    ui.str_concat("Key#", ui.str_from_i64(code))
+}
+
+fn format_hotkey(mods: i64, code: i64) -> str {
+    ui.fmt_begin()
+    if (mods & 4) != 0 { ui.fmt_str("⌃") }
+    if (mods & 1) != 0 { ui.fmt_str("⌥") }
+    if (mods & 8) != 0 { ui.fmt_str("⇧") }
+    if (mods & 2) != 0 { ui.fmt_str("⌘") }
+    ui.fmt_str(" ")
+    ui.fmt_str(hotkey_key_name(code))
+    ui.fmt_end()
+}
+
+fn refresh_hotkey_ui() {
+    let cap = ui.state_get(ST_HK_CAP)
+    let mods = ui.state_get(ST_HK_MODS)
+    let code = ui.state_get(ST_HK_CODE)
+    let lbl = format_hotkey(mods, code)
+    let btn = ui.state_get(ST_PREF_HK_BTN)
+    if btn > 0 {
+        ui.set_text(btn, if cap == 1 { "Press shortcut…" } else { lbl })
+    }
+    let hint = ui.state_get(ST_PREF_HINT)
+    if hint > 0 {
+        ui.set_text(hint, ui.str_concat(lbl, " Toggle   ·   ⌘K Actions   ·   ~th Themes   ·   ⇥ Quick AI"))
+    }
+}
+
+fn cancel_hotkey_capture() {
+    if ui.state_get(ST_HK_CAP) == 0 { return }
+    let win = ui.state_get(ST_WIN)
+    ui.state_set(ST_HK_CAP, 0)
+    ui.set_hotkey_capture(win, 0, 0)
+    let _ = ui.register_hotkey(win, ui.state_get(ST_HK_MODS), ui.state_get(ST_HK_CODE), RC_EV_HOTKEY)
+    refresh_hotkey_ui()
+}
+
+fn refresh_accessibility_ui() {
+    let sub = ui.state_get(ST_PREF_AX_SUB)
+    let btn = ui.state_get(ST_PREF_AX_BTN)
+    if sub <= 0 || btn <= 0 { return }
+    if ui.platform() != IUI_PLAT_MACOS {
+        ui.set_text(sub, "Not required on this platform")
+        ui.set_text(btn, "Ready ✓")
+        return
+    }
+    if ui.accessibility_granted() == 1 {
+        ui.set_text(sub, "Granted · Window Management & instant paste ready")
+        ui.set_text(btn, "Granted ✓")
+    } else {
+        ui.set_text(sub, "Required for Window Management & instant paste")
+        ui.set_text(btn, "Grant Access…")
+    }
+}
+
 fn rebuild_window_mgmt(q: str) {
     let lw = ui.state_get(ST_MAIN_LIST)
     let ql = ui.str_lower_slot(0, q)
     row_push(lw, IUI_RITEM_SECTION, IK_SECTION, 0, "", "Window Management (16 Native OS Layouts)", "", "", "", -1)
+    if ui.platform() == IUI_PLAT_MACOS && ui.accessibility_granted() == 0 {
+        row_push(lw, IUI_RITEM_ROW, IK_CMD, 0, "@lock", "Grant Accessibility Permission", "Open System Settings → Privacy & Security → Accessibility", "Setup", "", 0xE05263)
+    }
     var lid: i64 = 1
     while lid <= 16 {
         let nm = win_layout_name(lid)
@@ -1971,6 +2123,17 @@ fn migration_selected() -> i64 {
     ui.arr_get(ui.state_get(ST_ROW_IDX), sel)
 }
 
+fn finish_migration(op: i64, ok: i64) {
+    ui.set_loading(ui.state_get(ST_WIN), 0)
+    if op >= 2 && ui.platform() != IUI_PLAT_WEB { ext.register_store() }
+    ui.state_set(ST_MIG_DONE, store.pref_get_i64("raycast_migrated", 0))
+    if ui.state_get(ST_CUR_VIEW) == VIEW_MIGRATE {
+        ui.set_text(ui.state_get(ST_SEARCH), "")
+        rebuild_active_view()
+    }
+    show_toast(if ok == 1 { 0 } else { 2 }, if ok == 0 { "See migration report" } else if op == 0 { "Scan complete" } else { "Migration complete" })
+}
+
 fn run_migration(i: i64) {
     if i == 5 {
         let hide = 1 - ui.state_get(ST_MIG_DISMISSED)
@@ -1978,6 +2141,10 @@ fn run_migration(i: i64) {
         ui.state_set(ST_MIG_DISMISSED, hide)
         rebuild_active_view()
         show_toast(1, if hide == 1 { "Suggestion hidden" } else { "Dismissal cleared" })
+        return
+    }
+    if migrate.is_busy() == 1 {
+        show_toast(1, "Migration already running…")
         return
     }
     let win = ui.state_get(ST_WIN)
@@ -2000,6 +2167,32 @@ fn run_migration(i: i64) {
         }
         if str.len(file) == 0 { return }
     }
+    // Never block the native macOS/Linux GUI main thread while running Node/npm/esbuild.
+    if ui.is_headless() == 0 && (ui.platform() == IUI_PLAT_MACOS || ui.platform() == IUI_PLAT_LINUX) {
+        if i == 4 {
+            let local_st = migrate.import_rayconfig_file_local(file)
+            if local_st <= 1 {
+                finish_migration(4, local_st)
+                return
+            }
+            if migrate.start_async(4, file, migrate.report(), RC_EV_MIG_POLL) == 1 {
+                ui.set_loading(win, 1)
+                let sel = migration_selected()
+                migration_detail(if sel >= 0 { sel } else { 4 })
+                return
+            }
+            finish_migration(4, 0)
+            return
+        }
+        if migrate.start_async(i, "", "", RC_EV_MIG_POLL) == 1 {
+            ui.set_loading(win, 1)
+            let sel = migration_selected()
+            migration_detail(if sel >= 0 { sel } else { 0 })
+            return
+        }
+        finish_migration(i, 0)
+        return
+    }
     ui.set_loading(win, 1)
     let ok = if i == 0 { migrate.scan() }
         else if i == 1 { migrate.migrate_config() }
@@ -2008,12 +2201,7 @@ fn run_migration(i: i64) {
         else if i == 4 && ui.platform() == IUI_PLAT_WEB { migrate.import_rayconfig_json(file) }
         else if i == 4 { migrate.import_rayconfig_file(file) }
         else { migrate.migrate_all() }
-    ui.set_loading(win, 0)
-    if i >= 2 && ui.platform() != IUI_PLAT_WEB { ext.register_store() }
-    ui.state_set(ST_MIG_DONE, store.pref_get_i64("raycast_migrated", 0))
-    ui.set_text(ui.state_get(ST_SEARCH), "")
-    rebuild_active_view()
-    show_toast(if ok == 1 { 0 } else { 2 }, if ok == 0 { "See migration report" } else if i == 0 { "Scan complete" } else { "Migration complete" })
+    finish_migration(i, ok)
 }
 
 fn rebuild_active_view() {
@@ -2374,6 +2562,16 @@ fn execute_builtin_cmd(act: i64) {
     if act == CMD_THEMES { push_view(VIEW_THEMES); return }
     if act == CMD_CHECK_UPDATE { open_updates(); return }
     if act == CMD_MIGRATE { push_view(VIEW_MIGRATE); return }
+    if act == CMD_ACCESSIBILITY {
+        if ui.accessibility_granted() == 1 {
+            show_toast(0, "Accessibility permission already granted")
+        } else {
+            let _ = ui.request_accessibility()
+            show_toast(1, "Enable IchorCast in Accessibility Settings")
+        }
+        refresh_accessibility_ui()
+        return
+    }
     if act == CMD_CONFETTI {
         ui.trigger_confetti(ui.state_get(ST_WIN))
         show_toast(1, "Confetti!")
@@ -2497,6 +2695,16 @@ fn execute_selected(secondary: i64) {
             show_toast(0, ui.str_concat("Opened ", ui.sarr_get(ui.state_get(ST_QL_NAME), idx)))
         }
     } else if v == VIEW_WINDOW_MGMT {
+        if idx == 0 {
+            let _ = ui.request_accessibility()
+            show_toast(1, "Enable IchorCast in Accessibility Settings")
+            return
+        }
+        if ui.platform() == IUI_PLAT_MACOS && ui.accessibility_granted() == 0 {
+            let _ = ui.request_accessibility()
+            show_toast(1, "Enable IchorCast in Accessibility Settings")
+            return
+        }
         let msg = ui.tile_window(idx)
         show_toast(1, ui.str_concat(win_layout_name(idx), ui.str_concat(" — ", msg)))
     } else if v == VIEW_FILE_SEARCH {
@@ -3085,6 +3293,17 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
         push_view(VIEW_MIGRATE)
         return
     }
+    if ev_id == RC_EV_MIG_POLL {
+        let mst = migrate.poll_async()
+        if mst == 1 && ui.state_get(ST_CUR_VIEW) == VIEW_MIGRATE {
+            let sel = migration_selected()
+            migration_detail(if sel >= 0 { sel } else { 0 })
+        } else if mst == 2 || mst == 3 {
+            finish_migration(migrate.last_op(), if mst == 2 { 1 } else { 0 })
+        }
+        return
+    }
+    if evk == IUI_EV_CLOSE { migrate.cancel_async() }
     if view == VIEW_MIGRATE && evk != IUI_EV_TIMER {
         if ev_id == RC_EV_TOOL_BTN1 || ev_id == RC_EV_MIG_ALL { run_migration(6); return }
         if ev_id == RC_EV_TOOL_BTN2 || ev_id == RC_EV_MIG_FILE { run_migration(4); return }
@@ -3154,6 +3373,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     // 1-Second Real OS Timer: Pomodoro + Toast Auto-Dismiss + Live FX TTL Refresh
     if ev_id == RC_EV_TICK {
         sync_update(if updater.poll_check() == RC_EV_UPD_RESP { 1 } else { 0 })
+        if ui.state_get(ST_CUR_VIEW) == VIEW_PREFS { refresh_accessibility_ui() }
         let fxb = ui.state_get(ST_FX_BOOT)
         if ui.is_headless() == 0 && (fxb == 0 || fxb == 1) {
             let cctx = ui.state_get(ST_CCTX)
@@ -3472,6 +3692,67 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
         if evk == IUI_EV_CHANGE { clip.set_exclusions(ui.get_text(ui.state_get(ST_CLIP_APPS))) }
         return
     }
+    if ev_id == RC_EV_PREF_HK_REC {
+        let win = ui.state_get(ST_WIN)
+        if ui.state_get(ST_HK_CAP) == 1 {
+            cancel_hotkey_capture()
+            show_toast(1, "Hotkey recording cancelled")
+        } else {
+            ui.state_set(ST_HK_CAP, 1)
+            ui.set_hotkey_capture(win, 1, RC_EV_HOTKEY_CAP)
+            refresh_hotkey_ui()
+            show_toast(1, "Press desired shortcut (Esc to cancel)")
+        }
+        return
+    }
+    if ev_id == RC_EV_PREF_HK_RST {
+        let win = ui.state_get(ST_WIN)
+        ui.state_set(ST_HK_CAP, 0)
+        ui.set_hotkey_capture(win, 0, 0)
+        ui.state_set(ST_HK_MODS, 1)
+        ui.state_set(ST_HK_CODE, 49)
+        store.pref_set_i64("hotkey_mods", 1)
+        store.pref_set_i64("hotkey_code", 49)
+        let _ = ui.register_hotkey(win, 1, 49, RC_EV_HOTKEY)
+        refresh_hotkey_ui()
+        show_toast(0, "Hotkey reset · ⌥ Space")
+        return
+    }
+    if ev_id == RC_EV_HOTKEY_CAP {
+        let win = ui.state_get(ST_WIN)
+        ui.state_set(ST_HK_CAP, 0)
+        if val < 0 {
+            let _ = ui.register_hotkey(win, ui.state_get(ST_HK_MODS), ui.state_get(ST_HK_CODE), RC_EV_HOTKEY)
+            refresh_hotkey_ui()
+            show_toast(1, "Hotkey recording cancelled")
+            return
+        }
+        let mods = val >> 16
+        let code = val & 0xFFFF
+        if ui.register_hotkey(win, mods, code, RC_EV_HOTKEY) == 1 || ui.is_headless() == 1 {
+            ui.state_set(ST_HK_MODS, mods)
+            ui.state_set(ST_HK_CODE, code)
+            store.pref_set_i64("hotkey_mods", mods)
+            store.pref_set_i64("hotkey_code", code)
+            refresh_hotkey_ui()
+            show_toast(0, ui.str_concat("Hotkey updated · ", format_hotkey(mods, code)))
+        } else {
+            let _ = ui.register_hotkey(win, ui.state_get(ST_HK_MODS), ui.state_get(ST_HK_CODE), RC_EV_HOTKEY)
+            refresh_hotkey_ui()
+            show_toast(2, "Shortcut in use by system — try another")
+        }
+        return
+    }
+    if ev_id == RC_EV_PREF_AX {
+        if ui.accessibility_granted() == 1 {
+            show_toast(0, "Accessibility permission already granted")
+        } else {
+            let _ = ui.request_accessibility()
+            show_toast(1, "Enable IchorCast in Accessibility Settings")
+        }
+        refresh_accessibility_ui()
+        return
+    }
     if ev_id == RC_EV_PREF_CLR {
         clip.clear(0)
         ui.state_set(ST_CH_CNT, 0)
@@ -3480,7 +3761,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
         return
     }
     if ev_id == RC_EV_MNU_PREFS { push_view(VIEW_PREFS); return }
-    if ev_id == RC_EV_MNU_QUIT { ui.quit(ui.state_get(ST_WIN)); return }
+    if ev_id == RC_EV_MNU_QUIT { migrate.cancel_async(); ui.quit(ui.state_get(ST_WIN)); return }
 }
 
 // ===========================================================================
@@ -3500,9 +3781,14 @@ pub fn build_app() -> i64 {
     ui.set_theme(win, init_theme)
 
     var si: i64 = 0
-    while si <= ST_LIVE { let _ = ui.state_new(0); si += 1 }
+    while si <= ST_LAST_SLOT { let _ = ui.state_new(0); si += 1 }
     var ss: i64 = 0
-    while ss <= 8 { let _ = ui.str_state_new(""); ss += 1 }
+    while ss <= 10 { let _ = ui.str_state_new(""); ss += 1 }
+    let init_hk_mods = store.pref_get_i64("hotkey_mods", 1)
+    let init_hk_code = store.pref_get_i64("hotkey_code", 49)
+    ui.state_set(ST_HK_MODS, if init_hk_mods > 0 { init_hk_mods } else { 1 })
+    ui.state_set(ST_HK_CODE, if init_hk_code >= 0 { init_hk_code } else { 49 })
+    ui.state_set(ST_HK_CAP, 0)
 
     ui.state_set(ST_MIG_DETECTED, migrate.detect_raycast())
     ui.state_set(ST_MIG_DISMISSED, store.pref_get_i64("raycast_migrate_dismissed", 0))
@@ -3511,7 +3797,7 @@ pub fn build_app() -> i64 {
     ui.state_set(ST_WIN, win)
     ui.state_set(ST_THEME_ID, init_theme)
     ui.state_set(ST_THEME_PREV, -1)
-    updater.configure("yetone/ichor", "0.42.2", "ichorcast", "IchorCast")
+    updater.configure("yetone/ichor", "0.42.3", "ichorcast", "IchorCast")
     // Browser releases share this repository and can take over /releases/latest.
     updater.set_feed_url("https://api.github.com/repos/yetone/ichor/releases?per_page=10")
     updater.set_signing_public_key("8651f2bd3adb270c419b077d42348129b3af87eee335deb4f96ce6cfca4367ad")
@@ -3617,6 +3903,7 @@ pub fn build_app() -> i64 {
     // Register Full Built-in IchorCast Command Palette (Disciplined 6-Tone Apple × Linear Satin Palette)
     reg_cmd("Clipboard History", "Search, preview, pin & paste clipboard", "clipboard copy paste history", "@clipboard", 0xD9822B, CMD_CLIPBOARD, "cb")
     reg_cmd("Migrate from Raycast", "Import settings, scripts & extensions", "migrate raycast rayconfig import", "@download", themes.accent(init_theme), CMD_MIGRATE, "mg")
+    reg_cmd("Accessibility Permissions", "Grant macOS Accessibility access for Window Management", "accessibility permission privacy window settings", "@lock", 0xE05263, CMD_ACCESSIBILITY, "ax")
     reg_cmd("Search Emoji & Symbols", "8-column Unicode emoji & symbol picker", "emoji icon unicode symbol smiley", "@smile", 0xE05D6F, CMD_EMOJI, "em")
     reg_cmd("Window Management", "16 native OS window tiling layouts", "window tile split half maximize center", "@layout", 0x3B82F6, CMD_WIN_MGMT, "wm")
     reg_cmd("Ask AI (Quick AI Chat)", "Live Ollama / OpenAI chat (or press Tab)", "ai chat ask llm ollama gpt", "@sparkles", 0x7C5CE8, CMD_AI_CHAT, "ai")
@@ -3906,8 +4193,8 @@ pub fn build_app() -> i64 {
     ui.set_scrollbar_style(pref_scroll, IUI_SCROLL_THIN)
     ui.set_visible(pref_scroll, 0)
     let pref_box = ui.vstack(pref_scroll)
-    ui.set_padding_xy(pref_box, 22, 16)
-    ui.set_gap(pref_box, 12)
+    ui.set_padding_xy(pref_box, 20, 12)
+    ui.set_gap(pref_box, 10)
 
     // Section 1: APPEARANCE
     let s_app = ui.label(pref_box, "APPEARANCE")
@@ -3917,8 +4204,8 @@ pub fn build_app() -> i64 {
     ui.set_surface(s_app, IUI_SURF_DETAIL_META)
 
     let c_app = ui.card(pref_box)
-    ui.set_padding_xy(c_app, 16, 12)
-    ui.set_gap(c_app, 10)
+    ui.set_padding_xy(c_app, 16, 10)
+    ui.set_gap(c_app, 8)
 
     let p_th_row = ui.hstack(c_app)
     ui.set_align(p_th_row, IUI_ALIGN_CENTER)
@@ -3963,8 +4250,25 @@ pub fn build_app() -> i64 {
     ui.set_surface(s_win, IUI_SURF_DETAIL_META)
 
     let c_win = ui.card(pref_box)
-    ui.set_padding_xy(c_win, 16, 12)
-    ui.set_gap(c_win, 10)
+    ui.set_padding_xy(c_win, 16, 10)
+    ui.set_gap(c_win, 8)
+
+    let p_hk_row = ui.hstack(c_win)
+    ui.set_align(p_hk_row, IUI_ALIGN_CENTER)
+    ui.set_gap(p_hk_row, 8)
+    let p_hk_txt = ui.vstack(p_hk_row)
+    ui.set_flex(p_hk_txt, 1); ui.set_padding(p_hk_txt, 0); ui.set_gap(p_hk_txt, 2)
+    let p_hk_lbl = ui.label(p_hk_txt, "IchorCast Hotkey")
+    ui.set_font_size(p_hk_lbl, 13); ui.set_bold(p_hk_lbl, 1); ui.set_height(p_hk_lbl, 18)
+    let p_hk_sub = ui.label(p_hk_txt, "Click to record a custom global summon shortcut")
+    ui.set_font_size(p_hk_sub, 11); ui.set_height(p_hk_sub, 16); ui.set_surface(p_hk_sub, IUI_SURF_DETAIL_META)
+    let p_hk_btn = ui.button(p_hk_row, format_hotkey(ui.state_get(ST_HK_MODS), ui.state_get(ST_HK_CODE)), RC_EV_PREF_HK_REC)
+    ui.set_size(p_hk_btn, 136, 28)
+    let p_hk_rst = ui.button(p_hk_row, "Reset", RC_EV_PREF_HK_RST)
+    ui.set_size(p_hk_rst, 64, 28)
+    ui.state_set(ST_PREF_HK_BTN, p_hk_btn)
+
+    let _ = ui.separator(c_win)
 
     let p_bl_row = ui.hstack(c_win)
     ui.set_align(p_bl_row, IUI_ALIGN_CENTER)
@@ -4020,8 +4324,25 @@ pub fn build_app() -> i64 {
     ui.set_surface(s_sys, IUI_SURF_DETAIL_META)
 
     let c_sys = ui.card(pref_box)
-    ui.set_padding_xy(c_sys, 16, 12)
-    ui.set_gap(c_sys, 10)
+    ui.set_padding_xy(c_sys, 16, 10)
+    ui.set_gap(c_sys, 8)
+
+    let p_ax_row = ui.hstack(c_sys)
+    ui.set_align(p_ax_row, IUI_ALIGN_CENTER)
+    ui.set_gap(p_ax_row, 12)
+    let p_ax_txt = ui.vstack(p_ax_row)
+    ui.set_flex(p_ax_txt, 1); ui.set_padding(p_ax_txt, 0); ui.set_gap(p_ax_txt, 2)
+    let p_ax_lbl = ui.label(p_ax_txt, "Accessibility Permission")
+    ui.set_font_size(p_ax_lbl, 13); ui.set_bold(p_ax_lbl, 1); ui.set_height(p_ax_lbl, 18)
+    let p_ax_sub = ui.label(p_ax_txt, "Required for Window Management & instant paste")
+    ui.set_font_size(p_ax_sub, 11); ui.set_height(p_ax_sub, 16); ui.set_surface(p_ax_sub, IUI_SURF_DETAIL_META)
+    let p_ax_btn = ui.button(p_ax_row, "Grant Access…", RC_EV_PREF_AX)
+    ui.set_size(p_ax_btn, 116, 28)
+    ui.state_set(ST_PREF_AX_SUB, p_ax_sub)
+    ui.state_set(ST_PREF_AX_BTN, p_ax_btn)
+    refresh_accessibility_ui()
+
+    let _ = ui.separator(c_sys)
 
     let p_mg_row = ui.hstack(c_sys)
     ui.set_align(p_mg_row, IUI_ALIGN_CENTER)
@@ -4044,7 +4365,7 @@ pub fn build_app() -> i64 {
     ui.set_flex(p_up_txt, 1); ui.set_padding(p_up_txt, 0); ui.set_gap(p_up_txt, 2)
     let p_up_lbl = ui.label(p_up_txt, "Software Updates")
     ui.set_font_size(p_up_lbl, 13); ui.set_bold(p_up_lbl, 1); ui.set_height(p_up_lbl, 18)
-    let p_up_sub = ui.label(p_up_txt, "IchorCast v0.42.2 · Signed with RFC 8032 Ed25519")
+    let p_up_sub = ui.label(p_up_txt, "IchorCast v0.42.3 · Signed with RFC 8032 Ed25519")
     ui.set_font_size(p_up_sub, 11); ui.set_height(p_up_sub, 16); ui.set_surface(p_up_sub, IUI_SURF_DETAIL_META)
     let p_update = ui.button(p_up_row, "Check Updates", RC_EV_MNU_UPDATE)
     ui.set_size(p_update, 116, 28)
@@ -4063,10 +4384,11 @@ pub fn build_app() -> i64 {
     let p_clr = ui.danger_button(p_cl_row, "Clear History", RC_EV_PREF_CLR)
     ui.set_size(p_clr, 116, 28)
 
-    let p_hint = ui.label(pref_box, "⌥Space Toggle   ·   ⌘K Actions   ·   ~th Themes   ·   ⇥ Quick AI")
+    let p_hint = ui.label(pref_box, ui.str_concat(format_hotkey(ui.state_get(ST_HK_MODS), ui.state_get(ST_HK_CODE)), " Toggle   ·   ⌘K Actions   ·   ~th Themes   ·   ⇥ Quick AI"))
     ui.set_font_size(p_hint, 11)
     ui.set_height(p_hint, 18)
     ui.set_surface(p_hint, IUI_SURF_DETAIL_META)
+    ui.state_set(ST_PREF_HINT, p_hint)
 
     ui.state_set(ST_PANE_FORM, p_form)
     ui.state_set(ST_FORM_HDR, f_hdr)
@@ -4096,20 +4418,20 @@ pub fn build_app() -> i64 {
     ui.set_size(brand, 20, 20)
     ui.set_surface(brand, IUI_SURF_BRAND)
     let fctx = ui.label(foot, "IchorCast")
-    ui.set_min_size(fctx, 160, 20)
+    ui.set_flex(fctx, 1)
+    ui.set_min_size(fctx, 40, 20)
     ui.set_height(fctx, 20)
     ui.set_font_size(fctx, 12)
 
     let tdot = ui.swatch(foot, 0x22C55E, 8, 8)
     ui.set_visible(tdot, 0)
     let tlbl = ui.label(foot, "")
-    ui.set_min_size(tlbl, 260, 20)
+    ui.set_flex(tlbl, 1)
+    ui.set_min_size(tlbl, 40, 20)
     ui.set_height(tlbl, 20)
     ui.set_font_size(tlbl, 12)
     ui.set_bold(tlbl, 1)
     ui.set_visible(tlbl, 0)
-
-    let _ = ui.spacer(foot)
 
     let fpill = ui.hstack(foot)
     ui.set_height(fpill, 30)
@@ -4176,8 +4498,8 @@ pub fn build_app() -> i64 {
     ui.state_set(ST_ACT_LIST, act_lst)
     ui.state_set(ST_ACT_INP, act_inp)
 
-    // Register Native Global Hotkey (Option/Alt + Space = mod 1, keycode 49) & Menu Bar Status Item
-    let _ = ui.register_hotkey(win, 1, 49, RC_EV_HOTKEY)
+    // Register Persisted Native Global Hotkey & Menu Bar Status Item
+    let _ = ui.register_hotkey(win, ui.state_get(ST_HK_MODS), ui.state_get(ST_HK_CODE), RC_EV_HOTKEY)
     ui.set_tray(win, "IchorCast", RC_EV_TRAY)
 
     // Native OS Menu Bar (macOS App Menu for Cmd+Q / Cmd+,)

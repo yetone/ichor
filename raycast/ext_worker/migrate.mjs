@@ -8,6 +8,7 @@ import {
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureRuntime } from "./bootstrap.mjs";
 
 const env = process.env;
 const home = resolve(env.HOME || homedir());
@@ -390,14 +391,20 @@ function copyScripts(found) {
 
 // installer.mjs normally replaces an existing package. Stage separately so
 // a Store slug that differs from package.name cannot overwrite a local edit.
-function installOne(root, input, offline) {
+function installOne(root, input, offline, runtimeDir) {
   const stage = mkdtempSync(join(root, ".migrate-"));
   try {
     // An empty cwd also keeps a bare Store slug from resolving to an
     // unrelated directory. Invoke the CLI directly and keep npm output private.
     const response = spawnSync(process.execPath, [installer, "install", input], {
-      cwd: stage, env: { ...env, ICHORCAST_HOME: stage, ...(offline && { npm_config_offline: "true" }) },
-      stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", windowsHide: true, timeout: 180000,
+      cwd: stage,
+      env: {
+        ...env,
+        ICHORCAST_HOME: stage,
+        ...(runtimeDir && { ICHORCAST_RUNTIME_DIR: runtimeDir }),
+        ...(offline && { npm_config_offline: "true" }),
+      },
+      stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", windowsHide: true, timeout: 45000,
     });
     if (response.status !== 0) return "failed";
     const { method, params } = JSON.parse(response.stdout);
@@ -419,6 +426,10 @@ function installOne(root, input, offline) {
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 
+function emitProgress(opts, message) {
+  if (opts.stream) process.stdout.write(JSON.stringify({ progress: message }) + "\n");
+}
+
 function migrateExtensions(opts, data) {
   const { only, extra, offline } = opts;
   const queue = only === "store" || only === "file" ? [] : localExtensions(extra);
@@ -428,13 +439,24 @@ function migrateExtensions(opts, data) {
     for (const name of names) queue.push({ name });
   }
   const result = { installed: 0, skipped: 0, failed: 0 };
-  let root;
+  let root, runtimeDir;
+  let idx = 0;
   for (const { name, dir } of queue) {
+    idx++;
     if (!dir && offline) { result.skipped++; continue; }
     try {
       root ??= destination("raycast-extensions", [extra, ...queue.map(item => item.dir)]);
-      if (stat(join(root, name))) { result.skipped++; continue; }
-      result[installOne(root, dir || name, offline)]++;
+      if (stat(join(root, name))) {
+        emitProgress(opts, `Skipping existing ${idx}/${queue.length} · ${name}`);
+        result.skipped++;
+        continue;
+      }
+      if (!runtimeDir) {
+        emitProgress(opts, "Preparing extension runtime…");
+        runtimeDir = ensureRuntime();
+      }
+      emitProgress(opts, `Installing ${idx}/${queue.length} · ${name}…`);
+      result[installOne(root, dir || name, offline, runtimeDir)]++;
     } catch { result.failed++; }
   }
   return result;
@@ -442,12 +464,13 @@ function migrateExtensions(opts, data) {
 
 function main([op, ...args]) {
   if (op === "parse-rayconfig" && args.length === 1) return parseRayconfig(args[0]);
-  const opts = { only: "all", slugs: [], offline: env.ICHORCAST_OFFLINE === "1" };
+  const opts = { only: "all", slugs: [], offline: env.ICHORCAST_OFFLINE === "1", stream: false };
   const invalid = new MigrationError("Invalid migration arguments.");
   while (args.length) {
     const flag = args.shift();
     if (flag === "--offline") opts.offline = true;
     else if (flag === "--scripts-only") opts.scriptsOnly = true;
+    else if (flag === "--stream") opts.stream = true;
     else if (!args[0] || args[0].startsWith("--")) throw invalid;
     else if (flag === "--rayconfig") opts.path = args.shift();
     else if (flag === "--dir") opts.extra = resolve(args.shift());
@@ -457,13 +480,30 @@ function main([op, ...args]) {
   }
   if (!["local", "store", "all", "file"].includes(opts.only)) throw invalid;
   const data = opts.path ? parseRayconfig(opts.path) : {};
-  if (op === "scan") return scan(data, opts.extra);
+  if (op === "scan") {
+    emitProgress(opts, "Scanning Raycast preferences & extensions…");
+    return scan(data, opts.extra);
+  }
   if (op === "migrate-config") {
+    emitProgress(opts, "Copying script commands & reading preferences…");
     const counts = copyScripts(scripts(data, opts.scriptsOnly && opts.path));
     if (opts.scriptsOnly) return { scripts: counts };
     return { ...data, preferences: { ...readPreferences().preferences, ...data.preferences }, scripts: counts };
   }
   if (op === "migrate-extensions") return migrateExtensions(opts, data);
+  if (op === "migrate-all") {
+    emitProgress(opts, "Copying script commands & reading preferences…");
+    const sc = copyScripts(scripts(data, false));
+    const prefsData = { ...readPreferences().preferences, ...data.preferences };
+    const ext = migrateExtensions({ ...opts, only: "local" }, data);
+    return { preferences: prefsData, scripts: sc, ...ext };
+  }
+  if (op === "migrate-file") {
+    emitProgress(opts, "Copying referenced scripts…");
+    const sc = copyScripts(scripts(data, true));
+    const ext = migrateExtensions({ ...opts, only: "file" }, data);
+    return { scripts: sc, ...ext };
+  }
   throw invalid;
 }
 

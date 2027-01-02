@@ -297,6 +297,7 @@ const OP_ANIM_ACTIVE: i64 = 67
 const OP_SCROLL_STYLE: i64 = 69
 const OP_SET_TRANSFORM: i64 = 70  // (wid, tx_fp, ty_fp, scale_permille, anchor)
 const OP_SET_SEL_ANIM: i64 = 71   // (wid, enabled)
+const OP_HOTKEY_CAP: i64 = 72     // (win, on, ev_id)
 
 // Widget Kind Tags (matching ui/layout.ichor!)
 const W_WINDOW: i64      = 1
@@ -1864,6 +1865,13 @@ pub fn register_hotkey(win: i64, mods: i64, keycode: i64, ev_id: i64) -> i64 {
     emit_u32(WOP_HOTKEY); emit_u32(win); emit_u32(mods); emit_u32(keycode); emit_u32(ev_id)
     1
 }
+
+pub fn set_hotkey_capture(win: i64, on: i64, ev_id: i64) {
+    emit_u32(OP_HOTKEY_CAP); emit_u32(win); emit_u32(on); emit_u32(ev_id)
+}
+
+pub fn accessibility_granted() -> i64 { 1 }
+pub fn request_accessibility() -> i64 { 1 }
 
 pub fn set_tray(win: i64, title: str, ev_id: i64) {
     emit_u32(WOP_TRAY); emit_u32(win); emit_u32(ev_id); emit_str(title)

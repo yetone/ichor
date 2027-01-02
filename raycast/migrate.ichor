@@ -19,6 +19,8 @@ fn lstat_kind(path: str) -> i64 with fs.Read { 0 }
 
 const MIG_RESULT: i64 = 7
 const MIG_OVERVIEW: i64 = 8
+const MIG_PREFIX: i64 = 9
+const MIG_LAST_JSON: i64 = 10
 pub fn report() -> str { ui.str_state_get(MIG_RESULT) }
 pub fn overview() -> str { ui.str_state_get(MIG_OVERVIEW) }
 fn result(message: str, success: i64) -> i64 {
@@ -170,15 +172,26 @@ const MIG_SLUG: i64 = 5
 const MIG_SCRIPT: i64 = 6
 const MIG_SKIP: i64 = 7
 const MIG_STORE: i64 = 8
-const MIG_FIELDS: i64 = 9
+const MIG_PID: i64 = 9
+const MIG_OP: i64 = 10
+const MIG_TIMER: i64 = 11
+const MIG_FIELDS: i64 = 12
 
-fn reset_counts() {
+fn ensure_counters() -> i64 {
     if ui.state_get(ST_MIG_COUNTERS) == 0 { ui.state_set(ST_MIG_COUNTERS, ui.arr_new(MIG_FIELDS)) }
-    var i: i64 = 0
-    while i < MIG_FIELDS { ui.arr_set(ui.state_get(ST_MIG_COUNTERS), i, 0); i += 1 }
+    ui.state_get(ST_MIG_COUNTERS)
 }
-fn total(kind: i64) -> i64 { ui.arr_get(ui.state_get(ST_MIG_COUNTERS), kind) }
-fn bump(kind: i64) { ui.arr_set(ui.state_get(ST_MIG_COUNTERS), kind, total(kind) + 1) }
+fn reset_counts() {
+    let a = ensure_counters()
+    var i: i64 = 0
+    while i < 9 { ui.arr_set(a, i, 0); i += 1 }
+}
+fn total(kind: i64) -> i64 { ui.arr_get(ensure_counters(), kind) }
+fn bump(kind: i64) { let a = ensure_counters(); ui.arr_set(a, kind, ui.arr_get(a, kind) + 1) }
+fn get_meta(slot: i64) -> i64 { ui.arr_get(ensure_counters(), slot) }
+fn set_meta(slot: i64, val: i64) { ui.arr_set(ensure_counters(), slot, val) }
+pub fn is_busy() -> i64 { if get_meta(MIG_PID) > 0 { 1 } else { 0 } }
+pub fn last_op() -> i64 { get_meta(MIG_OP) }
 
 fn has(slot: i64, n: i64, text: str) -> i64 {
     var i: i64 = 0
@@ -507,7 +520,7 @@ fn quoted(path: str) {
     ui.fmt_byte(39)
 }
 
-fn worker(op: str, path: str, queue: str) -> str {
+fn worker_cmd(op: str, path: str, queue: str, stream: i64) -> str {
     if desktop() == 0 { return "" }
     let dir = ui.ext_worker_dir()
     if str.len(dir) == 0 { return "" }
@@ -515,6 +528,7 @@ fn worker(op: str, path: str, queue: str) -> str {
     ui.fmt_str("export PATH=\"$PATH:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin\"; ")
     ui.fmt_str("if [ \"$ICHORCAST_RUNTIME\" = bun ] || ! command -v node >/dev/null; then r=bun; else r=node; fi; exec \"$r\" ")
     quoted(dir); ui.fmt_str("/migrate.mjs "); ui.fmt_str(op)
+    if stream == 1 { ui.fmt_str(" --stream") }
     if str.len(path) > 0 { ui.fmt_str(" --rayconfig "); quoted(path) }
     var i: i64 = 0
     while i < str.len(queue) {
@@ -524,7 +538,13 @@ fn worker(op: str, path: str, queue: str) -> str {
         if valid_slug(slug) == 1 { ui.fmt_str(" --store-slug "); ui.fmt_str(slug) }
         i += 1
     }
-    ui.exec_cmd(ui.fmt_end())
+    ui.fmt_end()
+}
+
+fn worker(op: str, path: str, queue: str) -> str {
+    let cmd = worker_cmd(op, path, queue, 0)
+    if str.len(cmd) == 0 { return "" }
+    ui.exec_cmd(cmd)
 }
 
 fn worker_error(s: str, root: i64) -> i64 {
@@ -541,10 +561,7 @@ fn describe(amount: i64, label: str) {
     if amount != 1 { ui.fmt_byte(115) }
 }
 
-pub fn scan() -> i64 {
-    ui.str_state_set(MIG_OVERVIEW, "")
-    ui.state_set(ST_MIG_DETECTED, detect_raycast())
-    let s = worker("scan", "", "")
+fn apply_scan_json(s: str) -> i64 {
     let root = document(s)
     if root < 0 || flag(s, root, "detected") < 0 { return worker_error(s, root) }
     let detected = flag(s, root, "detected")
@@ -585,8 +602,13 @@ pub fn scan() -> i64 {
     result("", 1)
 }
 
-fn config(path: str) -> i64 {
-    let s = worker(if str.len(path) > 0 { "migrate-config --scripts-only" } else { "migrate-config" }, path, "")
+pub fn scan() -> i64 {
+    ui.str_state_set(MIG_OVERVIEW, "")
+    ui.state_set(ST_MIG_DETECTED, detect_raycast())
+    apply_scan_json(worker("scan", "", ""))
+}
+
+fn apply_config_json(s: str, scripts_only: i64) -> i64 {
     let root = document(s)
     let stats = updater.member(s, root, "scripts")
     let copied = number(s, stats, "copied")
@@ -600,25 +622,22 @@ fn config(path: str) -> i64 {
         plugins.load_disk_scripts(registry)
     }
     reset_counts()
-    if str.len(path) == 0 { preferences(s, updater.member(s, root, "preferences")) }
+    if scripts_only == 0 { preferences(s, updater.member(s, root, "preferences")) }
     ui.fmt_begin()
-    if str.len(path) == 0 { describe(total(MIG_PREF), " preference"); ui.fmt_str(" updated\n") }
+    if scripts_only == 0 { describe(total(MIG_PREF), " preference"); ui.fmt_str(" updated\n") }
     ui.fmt_str("Scripts · "); ui.fmt_i64(copied); ui.fmt_str(" copied · ")
     ui.fmt_i64(skipped); ui.fmt_str(" skipped · "); ui.fmt_i64(failed); ui.fmt_str(" failed")
     result(ui.fmt_end(), if failed == 0 { 1 } else { 0 })
 }
 
+fn config(path: str) -> i64 {
+    let s = worker(if str.len(path) > 0 { "migrate-config --scripts-only" } else { "migrate-config" }, path, "")
+    apply_config_json(s, if str.len(path) > 0 { 1 } else { 0 })
+}
+
 pub fn migrate_config() -> i64 { config("") }
 
-fn install(only: str, path: str) -> i64 {
-    var op = "migrate-extensions --only local"
-    var queue = ""
-    if str.len(path) > 0 { op = "migrate-extensions --only file" }
-    else if ui.str_eq(only, "local") == 0 {
-        queue = store.pref_get_str("raycast_store_slugs", "")
-        op = if ui.str_eq(only, "store") == 1 { "migrate-extensions --only store" } else { "migrate-extensions --only all" }
-    }
-    let s = worker(op, path, queue)
+fn apply_extensions_json(s: str) -> i64 {
     let root = document(s)
     let installed = number(s, root, "installed")
     let skipped = number(s, root, "skipped")
@@ -630,6 +649,17 @@ fn install(only: str, path: str) -> i64 {
     result(ui.fmt_end(), if failed == 0 { 1 } else { 0 })
 }
 
+fn install(only: str, path: str) -> i64 {
+    var op = "migrate-extensions --only local"
+    var queue = ""
+    if str.len(path) > 0 { op = "migrate-extensions --only file" }
+    else if ui.str_eq(only, "local") == 0 {
+        queue = store.pref_get_str("raycast_store_slugs", "")
+        op = if ui.str_eq(only, "store") == 1 { "migrate-extensions --only store" } else { "migrate-extensions --only all" }
+    }
+    apply_extensions_json(worker(op, path, queue))
+}
+
 pub fn migrate_extensions(only: str) -> i64 {
     if ui.str_eq(only, "local") == 0 && ui.str_eq(only, "store") == 0 && ui.str_eq(only, "all") == 0 {
         return result("Choose local or Store extensions.", 0)
@@ -639,6 +669,27 @@ pub fn migrate_extensions(only: str) -> i64 {
 
 fn append_result(previous: str, success: i64) -> i64 {
     result(ui.str_concat(previous, ui.str_concat("\n", report())), success)
+}
+
+fn apply_all_json(s: str) -> i64 {
+    let cfg_ok = apply_config_json(s, 0)
+    let cfg_summary = report()
+    let ext_ok = apply_extensions_json(s)
+    let success = cfg_ok * ext_ok
+    if success == 1 {
+        store.pref_set_i64("raycast_migrated", 1)
+        ui.state_set(ST_MIG_DONE, 1)
+    }
+    append_result(cfg_summary, success)
+}
+
+fn apply_file_extras_json(s: str, prefix: str) -> i64 {
+    let sc_ok = apply_config_json(s, 1)
+    let sc_summary = report()
+    let ext_ok = apply_extensions_json(s)
+    let merged = ui.str_concat(sc_summary, ui.str_concat("\n", report()))
+    if str.len(prefix) > 0 { return result(ui.str_concat(prefix, ui.str_concat("\n", merged)), sc_ok * ext_ok) }
+    result(merged, sc_ok * ext_ok)
 }
 
 pub fn migrate_all() -> i64 {
@@ -654,7 +705,9 @@ pub fn migrate_all() -> i64 {
     append_result(summary, success)
 }
 
-pub fn import_rayconfig_file(path: str) -> i64 {
+// Fast local .rayconfig parse without blocking on external scripts/extensions.
+// Returns 0 on failure, 1 when done locally, 2 when desktop scripts/extensions need async worker.
+pub fn import_rayconfig_file_local(path: str) -> i64 {
     let name = ui.str_lower(path)
     if updater.matches(name, str.len(name) - 10, ".rayconfig") == 0 && updater.matches(name, str.len(name) - 5, ".json") == 0 {
         return result("Choose a .rayconfig or JSON export.", 0)
@@ -665,9 +718,15 @@ pub fn import_rayconfig_file(path: str) -> i64 {
     let source = ui.read_file_text(path)
     if str.len(source) == 0 { return result("The export is empty or could not be read.", 0) }
     if import_rayconfig_json(source) == 0 { return 0 }
+    if desktop() == 1 && total(MIG_SCRIPT) + total(MIG_STORE) > 0 { return 2 }
+    1
+}
+
+pub fn import_rayconfig_file(path: str) -> i64 {
+    let st = import_rayconfig_file_local(path)
+    if st <= 1 { return st }
     let scripts = total(MIG_SCRIPT)
     let extensions = total(MIG_STORE)
-    if scripts + extensions == 0 || desktop() == 0 { return 1 }
     var success: i64 = 1
     if scripts > 0 {
         let previous = report()
@@ -678,4 +737,94 @@ pub fn import_rayconfig_file(path: str) -> i64 {
         success = append_result(previous, install("file", path) * success)
     }
     success
+}
+
+// Non-blocking GUI migration worker (never stalls the AppKit/GTK main thread).
+pub fn cancel_async() {
+    let pid = get_meta(MIG_PID)
+    if pid > 0 { ui.proc_kill(pid); set_meta(MIG_PID, 0) }
+    let tid = get_meta(MIG_TIMER)
+    if tid != 0 { ui.stop_timer(tid); set_meta(MIG_TIMER, 0) }
+}
+
+pub fn start_async(op_kind: i64, path: str, prefix: str, poll_ev: i64) -> i64 {
+    if desktop() == 0 { return worker_error("", -1) }
+    if is_busy() == 1 { return 0 }
+    var op = "scan"
+    var queue = ""
+    var banner = "Scanning Raycast installation…"
+    if op_kind == 0 {
+        ui.state_set(ST_MIG_DETECTED, detect_raycast())
+    } else if op_kind == 1 {
+        op = "migrate-config"
+        banner = "Migrating Raycast preferences & scripts…"
+    } else if op_kind == 2 {
+        op = "migrate-extensions --only local"
+        banner = "Migrating local Raycast extensions…"
+    } else if op_kind == 3 {
+        op = "migrate-extensions --only store"
+        queue = store.pref_get_str("raycast_store_slugs", "")
+        banner = "Installing Raycast Store extensions…"
+    } else if op_kind == 4 {
+        op = "migrate-file"
+        queue = store.pref_get_str("raycast_store_slugs", "")
+        banner = if str.len(prefix) > 0 { ui.str_concat(prefix, "\nCopying referenced scripts & extensions…") } else { "Copying referenced scripts & extensions…" }
+    } else {
+        op = "migrate-all"
+        banner = "Migrating preferences, scripts & local extensions…"
+    }
+    let cmd = worker_cmd(op, path, queue, 1)
+    if str.len(cmd) == 0 { return worker_error("", -1) }
+    let pid = ui.proc_spawn(cmd)
+    if pid <= 0 { return worker_error("", -1) }
+    set_meta(MIG_PID, pid)
+    set_meta(MIG_OP, op_kind)
+    ui.str_state_set(MIG_PREFIX, prefix)
+    ui.str_state_set(MIG_LAST_JSON, "")
+    ui.str_state_set(MIG_RESULT, banner)
+    if poll_ev > 0 {
+        let tid = ui.set_timer(ui.state_get(ST_WIN), 60, poll_ev)
+        set_meta(MIG_TIMER, tid)
+    }
+    1
+}
+
+// Drain non-blocking NDJSON output from the active migration worker.
+// Returns: 0=running (no change), 1=running (progress updated), 2=done ok, 3=done err.
+pub fn poll_async() -> i64 {
+    let pid = get_meta(MIG_PID)
+    if pid <= 0 { return 0 }
+    var changed: i64 = 0
+    var eof: i64 = 0
+    var steps: i64 = 0
+    while steps < 32 {
+        let alive = ui.proc_is_alive(pid)
+        let line = ui.proc_read_line(pid)
+        if str.len(line) == 0 {
+            if alive == 0 { eof = 1 }
+            break
+        }
+        let prog = updater.field(line, 0, "progress")
+        if str.len(prog) > 0 {
+            let pfx = ui.str_state_get(MIG_PREFIX)
+            let msg = if str.len(pfx) > 0 { ui.str_concat(pfx, ui.str_concat("\n", prog)) } else { ui.str_concat("", prog) }
+            ui.str_state_set(MIG_RESULT, msg)
+            changed = 1
+        } else {
+            ui.str_state_set(MIG_LAST_JSON, ui.str_concat("", line))
+        }
+        ui.proc_release_line(line)
+        steps += 1
+    }
+    if eof == 0 { return changed }
+    let op = get_meta(MIG_OP)
+    let raw = ui.str_state_get(MIG_LAST_JSON)
+    let pfx = ui.str_state_get(MIG_PREFIX)
+    cancel_async()
+    let ok = if op == 0 { apply_scan_json(raw) }
+        else if op == 1 { apply_config_json(raw, 0) }
+        else if op == 2 || op == 3 { apply_extensions_json(raw) }
+        else if op == 4 { apply_file_extras_json(raw, pfx) }
+        else { apply_all_json(raw) }
+    if ok == 1 { 2 } else { 3 }
 }

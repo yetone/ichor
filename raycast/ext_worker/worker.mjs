@@ -5,7 +5,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { Console } from "node:console";
-import { ensureRuntime } from "./bootstrap.mjs";
+import { ensureRuntime, runtimeRequire } from "./bootstrap.mjs";
 import { createStorage, preferences, readJSON, writeJSON } from "./storage.cjs";
 import { writeCommands } from "./installer.mjs";
 import { createAPI } from "./api.cjs";
@@ -52,19 +52,20 @@ function load(file, aliases) {
   return module.exports;
 }
 function runtime(major) {
-  const React = require(major === 18 ? "react18" : "react");
+  const rtReq = runtimeRequire();
+  const React = rtReq(major === 18 ? "react18" : "react");
   const modules = new Map([["react", React]]);
   if (major === 18) {
-    const cjs = (pkg, file) => load(join(dirname(require.resolve(pkg)), "cjs", file), modules);
+    const cjs = (pkg, file) => load(join(dirname(rtReq.resolve(pkg)), "cjs", file), modules);
     modules.set("react/jsx-runtime", cjs("react18", "react-jsx-runtime.production.min.js"));
     modules.set("react/jsx-dev-runtime", cjs("react18", "react-jsx-dev-runtime.development.js"));
     const reconciler = cjs("recon18", "react-reconciler.production.min.js");
     return { React, reconciler, modules };
   }
   for (const name of ["react/jsx-runtime", "react/jsx-dev-runtime", "react/compiler-runtime"]) {
-    modules.set(name, require(name));
+    modules.set(name, rtReq(name));
   }
-  return { React, reconciler: require("react-reconciler"), modules };
+  return { React, reconciler: rtReq("react-reconciler"), modules };
 }
 
 function session(name, commandName, appearance, options = {}) {

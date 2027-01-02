@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { ensureRuntime, installDependencies } from "./bootstrap.mjs";
+import { installDependencies, runtimeRequire } from "./bootstrap.mjs";
 import { encode } from "./native.mjs";
 
 const home = resolve(process.env.ICHORCAST_HOME || join(homedir(), ".ichorcast"));
@@ -285,24 +285,29 @@ async function build(source, out, revision) {
   };
   // Use a clean package root. Do not execute extension install/upload hooks,
   // import project .npmrc, or install a second host React or Raycast runtime.
+  // Pre-built Raycast extensions (compiled .js without src/) already inline
+  // their dependencies, so bundle first and only invoke npm if needed.
   const dependencies = { ...manifest.dependencies };
   delete dependencies["@raycast/api"];
   delete dependencies.react;
   const depRoot = dirname(source);
+  const entryPoints = commands.map(c => ({ in: entry(source, c.name), out: c.name }));
+  const prebuilt = !existsSync(join(source, "src")) && entryPoints.every(e => /\.[cm]?js$/i.test(e.in));
+  let depsInstalled = false;
   function installPackages() {
+    depsInstalled = true;
     writeJSON(join(depRoot, "package.json"), { private: true, dependencies });
     installDependencies(depRoot);
   }
-  if (Object.keys(dependencies).length) installPackages();
+  if (!prebuilt && Object.keys(dependencies).length) installPackages();
 
-  ensureRuntime();
-  const { build: bundle } = await import("esbuild");
+  const { build: bundle } = runtimeRequire()("esbuild");
   mkdirSync(out, { recursive: true });
   const assets = join(source, "assets");
   if (existsSync(assets)) copyTree(assets, join(out, "assets"));
   const options = {
     absWorkingDir: source,
-    entryPoints: commands.map(c => ({ in: entry(source, c.name), out: c.name })),
+    entryPoints,
     outdir: out, outExtension: { ".js": ".cjs" },
     bundle: true, platform: "node", format: "cjs", target: "node20",
     jsx: "automatic",
@@ -318,6 +323,10 @@ async function build(source, out, revision) {
       await bundle(options);
       break;
     } catch (error) {
+      if (!depsInstalled && Object.keys(dependencies).length) {
+        installPackages();
+        continue;
+      }
       if (attempt >= 2 || !recoverDependencies(error.errors, pkg, source, dependencies)) throw error;
       installPackages();
     }

@@ -4,6 +4,26 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.42.3] - 2027-01-02
+
+### Summary — Non-Blocking Async Raycast Migration, Global Hotkey Recorder, macOS Tray Icon, Accessibility Setup Guide & Native macOS Tahoe Visual Polish
+
+- **100% Non-Blocking Async Migration Worker & Signed `.app` Runtime Cache ([`raycast/migrate.ichor`](raycast/migrate.ichor), [`raycast/app.ichor`](raycast/app.ichor), [`raycast/ext_worker/bootstrap.mjs`](raycast/ext_worker/bootstrap.mjs), [`installer.mjs`](raycast/ext_worker/installer.mjs), [`worker.mjs`](raycast/ext_worker/worker.mjs), [`migrate.mjs`](raycast/ext_worker/migrate.mjs))**:
+  - Replaced main-thread `ui.exec_cmd()` calls with non-blocking `ui.proc_spawn()` + 60 ms NDJSON progress streaming (`RC_EV_MIG_POLL`), completely eliminating the macOS spinning beachball freeze during Raycast scanning and batch extension migration.
+  - Moved extension runtime dependency bootstrap into writable `$ICHORCAST_HOME/ext_runtime/` (`~/.ichorcast/ext_runtime`, mode `0700`) via `runtimeRequire()` (never mutating signed `/Applications/IchorCast.app/Contents/Resources/ext_worker/`), added a ~50 ms pre-built Raycast extension fast-path, and bounded install timeouts (`45s` / `60s`).
+- **Global Hotkey Recorder & Persistence ([`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`std/ichorui.ichor`](std/ichorui.ichor), [`std/ichorui.wasm32.ichor`](std/ichorui.wasm32.ichor), [`ui/web_pack.ichor`](ui/web_pack.ichor), [`raycast/app.ichor`](raycast/app.ichor))**:
+  - Added live shortcut capture (`set_hotkey_capture` on macOS AppKit `keyDown:`/`performKeyEquivalent:` and Wasm32 opcode `72`) inside **Preferences → IchorCast Hotkey** with live Carbon hotkey re-registration, conflict rollback, SQLite/KV persistence, and one-click Reset to `⌥ Space`.
+- **macOS Menu Bar Tray Icon & Accessibility Permission Guide ([`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`std/ichorui.ichor`](std/ichorui.ichor), [`raycast/app.ichor`](raycast/app.ichor))**:
+  - Added an adaptive monochrome template `@brand` SF Symbol icon to macOS `NSStatusItem` (icon-only in idle state; icon + countdown when Focus timer runs).
+  - Added `accessibility_granted()` & `request_accessibility()` (`AXIsProcessTrustedWithOptions` system prompt + direct `Privacy_Accessibility` System Settings deep link), live Accessibility status + one-click **Grant Access…** button in Preferences, an inline setup row in Window Management, and a root `Accessibility Permissions` (`~ax`) command.
+- **Native macOS Visual & Layout Fixes ([`ui/backend_macos.ichor`](ui/backend_macos.ichor), [`ui/web_pack.ichor`](ui/web_pack.ichor), [`raycast/app.ichor`](raycast/app.ichor))**:
+  - Replaced the clashing navy-blue `0x1E222D` card background on Tahoe Dark with neutral smoked glass (`rgba(255,255,255,0.045)`) and edge-to-edge card hairline dividers on macOS.
+  - Restyled the Calculator Hero center arrow circle from dark-black/neon-indigo to subtle frosted glass with refined silver arrow across macOS & Web.
+  - Fixed `20×20` keycap glyph centering (`↵`, `⌘`, `K`) on macOS (`px = 0` for small keycaps, `(bh - 12)/2` optical vertical offset).
+  - Converted footer context/toast labels (`fctx` / `tlbl`) to `flex: 1` with ellipsis truncation so long toasts never push the right-side action capsule (`Tile Window ↵ Actions ⌘ K`) out of the window.
+
+---
+
 ## [0.42.2] - 2027-01-02
 
 ### Summary — Apple × Raycast Grouped-Card Preferences Redesign & Pixel-Perfect Footer / Detail-Badge Micro-UX Polish

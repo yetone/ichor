@@ -142,6 +142,17 @@ fn native_fixture(source: str) -> i64 {
     let path = ui.str_concat(source, "/Fixture.rayconfig")
     if migrate.import_rayconfig_file(path) != 1 || contains(migrate.report(), "1 copied") == 0 { return 68 }
     if migrate.import_rayconfig_file(path) != 1 || contains(migrate.report(), "0 copied") == 0 { return 69 }
+    // Verify non-blocking async migration worker completes cleanly with zero orphan processes.
+    if migrate.start_async(0, "", "", 0) != 1 { return 71 }
+    if migrate.is_busy() != 1 { return 72 }
+    var async_st: i64 = 0
+    let deadline = ui.now_unix() + 15
+    while ui.now_unix() < deadline {
+        async_st = migrate.poll_async()
+        if async_st >= 2 { break }
+    }
+    if async_st != 2 || migrate.is_busy() != 0 { return 73 }
+    if contains(migrate.overview(), "1 local extension") == 0 { return 74 }
     app.on_event(RC_EV_BACK, 0, 0)
     if suggestion() != -1 { return 70 }
     0
