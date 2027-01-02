@@ -5759,8 +5759,7 @@ pub fn compose_screen() {
                 let is_styled_err = if str.len(le) > 0 && str.byte_at(le, 0) == 31 { 1 } else { 0 }
                 let is_blk_err = if is_styled_err == 0 && str.starts_with(le, ":") == 1 && str.contains(le, "\nError in :\n") == 1 { 1 } else { 0 }
                 let is_luv_err = if str.starts_with(le, "Luv thread:\n") == 1 || str.starts_with(le, "Luv callback, thread:\n") == 1 { 1 } else { 0 }
-                let is_vim_ec_err = if str.len(le) >= 4 && str.byte_at(le, 0) == 69 && str.byte_at(le, 1) >= 48 && str.byte_at(le, 1) <= 57 && str.contains(le, ": ") == 1 && str.starts_with(le, "E5108: Lua:") == 0 && str.starts_with(le, "E5107: Lua:") == 0 { 1 } else { 0 }
-                let is_lua_err_disp = if is_styled_err == 1 || is_blk_err == 1 || is_luv_err == 1 || is_vim_ec_err == 1 { 0 }
+                let is_lua_err_disp = if is_styled_err == 1 || is_blk_err == 1 || is_luv_err == 1 { 0 }
                                       else if str.starts_with(le, "E5108: Lua:") == 1 || str.starts_with(le, "E5107: Lua:") == 1 || (ST.more_prompt_active() == 1 && str.starts_with(le, "Lua callback:\n") == 0 && str.starts_with(le, "Vim(") == 0) { 1 } else { 0 }
                 let prompt = "Press ENTER or type command to continue"
                 let p_rows = if g_cols > 0 { (str.len(prompt) + g_cols - 1) / g_cols } else { 1 }
@@ -5775,7 +5774,7 @@ pub fn compose_screen() {
                 let ln_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
                 let ln_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
                 let ln_at = h_tmp[2]
-                if start_r > 0 && (is_styled_err == 1 || is_blk_err == 1 || is_luv_err == 1 || str.starts_with(le, "Lua callback:\n") == 1 || is_lua_err_disp == 1 || is_vim_ec_err == 1) {
+                if start_r > 0 && (is_styled_err == 1 || is_blk_err == 1 || is_luv_err == 1 || str.starts_with(le, "Lua callback:\n") == 1 || is_lua_err_disp == 1) {
                     hl_resolve(0, "StatusLine", h_tmp)
                     let sl_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
                     let sl_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
@@ -5848,11 +5847,10 @@ pub fn compose_screen() {
             let sm_raw = ST.status_msg()
             let single_lead_nl = if str.len(sm_raw) > 1 && str.byte_at(sm_raw, 0) == 10 && str.contains(str.slice(sm_raw, 1, str.len(sm_raw)), "\n") == 0 && U.strwidth(str.slice(sm_raw, 1, str.len(sm_raw))) <= g_cols && ST.more_prompt_active() == 0 { 1 } else { 0 }
             let sm = if single_lead_nl == 1 { str.slice(sm_raw, 1, str.len(sm_raw)) } else { sm_raw }
-            if str.contains(sm, "\n") == 1 && ST.ui_has_ext("ext_messages") == 0 {
+            if (str.contains(sm, "\n") == 1 || ST.more_prompt_active() == 1) && ST.ui_has_ext("ext_messages") == 0 {
                 var mlines = StrVec.with_capacity(8)
                 var ms_i: i64 = 0
-                var ms_n = str.len(sm)
-                if ms_n > 1 && str.byte_at(sm, ms_n - 1) == 10 { ms_n -= 1 }
+                let ms_n = str.len(sm)
                 while ms_i <= ms_n {
                     var ms_j = ms_i
                     while ms_j < ms_n && str.byte_at(sm, ms_j) != 10 { ms_j += 1 }
@@ -6006,7 +6004,15 @@ pub fn compose_screen() {
                             }
                             disp_ml = esb_m.finish()
                         }
-                        let _ = put_text(lr, 0, g_cols, disp_ml, d_fg, d_bg, 0)
+                        var ml_fg = d_fg; var ml_bg = d_bg; var ml_at: i64 = 0
+                        let shl_m = ST.status_hl_grp()
+                        if str.len(shl_m) > 0 && str.eq(shl_m, "__map_list__") == 0 {
+                            hl_resolve(0, shl_m, h_tmp)
+                            if h_tmp[0] >= 0 { ml_fg = h_tmp[0] }
+                            if h_tmp[1] >= 0 { ml_bg = h_tmp[1] }
+                            ml_at = h_tmp[2]
+                        }
+                        let _ = put_text(lr, 0, g_cols, disp_ml, ml_fg, ml_bg, ml_at)
                     }
                     out_r += 1
                     mi += 1
@@ -6105,7 +6111,7 @@ pub fn compose_screen() {
                     let s_kw = ST.pum_sel()
                     if n_kw > 0 && s_kw >= 0 {
                         omni_sfx = str.concat("match ", str.concat(str.from_i64(s_kw + 1), str.concat(" of ", str.from_i64(n_kw))))
-                    } else if n_kw > 0 && s_kw < 0 {
+                    } else if n_kw > 0 && s_kw < 0 && ST.pum_back_orig() == 1 {
                         omni_sfx = "Back at original"
                         omni_hl = "WarningMsg"
                     }
@@ -6166,7 +6172,8 @@ pub fn compose_screen() {
         let has_sstat = if str.eq(mode, "c") == 0 && str.len(ST.last_err()) == 0 && ST.confirm_dlg_active() == 0 && str.len(sstat_s) > 0 { 1 } else { 0 }
         if has_sstat == 1 {
             let ss_w = str.len(sstat_s)
-            let ss_col = if g_cols >= 20 { g_cols - 18 } else { g_cols - 2 - ss_w }
+            let show_sc_or_ru = if V.as_bool_i64(ST.get_option_val("showcmd", 0, 0)) == 1 || V.as_bool_i64(ST.get_option_val("ruler", 0, 0)) == 1 { 1 } else { 0 }
+            let ss_col = if show_sc_or_ru == 1 && g_cols >= 20 { g_cols - 18 } else { g_cols - 2 - ss_w }
             if ss_col >= 0 {
                 let _ = put_text(cmd_row, ss_col, ss_w, sstat_s, d_fg, d_bg, 0)
             }
@@ -7131,12 +7138,8 @@ fn append_ui_common_events(batch: i64, uopts: i64) {
 
 pub fn build_ui_redraw_events_for(chan_id: i64) -> i64 {
     let uopts_pre = if chan_id > 0 { ST.chan_ui_opts(chan_id) } else { V.mk_empty_dict() }
-    let prev_rgb = g_ui_rgb_mode
     g_ui_rgb_mode = if V.tbl_has_s(uopts_pre, "rgb") == 1 && V.as_bool_i64(V.tbl_get_s(uopts_pre, "rgb")) == 0 { 0 } else { 1 }
-    if g_rpc_ui_inited == 0 || chan_id != g_rpc_ui_chan || ST.ui_attach_gen() != g_rpc_ui_agen || g_ui_rgb_mode != prev_rgb {
-        g_need_recompose = 1
-    }
-    ensure_composed()
+    compose_screen()
     let batch = V.mk_list()
 
     // Determine Normal default colors (respects background=light vs dark & colorscheme Normal!)

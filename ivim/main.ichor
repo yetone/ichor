@@ -688,8 +688,10 @@ pub fn main() -> i64 {
         let _ = ENG.run_lua("pcall(require, 'vim._core.exrc')", V.mk_list())
     }
 
-    // 2.2. Mark vim_did_init=1 (after init.lua, before plugin/ loading — exact Neovim main.c order!)
-    V.tbl_set_s(ST.vars_v(), "vim_did_init", V.mk_int(1))
+    // 2.2. Mark vim_did_init=1 (after init.lua, before plugin/ loading — deferred when --embed without --headless waits for UI!)
+    if !(embed == 1 && headless == 0) {
+        V.tbl_set_s(ST.vars_v(), "vim_did_init", V.mk_int(1))
+    }
 
     // Load runtime plugins unless --noplugin / noloadplugins (non-after first, then re-read rtp for after/)
     if noplugin == 0 && V.is_truthy_vim(ST.get_option_val("loadplugins", 0, 0)) == 1 && ST.is_running() == 1 {
@@ -1013,9 +1015,19 @@ pub fn main() -> i64 {
     }
 
     if headless == 1 {
+        // Drain any input queued during startup (+call nvim_input(...)) before entering server loop
+        if ST.is_running() == 1 && ST.input_has() == 1 {
+            let k_hl0 = ST.input_drain_all()
+            if str.len(k_hl0) > 0 { ENG.feed_keys(k_hl0, 1) }
+        }
         // Headless server mode: if --listen or stdioopen() is active and still running, serve events until :qa / quit!
-        if RPC.listen_fd() >= 0 || ST.stdio_open_cid() > 0 {
+        if ST.is_running() == 1 && (RPC.listen_fd() >= 0 || ST.stdio_open_cid() > 0) {
             while ST.is_running() == 1 {
+                if ST.input_has() == 1 {
+                    let k_hl = ST.input_drain_all()
+                    if str.len(k_hl) > 0 { ENG.feed_keys(k_hl, 1) }
+                }
+                if ST.is_running() == 0 { break }
                 let _ = RPC.poll_and_service(25, 0)
                 let _ = ENG.poll_timers_and_procs()
                 let _ = ENG.flush_scheduled_one_wave()

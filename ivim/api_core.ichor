@@ -6854,7 +6854,8 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         V.tbl_set_i(sc_out, 3, V.mk_int(0))
         return sc_out
     }
-    if str.eq(name, "diff_hlID") == 1 || str.eq(name, "diff_filler") == 1 { return V.mk_int(0) }
+    if str.eq(name, "diff_hlID") == 1 { return V.mk_int(0) }
+    if str.eq(name, "diff_filler") == 1 { return V.mk_int(ST.diff_filler_before(ST.cur_win(), resolve_line_spec(a1))) }
     if str.eq(name, "sign_define") == 1 {
         if V.kind(a1) == VK_TABLE {
             let res_l = V.mk_list()
@@ -12020,6 +12021,27 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         }
         ST.chan_fire_event("ChanOpen", cid)
         return V.mk_int(cid)
+    }
+    if str.eq(name, "swapinfo") == 1 {
+        let sf = V.as_str(a1)
+        let d = V.mk_empty_dict()
+        if str.len(sf) == 0 || pos.stat_kind(sf) != 1 {
+            V.tbl_set_s(d, "error", V.mk_str("Cannot open file"))
+            return d
+        }
+        let sz = pos.stat_size(sf)
+        if sz <= 0 {
+            V.tbl_set_s(d, "error", V.mk_str("Cannot read file"))
+            return d
+        }
+        V.tbl_set_s(d, "version", V.mk_str("VIM 9.0"))
+        V.tbl_set_s(d, "user", V.mk_str(pos.getenv("USER")))
+        V.tbl_set_s(d, "host", V.mk_str(""))
+        V.tbl_set_s(d, "fname", V.mk_str(sf))
+        V.tbl_set_s(d, "pid", V.mk_int(0))
+        V.tbl_set_s(d, "mtime", V.mk_int(pos.stat_mtime(sf)))
+        V.tbl_set_s(d, "dirty", V.mk_int(0))
+        return d
     }
     if str.eq(name, "jobstop") == 1 {
         let cid = V.as_int(a1)

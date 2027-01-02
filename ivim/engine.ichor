@@ -575,9 +575,26 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
         pats.push(ST.buf_get_name(target_b))
     }
 
-    // Switch to target_b context if an explicit buffer option was passed (never for WinClosed, which must not falsely show target_b in cur_w!)
+    // Switch to target_b context if an explicit buffer option was passed (never for WinClosed, and never allocate aucmd_win if 0 autocmds match!)
     let is_winclosed = if evs.len() == 1 && str.eq(evs.get(0), "WinClosed") == 1 { 1 } else { 0 }
-    let need_ctx_sw = if is_winclosed == 0 && has_buf_opt == 1 && target_b != cur_b && ST.buf_is_valid(target_b) == 1 { 1 } else { 0 }
+    var has_any_match: i64 = 0
+    if is_winclosed == 0 && has_buf_opt == 1 && target_b != cur_b && ST.buf_is_valid(target_b) == 1 {
+        var mei: i64 = 0
+        while mei < evs.len() && has_any_match == 0 {
+            let mev = evs.get(mei)
+            if str.starts_with(mev, "_Ivim") == 1 || str.eq(mev, "FileType") == 1 || str.eq(mev, "Syntax") == 1 {
+                has_any_match = 1
+            } else {
+                var mpi: i64 = 0
+                while mpi < pats.len() {
+                    if has_matching_autocmd(mev, pats.get(mpi), target_b) == 1 { has_any_match = 1; break }
+                    mpi += 1
+                }
+            }
+            mei += 1
+        }
+    }
+    let need_ctx_sw = if is_winclosed == 0 && has_buf_opt == 1 && target_b != cur_b && ST.buf_is_valid(target_b) == 1 && has_any_match == 1 { 1 } else { 0 }
     var sw_win: i64 = 0
     var sw_win_prev_b: i64 = 0
     var sw_used_aucmd: i64 = 0
@@ -701,10 +718,10 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                 }
                 let prev_ft_sb = ST.mod_sandbox()
                 if prev_ft_sb > 0 { ST.set_mod_sandbox(0) }
-                if VS.ft_plugin_on() == 1 {
+                if VS.ft_plugin_on() == 1 && V.tbl_has_s(ST.vars_g(), "did_load_ftplugin") == 0 {
                     let _ = VS.exec_ex_line(str.concat("runtime! ftplugin/", str.concat(pat_s, str.concat(".vim ftplugin/", str.concat(pat_s, str.concat(".lua ftplugin/", str.concat(pat_s, str.concat("_*.vim ftplugin/", str.concat(pat_s, str.concat("_*.lua ftplugin/", str.concat(pat_s, str.concat("/*.vim ftplugin/", str.concat(pat_s, "/*.lua")))))))))))), host_cb())
                 }
-                if VS.ft_indent_on() == 1 {
+                if VS.ft_indent_on() == 1 && V.tbl_has_s(ST.vars_g(), "did_load_indent") == 0 && V.tbl_has_s(ST.vars_g(), "did_indent_on") == 0 {
                     let _ = VS.exec_ex_line(str.concat("runtime! indent/", str.concat(pat_s, str.concat(".vim indent/", str.concat(pat_s, ".lua")))), host_cb())
                 }
                 if prev_ft_sb > 0 { ST.set_mod_sandbox(prev_ft_sb) }
@@ -776,7 +793,14 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                             V.tbl_set_s(ev_arg, "win", V.mk_int(ev_win)) // Neovim v0.13.0!
                             V.tbl_set_s(ev_arg, "file", V.mk_str(file_val))
                             V.tbl_set_s(ev_arg, "match", V.mk_str(match_val))
-                            if V.kind(data_v) != VK_NIL { V.tbl_set_s(ev_arg, "data", data_v) }
+                            if V.kind(data_v) != VK_NIL {
+                                V.tbl_set_s(ev_arg, "data", data_v)
+                            } else if str.eq(ev_nm, "TermClose") == 1 {
+                                let tc_d = V.mk_empty_dict()
+                                let tc_lc = ST.buf_line_count(target_b)
+                                V.tbl_set_s(tc_d, "pos", V.mk_int(if tc_lc > 0 { tc_lc - 1 } else { 0 }))
+                                V.tbl_set_s(ev_arg, "data", tc_d)
+                            }
                             let ca = V.mk_list(); V.tbl_set_i(ca, 1, ev_arg)
                             LUA.clear_err()
                             let r = LUA.call_val(cb, ca, host_cb())
@@ -798,7 +822,14 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
                             }
                         }
                         if str.eq(ev_nm, "FileType") == 1 && prev_au_sb > 0 { ST.set_mod_sandbox(prev_au_sb) }
-                        if block_nest == 1 { g_au_no_nest -= 1 }
+                        if block_nest == 1 {
+                            g_au_no_nest -= 1
+                            if (str.eq(ev_nm, "BufRead") == 1 || str.eq(ev_nm, "BufNewFile") == 1) && ST.au_ev_count() > 0 && ST.is_noautocmd() == 0 && g_au_no_nest == 0 {
+                                let _ = flush_pending_autocmds()
+                            }
+                        } else if ST.au_ev_count() > 0 && ST.is_noautocmd() == 0 && g_au_no_nest == 0 {
+                            let _ = flush_pending_autocmds()
+                        }
                         ST.au_set_ctx(prev_am, prev_af, prev_ab)
                     }
                 }
@@ -862,7 +893,6 @@ fn exec_autocmds_impl(events_vid: i64, opts_vid: i64) {
         if sw_clear_keep == 1 { ST.set_keep_cwd_override(sw_saved_keep) }
         ST.sync_os_cwd_to_effective()
         ST.noautocmd_dec()
-        ST.cm_sync()
         if g_cm_suppress > 0 { g_cm_suppress -= 1 }
     } else if sw_clear_keep == 1 {
         ST.set_keep_cwd_override(sw_saved_keep)
@@ -1366,7 +1396,7 @@ fn stdio_on_print_dispatch(s: str) -> i64 {
 fn unwrap_rpc_val(v: i64, depth: i64) -> i64 {
     if depth > 64 { return v }
     let k = V.kind(v)
-    if k == VK_VIM_NIL { return VID_NIL }
+    if k == VK_VIM_NIL && depth == 0 { return VID_NIL }
     if k == VK_EXT { return V.mk_int(V.ext_handle(v)) }
     if k == VK_BLOB { return V.mk_str(V.blob_bytes(v).to_str()) }
     if k == VK_TABLE {
@@ -1508,6 +1538,18 @@ fn poll_chan_bytes_fd(cid: i64, fd: i64, is_err: i64, ev_name: str, cb: i64) -> 
     got_work
 }
 
+fn write_all_fd_eng(fd: i64, pkt: Bytes) -> i64 {
+    if fd < 0 { return -1 }
+    if pkt.len() <= 0 { return 0 }
+    if fd > 2 && pkt.len() > 4096 {
+        let _ = pos.set_nonblock(fd, 0)
+        let w = pos.write_fd(fd, pkt)
+        let _ = pos.set_nonblock(fd, 1)
+        return w
+    }
+    pos.write_fd(fd, pkt)
+}
+
 fn process_chan_rpc_rx(rcid: i64) -> i64 {
     var work: i64 = 0
     var cur = ST.chan_rx_bytes(rcid)
@@ -1548,9 +1590,9 @@ fn process_chan_rpc_rx(rcid: i64) -> i64 {
                     let es = AC.api_err()
                     if str.len(es) > 0 {
                         let ea = V.mk_list(); V.tbl_set_i(ea, 1, V.mk_int(0)); V.tbl_set_i(ea, 2, V.mk_str(es))
-                        let _ = pos.write_fd(wfd, MP.encode_rpc_response(msgid, ea, VID_NIL))
+                        let _ = write_all_fd_eng(wfd, MP.encode_rpc_response(msgid, ea, VID_NIL))
                     } else {
-                        let _ = pos.write_fd(wfd, MP.encode_rpc_response(msgid, VID_NIL, res))
+                        let _ = write_all_fd_eng(wfd, MP.encode_rpc_response(msgid, VID_NIL, res))
                     }
                 }
                 if str.len(saved_ae) > 0 { AC.set_api_err_quiet(saved_ae) } else { AC.clear_api_err() }
@@ -2319,21 +2361,27 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
             if is_trunc == 1 { let _ = ST.call_ui_flush_cb() }
             return V.mk_int(msg_id)
         }
-        ST.emit_echo(msg_s, V.as_bool_i64(V.tbl_get_i(args, 2)), is_e)
+        let echo_disp = if is_e == 0 && str.len(msg_s) > 1 && str.byte_at(msg_s, str.len(msg_s) - 1) == 10 && str.contains(str.slice(msg_s, 0, str.len(msg_s) - 1), "\n") == 1 {
+            str.slice(msg_s, 0, str.len(msg_s) - 1)
+        } else { msg_s }
+        ST.emit_echo(echo_disp, V.as_bool_i64(V.tbl_get_i(args, 2)), is_e)
         if is_e == 0 && str.len(first_hl) > 0 {
             ST.set_status_hl_grp(first_hl)
             ST.ui_rev_bump()
             UI.mark_dirty()
         }
-        if is_e == 0 && ST.has_any_ui() == 1 && ST.ui_has_ext("ext_messages") == 0 && str.contains(msg_s, "\n") == 1 {
-            let ml_chk = if str.len(msg_s) > 1 && str.byte_at(msg_s, str.len(msg_s) - 1) == 10 { str.slice(msg_s, 0, str.len(msg_s) - 1) } else { msg_s }
-            if str.contains(ml_chk, "\n") == 1 {
-                ST.set_more_prompt(1)
-                UI.mark_dirty()
-            }
+        let has_tui_or_ui = if ST.has_any_ui() == 1 || (ST.is_headless() == 0 && ST.is_embed() == 0 && pos.isatty(1) == 1) { 1 } else { 0 }
+        if is_e == 0 && has_tui_or_ui == 1 && ST.ui_has_ext("ext_messages") == 0 && (str.contains(echo_disp, "\n") == 1 || (ST.is_embed() == 0 && U.strwidth(echo_disp) >= ST.screen_cols())) {
+            ST.set_more_prompt(1)
+            UI.mark_dirty()
         }
         if is_e == 1 && str.len(msg_s) > 0 {
-            ST.set_err(msg_s)
+            if ST.in_ex_lua_cmd() == 1 { ST.set_err(msg_s) }
+            else {
+                ST.set_errmsg_var(msg_s)
+                ST.set_status_hl_grp("ErrorMsg")
+                ST.ui_rev_bump()
+            }
             if ST.has_any_ui() == 1 && (str.contains(msg_s, "\n") == 1 || U.strwidth(msg_s) >= ST.screen_cols() - 11) {
                 ST.set_more_prompt(1)
             }
@@ -2853,8 +2901,10 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
     }
     if str.eq(method, "nvim_exec_lua") == 1 {
         let r = LUA.run_code_named(V.as_str(a1), "=[string \"<nvim>\"]", a2, host_cb())
+        if ST.ba_ev_count() > 0 { let _ = flush_buf_attach_events() }
         if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
         if LUA.has_err() == 1 { AC.set_api_err_quiet(LUA.err_str()); return VID_NIL }
+        check_cursor_moved()
         return r
     }
     if str.eq(method, "nvim_call_function") == 1 {
@@ -5269,6 +5319,11 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         if ST.chan_is_valid(cid) == 0 { LUA.raise_err(str.concat("Invalid channel: ", str.from_i64(cid))); return VID_NIL }
         // Loopback internal RPC channel (sockconnect to own server pipe): dispatch directly in-process!
         if str.eq(ST.chan_stream(cid), "internal") == 1 {
+            if str.eq(m, "nvim_ui_attach") == 1 {
+                let _ = ST.chan_close(cid)
+                LUA.raise_err("failed to parse redraw event")
+                return VID_NIL
+            }
             let saved_ae = AC.api_err()
             let r_lb = rpc_dispatch(m, params, cid)
             let err_lb = AC.api_err()
@@ -5284,12 +5339,12 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         let wfd = ST.chan_fd_out(cid); let rfd = ST.chan_fd_in(cid)
         if fid == HB_RPC_NOT {
             let pkt = MP.encode_rpc_notify(m, params)
-            if wfd >= 0 { let _ = pos.write_fd(wfd, pkt) }
+            if wfd >= 0 { let _ = write_all_fd_eng(wfd, pkt) }
             return VID_NIL
         }
         let mid = g_rpc_next_id; g_rpc_next_id += 1
         let pkt = MP.encode_rpc_request(mid, m, params)
-        if wfd >= 0 { let _ = pos.write_fd(wfd, pkt) }
+        if wfd >= 0 { let _ = write_all_fd_eng(wfd, pkt) }
         // Run any active vim.uv.new_prepare() callbacks before polling I/O (#24214!)
         let vim_t2 = V.tbl_get_s(LUA.globals(), "vim")
         if V.kind(vim_t2) == VK_TABLE {
@@ -5377,12 +5432,7 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
         if got_done == 1 {
             if V.kind(ev) != VK_NIL && V.kind(ev) != VK_VIM_NIL {
                 let em = if V.kind(ev) == VK_TABLE && V.tbl_len(ev) >= 2 { V.as_str(V.tbl_get_i(ev, 2)) } else { V.as_str(ev) }
-                let cinfo = ST.chan_info_dict(cid)
-                let ccl = V.tbl_get_s(cinfo, "client")
-                let cname = if V.kind(ccl) == VK_TABLE && V.tbl_has_s(ccl, "name") == 1 { V.as_str(V.tbl_get_s(ccl, "name")) } else { "" }
-                let who = if str.len(cname) > 0 { str.concat(" (", str.concat(cname, ")")) } else { "" }
-                let full_e = str.concat("Invoking '", str.concat(m, str.concat("' on channel ", str.concat(str.from_i64(cid), str.concat(who, str.concat(":\n", em))))))
-                LUA.raise_err(full_e)
+                LUA.raise_err(em)
                 return VID_NIL
             }
             if V.kind(rv) == VK_VIM_NIL { return VID_NIL }
@@ -6050,11 +6100,12 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                 if st_k == 0 {
                     let _ = ST.buf_load_file(target_b, path)
                     let det_ft = V.as_str(ST.get_option_val("filetype", 1, target_b))
-                    if str.len(det_ft) > 0 {
+                    if str.len(det_ft) > 0 && has_matching_autocmd("BufNewFile", full, target_b) == 0 {
                         let fto = V.mk_empty_dict(); V.tbl_set_s(fto, "buffer", V.mk_int(target_b)); V.tbl_set_s(fto, "pattern", V.mk_str(det_ft))
                         exec_autocmds(V.mk_str("FileType"), fto)
                     }
                     exec_autocmds(V.mk_str("BufNewFile"), ao)
+                    if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
                 } else {
                     let pre_os_cwd = pos.getcwd()
                     let pre_bnm = ST.buf_get_name(target_b)
@@ -6082,11 +6133,12 @@ fn host_dispatch(fid: i64, args: i64) -> i64 {
                         UI.tui_render(0)
                     }
                     let det_ft = V.as_str(ST.get_option_val("filetype", 1, target_b))
-                    if str.len(det_ft) > 0 {
+                    if str.len(det_ft) > 0 && has_matching_autocmd("BufRead", full, target_b) == 0 {
                         let fto = V.mk_empty_dict(); V.tbl_set_s(fto, "buffer", V.mk_int(target_b)); V.tbl_set_s(fto, "pattern", V.mk_str(det_ft))
                         exec_autocmds(V.mk_str("FileType"), fto)
                     }
                     exec_autocmds(V.mk_str("BufRead"), ao)
+                    if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
                     exec_autocmds(V.mk_str("BufReadPost"), ao)
                 }
             }
@@ -8387,6 +8439,9 @@ function vim.regex(pat)
 end
 vim.uv.getuid = B.uv_getuid
 vim.uv.getgid = B.uv_getgid
+vim.uv.os_get_passwd = function()
+  return { username = os.getenv('USER') or '', homedir = os.getenv('HOME') or '', uid = B.uv_getuid(), gid = B.uv_getgid(), shell = os.getenv('SHELL') or '/bin/sh' }
+end
 vim.glob = { match = B.glob_match }
 vim.text = {
   hexencode = function(s) return (s:gsub('.', function(c) return string.format('%02x', c:byte()) end)) end,
@@ -11390,6 +11445,9 @@ end
 uv.constants = uv.constants or { SIGHUP = 1, SIGINT = 2, SIGQUIT = 3, SIGKILL = 9, SIGTERM = 15, SIGWINCH = 28 }
 uv.getuid = B.uv_getuid
 uv.getgid = B.uv_getgid
+uv.os_get_passwd = function()
+  return { username = os.getenv('USER') or '', homedir = os.getenv('HOME') or '', uid = B.uv_getuid(), gid = B.uv_getgid(), shell = os.getenv('SHELL') or '/bin/sh' }
+end
 package.loaded['luv'] = uv
 package.loaded['vim.uv'] = uv
 "
@@ -12616,7 +12674,12 @@ end
 vim.iconv = B.iconv
 vim.spell = vim.spell or { check = function() return {} end }
 vim._getvar = function(scope, handle, k)
-  if scope == 'g' then return B.getvar('g', 0, k) end
+  if scope == 'g' then
+    if vim.in_fast_event() then return B.getvar('g', 0, k) end
+    local ok_g, v_g = pcall(vim.api.nvim_get_var, k)
+    if ok_g then return v_g end
+    return nil
+  end
   local ok, v
   if scope == 'v' then ok, v = pcall(vim.api.nvim_get_vvar, k)
   elseif scope == 'b' then ok, v = pcall(vim.api.nvim_buf_get_var, handle or 0, k)

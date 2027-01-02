@@ -87,6 +87,18 @@ fn listen_stop_str(addr: str) -> i64 {
     0
 }
 
+fn write_all_fd(fd: i64, pkt: Bytes) -> i64 {
+    if fd < 0 { return -1 }
+    if pkt.len() <= 0 { return 0 }
+    if fd > 2 && pkt.len() > 4096 {
+        let _ = pos.set_nonblock(fd, 0)
+        let w = pos.write_fd(fd, pkt)
+        let _ = pos.set_nonblock(fd, 1)
+        return w
+    }
+    pos.write_fd(fd, pkt)
+}
+
 fn rpc_send_ui_event(cid: i64, ev_name: str, arg_s: str) -> i64 {
     if ST.chan_is_valid(cid) == 0 { return 0 }
     let out_fd = if cid == g_stdio_cid { 1 } else { ST.chan_fd_out(cid) }
@@ -109,7 +121,7 @@ fn rpc_send_ui_event(cid: i64, ev_name: str, arg_s: str) -> i64 {
         V.tbl_push(evs, fev)
     }
     let pkt = MP.encode_rpc_notify("redraw", evs)
-    let _ = pos.write_fd(out_fd, pkt)
+    let _ = write_all_fd(out_fd, pkt)
     1
 }
 
@@ -171,7 +183,7 @@ fn send_ui_redraw(chan_id: i64, out_fd: i64) {
     let evs = UI.build_ui_redraw_events_for(chan_id)
     if V.kind(evs) == VK_TABLE && V.tbl_len(evs) > 0 {
         let pkt = MP.encode_rpc_notify("redraw", evs)
-        let wrc = pos.write_fd(out_fd, pkt)
+        let wrc = write_all_fd(out_fd, pkt)
         if wrc < 0 && out_fd == 1 && chan_id == g_stdio_cid { ST.set_running(0); return }
     }
     if ENG.flush_win_scrolled() > 0 {
@@ -184,7 +196,7 @@ fn flush_rpc_notifications(chan_id: i64, out_fd: i64) {
     var p_vec = Vec.with_capacity(1); p_vec.push(0)
     while ST.rpc_ev_pop_for(chan_id, m_vec, p_vec) == 1 {
         let pkt = MP.encode_rpc_notify(m_vec.get(0), p_vec[0])
-        let wrc = pos.write_fd(out_fd, pkt)
+        let wrc = write_all_fd(out_fd, pkt)
         if wrc < 0 && out_fd == 1 && chan_id == g_stdio_cid { ST.set_running(0); return }
     }
 }
@@ -274,7 +286,7 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             let orig_len = str.len(V.as_str(V.tbl_get_i(params, 1)))
             let raw = ENG.prep_nvim_input(params)
             let pkt = MP.encode_rpc_response(msgid, VID_NIL, V.mk_int(orig_len))
-            let _ = pos.write_fd(out_fd, pkt)
+            let _ = write_all_fd(out_fd, pkt)
             if ST.defer_input() == 1 {
                 ST.input_push(raw)
                 return
@@ -333,7 +345,7 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             V.tbl_set_i(err_arr, 1, V.mk_int(0))
             V.tbl_set_i(err_arr, 2, V.mk_str(err_s))
             let pkt = MP.encode_rpc_response(msgid, err_arr, VID_NIL)
-            let _ = pos.write_fd(out_fd, pkt)
+            let _ = write_all_fd(out_fd, pkt)
             if should_push_redraw(chan_id, method) == 1 {
                 send_ui_redraw(chan_id, out_fd)
             }
@@ -343,7 +355,7 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             }
             let wire_res = wrap_rpc_result(method, res)
             let pkt = MP.encode_rpc_response(msgid, VID_NIL, wire_res)
-            let _ = pos.write_fd(out_fd, pkt)
+            let _ = write_all_fd(out_fd, pkt)
             if ENG.is_waiting_rpc() == 0 {
                 let _ = ENG.flush_scheduled_one_wave()
                 let _ = ENG.drain_queued_input()
@@ -381,7 +393,7 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
             V.tbl_push(ea, V.mk_int(0))
             V.tbl_push(ea, V.mk_str(e_out))
             let epkt = MP.encode_rpc_notify("nvim_error_event", ea)
-            let _ = pos.write_fd(out_fd, epkt)
+            let _ = write_all_fd(out_fd, epkt)
         }
         let _ = ENG.flush_scheduled_one_wave()
         flush_rpc_notifications(chan_id, out_fd)
@@ -924,7 +936,7 @@ pub fn remote_request(fd: i64, method: str, params: i64, out_err: StrVec) -> i64
     let mid = g_next_client_msgid
     g_next_client_msgid += 1
     let pkt = MP.encode_rpc_request(mid, method, params)
-    let _ = pos.write_fd(fd, pkt)
+    let _ = write_all_fd(fd, pkt)
     var rbuf = Bytes.with_capacity(256)
     var meta = Vec.with_capacity(2); meta.push(0); meta.push(1)
     var tries: i64 = 0

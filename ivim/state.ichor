@@ -1097,6 +1097,7 @@ static mut g_pum_items: i64 = 0 // V.mk_list
 static mut g_pum_sel: i64 = -1
 static mut g_pum_start_col: i64 = 0
 static mut g_pum_orig: str = ""
+static mut g_pum_back_orig: i64 = 0
 
 // ===========================================================================
 // Initialization
@@ -3227,7 +3228,9 @@ pub fn set_err(s: str) {
         ev_s = str.slice(ev_s, 4, str.len(ev_s))
     }
     V.tbl_set_s(g_vars_v, "errmsg", V.mk_str(ev_s))
-    g_messages.push(s)
+    if g_messages.len() == 0 || str.eq(g_messages.get(g_messages.len() - 1), s) == 0 {
+        g_messages.push(s)
+    }
     g_ui_rev += 1
 }
 pub fn get_errmsg_var() -> str { V.as_str(V.tbl_get_s(g_vars_v, "errmsg")) }
@@ -3402,7 +3405,12 @@ pub fn emit_echo(s: str, add_hist: i64, is_err: i64) {
         g_echo_cap_stack.set(top, str.concat(g_echo_cap_stack.get(top), str.concat("\n", s)))
     } else if g_headless == 1 && g_embed == 0 && g_redir_mode == 0 {
         if is_err == 1 {
+            if g_in_cmdline_arg == 1 && g_cmdline_err_printed == 0 {
+                g_cmdline_err_printed = 1
+                let _ = pos.write_fd_str(2, "Error in command line:\n")
+            }
             let _ = pos.write_fd_str(2, str.concat(s, "\n"))
+            g_headless_out_nl = 0
         } else {
             let out_fd = if g_ex_script_mode == 1 || g_lua_script_mode == 1 { 1 } else { 2 }
             if g_headless_out_nl == 1 { let _ = pos.write_fd_str(out_fd, str.concat("\n", s)) }
@@ -4932,6 +4940,13 @@ pub fn syn_add_region_ex4(b_raw: i64, grp: str, start_pat: str, end_pat: str, sk
     if is_fold == 1 && b >= 1 {
         while g_folds_indent_tick.len() < b { g_folds_indent_tick.push(-1) }
         g_folds_indent_tick[b - 1] = -1
+        var wi_sf: i64 = 0
+        while wi_sf < g_win_valid.len() {
+            if g_win_valid[wi_sf] == 1 && g_win_buf[wi_sf] == b && str.eq(V.as_str(get_option_val("foldmethod", 2, 1000 + wi_sf)), "syntax") == 1 {
+                fold_from_syntax_win(1000 + wi_sf)
+            }
+            wi_sf += 1
+        }
     }
     g_ui_rev += 1
 }
@@ -7282,7 +7297,7 @@ pub fn buf_set_text(b_raw: i64, srow: i64, scol: i64, erow: i64, ecol: i64, rep_
                 var nc0 = oc0
                 if or0 > er {
                     nr0 = or0 + row_delta_w
-                } else if or0 == er && oc0 >= ec {
+                } else if or0 == er && (oc0 > ec || (oc0 == ec && !(sr == er && sc == ec))) {
                     nr0 = new_er_abs
                     nc0 = new_ec_abs + (oc0 - ec)
                 } else if sr == er && new_er_rel == 0 && or0 == sr && oc0 >= sc && oc0 < ec {
@@ -10466,6 +10481,7 @@ fn diff_set_text_span(ba: i64, bb: i64, idx_a: i64, idx_b: i64, tsa: i64, tea: i
 }
 
 pub fn diff_update_tab(tab_raw: i64) {
+    g_diff_need_update = 0
     let t = resolve_tab(tab_raw)
     if tab_is_valid(t) == 0 { return }
     var ord = Vec.with_capacity(16)
@@ -10852,14 +10868,14 @@ pub fn do_check_scrollbind(check: i64) {
     let cur_b = g_win_buf[cwi]
     let cur_lc = g_win_left[cwi]
     if check == 1 && V.as_bool_i64(get_option_val("scrollbind", 2, cw)) == 1 {
+        let cw_diff = V.as_bool_i64(get_option_val("diff", 2, cw))
         if cw == g_scb_prev_win {
-            let cw_diff = V.as_bool_i64(get_option_val("diff", 2, cw))
             if (cur_b == g_scb_prev_buf || cw_diff == 1) && (vtop != g_scb_prev_vtop || cur_lc != g_scb_prev_left) {
                 check_scrollbind(vtop - g_scb_prev_vtop, cur_lc - g_scb_prev_left)
             }
         } else {
             let sbo = V.as_str(get_option_val("scrollopt", 0, 0))
-            if str.contains(sbo, "jump") == 1 && g_scb_prev_win > 0 {
+            if cw_diff == 1 || (str.contains(sbo, "jump") == 1 && g_scb_prev_win > 0) {
                 check_scrollbind(vtop - g_win_scbind_pos[cwi], 0)
             }
         }
@@ -11238,6 +11254,7 @@ pub fn win_virtcol(w_raw: i64) -> i64 {
         bi = nx_bi
     }
     if g_win_voff[w - 1000] > 0 { return vc + g_win_voff[w - 1000] }
+    if w == g_cur_win && ccol >= ll && (str.eq(g_mode, "i") == 1 || str.eq(g_mode, "R") == 1) { return vc }
     if vc > 0 { vc - 1 } else { 0 }
 }
 pub fn win_get_x(w_raw: i64) -> i64 { let w = resolve_win(w_raw); if win_is_valid(w) == 0 { return 0 }; g_win_x[w - 1000] }
@@ -11833,7 +11850,8 @@ pub fn set_cur_win(w_raw: i64) -> i64 {
         }
     }
     if w != old_w {
-        if g_noautocmd_depth == 0 {
+        let old_was_aucmd = if old_w >= 1000 && old_w - 1000 < g_win_is_aucmd.len() && g_win_is_aucmd[old_w - 1000] == 1 { 1 } else { 0 }
+        if g_noautocmd_depth == 0 && old_was_aucmd == 0 {
             let nbn = buf_get_name(new_b)
             if has_autocmd_for("WinEnter") == 1 {
                 au_ev_push("WinEnter", nbn, new_b, 0)
@@ -18947,7 +18965,7 @@ pub fn autocmd_create(events_vid: i64, opts_vid: i64) -> i64 {
     g_au_next_id += 1
     var ei: i64 = 0
     while ei < evs.len() {
-        if g_cm_win == 0 && str.eq(evs.get(ei), "CursorMoved") == 1 { cm_sync() }
+        if str.eq(evs.get(ei), "CursorMoved") == 1 && (g_cm_win == 0 || has_autocmd_for("CursorMoved") == 0) { cm_sync() }
         if str.eq(evs.get(ei), "WinResized") == 1 && has_autocmd_for("WinResized") == 0 { win_sync_all_res_snapshots() }
         if str.eq(evs.get(ei), "WinScrolled") == 1 && has_autocmd_for("WinScrolled") == 0 { win_sync_all_sc_snapshots() }
         var pi: i64 = 0
@@ -22726,13 +22744,14 @@ pub fn set_ins_expr_err(act: i64, expr_s: str, msg_s: str) {
 }
 
 pub fn pum_visible() -> i64 { g_pum_visible }
-pub fn pum_show(items: i64, sel: i64, scol: i64) { g_pum_visible = 1; g_pum_items = items; g_pum_sel = sel; g_pum_start_col = scol; g_ui_rev += 1 }
-pub fn pum_hide() { if g_pum_visible != 0 { g_ui_rev += 1 }; g_pum_visible = 0; g_pum_sel = -1; g_pum_compl_mode = 0 }
+pub fn pum_show(items: i64, sel: i64, scol: i64) { g_pum_visible = 1; g_pum_items = items; g_pum_sel = sel; g_pum_start_col = scol; g_pum_back_orig = 0; g_ui_rev += 1 }
+pub fn pum_hide() { if g_pum_visible != 0 { g_ui_rev += 1 }; g_pum_visible = 0; g_pum_sel = -1; g_pum_compl_mode = 0; g_pum_back_orig = 0 }
 pub fn pum_finish(reason: str, comp_item: i64) {
     if g_pum_visible != 0 { g_ui_rev += 1 }
     g_pum_visible = 0
     g_pum_sel = -1
     g_pum_compl_mode = 0
+    g_pum_back_orig = 0
     let ci = if comp_item > 0 && V.kind(comp_item) == VK_TABLE { V.deepcopy(comp_item) } else { V.mk_empty_dict() }
     V.tbl_set_s(g_vars_v, "completed_item", ci)
     if g_noautocmd_depth == 0 && has_autocmd_for("CompleteDone") == 1 {
@@ -22751,6 +22770,8 @@ pub fn pum_set_sel(s: i64) { if g_pum_sel != s { g_ui_rev += 1 }; g_pum_sel = s 
 pub fn pum_start_col() -> i64 { g_pum_start_col }
 pub fn pum_orig() -> str { g_pum_orig }
 pub fn pum_set_orig(s: str) { g_pum_orig = s }
+pub fn pum_back_orig() -> i64 { g_pum_back_orig }
+pub fn set_pum_back_orig(v: i64) { if g_pum_back_orig != v { g_ui_rev += 1 }; g_pum_back_orig = v }
 
 // ===========================================================================
 // Pure-Ichor LCS / Diff Engine (vim.diff & :diffthis)

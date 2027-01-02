@@ -2455,7 +2455,20 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             let le = LUA.err_str()
             LUA.clear_err()
             if str.len(ST.last_err()) == 0 {
-                ST.set_err(if str.starts_with(le, "Vim:") == 1 { le } else { str.concat("Vim:", le) })
+                let ch_r = V.as_int(V.tbl_get_i(args, 1))
+                let a2_r = V.tbl_get_i(args, 2)
+                let meth_r = if V.kind(a2_r) == VK_TABLE || V.kind(a2_r) == VK_NIL { V.as_str(V.tbl_get_i(args, 3)) } else { V.as_str(a2_r) }
+                let ci_r = ST.chan_info_dict(ch_r)
+                let cli_r = if V.kind(ci_r) == VK_TABLE { V.tbl_get_s(ci_r, "client") } else { VID_NIL }
+                let cnm_v = if V.kind(cli_r) == VK_TABLE { V.tbl_get_s(cli_r, "name") } else { VID_NIL }
+                let cnm_r = if V.kind(cnm_v) == VK_STR { V.raw_str(cnm_v) } else { "" }
+                let ch_desc = if str.len(cnm_r) > 0 { str.concat(str.from_i64(ch_r), str.concat(" (", str.concat(cnm_r, ")"))) } else { str.from_i64(ch_r) }
+                let em_r = if str.starts_with(le, "Invoking '") == 1 || str.starts_with(le, "Vim:Invoking '") == 1 || str.starts_with(le, "Invalid channel:") == 1 || str.starts_with(le, "E5560:") == 1 {
+                    if str.starts_with(le, "Vim:") == 1 { le } else { str.concat("Vim:", le) }
+                } else {
+                    str.concat("Vim:Invoking '", str.concat(meth_r, str.concat("' on channel ", str.concat(ch_desc, str.concat(":\n", le)))))
+                }
+                ST.set_err(em_r)
             }
         }
         return rr
@@ -8490,8 +8503,11 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             if ST.win_is_valid(w) == 0 { return 0 }
             if V.as_bool_i64(ST.get_option_val("hidden", 0, 0)) == 0 && ST.buf_is_loaded(b) == 1 && ST.buf_win_count(b) <= 1 {
                 if ST.is_noautocmd() == 0 && mod_noa == 0 {
+                    let prev_del_q = ST.buf_deleting()
+                    ST.set_buf_deleting(b)
                     let hau = V.mk_list(); V.tbl_set_i(hau, 1, V.mk_str("BufUnload")); V.tbl_set_i(hau, 2, V.mk_int(b))
                     let _ = host(HB_DOAUTOCMD, hau)
+                    ST.set_buf_deleting(prev_del_q)
                 }
             }
             if ST.win_is_valid(w) == 0 { return 0 }
@@ -9082,16 +9098,20 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         } else if has_range == 1 && raw_r2 > 0 {
             tb = raw_r2
         }
+        if tb > 0 && tb == ST.buf_deleting() { return 0 }
         if tb > 0 && ST.buf_is_valid(tb) == 1 && ST.buf_is_loaded(tb) == 1 && ST.buf_can_delete(tb, bang) == 1 {
+            let prev_del_bu = ST.buf_deleting()
+            ST.set_buf_deleting(tb)
             ST.ba_queue_detach(tb)
             let _ = host(HB_FLUSH_AU, V.mk_list())
             if ST.is_noautocmd() == 0 && mod_noa == 0 {
-                let ha1 = V.mk_list(); V.tbl_set_i(ha1, 1, V.mk_str("BufUnload")); V.tbl_set_i(ha1, 2, V.mk_int(tb))
-                let _ = host(HB_DOAUTOCMD, ha1)
+                ST.au_ev_push("BufUnload", ST.buf_get_name(tb), tb, 0)
+                let _ = host(HB_FLUSH_AU, V.mk_list())
             }
             if ST.buf_is_valid(tb) == 1 && ST.buf_is_loaded(tb) == 1 {
                 let _ = ST.buf_delete_impl(tb, bang, 1, 0)
             }
+            ST.set_buf_deleting(prev_del_bu)
             let _ = host(HB_FLUSH_AU, V.mk_list())
         }
         return 0
@@ -9358,8 +9378,9 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             ST.au_ev_push("WinLeave", old_nm_sp, b, 0)
             if ST.au_ev_count() > 0 { let _ = host(HB_FLUSH_AU, V.mk_list()) }
         }
+        let split_init_b = if is_term_sp == 1 { nb } else { b }
         ST.noautocmd_inc()
-        let nw = ST.win_split_tree_sized(vert, mod_scope, mod_after, 0, nb, 1, req_sz)
+        let nw = ST.win_split_tree_sized(vert, mod_scope, mod_after, 0, split_init_b, 1, req_sz)
         ST.noautocmd_dec()
         if nw == 0 && str.len(ST.last_err()) > 0 {
             if mod_noa == 1 { ST.noautocmd_dec() }
@@ -9430,11 +9451,20 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             let _ = ST.set_option_val("readonly", VID_TRUE, 1, nb, "set")
         }
         if ST.noautocmd_active() == 0 && nw > 0 {
-            let new_nm = ST.buf_get_name(nb)
             ST.au_ev_push("WinNew", old_nm_sp, b, 0)
             ST.au_ev_push("WinEnter", old_nm_sp, b, 0)
+            if nb != b { ST.au_ev_push("BufLeave", old_nm_sp, b, 0) }
+            if ST.au_ev_count() > 0 { let _ = host(HB_FLUSH_AU, V.mk_list()) }
+        }
+        if nb != b && nw > 0 {
+            let sw_tgt = if ST.win_is_valid(nw) == 1 { nw } else { ST.cur_win() }
+            ST.noautocmd_inc()
+            let _ = ST.win_set_buf_ex(sw_tgt, nb, 0)
+            ST.noautocmd_dec()
+        }
+        if ST.noautocmd_active() == 0 && nw > 0 {
+            let new_nm = ST.buf_get_name(nb)
             if nb != b {
-                ST.au_ev_push("BufLeave", old_nm_sp, b, 0)
                 if created_new_b == 1 {
                     ST.au_ev_push("BufNew", new_nm, nb, 0)
                     ST.au_ev_push("BufAdd", new_nm, nb, 0)
@@ -10404,6 +10434,42 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             }
             var out_lines = StrVec.with_capacity(V.tbl_len(raw_lst) * 2 + 4)
             out_lines.push("--- Autocommands ---")
+            // Group by (event_name alphabetical, group_order, original_idx)
+            var filt = Vec.with_capacity(16)
+            var filt_ev_nm = StrVec.with_capacity(16)
+            var filt_grp_ord = Vec.with_capacity(16)
+            var grp_ord_map = StrMap.with_capacity(16)
+            var grp_ord_next: i64 = 1
+            var ai_s: i64 = 1
+            while ai_s <= V.tbl_len(raw_lst) {
+                let it = V.tbl_get_i(raw_lst, ai_s)
+                let evn = V.as_str(V.tbl_get_s(it, "event"))
+                let gn = if V.tbl_has_s(it, "group_name") == 1 { V.as_str(V.tbl_get_s(it, "group_name")) } else { "" }
+                var go: i64 = 0
+                if str.len(gn) > 0 {
+                    go = grp_ord_map.get_or(gn, 0)
+                    if go == 0 { go = grp_ord_next; grp_ord_map.insert(gn, go); grp_ord_next += 1 }
+                }
+                filt.push(it)
+                filt_ev_nm.push(evn)
+                filt_grp_ord.push(go)
+                ai_s += 1
+            }
+            // Stable insertion sort by (event_name alphabetical, group_order)
+            var si_au: i64 = 1
+            while si_au < filt.len() {
+                let k_it = filt[si_au]; let k_en = filt_ev_nm.get(si_au); let k_go = filt_grp_ord[si_au]
+                var sj_au = si_au - 1
+                while sj_au >= 0 {
+                    let cmp_ev = vs_str_cmp(filt_ev_nm.get(sj_au), k_en)
+                    let gt = if cmp_ev > 0 || (cmp_ev == 0 && filt_grp_ord[sj_au] > k_go) { 1 } else { 0 }
+                    if gt == 0 { break }
+                    filt[sj_au + 1] = filt[sj_au]; filt_ev_nm.set(sj_au + 1, filt_ev_nm.get(sj_au)); filt_grp_ord[sj_au + 1] = filt_grp_ord[sj_au]
+                    sj_au -= 1
+                }
+                filt[sj_au + 1] = k_it; filt_ev_nm.set(sj_au + 1, k_en); filt_grp_ord[sj_au + 1] = k_go
+                si_au += 1
+            }
             if has_pat_filt == 1 {
                 var prev_gn = "__IVIM_NONE__"
                 var prev_ev = "__IVIM_NONE__"
@@ -10411,9 +10477,9 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 while pfi < pat_parts.len() {
                     let want_pt = pat_parts.get(pfi)
                     var emitted_pt: i64 = 0
-                    var ai: i64 = 1
-                    while ai <= V.tbl_len(raw_lst) {
-                        let it = V.tbl_get_i(raw_lst, ai)
+                    var ai: i64 = 0
+                    while ai < filt.len() {
+                        let it = filt[ai]
                         let pt = V.as_str(V.tbl_get_s(it, "pattern"))
                         if str.eq(pt, want_pt) == 1 {
                             let gn = if V.tbl_has_s(it, "group_name") == 1 { V.as_str(V.tbl_get_s(it, "group_name")) } else { "" }
@@ -10458,42 +10524,6 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                     pfi += 1
                 }
             } else {
-            // Group by (event_name alphabetical, group_order, original_idx)
-            var filt = Vec.with_capacity(16)
-            var filt_ev_nm = StrVec.with_capacity(16)
-            var filt_grp_ord = Vec.with_capacity(16)
-            var grp_ord_map = StrMap.with_capacity(16)
-            var grp_ord_next: i64 = 1
-            var ai: i64 = 1
-            while ai <= V.tbl_len(raw_lst) {
-                let it = V.tbl_get_i(raw_lst, ai)
-                let evn = V.as_str(V.tbl_get_s(it, "event"))
-                let gn = if V.tbl_has_s(it, "group_name") == 1 { V.as_str(V.tbl_get_s(it, "group_name")) } else { "" }
-                var go: i64 = 0
-                if str.len(gn) > 0 {
-                    go = grp_ord_map.get_or(gn, 0)
-                    if go == 0 { go = grp_ord_next; grp_ord_map.insert(gn, go); grp_ord_next += 1 }
-                }
-                filt.push(it)
-                filt_ev_nm.push(evn)
-                filt_grp_ord.push(go)
-                ai += 1
-            }
-            // Stable insertion sort by (event_name alphabetical, group_order)
-            var si_au: i64 = 1
-            while si_au < filt.len() {
-                let k_it = filt[si_au]; let k_en = filt_ev_nm.get(si_au); let k_go = filt_grp_ord[si_au]
-                var sj_au = si_au - 1
-                while sj_au >= 0 {
-                    let cmp_ev = vs_str_cmp(filt_ev_nm.get(sj_au), k_en)
-                    let gt = if cmp_ev > 0 || (cmp_ev == 0 && filt_grp_ord[sj_au] > k_go) { 1 } else { 0 }
-                    if gt == 0 { break }
-                    filt[sj_au + 1] = filt[sj_au]; filt_ev_nm.set(sj_au + 1, filt_ev_nm.get(sj_au)); filt_grp_ord[sj_au + 1] = filt_grp_ord[sj_au]
-                    sj_au -= 1
-                }
-                filt[sj_au + 1] = k_it; filt_ev_nm.set(sj_au + 1, k_en); filt_grp_ord[sj_au + 1] = k_go
-                si_au += 1
-            }
             var prev_gn = "__IVIM_NONE__"
             var prev_ev = "__IVIM_NONE__"
             var prev_pt = "__IVIM_NONE__"
@@ -11147,15 +11177,23 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             V.tbl_push(t_argv, V.mk_str(if str.len(shcf) > 0 { shcf } else { "-c" }))
             V.tbl_push(t_argv, V.mk_str(tcmd))
         }
-        let tb = ST.buf_create(1, 0)
-        let _ = ST.win_set_buf(w, tb)
+        let cur_bt_t = V.as_str(ST.get_option_val("buftype", 1, b))
+        let reuse_b = if str.len(ST.buf_get_name(b)) == 0 && str.len(cur_bt_t) == 0 && ST.buf_is_modified(b) == 0 &&
+                         ST.buf_line_count(b) == 1 && str.len(ST.buf_get_line(b, 0)) == 0 && ST.buf_win_count(b) <= 1 { 1 } else { 0 }
+        let tb = if reuse_b == 1 { b } else { ST.buf_create(1, 0) }
+        if tb != b { let _ = ST.win_set_buf(w, tb) }
         let tcid = ST.term_start(tb, tcmd)
         if tcid > 0 {
             ST.chan_set_argv(tcid, t_argv)
             ST.chan_fire_event("ChanOpen", tcid)
         }
         let tpid_c = ST.term_pid_by_buf(tb)
-        let cwd_tc = ST.effective_cwd()
+        var cwd_tc = ST.effective_cwd()
+        let home_tc = pos.getenv("HOME")
+        if str.len(home_tc) > 0 && str.starts_with(cwd_tc, home_tc) == 1 {
+            let rem_tc = str.slice(cwd_tc, str.len(home_tc), str.len(cwd_tc))
+            if str.len(rem_tc) == 0 || str.byte_at(rem_tc, 0) == 47 { cwd_tc = str.concat("~", rem_tc) }
+        }
         let term_nm_c = str.concat("term://", str.concat(cwd_tc, str.concat("//", str.concat(str.from_i64(tpid_c), str.concat(":", tcmd)))))
         ST.buf_set_name(tb, term_nm_c)
         if ST.is_noautocmd() == 0 && mod_noa == 0 {
@@ -14307,7 +14345,34 @@ fn exec_let_cmd(arg: str, host: fn(i64, i64) -> i64) -> i64 {
             let base_s = AC.trim_ws(str.slice(lhs, 0, open_b))
             let idx_s = AC.trim_ws(str.slice(lhs, open_b + 1, str.len(lhs) - 1))
             let obj = eval_expr(base_s, host)
-            let col_sp = find_ch(idx_s, 58)
+            var col_sp: i64 = -1
+            var ci_sl: i64 = 0
+            var par_sl: i64 = 0
+            var qt_sl: i64 = 0
+            while ci_sl < str.len(idx_s) {
+                let b_sl = str.byte_at(idx_s, ci_sl)
+                if qt_sl != 0 {
+                    if b_sl == 92 && qt_sl == 34 && ci_sl + 1 < str.len(idx_s) { ci_sl += 2; continue }
+                    if b_sl == qt_sl { qt_sl = 0 }
+                } else {
+                    if b_sl == 34 || b_sl == 39 { qt_sl = b_sl }
+                    else if b_sl == 40 || b_sl == 91 || b_sl == 123 { par_sl += 1 }
+                    else if b_sl == 41 || b_sl == 93 || b_sl == 125 { if par_sl > 0 { par_sl -= 1 } }
+                    else if b_sl == 58 && par_sl == 0 {
+                        // Skip Vimscript scope prefix like a:, b:, g:, l:, s:, t:, v:, w:
+                        let is_scope = if ci_sl >= 1 {
+                            let pc = str.byte_at(idx_s, ci_sl - 1)
+                            let prev_ok = if ci_sl == 1 { 1 } else {
+                                let p2 = str.byte_at(idx_s, ci_sl - 2)
+                                if (p2 >= 65 && p2 <= 90) || (p2 >= 97 && p2 <= 122) || (p2 >= 48 && p2 <= 57) || p2 == 95 { 0 } else { 1 }
+                            }
+                            if prev_ok == 1 && (pc == 97 || pc == 98 || pc == 103 || pc == 108 || pc == 115 || pc == 116 || pc == 118 || pc == 119) { 1 } else { 0 }
+                        } else { 0 }
+                        if is_scope == 0 { col_sp = ci_sl; break }
+                    }
+                }
+                ci_sl += 1
+            }
             if col_sp >= 0 && V.kind(obj) == VK_TABLE && V.tbl_is_list(obj) == 1 {
                 if V.tbl_is_locked(obj) > 0 {
                     let ce_sl = str.concat("E741: Value is locked: ", lhs)
