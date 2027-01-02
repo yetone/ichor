@@ -1,0 +1,337 @@
+// browser/package_mac.ichor — 100% Pure-Ichor macOS .app Bundle & Signed/Notarized .dmg Packager
+//   Creates Apple-compliant `Ichor Browser.app` (Info.plist + HIG squircle AppIcon.icns),
+//   signs with Developer ID Application + Hardened Runtime + RFC 3161 Timestamp,
+//   builds a styled drag-to-Applications `.dmg` (background rendered by Pure-Ichor itself!),
+//   and notarizes + staples both the `.app` and `.dmg` via Apple `notarytool` & `stapler`.
+
+use browser.css
+use browser.image
+use browser.paint
+use browser.engine
+
+fn sh_quote(s: str) -> str {
+    let n = str.len(s)
+    var sb = StringBuilder.with_capacity(n + 8)
+    sb.push_byte(39)
+    var i: i64 = 0
+    while i < n {
+        let c = str.byte_at(s, i)
+        if c == 39 { sb.push_str("'\\''") }
+        else { sb.push_byte(c) }
+        i += 1
+    }
+    sb.push_byte(39)
+    sb.finish()
+}
+
+fn run_step(label: str, cmd: str) -> i64 {
+    println(str.concat("  [pkg] ", label))
+    let rc = sys.exec(cmd)
+    if rc != 0 {
+        println(str.concat("  [pkg] ERROR (exit=", str.concat(str.from_i64(rc), str.concat("): ", label))))
+    }
+    rc
+}
+
+fn build_info_plist(ver: str) -> str {
+    var sb = StringBuilder.with_capacity(2048)
+    sb.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    sb.push_str("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
+    sb.push_str("<plist version=\"1.0\">\n<dict>\n")
+    sb.push_str("    <key>CFBundleDevelopmentRegion</key>\n    <string>en</string>\n")
+    sb.push_str("    <key>CFBundleDisplayName</key>\n    <string>Ichor Browser</string>\n")
+    sb.push_str("    <key>CFBundleExecutable</key>\n    <string>ichor-browser</string>\n")
+    sb.push_str("    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n")
+    sb.push_str("    <key>CFBundleIdentifier</key>\n    <string>org.ichorlang.browser</string>\n")
+    sb.push_str("    <key>CFBundleInfoDictionaryVersion</key>\n    <string>6.0</string>\n")
+    sb.push_str("    <key>CFBundleName</key>\n    <string>Ichor Browser</string>\n")
+    sb.push_str("    <key>CFBundlePackageType</key>\n    <string>APPL</string>\n")
+    sb.push_str("    <key>CFBundleShortVersionString</key>\n    <string>")
+    sb.push_str(ver)
+    sb.push_str("</string>\n")
+    sb.push_str("    <key>CFBundleVersion</key>\n    <string>")
+    sb.push_str(ver)
+    sb.push_str("</string>\n")
+    sb.push_str("    <key>CFBundleSignature</key>\n    <string>ICHR</string>\n")
+    sb.push_str("    <key>LSApplicationCategoryType</key>\n    <string>public.app-category.productivity</string>\n")
+    sb.push_str("    <key>LSMinimumSystemVersion</key>\n    <string>13.0</string>\n")
+    sb.push_str("    <key>NSHighResolutionCapable</key>\n    <true/>\n")
+    sb.push_str("    <key>NSSupportsAutomaticGraphicsSwitching</key>\n    <true/>\n")
+    sb.push_str("    <key>NSHumanReadableCopyright</key>\n    <string>Copyright © 2026-2027 Ichor Project. MIT License.</string>\n")
+    sb.push_str("    <key>NSAppTransportSecurity</key>\n    <dict>\n        <key>NSAllowsArbitraryLoads</key>\n        <true/>\n    </dict>\n")
+    sb.push_str("    <key>CFBundleURLTypes</key>\n    <array>\n        <dict>\n")
+    sb.push_str("            <key>CFBundleURLName</key>\n            <string>Web site URL</string>\n")
+    sb.push_str("            <key>CFBundleTypeRole</key>\n            <string>Viewer</string>\n")
+    sb.push_str("            <key>CFBundleURLSchemes</key>\n            <array>\n                <string>http</string>\n                <string>https</string>\n            </array>\n        </dict>\n    </array>\n")
+    sb.push_str("    <key>CFBundleDocumentTypes</key>\n    <array>\n        <dict>\n")
+    sb.push_str("            <key>CFBundleTypeName</key>\n            <string>HTML Document</string>\n")
+    sb.push_str("            <key>CFBundleTypeRole</key>\n            <string>Viewer</string>\n")
+    sb.push_str("            <key>LSHandlerRank</key>\n            <string>Alternate</string>\n")
+    sb.push_str("            <key>LSItemContentTypes</key>\n            <array>\n                <string>public.html</string>\n                <string>public.xhtml</string>\n            </array>\n        </dict>\n    </array>\n")
+    sb.push_str("</dict>\n</plist>\n")
+    sb.finish()
+}
+
+// Render macOS HIG 1024x1024 squircle app icon directly in Pure Ichor (transparent corners + soft shadow + brushed metallic rim!)
+fn build_macos_squircle_icon_png(icon_src_path: str, out_png_path: str) -> i64 {
+    var cv = paint.create(1024, 1024, 0)
+    // Apple HIG grid: 824x824 squircle tile centered inside 1024x1024 canvas with r=185px
+    // (macOS Dock/Finder casts its own silky native drop shadow automatically!)
+    let ix: f64 = 100.0
+    let iy: f64 = 100.0
+    let isz: f64 = 824.0
+    let irad: f64 = 185.0
+    paint.fill_rounded_rect(cv, ix, iy, isz, isz, irad, css.rgba(10, 12, 17, 255), 1.0)
+
+    var loaded: i64 = 0
+    if str.len(icon_src_path) > 0 {
+        let raw = fs.read_bytes(icon_src_path)
+        if raw.len() > 64 {
+            let img = image.decode_auto(raw)
+            if img.ok == 1 && img.w > 0 && img.h > 0 {
+                // Slight inset padding so the Ichor drop breathes luxuriously inside the obsidian squircle
+                paint.blit_rgba_scaled_rounded(cv, ix + 18.0, iy + 18.0, isz - 36.0, isz - 36.0,
+                                               img.rgba, img.w, img.h, irad - 12.0, 1.0)
+                loaded = 1
+            }
+        }
+    }
+    if loaded == 0 {
+        // Fallback Pure-Ichor rendered luxury emblem when built outside the repo
+        paint.fill_rounded_rect(cv, ix + 36.0, iy + 36.0, isz - 72.0, isz - 72.0, irad - 24.0, css.rgba(18, 22, 32, 255), 1.0)
+        paint.fill_circle(cv, 512.0, 560.0, 240.0, css.rgba(168, 24, 20, 255), 1.0)
+        paint.fill_circle(cv, 512.0, 512.0, 150.0, css.rgba(218, 168, 68, 255), 1.0)
+        paint.fill_circle(cv, 512.0, 480.0, 88.0, css.rgba(26, 30, 38, 255), 1.0)
+    }
+    // Crisp subtle specular rim so icon pops on both Dark Mode and Light Mode macOS Docks
+    paint.stroke_rounded_border(cv, ix, iy, isz, isz, irad, 4.0, css.rgba(255, 236, 200, 58), 1.0)
+    let png = image.encode_png(1024, 1024, cv.fb)
+    let _ = fs.write_bytes(out_png_path, png)
+    if png.len() > 256 { 1 } else { 0 }
+}
+
+fn build_icns_from_png(src_1024_png: str, work_dir: str, out_icns: str) -> i64 {
+    let iconset = str.concat(work_dir, "/AppIcon.iconset")
+    var sb = StringBuilder.with_capacity(1024)
+    sb.push_str("rm -rf "); sb.push_str(sh_quote(iconset))
+    sb.push_str(" && mkdir -p "); sb.push_str(sh_quote(iconset))
+    var szs = Vec.with_capacity(10)
+    var nms = StrVec.with_capacity(10)
+    szs.push(16);   nms.push("icon_16x16.png")
+    szs.push(32);   nms.push("icon_16x16@2x.png")
+    szs.push(32);   nms.push("icon_32x32.png")
+    szs.push(64);   nms.push("icon_32x32@2x.png")
+    szs.push(128);  nms.push("icon_128x128.png")
+    szs.push(256);  nms.push("icon_128x128@2x.png")
+    szs.push(256);  nms.push("icon_256x256.png")
+    szs.push(512);  nms.push("icon_256x256@2x.png")
+    szs.push(512);  nms.push("icon_512x512.png")
+    szs.push(1024); nms.push("icon_512x512@2x.png")
+    var i: i64 = 0
+    while i < szs.len() {
+        let sz = str.from_i64(szs[i])
+        let dst = str.concat(iconset, str.concat("/", nms.get(i)))
+        sb.push_str(" && sips -z "); sb.push_str(sz); sb.push_str(" "); sb.push_str(sz)
+        sb.push_str(" "); sb.push_str(sh_quote(src_1024_png))
+        sb.push_str(" --out "); sb.push_str(sh_quote(dst)); sb.push_str(" >/dev/null")
+        i += 1
+    }
+    sb.push_str(" && iconutil -c icns "); sb.push_str(sh_quote(iconset))
+    sb.push_str(" -o "); sb.push_str(sh_quote(out_icns))
+    run_step("Generate multi-resolution AppIcon.icns", sb.finish())
+}
+
+// Render sleek 660x400 DMG installer background using Pure-Ichor Browser's own HTML/CSS/SVG engine!
+fn build_dmg_background_png(ver: str, out_png: str) -> i64 {
+    var html = StringBuilder.with_capacity(2048)
+    html.push_str("<!doctype html><html><head><meta charset='utf-8'><style>")
+    html.push_str("*{box-sizing:border-box;margin:0;padding:0}")
+    html.push_str("html,body{width:660px;height:400px;background:linear-gradient(145deg,#0c0f16,#151b28);color:#eceef3;font-family:sans-serif;overflow:hidden;position:relative}")
+    html.push_str(".top-bar{position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,#a81c14,#d69f42,#a81c14)}")
+    html.push_str(".hdr{position:absolute;top:24px;left:0;right:0;text-align:center}")
+    html.push_str(".title{font-size:20px;font-weight:700;letter-spacing:3px;color:#f3ebd8}")
+    html.push_str(".sub{margin-top:6px;font-size:12px;color:#8e99ad;letter-spacing:0.6px}")
+    html.push_str(".slot-l{position:absolute;left:95px;top:116px;width:160px;height:168px;border-radius:20px;border:1px solid #263042;background:rgba(255,255,255,0.02)}")
+    html.push_str(".slot-r{position:absolute;left:405px;top:116px;width:160px;height:168px;border-radius:20px;border:1px solid #263042;background:rgba(255,255,255,0.02)}")
+    html.push_str(".arrow{position:absolute;left:286px;top:174px;width:88px;height:48px;display:flex;align-items:center;justify-content:center;color:#d69f42}")
+    html.push_str(".foot{position:absolute;bottom:22px;left:0;right:0;text-align:center;font-size:12px;color:#9aa6ba}")
+    html.push_str(".badge{color:#d69f42;font-weight:700}")
+    html.push_str("</style></head><body>")
+    html.push_str("<div class='top-bar'></div>")
+    html.push_str("<div class='hdr'><div class='title'>ICHOR BROWSER</div>")
+    html.push_str("<div class='sub'>v"); html.push_str(ver); html.push_str("  ·  100% Pure Ichor  ·  Apple Silicon (arm64)</div></div>")
+    html.push_str("<div class='slot-l'></div><div class='slot-r'></div>")
+    html.push_str("<div class='arrow'><svg width='72' height='36' viewBox='0 0 72 36' fill='currentColor'><path d='M4 16H56L44 4L48 0L68 18L48 36L44 32L56 20H4Z'/></svg></div>")
+    html.push_str("<div class='foot'>Drag <span class='badge'>Ichor Browser</span> into <span class='badge'>Applications</span> to install</div>")
+    html.push_str("</body></html>")
+    let rep = engine.load_html_and_render(html.finish(), "about:dmg-bg", 660, 400, 0.0, out_png, 0, 0)
+    if rep.ok == 1 && rep.bad_boxes == 0 { 0 } else { 1 }
+}
+
+fn notary_creds_args(notary_key: str, notary_key_id: str, notary_issuer: str, notary_profile: str) -> str {
+    if str.len(notary_profile) > 0 {
+        return str.concat("--keychain-profile ", sh_quote(notary_profile))
+    }
+    if str.len(notary_key) > 0 && str.len(notary_key_id) > 0 && str.len(notary_issuer) > 0 {
+        var sb = StringBuilder.with_capacity(256)
+        sb.push_str("--key "); sb.push_str(sh_quote(notary_key))
+        sb.push_str(" --key-id "); sb.push_str(sh_quote(notary_key_id))
+        sb.push_str(" --issuer "); sb.push_str(sh_quote(notary_issuer))
+        return sb.finish()
+    }
+    ""
+}
+
+pub fn package_macos_dmg(bin_path: str, out_dmg: str, ver: str, icon_src: str,
+                         sign_id: str, notary_key: str, notary_key_id: str,
+                         notary_issuer: str, notary_profile: str) -> i64 {
+    if sys.exec("test \"$(uname -s)\" = Darwin") != 0 {
+        println("package-dmg requires macOS (codesign/hdiutil/iconutil/notarytool).")
+        return 1
+    }
+    println("=== ICHOR BROWSER MACOS .APP + SIGNED/NOTARIZED .DMG PACKAGER (100% PURE ICHOR) ===")
+    let work = "/tmp/ichor_browser_dmg_work"
+    let stage = str.concat(work, "/stage")
+    let app_dir = str.concat(stage, "/Ichor Browser.app")
+    let macos_dir = str.concat(app_dir, "/Contents/MacOS")
+    let res_dir = str.concat(app_dir, "/Contents/Resources")
+    let bg_dir = str.concat(stage, "/.background")
+    let rw_dmg = str.concat(work, "/Ichor-Browser-rw.dmg")
+    let app_zip = str.concat(work, "/Ichor-Browser-app.zip")
+    let icon_1024 = str.concat(work, "/AppIcon_1024.png")
+    let icns_path = str.concat(res_dir, "/AppIcon.icns")
+    let bg_png = str.concat(bg_dir, "/dmg_bg.png")
+
+    // 1. Prepare clean staging tree & bundle structure
+    var prep = StringBuilder.with_capacity(512)
+    prep.push_str("hdiutil detach '/Volumes/Ichor Browser' -force >/dev/null 2>&1 || true; ")
+    prep.push_str("rm -rf "); prep.push_str(sh_quote(work))
+    prep.push_str(" && mkdir -p "); prep.push_str(sh_quote(macos_dir))
+    prep.push_str(" "); prep.push_str(sh_quote(res_dir))
+    prep.push_str(" "); prep.push_str(sh_quote(bg_dir))
+    prep.push_str(" && cp "); prep.push_str(sh_quote(bin_path))
+    prep.push_str(" "); prep.push_str(sh_quote(str.concat(macos_dir, "/ichor-browser")))
+    prep.push_str(" && chmod 755 "); prep.push_str(sh_quote(str.concat(macos_dir, "/ichor-browser")))
+    prep.push_str(" && ln -s /Applications "); prep.push_str(sh_quote(str.concat(stage, "/Applications")))
+    if run_step("Create Ichor Browser.app bundle & copy binary", prep.finish()) != 0 { return 1 }
+
+    // 2. Write Apple-compliant Info.plist & PkgInfo
+    let _ = fs.write_bytes(str.concat(app_dir, "/Contents/Info.plist"), Bytes.from_str(build_info_plist(ver)))
+    let _ = fs.write_bytes(str.concat(app_dir, "/Contents/PkgInfo"), Bytes.from_str("APPLICHR"))
+
+    // 3. Render macOS squircle AppIcon.icns & DMG background PNG directly in Pure Ichor
+    println("  [pkg] Render 1024x1024 macOS HIG squircle icon")
+    if build_macos_squircle_icon_png(icon_src, icon_1024) == 0 {
+        println("  [pkg] ERROR: failed to encode AppIcon_1024.png")
+        return 1
+    }
+    if build_icns_from_png(icon_1024, work, icns_path) != 0 { return 1 }
+
+    println("  [pkg] Render 660x400 DMG installer background with Pure-Ichor engine")
+    if build_dmg_background_png(ver, bg_png) != 0 {
+        println("  [pkg] ERROR: failed to render DMG background PNG")
+        return 1
+    }
+    let _ = sys.exec(str.concat("sips -s format png ", str.concat(sh_quote(bg_png), str.concat(" --out ", str.concat(sh_quote(bg_png), " >/dev/null 2>&1 || true")))))
+
+    // Strip any Finder metadata / resource forks before signing
+    let _ = run_step("Clear extended attributes on Ichor Browser.app",
+                     str.concat("xattr -cr ", sh_quote(app_dir)))
+
+    // 4. Sign Ichor Browser.app with Developer ID Application + Hardened Runtime + Timestamp
+    let has_sign = if str.len(sign_id) > 0 { 1 } else { 0 }
+    let notary_args = notary_creds_args(notary_key, notary_key_id, notary_issuer, notary_profile)
+    let has_notary = if has_sign == 1 && str.len(notary_args) > 0 { 1 } else { 0 }
+
+    if has_sign == 1 {
+        var scmd = StringBuilder.with_capacity(512)
+        scmd.push_str("codesign --force --deep --options runtime --timestamp --sign ")
+        scmd.push_str(sh_quote(sign_id)); scmd.push_str(" "); scmd.push_str(sh_quote(app_dir))
+        scmd.push_str(" && codesign --verify --deep --strict --verbose=4 "); scmd.push_str(sh_quote(app_dir))
+        if run_step("Codesign Ichor Browser.app (Developer ID + Hardened Runtime)", scmd.finish()) != 0 { return 1 }
+    } else {
+        println("  [pkg] WARNING: no --sign identity supplied; using ad-hoc signature")
+        let _ = run_step("Ad-hoc codesign Ichor Browser.app",
+                         str.concat("codesign --force --deep --sign - ", sh_quote(app_dir)))
+    }
+
+    // 5. Notarize & staple Ichor Browser.app BEFORE packing DMG so extracted .app carries an offline ticket!
+    if has_notary == 1 {
+        var ncmd = StringBuilder.with_capacity(512)
+        ncmd.push_str("ditto -c -k --keepParent "); ncmd.push_str(sh_quote(app_dir))
+        ncmd.push_str(" "); ncmd.push_str(sh_quote(app_zip))
+        ncmd.push_str(" && xcrun notarytool submit "); ncmd.push_str(sh_quote(app_zip))
+        ncmd.push_str(" "); ncmd.push_str(notary_args); ncmd.push_str(" --wait")
+        ncmd.push_str(" && xcrun stapler staple "); ncmd.push_str(sh_quote(app_dir))
+        ncmd.push_str(" && xcrun stapler validate "); ncmd.push_str(sh_quote(app_dir))
+        if run_step("Apple Notarize & Staple Ichor Browser.app", ncmd.finish()) != 0 { return 1 }
+    }
+
+    // 6. Create styled RW DMG, configure Finder icon layout & volume icon, convert to compressed UDZO
+    var dcmd = StringBuilder.with_capacity(512)
+    dcmd.push_str("rm -f "); dcmd.push_str(sh_quote(rw_dmg)); dcmd.push_str(" "); dcmd.push_str(sh_quote(out_dmg))
+    dcmd.push_str(" && hdiutil create -volname 'Ichor Browser' -srcfolder "); dcmd.push_str(sh_quote(stage))
+    dcmd.push_str(" -ov -format UDRW -fs HFS+ "); dcmd.push_str(sh_quote(rw_dmg))
+    if run_step("Create read-write staging DMG", dcmd.finish()) != 0 { return 1 }
+
+    // Attach RW DMG, set custom volume icon + Finder drag-to-Applications layout (graceful if headless)
+    var mcmd = StringBuilder.with_capacity(1024)
+    mcmd.push_str("hdiutil attach -readwrite -noverify -noautoopen "); mcmd.push_str(sh_quote(rw_dmg))
+    mcmd.push_str(" -mountpoint '/Volumes/Ichor Browser'")
+    mcmd.push_str(" && cp "); mcmd.push_str(sh_quote(icns_path)); mcmd.push_str(" '/Volumes/Ichor Browser/.VolumeIcon.icns'")
+    mcmd.push_str(" && (command -v SetFile >/dev/null 2>&1 && SetFile -a C '/Volumes/Ichor Browser' || true)")
+    if run_step("Attach DMG & install custom volume icon", mcmd.finish()) != 0 { return 1 }
+
+    var osa = StringBuilder.with_capacity(1024)
+    osa.push_str("tell application \"Finder\"\n")
+    osa.push_str("  tell disk \"Ichor Browser\"\n")
+    osa.push_str("    open\n")
+    osa.push_str("    set current view of container window to icon view\n")
+    osa.push_str("    set toolbar visible of container window to false\n")
+    osa.push_str("    set statusbar visible of container window to false\n")
+    osa.push_str("    set the bounds of container window to {200, 140, 860, 540}\n")
+    osa.push_str("    set viewOptions to the icon view options of container window\n")
+    osa.push_str("    set arrangement of viewOptions to not arranged\n")
+    osa.push_str("    set icon size of viewOptions to 112\n")
+    osa.push_str("    set text size of viewOptions to 13\n")
+    osa.push_str("    set background picture of viewOptions to file \".background:dmg_bg.png\"\n")
+    osa.push_str("    set position of item \"Ichor Browser.app\" of container window to {175, 198}\n")
+    osa.push_str("    set position of item \"Applications\" of container window to {485, 198}\n")
+    osa.push_str("    update without registering applications\n")
+    osa.push_str("    delay 1\n")
+    osa.push_str("    close\n")
+    osa.push_str("  end tell\n")
+    osa.push_str("end tell\n")
+    let osa_path = str.concat(work, "/layout.applescript")
+    let _ = fs.write_bytes(osa_path, Bytes.from_str(osa.finish()))
+    let _ = run_step("Apply Finder drag-to-Applications DMG window layout",
+                     str.concat("osascript ", str.concat(sh_quote(osa_path), " >/dev/null 2>&1 || true")))
+
+    var ccmd = StringBuilder.with_capacity(512)
+    ccmd.push_str("sync && hdiutil detach '/Volumes/Ichor Browser' -quiet || hdiutil detach '/Volumes/Ichor Browser' -force")
+    ccmd.push_str(" && mkdir -p \"$(dirname "); ccmd.push_str(sh_quote(out_dmg)); ccmd.push_str(")\"")
+    ccmd.push_str(" && hdiutil convert "); ccmd.push_str(sh_quote(rw_dmg))
+    ccmd.push_str(" -format UDZO -imagekey zlib-level=9 -o "); ccmd.push_str(sh_quote(out_dmg))
+    if run_step("Convert DMG to compressed read-only UDZO", ccmd.finish()) != 0 { return 1 }
+
+    // 7. Sign, Notarize & Staple the final .dmg installer!
+    if has_sign == 1 {
+        var sdmg = StringBuilder.with_capacity(512)
+        sdmg.push_str("codesign --force --timestamp --sign "); sdmg.push_str(sh_quote(sign_id))
+        sdmg.push_str(" "); sdmg.push_str(sh_quote(out_dmg))
+        sdmg.push_str(" && codesign --verify --verbose=4 "); sdmg.push_str(sh_quote(out_dmg))
+        if run_step("Codesign DMG with Developer ID Application", sdmg.finish()) != 0 { return 1 }
+    }
+    if has_notary == 1 {
+        var ndmg = StringBuilder.with_capacity(512)
+        ndmg.push_str("xcrun notarytool submit "); ndmg.push_str(sh_quote(out_dmg))
+        ndmg.push_str(" "); ndmg.push_str(notary_args); ndmg.push_str(" --wait")
+        ndmg.push_str(" && xcrun stapler staple "); ndmg.push_str(sh_quote(out_dmg))
+        ndmg.push_str(" && xcrun stapler validate "); ndmg.push_str(sh_quote(out_dmg))
+        ndmg.push_str(" && spctl --assess --type open --context context:primary-signature -vv "); ndmg.push_str(sh_quote(out_dmg))
+        if run_step("Apple Notarize, Staple & Gatekeeper-Verify final DMG", ndmg.finish()) != 0 { return 1 }
+    }
+
+    println(str.concat("=== DMG READY: ", str.concat(out_dmg, " ===")))
+    0
+}

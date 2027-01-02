@@ -24,6 +24,7 @@ use browser.js
 use browser.chrome
 use browser.engine
 use browser.wpt
+use browser.package_mac
 
 fn hex_to_bytes(s: str) -> Bytes {
     let n = str.len(s)
@@ -236,8 +237,9 @@ pub fn main() -> i64 {
     }
     let cmd = sys.arg(1)
     if str.eq(cmd, "--help") == 1 || str.eq(cmd, "-h") == 1 || str.eq(cmd, "help") == 1 {
-        println("Ichor Browser 0.9.1 — 100% Pure-Ichor Web Browser Engine (0% C, 0% Go, 0% JS, 0% Rust)")
+        println("Ichor Browser 0.9.2 — 100% Pure-Ichor Web Browser Engine (0% C, 0% Go, 0% JS, 0% Rust)")
         println("  ichor-browser open [url]                       Interactive macOS GUI (default: about:ichor)")
+        println("  ichor-browser package-dmg <out.dmg> [opts...]  Build signed & notarized macOS .app + .dmg")
         println("  ichor-browser render <url> <out.png> [w] [h]   Render live webpage to PNG")
         println("  ichor-browser preview-ui <url> <out.png> [dark|light] [inspector]  Full UI Chrome PNG")
         println("  ichor-browser inspect <url>                    Inspect DOM, CSS, Layout & Text")
@@ -246,6 +248,31 @@ pub fn main() -> i64 {
         println("  ichor-browser run-wpt [wpt_dir] [out_dir]      Run REAL WPT + html5lib + Acid1/Acid2 + Wasm Spec")
         println("  ichor-browser verify-all [out_dir]             Verify Standards + 16 Live Websites")
         return 0
+    }
+    if str.eq(cmd, "package-dmg") == 1 && argc >= 3 {
+        let out_dmg = sys.arg(2)
+        var bin_p = sys.arg(0)
+        var ver = "0.9.2"
+        var icon_p = "assets/ichor-mark.png"
+        var sign_id = ""
+        var n_key = ""
+        var n_kid = ""
+        var n_iss = ""
+        var n_prof = ""
+        var ai: i64 = 3
+        while ai < argc {
+            let a = sys.arg(ai)
+            if str.eq(a, "--bin") == 1 && ai + 1 < argc { bin_p = sys.arg(ai + 1); ai += 2 }
+            else if str.eq(a, "--version") == 1 && ai + 1 < argc { ver = sys.arg(ai + 1); ai += 2 }
+            else if str.eq(a, "--icon") == 1 && ai + 1 < argc { icon_p = sys.arg(ai + 1); ai += 2 }
+            else if str.eq(a, "--sign") == 1 && ai + 1 < argc { sign_id = sys.arg(ai + 1); ai += 2 }
+            else if str.eq(a, "--notary-key") == 1 && ai + 1 < argc { n_key = sys.arg(ai + 1); ai += 2 }
+            else if str.eq(a, "--notary-key-id") == 1 && ai + 1 < argc { n_kid = sys.arg(ai + 1); ai += 2 }
+            else if str.eq(a, "--notary-issuer") == 1 && ai + 1 < argc { n_iss = sys.arg(ai + 1); ai += 2 }
+            else if str.eq(a, "--notary-profile") == 1 && ai + 1 < argc { n_prof = sys.arg(ai + 1); ai += 2 }
+            else { ai += 1 }
+        }
+        return package_mac.package_macos_dmg(bin_p, out_dmg, ver, icon_p, sign_id, n_key, n_kid, n_iss, n_prof)
     }
     if str.eq(cmd, "test-standards") == 1 {
         return run_standards_suite()
@@ -350,6 +377,17 @@ pub fn main() -> i64 {
         println(str.concat("BadBoxes: ", str.from_i64(rep.bad_boxes)))
         if argc >= 4 && str.eq(sys.arg(3), "--boxes") == 1 { layout.dump_boxes() }
         return if rep.ok == 1 { 0 } else { 1 }
+    }
+    // Direct URL or local HTML file launch (e.g. `open -a "Ichor Browser" https://...` or double-clicked .html)
+    if str.starts_with(cmd, "http://") == 1 || str.starts_with(cmd, "https://") == 1 ||
+       str.starts_with(cmd, "file://") == 1 || str.starts_with(cmd, "about:") == 1 {
+        return engine.run_gui(cmd, 1344, 888)
+    }
+    let clen = str.len(cmd)
+    if (clen > 5 && str.eq(str.slice(cmd, clen - 5, clen), ".html") == 1) ||
+       (clen > 4 && str.eq(str.slice(cmd, clen - 4, clen), ".htm") == 1) {
+        let fu = if str.starts_with(cmd, "/") == 1 { str.concat("file://", cmd) } else { cmd }
+        return engine.run_gui(fu, 1344, 888)
     }
     println(str.concat("unknown command: ", cmd))
     1
