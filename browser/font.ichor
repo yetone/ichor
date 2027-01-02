@@ -534,8 +534,17 @@ fn fallback_glyph_index(f: TtfFont, cp: i64) -> i64 {
     gid
 }
 
+fn is_zero_width_cp(cp: i64) -> i64 {
+    if cp == 0x00ad || cp == 0xfeff { return 1 }
+    if cp >= 0x200b && cp <= 0x200f { return 1 }
+    if cp >= 0x202a && cp <= 0x202e { return 1 }
+    if cp >= 0x2060 && cp <= 0x2069 { return 1 }
+    0
+}
+
 // Fast cached glyph advance in 1/100 px (matches rasterize_cached_glyph to 0.00 px, ZERO rasterization!)
 fn glyph_advance_100(family: i64, psz: i64, cp: i64) -> i64 {
+    if is_zero_width_cp(cp) == 1 { return 0 }
     let fid = select_font_id(family, cp)
     if fid < 5 && cp >= 0 && cp < 128 {
         let idx = (fid << 7) | cp
@@ -1324,7 +1333,7 @@ pub fn measure_text(family: i64, px_size: f64, letter_sp: f64, text: str) -> f64
             if bl <= 0 { break }
             pos += bl
         }
-        if cp == 10 || cp == 13 { continue }
+        if cp == 10 || cp == 13 || is_zero_width_cp(cp) == 1 { continue }
         w += (glyph_advance_100(family, psz, cp) as f64) / 100.0 + letter_sp
     }
     w
@@ -1372,7 +1381,7 @@ pub fn draw_text_rgba_ex(fb: Bytes, fb_w: i64, fb_h: i64, clip_x0: i64, clip_y0:
             if bl <= 0 { break }
             pos += bl
         }
-        if cp == 10 || cp == 13 { continue }
+        if cp == 10 || cp == 13 || is_zero_width_cp(cp) == 1 { continue }
         if cp == 32 || pen_x < cx0_f {
             pen_x += (glyph_advance_100(family, psz, cp) as f64) / 100.0 + letter_sp
             continue
@@ -1445,7 +1454,7 @@ pub fn draw_text_vertical_rgba(fb: Bytes, fb_w: i64, fb_h: i64, clip_x0: i64, cl
         let bl = dec & 15
         if bl <= 0 { break }
         pos += bl
-        if cp == 10 || cp == 13 { continue }
+        if cp == 10 || cp == 13 || is_zero_width_cp(cp) == 1 { continue }
         let is_upright = if text_orient == 1 || (text_orient == 0 && cp >= 0x2e80) { 1 } else { 0 }
         let rot = if is_upright == 1 { 0 } else { 1 }
         if cp == 32 {

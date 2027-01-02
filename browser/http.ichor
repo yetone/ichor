@@ -249,7 +249,7 @@ fn fetch_once_full(target_url: str, method: str, post_ct: str, extra_hdrs: str, 
         req.push_str(":")
         req.push_str(str.from_i64(u.port))
     }
-    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.9.0\r\n")
+    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.9.1\r\n")
     if str.contains(url.lower_ascii(extra_hdrs), "accept:") == 0 {
         req.push_str("Accept: text/html,application/xhtml+xml,application/xml;q=0.9,application/json,text/css,application/javascript,*/*;q=0.8\r\n")
     }
@@ -543,6 +543,46 @@ pub fn fetch(target_url: str) -> HttpResponse {
     HttpResponse { status: 0, final_url: cur, content_type: "", body: Bytes.with_capacity(16), fetch_ms: total_ms, tls_ver: 0, ok: 0 }
 }
 
+pub fn fetch_subresource(target_url: str) -> HttpResponse {
+    http_init_cache()
+    if HTTP_CACHE_MAP.contains(target_url) == 1 {
+        let idx = HTTP_CACHE_MAP.get_or(target_url, 0)
+        return HttpResponse {
+            status: HTTP_CACHE_STATUS[idx],
+            final_url: HTTP_CACHE_URL.get(idx),
+            content_type: HTTP_CACHE_CT.get(idx),
+            body: HTTP_CACHE_BODIES[idx].data,
+            fetch_ms: 0.0, tls_ver: HTTP_CACHE_TLS[idx], ok: 1
+        }
+    }
+    let sub_hdr = "Accept: image/png,image/jpeg,image/gif,image/bmp,image/svg+xml,text/css,application/javascript,*/*;q=0.8\r\n"
+    var cur = target_url
+    var total_ms: f64 = 0.0
+    var hops: i64 = 0
+    while hops < 10 {
+        let resp = fetch_once_full(cur, "GET", "", sub_hdr, "")
+        total_ms += resp.fetch_ms
+        if resp.ok == 0 { return resp }
+        if (resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308) && str.eq(resp.final_url, cur) == 0 {
+            cur = resp.final_url
+            hops += 1
+            continue
+        }
+        let idx = HTTP_CACHE_STATUS.len()
+        HTTP_CACHE_STATUS.push(resp.status)
+        HTTP_CACHE_TLS.push(resp.tls_ver)
+        HTTP_CACHE_URL.push(resp.final_url)
+        HTTP_CACHE_CT.push(resp.content_type)
+        HTTP_CACHE_BODIES.push(HttpBuf { data: resp.body })
+        HTTP_CACHE_MAP.insert(target_url, idx)
+        return HttpResponse {
+            status: resp.status, final_url: resp.final_url, content_type: resp.content_type,
+            body: resp.body, fetch_ms: total_ms, tls_ver: resp.tls_ver, ok: 1
+        }
+    }
+    HttpResponse { status: 0, final_url: cur, content_type: "", body: Bytes.with_capacity(16), fetch_ms: total_ms, tls_ver: 0, ok: 0 }
+}
+
 // Pure thread-safe stateless HTTP/1.1 GET (per-worker local Keep-Alive pool, zero shared mutable globals!)
 fn fetch_once_worker(target_url: str, ka_host: StrVec, ka_conn: Vec[TlsConn], ka_alive: Vec) -> HttpResponse {
     let u = url.parse(target_url)
@@ -558,8 +598,8 @@ fn fetch_once_worker(target_url: str, ka_host: StrVec, ka_conn: Vec[TlsConn], ka
     req.push_str(u.host)
     let def_p = if is_tls == 1 { 443 } else { 80 }
     if u.port != def_p { req.push_str(":"); req.push_str(str.from_i64(u.port)) }
-    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.9.0\r\n")
-    req.push_str("Accept: text/css,application/javascript,image/png,image/jpeg,image/webp,image/*,*/*;q=0.8\r\n")
+    req.push_str("\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 IchorBrowser/0.9.1\r\n")
+    req.push_str("Accept: image/png,image/jpeg,image/gif,image/bmp,image/svg+xml,text/css,application/javascript,*/*;q=0.8\r\n")
     req.push_str("Accept-Encoding: gzip, deflate, identity\r\n")
     req.push_str(if is_tls == 1 { "Connection: keep-alive\r\n\r\n" } else { "Connection: close\r\n\r\n" })
     let req_bytes = Bytes.from_str(req.finish())

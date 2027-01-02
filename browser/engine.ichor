@@ -76,7 +76,9 @@ fn collect_styles_and_scripts(node: i64, style_entries: StrVec, style_kinds: Vec
             if str.len(bh) > 0 && base_holder.len() > 0 { base_holder.set(0, bh) }
         } else if str.eq(tg, "style") == 1 {
             let txt = dom.text_content(node)
-            if str.len(txt) > 0 { style_entries.push(txt); style_kinds.push(0) }
+            let sh_a = dom.get_attr(node, "data-sh-style")
+            let sk = if str.eq(sh_a, "host") == 1 { 2 } else if str.eq(sh_a, "inner") == 1 { 3 } else { 0 }
+            if str.len(txt) > 0 { style_entries.push(txt); style_kinds.push(sk) }
             return
         } else if str.eq(tg, "link") == 1 {
             let rel = url.lower_ascii(dom.get_attr(node, "rel"))
@@ -179,21 +181,25 @@ fn reload_doc_styles(doc: i64, base_url: str, vw: i64, vh: i64, fetch_ext_css: i
     var si: i64 = 0
     while si < style_entries.len() {
         if style_kinds[si] == 0 {
+            css.parse_stylesheet(style_entries.get(si), 2)
+        } else if style_kinds[si] == 2 {
             css.parse_stylesheet(style_entries.get(si), 1)
+        } else if style_kinds[si] == 3 {
+            css.parse_stylesheet(style_entries.get(si), 3)
         } else {
             let href = style_entries.get(si)
             if str.starts_with(url.lower_ascii(href), "data:") == 1 {
                 let dcss = url.decode_data_uri(href).to_str()
-                if str.len(dcss) > 0 { css.parse_stylesheet(dcss, 1); ext_loaded += 1 }
+                if str.len(dcss) > 0 { css.parse_stylesheet(dcss, 2); ext_loaded += 1 }
             } else {
                 let cu = url.resolve(base_url, href)
                 if str.starts_with(cu, "file://") == 1 {
                     let fb = fs.read_bytes(str.slice(cu, 7, str.len(cu)))
-                    if fb.len() > 0 && fb.len() < 2000000 { css.parse_stylesheet(fb.to_str(), 1); ext_loaded += 1 }
+                    if fb.len() > 0 && fb.len() < 2000000 { css.parse_stylesheet(fb.to_str(), 2); ext_loaded += 1 }
                 } else if fetch_ext_css == 1 && ext_loaded < 48 {
                     let cr = http.fetch(cu)
                     if cr.ok == 1 && cr.status == 200 && cr.body.len() > 0 && cr.body.len() < 2000000 {
-                        css.parse_stylesheet(cr.body.to_str(), 1)
+                        css.parse_stylesheet(cr.body.to_str(), 2)
                         ext_loaded += 1
                     }
                 }
@@ -335,41 +341,204 @@ fn dsd_find_slots(node: i64, out_slots: Vec) {
     }
 }
 
-fn rewrite_shadow_host_css(css_txt: str, host_attr_sel: str) -> str {
-    if str.contains(css_txt, ":host") == 0 { return css_txt }
-    let n = str.len(css_txt)
-    var sb = StringBuilder.with_capacity(n + 64)
+fn rewrite_shadow_sel_part(part_in: str, host_attr_sel: str) -> str {
+    let raw = url.trim_ws(part_in)
+    if str.len(raw) == 0 { return "" }
+    // Rewrite :host(...), :host, and ::slotted(...) to scoped host selector!
+    let n = str.len(raw)
+    var sb = StringBuilder.with_capacity(n + 48)
+    var had_host: i64 = 0
     var i: i64 = 0
     while i < n {
-        if i + 5 <= n && str.byte_at(css_txt, i) == 58 && str.byte_at(css_txt, i + 1) == 104 &&
-           str.byte_at(css_txt, i + 2) == 111 && str.byte_at(css_txt, i + 3) == 115 && str.byte_at(css_txt, i + 4) == 116 {
-            let nx = if i + 5 < n { str.byte_at(css_txt, i + 5) } else { 0 }
+        // :host-context(...) -> skip/fallback to host_attr_sel
+        if i + 14 <= n && str.eq(str.slice(raw, i, i + 14), ":host-context(") == 1 {
+            var p = i + 14; var par: i64 = 1
+            while p < n && par > 0 {
+                let c = str.byte_at(raw, p)
+                if c == 40 { par += 1 } else if c == 41 { par -= 1; if par == 0 { break } }
+                p += 1
+            }
+            sb.push_str(host_attr_sel)
+            had_host = 1
+            i = if p < n { p + 1 } else { n }
+            continue
+        }
+        if i + 5 <= n && str.byte_at(raw, i) == 58 && str.byte_at(raw, i + 1) == 104 &&
+           str.byte_at(raw, i + 2) == 111 && str.byte_at(raw, i + 3) == 115 && str.byte_at(raw, i + 4) == 116 {
+            let nx = if i + 5 < n { str.byte_at(raw, i + 5) } else { 0 }
             if nx == 40 {
-                // :host(sel) -> [data-sh="id"]sel
                 var p = i + 6; var par: i64 = 1
                 while p < n && par > 0 {
-                    let c = str.byte_at(css_txt, p)
+                    let c = str.byte_at(raw, p)
                     if c == 40 { par += 1 } else if c == 41 { par -= 1; if par == 0 { break } }
                     p += 1
                 }
-                let inner = url.trim_ws(str.slice(css_txt, i + 6, p))
+                let inner = url.trim_ws(str.slice(raw, i + 6, p))
                 sb.push_str(host_attr_sel)
                 sb.push_str(inner)
+                had_host = 1
                 i = if p < n { p + 1 } else { n }
                 continue
             } else if !((nx >= 97 && nx <= 122) || (nx >= 65 && nx <= 90) || (nx >= 48 && nx <= 57) || nx == 45 || nx == 95) {
                 sb.push_str(host_attr_sel)
+                had_host = 1
                 i += 5
                 continue
             }
         }
-        sb.push_byte(str.byte_at(css_txt, i))
+        // ::slotted(inner) -> inner
+        if i + 10 <= n && str.eq(str.slice(raw, i, i + 10), "::slotted(") == 1 {
+            var p = i + 10; var par: i64 = 1
+            while p < n && par > 0 {
+                let c = str.byte_at(raw, p)
+                if c == 40 { par += 1 } else if c == 41 { par -= 1; if par == 0 { break } }
+                p += 1
+            }
+            let inner = url.trim_ws(str.slice(raw, i + 10, p))
+            sb.push_str(inner)
+            i = if p < n { p + 1 } else { n }
+            continue
+        }
+        sb.push_byte(str.byte_at(raw, i))
         i += 1
+    }
+    let out = url.trim_ws(sb.finish())
+    if had_host == 1 || str.len(out) == 0 { return out }
+    // Prefix non-:host shadow rule selectors with `[data-sh="<id>"] ` so shadow styles NEVER leak outside host!
+    str.concat(host_attr_sel, str.concat(" ", out))
+}
+
+fn append_in_sh_sel(sel: str, in_sh_sel: str) -> str {
+    let n = str.len(sel)
+    if n == 0 || str.len(in_sh_sel) == 0 { return sel }
+    var last_comb: i64 = 0
+    var par: i64 = 0; var brk: i64 = 0; var i: i64 = 0
+    while i < n {
+        let c = str.byte_at(sel, i)
+        if c == 92 && i + 1 < n { i += 2; continue }
+        if c == 40 { par += 1 } else if c == 41 && par > 0 { par -= 1 }
+        else if c == 91 { brk += 1 } else if c == 93 && brk > 0 { brk -= 1 }
+        else if par == 0 && brk == 0 && (c == 32 || c == 62 || c == 43 || c == 126) { last_comb = i + 1 }
+        i += 1
+    }
+    var pe_pos: i64 = -1
+    par = 0; brk = 0; i = last_comb
+    while i + 1 < n {
+        let c = str.byte_at(sel, i)
+        if c == 92 && i + 1 < n { i += 2; continue }
+        if c == 40 { par += 1 } else if c == 41 && par > 0 { par -= 1 }
+        else if c == 91 { brk += 1 } else if c == 93 && brk > 0 { brk -= 1 }
+        else if par == 0 && brk == 0 && c == 58 && str.byte_at(sel, i + 1) == 58 { pe_pos = i; break }
+        i += 1
+    }
+    if pe_pos >= 0 {
+        return str.concat(str.slice(sel, 0, pe_pos), str.concat(in_sh_sel, str.slice(sel, pe_pos, n)))
+    }
+    str.concat(sel, in_sh_sel)
+}
+
+// W3C CSS Scoping Level 1 §3.1.1:
+//   mode == 0 -> emit ONLY :host rules (parsed at origin=1 so outer document rules win on the shadow host)
+//   mode == 1 -> emit ONLY internal shadow rules (parsed at origin=3 and scoped to [data-in-sh="<id>"] except ::slotted!)
+fn rewrite_shadow_css_mode(css_txt: str, host_attr_sel: str, in_sh_sel: str, want_inner: i64) -> str {
+    let n = str.len(css_txt)
+    if n == 0 { return "" }
+    var sb = StringBuilder.with_capacity(n + 128)
+    var i: i64 = 0
+    while i < n {
+        while i < n && str.byte_at(css_txt, i) <= 32 { i += 1 }
+        if i >= n { break }
+        if i + 1 < n && str.byte_at(css_txt, i) == 47 && str.byte_at(css_txt, i + 1) == 42 {
+            i += 2
+            while i + 1 < n && !(str.byte_at(css_txt, i) == 42 && str.byte_at(css_txt, i + 1) == 47) { i += 1 }
+            if i + 1 < n { i += 2 }
+            continue
+        }
+        let start = i
+        var par: i64 = 0; var brk: i64 = 0; var q: i64 = 0
+        while i < n {
+            let c = str.byte_at(css_txt, i)
+            if q != 0 { if c == 92 && i + 1 < n { i += 2; continue }; if c == q { q = 0 } }
+            else if c == 34 || c == 39 { q = c }
+            else if c == 92 && i + 1 < n { i += 2; continue }
+            else if c == 40 { par += 1 } else if c == 41 && par > 0 { par -= 1 }
+            else if c == 91 { brk += 1 } else if c == 93 && brk > 0 { brk -= 1 }
+            else if par == 0 && brk == 0 && (c == 123 || c == 59) { break }
+            i += 1
+        }
+        if i >= n { break }
+        let hdr = url.trim_ws(str.slice(css_txt, start, i))
+        if str.byte_at(css_txt, i) == 59 { i += 1; continue }
+        let body_s = i + 1
+        var depth: i64 = 1; i += 1; q = 0
+        while i < n && depth > 0 {
+            let c = str.byte_at(css_txt, i)
+            if q != 0 { if c == 92 && i + 1 < n { i += 2; continue }; if c == q { q = 0 } }
+            else if c == 34 || c == 39 { q = c }
+            else if c == 123 { depth += 1 } else if c == 125 { depth -= 1; if depth == 0 { break } }
+            i += 1
+        }
+        let body = str.slice(css_txt, body_s, i)
+        if i < n { i += 1 }
+        if str.len(hdr) > 0 && str.byte_at(hdr, 0) == 64 {
+            let hlow = url.lower_ascii(hdr)
+            if str.starts_with(hlow, "@media") == 1 || str.starts_with(hlow, "@supports") == 1 || str.starts_with(hlow, "@layer") == 1 || str.starts_with(hlow, "@container") == 1 {
+                let sub = rewrite_shadow_css_mode(body, host_attr_sel, in_sh_sel, want_inner)
+                if str.len(sub) > 0 {
+                    sb.push_str(hdr); sb.push_str(" { "); sb.push_str(sub); sb.push_str(" }\n")
+                }
+            } else if want_inner == 1 {
+                sb.push_str(hdr); sb.push_str(" { "); sb.push_str(body); sb.push_str(" }\n")
+            }
+        } else {
+            let hn = str.len(hdr)
+            var ps: i64 = 0; var pi: i64 = 0; var p2: i64 = 0; var b2: i64 = 0
+            var matched_sels = StringBuilder.with_capacity(hn + 32)
+            var cnt: i64 = 0
+            while pi <= hn {
+                let c = if pi < hn { str.byte_at(hdr, pi) } else { 44 }
+                if c == 92 && pi + 1 < hn { pi += 2; continue }
+                if c == 40 { p2 += 1 } else if c == 41 && p2 > 0 { p2 -= 1 }
+                else if c == 91 { b2 += 1 } else if c == 93 && b2 > 0 { b2 -= 1 }
+                else if (c == 44 && p2 == 0 && b2 == 0) || pi == hn {
+                    let raw_part = url.trim_ws(str.slice(hdr, ps, pi))
+                    if str.len(raw_part) > 0 {
+                        let scoped = rewrite_shadow_sel_part(raw_part, host_attr_sel)
+                        // A rule targets the host itself iff it starts with :host and has NO descendant combinator after the host compound!
+                        var is_host_only: i64 = 0
+                        if str.starts_with(raw_part, ":host") == 1 {
+                            var sp_i: i64 = 0; var sp_p: i64 = 0; var sp_b: i64 = 0; var has_comb: i64 = 0
+                            while sp_i < str.len(raw_part) {
+                                let sc = str.byte_at(raw_part, sp_i)
+                                if sc == 40 { sp_p += 1 } else if sc == 41 && sp_p > 0 { sp_p -= 1 }
+                                else if sc == 91 { sp_b += 1 } else if sc == 93 && sp_b > 0 { sp_b -= 1 }
+                                else if sp_p == 0 && sp_b == 0 && (sc == 32 || sc == 62 || sc == 43 || sc == 126) { has_comb = 1; break }
+                                sp_i += 1
+                            }
+                            if has_comb == 0 { is_host_only = 1 }
+                        }
+                        if (want_inner == 0 && is_host_only == 1) || (want_inner == 1 && is_host_only == 0) {
+                            if cnt > 0 { matched_sels.push_str(", ") }
+                            let final_sel = if want_inner == 1 && str.contains(raw_part, "::slotted(") == 0 {
+                                append_in_sh_sel(scoped, in_sh_sel)
+                            } else { scoped }
+                            matched_sels.push_str(final_sel)
+                            cnt += 1
+                        }
+                    }
+                    ps = pi + 1
+                }
+                pi += 1
+            }
+            if cnt > 0 {
+                sb.push_str(matched_sels.finish()); sb.push_str(" { "); sb.push_str(body); sb.push_str(" }\n")
+            }
+        }
     }
     sb.finish()
 }
 
-fn scope_shadow_styles(node: i64, host_attr_sel: str) {
+fn scope_shadow_styles(node: i64, host_attr_sel: str, in_sh_sel: str) {
     var ch = dom.first_child(node)
     while ch >= 0 {
         let nx = dom.next_sib(ch)
@@ -377,14 +546,37 @@ fn scope_shadow_styles(node: i64, host_attr_sel: str) {
             let tg = dom.tag(ch)
             if str.eq(tg, "style") == 1 {
                 let raw = dom.text_content(ch)
-                if str.contains(raw, ":host") == 1 {
-                    dom.set_text(ch, rewrite_shadow_host_css(raw, host_attr_sel))
+                if str.len(raw) > 0 {
+                    let host_css = rewrite_shadow_css_mode(raw, host_attr_sel, in_sh_sel, 0)
+                    let inner_css = rewrite_shadow_css_mode(raw, host_attr_sel, in_sh_sel, 1)
+                    dom.set_attr_raw(ch, "data-sh-style", "host")
+                    dom.set_text(ch, host_css)
+                    if str.len(inner_css) > 0 {
+                        let st2 = dom.new_elem("style")
+                        dom.set_attr_raw(st2, "data-sh-style", "inner")
+                        dom.set_text(st2, inner_css)
+                        dom.insert_before(node, st2, ch)
+                    }
                 }
             } else if str.eq(tg, "template") == 0 {
-                scope_shadow_styles(ch, host_attr_sel)
+                scope_shadow_styles(ch, host_attr_sel, in_sh_sel)
             }
         }
         ch = nx
+    }
+}
+
+fn mark_shadow_tree(node: i64, sh_id: str) {
+    var ch = dom.first_child(node)
+    while ch >= 0 {
+        if dom.kind(ch) == NODE_ELEM {
+            let tg = dom.tag(ch)
+            if str.eq(tg, "template") == 0 {
+                dom.set_attr_raw(ch, "data-in-sh", sh_id)
+                mark_shadow_tree(ch, sh_id)
+            }
+        }
+        ch = dom.next_sib(ch)
     }
 }
 
@@ -408,7 +600,9 @@ fn attach_declarative_shadow_dom(node: i64, depth: i64) {
             dom.set_attr_raw(node, "data-shadow-host", "1")
             dom.set_attr_raw(node, "data-sh", sh_id)
             let host_sel = str.concat("[data-sh=\"", str.concat(sh_id, "\"]"))
-            scope_shadow_styles(tmpl, host_sel)
+            let in_sh_sel = str.concat("[data-in-sh=\"", str.concat(sh_id, "\"]"))
+            scope_shadow_styles(tmpl, host_sel, in_sh_sel)
+            mark_shadow_tree(tmpl, sh_id)
             // 1. Collect light-DOM children (all direct children other than tmpl)
             var light_nodes = Vec.with_capacity(8)
             var light_slots = StrVec.with_capacity(8)
@@ -433,11 +627,19 @@ fn attach_declarative_shadow_dom(node: i64, depth: i64) {
             while si < slots.len() {
                 let sl = slots[si]
                 let want = dom.get_attr(sl, "name")
+                let fwd_slot = dom.get_attr(sl, "slot")
                 let sp = dom.parent(sl)
                 var matched_any: i64 = 0
                 var li: i64 = 0
                 while li < light_nodes.len() {
                     if light_used[li] == 0 && str.eq(light_slots.get(li), want) == 1 {
+                        if dom.kind(light_nodes[li]) == NODE_ELEM {
+                            if str.len(fwd_slot) > 0 {
+                                dom.set_attr(light_nodes[li], "slot", fwd_slot)
+                            } else if str.len(want) > 0 {
+                                dom.remove_attr(light_nodes[li], "slot")
+                            }
+                        }
                         if sp >= 0 { dom.insert_before(sp, light_nodes[li], sl) }
                         light_used[li] = 1
                         matched_any = 1
@@ -452,6 +654,9 @@ fn attach_declarative_shadow_dom(node: i64, depth: i64) {
                         var fc = dom.first_child(sl)
                         while fc >= 0 {
                             let fnx = dom.next_sib(fc)
+                            if str.len(fwd_slot) > 0 && dom.kind(fc) == NODE_ELEM {
+                                dom.set_attr(fc, "slot", fwd_slot)
+                            }
                             dom.insert_before(sp, fc, sl)
                             fc = fnx
                         }
@@ -577,21 +782,25 @@ pub fn load_html_and_render(raw_html: str, base_url_in: str, vw: i64, vh: i64, s
     var si: i64 = 0
     while si < style_entries.len() {
         if style_kinds[si] == 0 {
+            css.parse_stylesheet(style_entries.get(si), 2)
+        } else if style_kinds[si] == 2 {
             css.parse_stylesheet(style_entries.get(si), 1)
+        } else if style_kinds[si] == 3 {
+            css.parse_stylesheet(style_entries.get(si), 3)
         } else {
             let href = style_entries.get(si)
             if str.starts_with(url.lower_ascii(href), "data:") == 1 {
                 let dcss = url.decode_data_uri(href).to_str()
-                if str.len(dcss) > 0 { css.parse_stylesheet(dcss, 1); ext_loaded += 1 }
+                if str.len(dcss) > 0 { css.parse_stylesheet(dcss, 2); ext_loaded += 1 }
             } else {
                 let cu = url.resolve(base_url, href)
                 if str.starts_with(cu, "file://") == 1 {
                     let fb = fs.read_bytes(str.slice(cu, 7, str.len(cu)))
-                    if fb.len() > 0 && fb.len() < 2000000 { css.parse_stylesheet(fb.to_str(), 1); ext_loaded += 1 }
+                    if fb.len() > 0 && fb.len() < 2000000 { css.parse_stylesheet(fb.to_str(), 2); ext_loaded += 1 }
                 } else if fetch_ext_css == 1 && ext_loaded < 48 {
                     let cr = http.fetch(cu)
                     if cr.ok == 1 && cr.status == 200 && cr.body.len() > 0 && cr.body.len() < 2000000 {
-                        css.parse_stylesheet(cr.body.to_str(), 1)
+                        css.parse_stylesheet(cr.body.to_str(), 2)
                         ext_loaded += 1
                     }
                 }
