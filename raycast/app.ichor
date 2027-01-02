@@ -74,6 +74,9 @@ pub const RC_EV_MIG_EXTS: i64       = 148
 pub const RC_EV_MIG_FILE: i64       = 149
 pub const RC_EV_MIG_DISMISS: i64    = 150
 pub const RC_EV_MNU_MIGRATE: i64    = 151
+// 150..155 are also used by the desktop extension bridge.
+const RC_EV_POP_HIDDEN: i64        = 156
+const RC_EV_TOAST_HIDDEN: i64      = 157
 
 // Navigation Stack View IDs
 pub const VIEW_ROOT: i64          = 0
@@ -122,6 +125,9 @@ pub const ST_UPD_STATUS: i64 = 164
 pub const ST_MIG_DETECTED: i64 = 165
 pub const ST_MIG_DISMISSED: i64 = 166
 pub const ST_MIG_DONE: i64 = 167
+const ST_HUD_ROOT: i64 = 168
+const ST_HERO_SHOWN: i64 = 169
+const ST_LIVE: i64 = 170
 
 // Root Item Kinds
 const IK_SECTION: i64  = 0
@@ -348,6 +354,47 @@ const ACT_CLIP_CLEAR: i64    = 24
 // Helpers: Toast HUD, Keycaps, Filtering & View Switching
 // ===========================================================================
 
+// Only run_app starts a frame clock. In particular, Wasm tests build the UI
+// without a browser even though the Wasm platform reports is_headless() == 0.
+fn motion_enabled() -> i64 {
+    if ui.state_get(ST_LIVE) == 0 || ui.is_reduced_motion() == 1 { return 0 }
+    1
+}
+
+fn reset_motion(id: i64) {
+    ui.anim_cancel_widget(id)
+    ui.set_transform(id, 0, 0, 1000)
+    ui.set_opacity(id, 1000)
+}
+
+fn spring_in(id: i64, scale: i64, ty: i64, stiffness: i64) {
+    let _ = ui.anim_spring(id, IUI_ANIM_SCALE, scale, 1000, stiffness, 34, 0)
+    let _ = ui.anim_spring(id, IUI_ANIM_TY, ty, 0, stiffness, 34, 0)
+    let _ = ui.anim_tween(id, IUI_ANIM_OPACITY, 0, 1000, 140, IUI_EASE_OUT, 0)
+}
+
+fn enter_hud() {
+    if motion_enabled() == 1 { spring_in(ui.state_get(ST_HUD_ROOT), 985, 6000, 420) }
+}
+
+fn show_hud(win: i64) {
+    if ui.is_window_visible(win) == 1 { return }
+    ui.show_window(win)
+    enter_hud()
+}
+
+fn reveal(id: i64, scale: i64, ty: i64, stiffness: i64) {
+    ui.anim_cancel_widget(id)
+    ui.set_visible(id, 1)
+    if motion_enabled() == 1 { spring_in(id, scale, ty, stiffness) }
+}
+
+// Exit from the current pose even if the entrance is still in flight.
+fn fade_out(id: i64, ms: i64, done: i64) {
+    let _ = ui.anim_tween(id, IUI_ANIM_TY, ui.get_ty(id), 4000, ms, IUI_EASE_OUT, 0)
+    let _ = ui.anim_tween(id, IUI_ANIM_OPACITY, ui.get_opacity(id), 0, ms, IUI_EASE_OUT, done)
+}
+
 fn show_toast(style: i64, msg: str) {
     // style: 0=emerald, 1=active theme accent, 2=rose error, 3=amber
     let acc = themes.accent(ui.state_get(ST_THEME_ID))
@@ -358,17 +405,31 @@ fn show_toast(style: i64, msg: str) {
     ui.set_text(lbl, msg)
     ui.set_visible(ui.state_get(ST_BRAND), 0)
     ui.set_visible(ui.state_get(ST_FOOT_CTX), 0)
-    ui.set_visible(dot, 1)
-    ui.set_visible(lbl, 1)
     ui.state_set(ST_TOAST_TICKS, 3)
+    reveal(dot, 960, 6000, 440)
+    reveal(lbl, 960, 6000, 440)
+}
+
+fn hide_toast() {
+    let dot = ui.state_get(ST_TOAST_DOT)
+    let lbl = ui.state_get(ST_TOAST_LBL)
+    ui.set_visible(dot, 0)
+    ui.set_visible(lbl, 0)
+    reset_motion(dot)
+    reset_motion(lbl)
+    ui.set_visible(ui.state_get(ST_BRAND), 1)
+    ui.set_visible(ui.state_get(ST_FOOT_CTX), 1)
 }
 
 fn clear_toast() {
     ui.state_set(ST_TOAST_TICKS, 0)
-    ui.set_visible(ui.state_get(ST_TOAST_DOT), 0)
-    ui.set_visible(ui.state_get(ST_TOAST_LBL), 0)
-    ui.set_visible(ui.state_get(ST_BRAND), 1)
-    ui.set_visible(ui.state_get(ST_FOOT_CTX), 1)
+    if motion_enabled() == 0 { hide_toast(); return }
+    let dot = ui.state_get(ST_TOAST_DOT)
+    let lbl = ui.state_get(ST_TOAST_LBL)
+    ui.anim_cancel_widget(dot)
+    ui.anim_cancel_widget(lbl)
+    fade_out(dot, 110, 0)
+    fade_out(lbl, 110, RC_EV_TOAST_HIDDEN)
 }
 
 fn set_pri_label(pri_label: str) {
@@ -613,8 +674,21 @@ fn set_form_fields(header: str, first: str, second: str, third: str, x: str, y: 
     ui.set_text(ui.state_get(ST_FORM_SUB), submit)
 }
 
+// The calculator card is the first rich row of the root list. Its host
+// supplies the widget handle for the initial reveal.
+fn hero_visibility(visible: i64) {
+    if visible == ui.state_get(ST_HERO_SHOWN) { return }
+    ui.state_set(ST_HERO_SHOWN, visible)
+    let list = ui.state_get(ST_MAIN_LIST)
+    if visible == 0 { reset_motion(list); return }
+    if motion_enabled() == 0 { return }
+    let _ = ui.anim_tween(list, IUI_ANIM_TY, 4000, 0, 120, IUI_EASE_OUT, 0)
+    let _ = ui.anim_tween(list, IUI_ANIM_OPACITY, 0, 1000, 120, IUI_EASE_OUT, 0)
+}
+
 fn apply_pane_visibility(v: i64) {
     let lm = view_uses_layout(v)
+    if v != VIEW_ROOT { hero_visibility(0) }
     ui.set_visible(ui.state_get(ST_PANE_LIST), if lm == 0 { 1 } else { 0 })
     ui.set_visible(ui.state_get(ST_PANE_SPLIT), if lm == 1 { 1 } else { 0 })
     ui.set_visible(ui.state_get(ST_PANE_GRID), if lm == 2 { 1 } else { 0 })
@@ -720,6 +794,21 @@ fn leave_clipboard() {
     ui.set_text(ui.state_get(ST_CLIP_SOURCE), "")
 }
 
+// All panes, including dynamically attached extension views, share this
+// body. Only the parent moves, so hidden panes always retain identity.
+fn glide_view(push: i64) {
+    let body = ui.state_get(ST_EXT_BODY)
+    let back = ui.state_get(ST_BACK_BTN)
+    reset_motion(body)
+    reset_motion(back)
+    if motion_enabled() == 0 { return }
+    let tx = if push == 1 { 10000 } else { -10000 }
+    let scale = if push == 1 { 880 } else { 920 }
+    let _ = ui.anim_tween(body, IUI_ANIM_TX, tx, 0, 120, IUI_EASE_OUT, 0)
+    let _ = ui.anim_tween(body, IUI_ANIM_OPACITY, 250, 1000, 120, IUI_EASE_OUT, 0)
+    let _ = ui.anim_tween(back, IUI_ANIM_SCALE, scale, 1000, 110, IUI_EASE_OUT, 0)
+}
+
 pub fn push_view(new_v: i64) {
     leave_clipboard()
     close_popover()
@@ -753,6 +842,7 @@ pub fn push_view(new_v: i64) {
     }
     apply_pane_visibility(new_v)
     rebuild_active_view()
+    glide_view(1)
     if view_uses_layout(new_v) != 3 {
         ui.focus(ui.state_get(ST_SEARCH))
     }
@@ -779,6 +869,7 @@ fn pop_view() {
             configure_header_for_view(VIEW_ROOT)
             apply_pane_visibility(VIEW_ROOT)
             rebuild_active_view()
+            glide_view(0)
         } else {
             // At empty Root: hide HUD on desktop (exact Raycast Esc behavior!)
             ui.hide_window(ui.state_get(ST_WIN))
@@ -795,6 +886,7 @@ fn pop_view() {
     configure_header_for_view(prev)
     apply_pane_visibility(prev)
     rebuild_active_view()
+    glide_view(0)
     ui.focus(ui.state_get(ST_SEARCH))
 }
 
@@ -906,15 +998,14 @@ fn rebuild_root(q: str) {
     let has_q = if str.len(ql) > 0 { 1 } else { 0 }
 
     // 1. Hero Inline Calculator / Unit / Currency / Clock / Base / Color Card!
-    if has_q == 1 && flt == 0 {
-        let ck = calc.eval_kind(cctx, q, now_s)
-        if ck != CALC_KIND_NONE {
-            let val = calc.eval_value(cctx, q, now_s)
-            let klbl = if ck == CALC_KIND_CURRENCY { calc.fx_status_pill(cctx) } else { calc.eval_kind_label(ck) }
-            let rgb = calc.eval_color_rgb(cctx, q)
-            row_push(lw, IUI_RITEM_CALC, IK_CALC, ck, "", val, q, klbl, "", rgb)
-        }
+    let ck = if has_q == 1 && flt == 0 { calc.eval_kind(cctx, q, now_s) } else { CALC_KIND_NONE }
+    if ck != CALC_KIND_NONE {
+        let val = calc.eval_value(cctx, q, now_s)
+        let klbl = if ck == CALC_KIND_CURRENCY { calc.fx_status_pill(cctx) } else { calc.eval_kind_label(ck) }
+        let rgb = calc.eval_color_rgb(cctx, q)
+        row_push(lw, IUI_RITEM_CALC, IK_CALC, ck, "", val, q, klbl, "", rgb)
     }
+    hero_visibility(if ck != CALC_KIND_NONE { 1 } else { 0 })
 
     // Match either the bare alias or its displayed spelling (e.g. up or ~up).
     let alias_q = if str.len(ql) > 1 && str.byte_at(ql, 0) == 126 { ui.str_slice(ql, 1, str.len(ql)) } else { ql }
@@ -2233,6 +2324,18 @@ fn update_selection_detail() {
 // Primary & Secondary Execution Engine
 // ===========================================================================
 
+fn launch_extension(idx: i64, settings: i64) {
+    // The desktop bridge attaches its own list, grid and metadata widgets
+    // lazily. set_selection_animated ignores non-selectable widget kinds.
+    var id = ui.widget_count() + 1
+    ext.launch(idx, settings)
+    let last = ui.widget_count()
+    while id <= last {
+        ui.set_selection_animated(id, 1)
+        id += 1
+    }
+}
+
 fn execute_builtin_cmd(act: i64) {
     if act == CMD_CLIPBOARD { push_view(VIEW_CLIPBOARD); return }
     if act == CMD_SNIPPETS { push_view(VIEW_SNIPPETS); return }
@@ -2250,7 +2353,7 @@ fn execute_builtin_cmd(act: i64) {
     if act == CMD_FOCUS { push_view(VIEW_FOCUS); return }
     if act == CMD_SCRIPTS { push_view(VIEW_SCRIPTS); return }
     if act == CMD_CREATE_SCR { push_view(VIEW_FORM_SCRIPT); return }
-    if act == CMD_RAYCAST_STORE { ext.launch(-1,0); return }
+    if act == CMD_RAYCAST_STORE { launch_extension(-1, 0); return }
     if act == CMD_STORE { push_view(VIEW_STORE); return }
     if act == CMD_PREFS { push_view(VIEW_PREFS); return }
     if act == CMD_AI_CHAT { push_view(VIEW_AI_CHAT); return }
@@ -2338,7 +2441,7 @@ fn execute_selected(secondary: i64) {
                 show_toast(0, ui.str_concat("Launched ", nm))
             }
         } else if ik == CMD_RAYCAST_EXTENSION {
-            ext.launch(idx,secondary)
+            launch_extension(idx, secondary)
         } else if ik == IK_EXT {
             ui.state_set(ST_ACTIVE_EXT, idx)
             push_view(VIEW_EXT_RUN)
@@ -2649,6 +2752,9 @@ fn apply_theme(tid: i64, persist: i64, toast: i64) {
     if persist == 1 {
         store.pref_set_i64("theme", t)
         store.pref_set_i64("dark", dk)
+        if motion_enabled() == 1 {
+            let _ = ui.anim_tween(ui.state_get(ST_HUD_ROOT), IUI_ANIM_OPACITY, 860, 1000, 100, IUI_EASE_OUT, 0)
+        }
     }
     if toast == 1 {
         show_toast(1, ui.str_concat("Theme applied · ", themes.name(t)))
@@ -2658,6 +2764,29 @@ fn apply_theme(tid: i64, persist: i64, toast: i64) {
 fn toggle_theme() {
     let next_t = themes.toggle_pair(ui.state_get(ST_THEME_ID))
     apply_theme(next_t, 1, 1)
+}
+
+fn set_compact(compact: i64) {
+    let win = ui.state_get(ST_WIN)
+    let previous = if ui.state_get(ST_COMPACT) == 1 { 390 } else { 475 }
+    let height = if compact == 1 { 390 } else { 475 }
+    ui.state_set(ST_COMPACT, compact)
+    store.pref_set_i64("compact", compact)
+    if ui.platform() == IUI_PLAT_WEB {
+        // Use the in-flight height when the user quickly reverses direction.
+        let current = ui.rect_h(win)
+        let start = if current > 0 { current } else { previous }
+        if motion_enabled() == 1 {
+            let _ = ui.anim_tween(win, IUI_ANIM_HEIGHT, start * 1000, height * 1000, 160, IUI_EASE_OUT, 0)
+        } else { ui.set_height(win, height) }
+    } else {
+        // Native window frames require the OS resize call. Resize once, then
+        // settle the content without fighting the platform's resize callback.
+        ui.set_window_height(win, height)
+        if motion_enabled() == 1 {
+            let _ = ui.anim_tween(ui.state_get(ST_HUD_ROOT), IUI_ANIM_SCALE, 990, 1000, 120, IUI_EASE_OUT, 0)
+        }
+    }
 }
 
 // ===========================================================================
@@ -2793,21 +2922,34 @@ fn size_popover(al: i64) {
 }
 
 fn open_popover() {
+    let pop = ui.state_get(ST_POPOVER)
     ui.state_set(ST_POP_OPEN, 1)
     ui.state_set(ST_IN_SUPPRESS, 1)
     ui.set_text(ui.state_get(ST_ACT_INP), "")
     ui.state_set(ST_IN_SUPPRESS, 0)
     rebuild_action_panel()
-    ui.set_visible(ui.state_get(ST_POPOVER), 1)
+    ui.set_enabled(pop, 1)
+    reveal(pop, 960, 8000, 460)
     ui.focus(ui.state_get(ST_ACT_INP))
+}
+
+fn hide_popover() {
+    let pop = ui.state_get(ST_POPOVER)
+    ui.set_visible(pop, 0)
+    reset_motion(pop)
 }
 
 fn close_popover() {
     if ui.state_get(ST_POP_OPEN) == 0 { return }
     ext.panel_close()
     ui.state_set(ST_POP_OPEN, 0)
-    ui.set_visible(ui.state_get(ST_POPOVER), 0)
     ui.focus(ui.state_get(ST_SEARCH))
+    if motion_enabled() == 0 { hide_popover(); return }
+    let pop = ui.state_get(ST_POPOVER)
+    ui.set_enabled(pop, 0)
+    ui.anim_cancel_widget(pop)
+    let _ = ui.anim_tween(pop, IUI_ANIM_SCALE, ui.get_scale(pop), 970, 90, IUI_EASE_OUT, 0)
+    fade_out(pop, 90, RC_EV_POP_HIDDEN)
 }
 
 fn run_popover_action(idx: i64) {
@@ -2875,7 +3017,7 @@ fn run_popover_action(idx: i64) {
 
 fn open_updates() {
     let win = ui.state_get(ST_WIN)
-    if ui.is_window_visible(win) == 0 { ui.show_window(win) }
+    show_hud(win)
     let st = updater.status()
     if ui.is_headless() == 0 && (st == UPD_IDLE || st == UPD_UP_TO_DATE || st == UPD_SKIPPED || st == UPD_ERROR) {
         updater.check_now(RC_EV_UPD_RESP)
@@ -2919,12 +3061,17 @@ fn sync_update(received: i64) {
 
 pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     let evk = ui.last_event_kind()
+    if evk == IUI_EV_ANIM {
+        if ev_id == RC_EV_POP_HIDDEN && ui.state_get(ST_POP_OPEN) == 0 { hide_popover() }
+        if ev_id == RC_EV_TOAST_HIDDEN && ui.state_get(ST_TOAST_TICKS) == 0 { hide_toast() }
+        return
+    }
     // The desktop bridge already uses 150 for a timer and 151 for row
     // selection. Keep those events on the bridge, including late timer ticks.
     let view = ui.state_get(ST_CUR_VIEW)
     if ev_id == RC_EV_MNU_MIGRATE && (evk == IUI_EV_MENU || external(view) == 0) {
         let win = ui.state_get(ST_WIN)
-        if ui.is_window_visible(win) == 0 { ui.show_window(win) }
+        show_hud(win)
         push_view(VIEW_MIGRATE)
         return
     }
@@ -2946,7 +3093,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
             ui.hide_window(win)
         } else {
             poll_clipboard()
-            ui.show_window(win)
+            show_hud(win)
             ui.focus(ui.state_get(ST_SEARCH))
         }
         return
@@ -3038,17 +3185,19 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
 
     // Floating Action Panel Popover Keyboard & Selection
     if ev_id == RC_EV_ACT_FILTER {
+        if ui.state_get(ST_POP_OPEN) == 0 { return }
         if evk == IUI_EV_SUBMIT {
             run_popover_action(ui.state_get(ST_ACT_SEL))
         } else if evk == IUI_EV_KEY {
             let ac = ui.state_get(ST_ACT_CNT)
             if val == IUI_KEY_ESC || val == IUI_KEY_CMD_K { close_popover() }
-            else if val == IUI_KEY_UP && ac > 0 {
-                let ns = (ui.state_get(ST_ACT_SEL) + ac - 1) % ac
-                ui.state_set(ST_ACT_SEL, ns); ui.set_selected(ui.state_get(ST_ACT_LIST), ns)
-            } else if val == IUI_KEY_DOWN && ac > 0 {
-                let ns = (ui.state_get(ST_ACT_SEL) + 1) % ac
-                ui.state_set(ST_ACT_SEL, ns); ui.set_selected(ui.state_get(ST_ACT_LIST), ns)
+            else if (val == IUI_KEY_UP || val == IUI_KEY_DOWN) && ac > 0 {
+                let delta = if val == IUI_KEY_UP { ac - 1 } else { 1 }
+                let ns = (ui.state_get(ST_ACT_SEL) + delta) % ac
+                let list = ui.state_get(ST_ACT_LIST)
+                ui.state_set(ST_ACT_SEL, ns)
+                ui.set_selected(list, ns)
+                ui.scroll_to_selected(list)
             }
         } else if ui.state_get(ST_IN_SUPPRESS) == 0 {
             rebuild_action_panel()
@@ -3057,6 +3206,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
     }
 
     if ev_id == RC_EV_ACT_SEL {
+        if ui.state_get(ST_POP_OPEN) == 0 { return }
         ui.state_set(ST_ACT_SEL, val)
         run_popover_action(val)
         return
@@ -3303,9 +3453,7 @@ pub fn on_event(ev_id: i64, wid: i64, val: i64) {
         return
     }
     if ev_id == RC_EV_PREF_COMPACT {
-        ui.state_set(ST_COMPACT, val)
-        store.pref_set_i64("compact", val)
-        ui.set_window_height(ui.state_get(ST_WIN), if val == 1 { 390 } else { 475 })
+        set_compact(val)
         show_toast(1, if val == 1 { "Compact HUD height (390px)" } else { "Standard Raycast height (475px)" })
         return
     }
@@ -3342,7 +3490,7 @@ pub fn build_app() -> i64 {
     ui.set_theme(win, init_theme)
 
     var si: i64 = 0
-    while si <= ST_MIG_DONE { let _ = ui.state_new(0); si += 1 }
+    while si <= ST_LIVE { let _ = ui.state_new(0); si += 1 }
     var ss: i64 = 0
     while ss <= 8 { let _ = ui.str_state_new(""); ss += 1 }
 
@@ -3559,6 +3707,11 @@ pub fn build_app() -> i64 {
     // IchorCast 3-Zone Studio HUD Layout Tree (Precision Vertical Centering!)
     // =======================================================================
     let root = ui.vstack(win)
+    // Move the glass shell and its shadow together in the browser. On
+    // desktop the root content view sits inside the native window frame.
+    let shell = if ui.platform() == IUI_PLAT_WEB { win } else { root }
+    ui.state_set(ST_HUD_ROOT, shell)
+    ui.set_transform_anchor(shell, IUI_ANCHOR_CENTER)
     ui.set_flex(root, 1)
     ui.set_padding(root, 0)
     ui.set_gap(root, 0)
@@ -3615,6 +3768,7 @@ pub fn build_app() -> i64 {
     ui.set_padding(p_list, 0)
     ui.set_gap(p_list, 0)
     let main_list = ui.list(p_list, RC_EV_LIST_SEL)
+    ui.set_selection_animated(main_list, 1)
     ui.set_flex(main_list, 1)
     ui.state_set(ST_PANE_LIST, p_list)
     ui.state_set(ST_MAIN_LIST, main_list)
@@ -3624,6 +3778,7 @@ pub fn build_app() -> i64 {
     ui.set_flex(p_split, 1)
     ui.set_visible(p_split, 0)
     let s_list = ui.list(p_split, RC_EV_SPLIT_SEL)
+    ui.set_selection_animated(s_list, 1)
     ui.set_flex(s_list, 1)
 
     let det_col = ui.vstack(p_split)
@@ -3699,6 +3854,7 @@ pub fn build_app() -> i64 {
     ui.set_padding(p_grid, 0)
     ui.set_visible(p_grid, 0)
     let gv = ui.grid(p_grid, 8, RC_EV_GRID_SEL)
+    ui.set_selection_animated(gv, 1)
     ui.set_flex(gv, 1)
     ui.state_set(ST_PANE_GRID, p_grid)
     ui.state_set(ST_GRID, gv)
@@ -3866,12 +4022,14 @@ pub fn build_app() -> i64 {
 
     // ---- FLOATING OVERLAY: Shadowed Frosted Bottom-Right Cmd+K Action Panel ----
     let pop = ui.popover(win, 316, 260)
+    ui.set_transform_anchor(pop, IUI_ANCHOR_BOTTOM_RIGHT)
     ui.set_padding_xy(pop, 6, 6)
     ui.set_gap(pop, 2)
     let pop_hdr = ui.label(pop, "IchorCast")
     ui.set_height(pop_hdr, 22)
     ui.set_surface(pop_hdr, IUI_SURF_POP_HDR)
     let act_lst = ui.list(pop, RC_EV_ACT_SEL)
+    ui.set_selection_animated(act_lst, 1)
     ui.set_flex(act_lst, 1)
     let _ = ui.separator(pop)
     let act_inp = ui.input(pop, "Search for actions...", RC_EV_ACT_FILTER)
@@ -3916,5 +4074,9 @@ pub fn build_app() -> i64 {
 
 pub fn run_app() -> i64 {
     let win = build_app()
+    if ui.is_headless() == 0 {
+        ui.state_set(ST_LIVE, 1)
+        enter_hud()
+    }
     ui.run(win, on_event)
 }

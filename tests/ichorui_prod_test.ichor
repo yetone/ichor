@@ -300,6 +300,21 @@ fn check_lifecycle(root: i64) {
     assert ui.live_widget_count() == baseline
 }
 
+// The pill follows the selection. Toggling it must preserve the active row.
+fn check_selection_motion(id: i64, last: i64) {
+    assert ui.is_selection_animated(id) == 0
+    ui.set_selected(id, 0)
+    ui.set_selection_animated(id, 1)
+    assert ui.is_selection_animated(id) == 1 && ui.get_selected(id) == 0
+    ui.set_selected(id, last)
+    assert ui.get_selected(id) == last
+    ui.set_selected(id, -1)
+    assert ui.get_selected(id) == -1 && ui.is_selection_animated(id) == 1
+    ui.set_selected(id, last)
+    ui.set_selection_animated(id, 0)
+    assert ui.is_selection_animated(id) == 0 && ui.get_selected(id) == last
+}
+
 fn check_table(root: i64) {
     let sort_ev = rx.action_id()
     let grid = ui.table(root, rx.action_id(), sort_ev)
@@ -359,6 +374,9 @@ fn check_table(root: i64) {
     assert ui.str_eq(ui.table_cell(grid, 0, 1), "1") == 1
     ui.end_update()
     ui.table_commit(grid)
+    check_selection_motion(grid, 9999)
+    assert ui.table_selected_count(grid) == 1 && ui.table_is_selected(grid, 9999) == 1
+    ui.table_clear_selection(grid)
     ui.table_set_multi_select(grid, 1)
     ui.table_select_row(grid, 0, 1)
     ui.table_select_range(grid, 9999, 9995)
@@ -430,7 +448,59 @@ fn check_inspector(root: i64) {
     assert ui.scrollbar_style(pane) == IUI_SCROLL_AUTO
 }
 
+fn check_transforms(root: i64) {
+    let card = ui.card(root)
+    let done = rx.action_id()
+    assert ui.get_tx(card) == 0 && ui.get_ty(card) == 0 && ui.get_scale(card) == 1000
+    assert ui.get_transform_anchor(card) == IUI_ANCHOR_CENTER
+    ui.set_selection_animated(card, 1)
+    assert ui.is_selection_animated(card) == 0
+    ui.set_transform(card, -10500, -375, 1)
+    ui.set_transform_anchor(card, IUI_ANCHOR_TOP)
+    assert ui.get_tx(card) == -10500 && ui.get_ty(card) == -375
+    assert ui.get_scale(card) == 50 && ui.get_transform_anchor(card) == IUI_ANCHOR_TOP
+    ui.set_transform(card, 0, 0, 5000)
+    assert ui.get_scale(card) == 4000
+    ui.set_transform_anchor(card, IUI_ANCHOR_BOTTOM_RIGHT)
+
+    // At a high refresh rate, all three properties advance on the same frame.
+    let _ = ui.anim_tween(card, IUI_ANIM_TX, -10000, 0, 16, IUI_EASE_LINEAR, done)
+    let _ = ui.anim_spring(card, IUI_ANIM_TY, 8000, 0, 460, 34, 0)
+    let _ = ui.anim_spring(card, IUI_ANIM_SCALE, 880, 1000, 460, 34, 0)
+    assert ui.anim_step(8) == 3 && ui.get_tx(card) == -5000
+    assert ui.get_ty(card) > 0 && ui.get_ty(card) < 8000
+    assert ui.get_scale(card) > 880 && ui.get_scale(card) < 1000
+    assert ui.get_transform_anchor(card) == IUI_ANCHOR_BOTTOM_RIGHT
+
+    // Finish in-flight work and deliver its callback before returning.
+    ui.set_reduced_motion(1)
+    assert ui.is_reduced_motion() == 1 && ui.anim_active_count() == 0
+    assert ui.get_tx(card) == 0 && ui.get_ty(card) == 0 && ui.get_scale(card) == 1000
+    expect_event(IUI_EV_ANIM, done, card, 0)
+    let snap = ui.anim_spring(card, IUI_ANIM_TY, 0, -6000, 420, 34, done)
+    assert snap > 0 && ui.anim_is_running(snap) == 0 && ui.get_ty(card) == -6000
+    expect_event(IUI_EV_ANIM, done, card, -6000)
+    assert ui.anim_step(8) == 0
+    ui.set_reduced_motion(0)
+    let glide = ui.anim_tween(card, IUI_ANIM_TY, -6000, 0, 120, IUI_EASE_OUT, done)
+    assert ui.anim_is_running(glide) == 1
+    ui.destroy_widget(card)
+    assert ui.anim_active_count() == 0 && ui.anim_is_running(glide) == 0
+}
+
 fn check_motion(root: i64) {
+    let original = ui.is_reduced_motion()
+    ui.set_reduced_motion(0)
+    assert ui.display_refresh_hz() > 0
+    let list = ui.list(root, 0)
+    let grid = ui.grid(root, 2, 0)
+    ui.list_add(list, "First")
+    ui.list_add(list, "Second")
+    ui.list_add(grid, "First")
+    ui.list_add(grid, "Second")
+    check_selection_motion(list, 1)
+    check_selection_motion(grid, 1)
+    check_transforms(root)
     let meter = ui.progress(root, 0, 100)
     let done = rx.action_id()
     let spring = ui.anim_spring(meter, IUI_ANIM_VALUE, 0, 80000, 180, 22, done)
@@ -447,6 +517,7 @@ fn check_motion(root: i64) {
     }
     assert ui.anim_active_count() == 0 && ui.get_value(meter) == 80
     expect_event(IUI_EV_ANIM, done, meter, 80000)
+    ui.set_reduced_motion(original)
 }
 
 fn check_tree(root: i64) {

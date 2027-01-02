@@ -155,6 +155,7 @@ fn data_grid(tabs: i64) {
     ui.set_a11y_label(search, "Filter telemetry")
     ui.set_width(search, 245)
     let grid = ui.table(page, action("select row"), action("sort"))
+    ui.set_selection_animated(grid, 1)
     remember("grid", grid)
     let all = rx.button(bar, "Select Filtered", |w: i64, v: i64| {
         ui.table_select_all(grid)
@@ -349,13 +350,15 @@ fn draw_chart() {
     ui.canvas_commit(canvas)
 }
 
-// IchorUI advances the spring on its frame clock. The custom chart samples the
-// slider at 60 Hz only during a spring. The live bar series needs just 10 Hz.
-fn chart_timer() {
+// IchorUI advances animations on its own frame clock. Sample the live values
+// only while a preview is moving. The chart's live series needs just 10 Hz.
+fn sample_timer() {
     var ms: i64 = 0
-    if value("canvas active") == 1 {
+    if value("motion active") == 1 && ui.anim_active_count() > 0 {
+        ms = 1000 / ui.display_refresh_hz()
+    } else if value("canvas active") == 1 && ui.is_reduced_motion() == 0 {
         if value("animate chart") == 1 { ms = 100 }
-        if ui.anim_is_running(value("spring")) == 1 { ms = 16 }
+        if ui.anim_is_running(value("spring")) == 1 { ms = 1000 / ui.display_refresh_hz() }
     }
     if ms == value("interval") { return }
     let timer = value("timer")
@@ -364,8 +367,11 @@ fn chart_timer() {
     remember("timer", if ms == 0 { 0 } else { ui.set_timer(value("window"), ms, action("animate")) })
 }
 
+const TAB_CANVAS: i64 = 2
+const TAB_MOTION: i64 = 3
+
 fn show_tab(index: i64) {
-    if index == 2 {
+    if index == TAB_CANVAS {
         remember("canvas active", 1)
         draw_chart()
     } else if value("canvas active") == 1 {
@@ -374,7 +380,14 @@ fn show_tab(index: i64) {
         ui.anim_cancel_widget(value("chart"))
         ui.set_opacity(value("chart"), 1000)
     }
-    chart_timer()
+    if index == TAB_MOTION {
+        remember("motion active", 1)
+        sample_transform()
+    } else if value("motion active") == 1 {
+        remember("motion active", 0)
+        reset_preview(value("preview"))
+    }
+    sample_timer()
 }
 
 fn inspect_point(xy: i64) {
@@ -385,13 +398,15 @@ fn inspect_point(xy: i64) {
 }
 
 fn vector_canvas(tabs: i64) {
-    let page = ui.tab_page(tabs, "Vector Canvas & Motion")
+    let page = ui.tab_page(tabs, "Vector Canvas")
     let bar = toolbar(page)
     let _ = ui.heading(bar, "Vector benchmark")
     let _ = ui.spacer(bar)
     let live = rx.named_i64("animate chart", 1)
-    let _ = rx.toggle_sig(bar, "Live", live)
-    rx.effect_i64(live, |on: i64| { chart_timer() })
+    let live_toggle = rx.toggle_sig(bar, "Live", live)
+    remember("live switch", live_toggle)
+    ui.set_enabled(live_toggle, 1 - ui.is_reduced_motion())
+    rx.effect_i64(live, |on: i64| { sample_timer() })
     let load = rx.named_i64("load", 72)
     let slider = rx.slider_sig(bar, 0, 100, load)
     ui.set_a11y_label(slider, "Simulated load")
@@ -408,7 +423,7 @@ fn vector_canvas(tabs: i64) {
         let goal = if start > 50 { 24 } else { 84 }
         let spring = ui.anim_spring(slider, IUI_ANIM_VALUE, start * 1000, goal * 1000, 140, 15, action("settle"))
         remember("spring", spring)
-        chart_timer()
+        sample_timer()
     })
     let _ = rx.button(bar, "Fade Pulse", |w: i64, v: i64| {
         let _ = ui.anim_tween(chart, IUI_ANIM_OPACITY, ui.get_opacity(chart), 240, 380, IUI_EASE_IN_OUT, action("fade in"))
@@ -427,6 +442,150 @@ fn vector_canvas(tabs: i64) {
     rx.effect_i64(load, |percent: i64| { draw_chart() })
     status(panel, "point")
     rx.set_str(text("point"), "Click the chart to inspect its coordinates.")
+}
+
+// Motion · keep the readout outside the card so it stays legible during a fade.
+fn sample_transform() {
+    let card = value("preview")
+    remember("refresh", ui.display_refresh_hz())
+    ui.fmt_begin()
+    ui.fmt_str("tx "); ui.fmt_f64((ui.get_tx(card) as f64) / 1000.0)
+    ui.fmt_str(" px    ty "); ui.fmt_f64((ui.get_ty(card) as f64) / 1000.0)
+    ui.fmt_str(" px    scale "); ui.fmt_f64((ui.get_scale(card) as f64) / 1000.0)
+    ui.fmt_str("×")
+    // Reuse one owned string slot across Wasm arena resets and native frames.
+    let metrics = ui.fmt_end()
+    let slot = value("metrics text")
+    ui.clipboard_store(slot, 0, metrics)
+    ui.clipboard_dispose(metrics)
+    ui.set_text(value("metrics"), ui.sarr_get(slot, 0))
+}
+
+// Both the Studio switch and the browser preference update the same controls.
+pub fn iui_on_reduced_motion_change() {
+    let on = ui.is_reduced_motion()
+    let toggle = value("reduce switch")
+    if ui.get_checked(toggle) != on { ui.set_checked(toggle, on) }
+    ui.set_enabled(value("live switch"), 1 - on)
+    if value("motion active") == 1 { sample_transform() }
+    sample_timer()
+}
+
+fn reset_preview(card: i64) {
+    ui.anim_cancel_widget(card)
+    ui.set_transform(card, 0, 0, 1000)
+    ui.set_opacity(card, 1000)
+}
+
+fn spring_preview(anchor: i64) {
+    let card = value("preview")
+    reset_preview(card)
+    ui.set_transform_anchor(card, anchor)
+    let _ = ui.anim_spring(card, IUI_ANIM_SCALE, 850, 1000, 320, 26, 0)
+    let _ = ui.anim_spring(card, IUI_ANIM_TY, 18000, 0, 320, 26, 0)
+    let _ = ui.anim_tween(card, IUI_ANIM_OPACITY, 0, 1000, 150, IUI_EASE_OUT, 0)
+    sample_transform()
+    sample_timer()
+}
+
+fn glide_preview(tx: i64) {
+    let card = value("preview")
+    reset_preview(card)
+    let _ = ui.anim_tween(card, IUI_ANIM_TX, tx, 0, 200, IUI_EASE_OUT, 0)
+    let _ = ui.anim_tween(card, IUI_ANIM_OPACITY, 250, 1000, 200, IUI_EASE_OUT, 0)
+    sample_transform()
+    sample_timer()
+}
+
+fn stage_summary(index: i64) -> str {
+    if index == 0 { return "Measure widgets and arrange the component tree." }
+    if index == 1 { return "Keep the runs that match the current query." }
+    if index == 2 { return "Draw the visible rows and selection." }
+    if index == 3 { return "Find a stage by name or target." }
+    if index == 4 { return "Read the next command from the stream." }
+    "Send the event to the selected widget."
+}
+
+fn motion(tabs: i64) {
+    let page = ui.tab_page(tabs, "Motion")
+    let bar = toolbar(page)
+    let _ = ui.heading(bar, "Live transforms")
+    rx.bind_text_i64(ui.badge(bar, ""), signal("refresh"), "", " Hz")
+    let _ = ui.spacer(bar)
+    let _ = ui.label(bar, "Anchor")
+    let change = rx.action_id()
+    let anchor = ui.select(bar, change)
+    ui.set_a11y_label(anchor, "Anchor")
+    ui.select_add(anchor, "Center")
+    ui.select_add(anchor, "Bottom-Right")
+    ui.select_add(anchor, "Top")
+    ui.set_selected(anchor, IUI_ANCHOR_CENTER)
+    rx.on_event_fn(change, |w: i64, idx: i64| { spring_preview(idx) })
+    let reduce = rx.action_id()
+    remember("reduce switch", ui.toggle(bar, "Reduced Motion", ui.is_reduced_motion(), reduce))
+    rx.on_event_fn(reduce, |w: i64, on: i64| {
+        ui.set_reduced_motion(on)
+        iui_on_reduced_motion_change()
+    })
+    let buttons = toolbar(page)
+    let _ = rx.primary_button(buttons, "Spring Entrance", |w: i64, v: i64| {
+        spring_preview(ui.get_selected(anchor))
+    })
+    let _ = rx.button(buttons, "Popover Spring", |w: i64, v: i64| {
+        ui.set_selected(anchor, IUI_ANCHOR_BOTTOM_RIGHT)
+        spring_preview(IUI_ANCHOR_BOTTOM_RIGHT)
+    })
+    let _ = rx.button(buttons, "Push Glide", |w: i64, v: i64| { glide_preview(32000) })
+    let _ = rx.button(buttons, "Pop Glide", |w: i64, v: i64| { glide_preview(-32000) })
+
+    let split = ui.hsplit(page, 58)
+    ui.set_flex(split, 1)
+    ui.set_max_size(split, 0, 365)
+    let stage = ui.vstack(split)
+    ui.set_justify(stage, IUI_JUSTIFY_CENTER)
+    ui.set_padding(stage, 32)
+    ui.set_gap(stage, 24)
+    let card = ui.card(stage)
+    ui.set_a11y_role(card, "group")
+    ui.set_a11y_label(card, "Transform preview")
+    ui.set_padding(card, 24)
+    ui.set_gap(card, 16)
+    remember("preview", card)
+    ui.set_transform_anchor(card, IUI_ANCHOR_CENTER)
+    let line = toolbar(card)
+    let _ = ui.label(line, "IchorUI")
+    let _ = ui.spacer(line)
+    rx.bind_text_i64(ui.badge(line, ""), signal("stage number"), "Stage ", " of 6")
+    let title = ui.heading(card, stage_name(0))
+    ui.set_font_size(title, 28)
+    let summary = ui.label(card, stage_summary(0))
+    let metrics = ui.label(stage, "")
+    ui.set_mono(metrics, 1)
+    remember("metrics", metrics)
+    remember("metrics text", ui.sarr_new(1))
+    sample_transform()
+
+    let panel = ui.card(split)
+    ui.set_flex(panel, 1)
+    ui.set_gap(panel, 12)
+    let _ = ui.heading(panel, "Sliding Selection Pill")
+    let _ = ui.label(panel, "Click a stage or use ↑ and ↓ to preview it.")
+    let select_stage = rx.action_id()
+    let list = ui.list(panel, select_stage)
+    ui.set_a11y_label(list, "Sliding Selection Pill")
+    ui.set_selection_animated(list, 1)
+    ui.set_min_size(list, 0, 230)
+    var i: i64 = 0
+    while i < 6 { ui.list_add(list, stage_name(i)); i += 1 }
+    ui.set_selected(list, 0)
+    remember("stage number", 1)
+    rx.on_event_fn(select_stage, |w: i64, idx: i64| {
+        if idx >= 0 && idx < 6 {
+            remember("stage number", idx + 1)
+            ui.set_text(title, stage_name(idx))
+            ui.set_text(summary, stage_summary(idx))
+        }
+    })
 }
 
 // Lifecycle · the list retains unchanged rows, and removes whole subtrees
@@ -661,16 +820,20 @@ pub fn on_event(ev: i64, wid: i64, val: i64) {
     }
     if kind == IUI_EV_CHANGE && wid == value("slider") {
         ui.anim_cancel(value("spring"))
-        chart_timer()
+        sample_timer()
     }
     if rx.handle(ev, wid, val) != 0 { return }
     if kind == IUI_EV_TAB {
         show_tab(val)
     } else if kind == IUI_EV_LINK {
-        let page = if val == 1 { 0 } else { 2 }
+        let page = if val == 1 { 0 } else { TAB_MOTION }
         ui.set_selected(value("tabs"), page)
         show_tab(page)
+    } else if kind == IUI_EV_TIMER && value("motion active") == 1 {
+        sample_transform()
+        sample_timer()
     } else if kind == IUI_EV_TIMER && value("canvas active") == 1 {
+        if ui.is_reduced_motion() == 1 { sample_timer(); return }
         if ui.anim_is_running(value("spring")) == 1 {
             remember("load", ui.get_value(value("slider")))
         } else {
@@ -680,7 +843,7 @@ pub fn on_event(ev: i64, wid: i64, val: i64) {
     } else if kind == IUI_EV_ANIM {
         if ev == action("settle") {
             remember("load", val / 1000)
-            chart_timer()
+            sample_timer()
         } else if ev == action("fade in") {
             let _ = ui.anim_tween(wid, IUI_ANIM_OPACITY, val, 1000, 540, IUI_EASE_CUBIC_OUT, 0)
         }
@@ -746,6 +909,7 @@ pub fn main() -> i64 {
     data_grid(tabs)
     explorer(tabs)
     vector_canvas(tabs)
+    motion(tabs)
     lifecycle(tabs)
     controls(tabs)
     remember("widgets", ui.live_widget_count())
