@@ -24,25 +24,64 @@ const VK_TABLE: i64   = 7
 const VID_NIL: i64    = 0
 
 static mut g_rpc_init: i64 = 0
-static mut g_listen_fd: i64 = -1
-static mut g_listen_is_tcp: i64 = 0
-static mut g_listen_path: str = ""
+static mut g_srv_fds: Vec[i64] = 0
+static mut g_srv_tcp: Vec[i64] = 0
+static mut g_srv_addrs: StrVec = 0
+static mut g_srv_seq: i64 = 0
 static mut g_cli_chans: Vec[i64] = 0
 static mut g_cli_fds: Vec[i64] = 0
 static mut g_rx_blobs: Vec[i64] = 0
 static mut g_next_client_msgid: i64 = 1
 
 fn listen_start_str(addr: str) -> str {
-    if listen_start(addr) == 1 { return ST.get_servername() }
+    let r = listen_start_ex(addr)
+    if str.len(r) > 0 { return r }
     ""
 }
 
-fn listen_stop_str(addr: str) -> i64 {
-    if str.len(addr) == 0 || str.eq(addr, ST.get_servername()) == 1 {
-        listen_cleanup()
-        ST.set_servername("")
-        return 1
+fn listen_list_own() -> i64 {
+    let out = V.mk_list()
+    if g_rpc_init == 0 { return out }
+    var i: i64 = 0
+    while i < g_srv_addrs.len() {
+        V.tbl_push(out, V.mk_str(g_srv_addrs.get(i)))
+        i += 1
     }
+    out
+}
+
+fn rpc_shutdown_all() -> i64 {
+    listen_cleanup()
+    0
+}
+
+fn listen_stop_str(addr: str) -> i64 {
+    if g_rpc_init == 0 || str.len(addr) == 0 { return 0 }
+    var i: i64 = 0
+    while i < g_srv_addrs.len() {
+        if str.eq(g_srv_addrs.get(i), addr) == 1 {
+            let fd = g_srv_fds[i]
+            let is_tcp = g_srv_tcp[i]
+            if fd >= 0 { let _ = pos.close_fd(fd) }
+            if is_tcp == 0 { let _ = pos.unlink(addr) }
+            var j = i + 1
+            while j < g_srv_addrs.len() {
+                g_srv_fds[j - 1] = g_srv_fds[j]
+                g_srv_tcp[j - 1] = g_srv_tcp[j]
+                g_srv_addrs.set(j - 1, g_srv_addrs.get(j))
+                j += 1
+            }
+            let _ = g_srv_fds.pop()
+            let _ = g_srv_tcp.pop()
+            let _ = g_srv_addrs.pop()
+            if g_srv_addrs.len() == 0 {
+                ST.set_servername("")
+            }
+            return 1
+        }
+        i += 1
+    }
+    ST.log_append(str.concat("Not listening on ", addr))
     0
 }
 
@@ -75,14 +114,22 @@ fn rpc_send_ui_event(cid: i64, ev_name: str, arg_s: str) -> i64 {
 pub fn init() {
     if g_rpc_init == 1 { return }
     g_rpc_init = 1
+    g_srv_fds = Vec.with_capacity(8)
+    g_srv_tcp = Vec.with_capacity(8)
+    g_srv_addrs = StrVec.with_capacity(8)
     g_cli_chans = Vec.with_capacity(16)
     g_cli_fds = Vec.with_capacity(16)
     g_rx_blobs = Vec.with_capacity(16)
     ST.register_server_cbs(listen_start_str, listen_stop_str)
+    ST.register_server_list_cb(listen_list_own)
+    ST.register_rpc_shutdown_cb(rpc_shutdown_all)
     ST.set_ui_send_ev_cb(rpc_send_ui_event)
 }
 
-pub fn listen_fd() -> i64 { g_listen_fd }
+pub fn listen_fd() -> i64 {
+    if g_rpc_init == 1 && g_srv_fds.len() > 0 { return g_srv_fds[0] }
+    return -1
+}
 
 // Wrap Buffer/Window/Tabpage handle returns into Neovim Msgpack Ext(0/1/2, h) on wire!
 fn wrap_rpc_result(method: str, res: i64) -> i64 {
@@ -193,10 +240,12 @@ pub fn handle_rpc_message(chan_id: i64, out_fd: i64, msg: i64) {
                 while wi < str.len(raw) {
                     if str.byte_at(raw, wi) == 3 {
                         ST.set_wait_interrupted(1)
+                        ST.input_clear()
                         return
                     }
                     wi += 1
                 }
+                ST.input_push(raw)
                 return
             }
             var cr_split: i64 = -1
@@ -297,25 +346,36 @@ fn process_rx_buffer(chan_id: i64, out_fd: i64, buf: Bytes) -> Bytes {
 }
 
 // Parse host:port for TCP addresses; returns port (>0) if host:port, else -1 (Unix socket path)
-fn parse_tcp_port(addr: str) -> i64 {
-    if str.starts_with(addr, "/") == 1 || str.starts_with(addr, ".") == 1 { return -1 }
+// Parse host:port for TCP addresses; returns:
+//   >= 0: valid TCP port (0 = ephemeral)
+//   -1: not a TCP address (Unix socket or bare name)
+//   -2: TCP-like address with invalid port (>65535)
+//   -3: TCP-like address with non-numeric service / URL (e.g. https://example.com)
+fn parse_tcp_port_ex(addr: str) -> i64 {
+    if str.len(addr) == 0 || str.starts_with(addr, "/") == 1 || str.starts_with(addr, ".") == 1 { return -1 }
     var colon: i64 = -1
     var i: i64 = str.len(addr) - 1
     while i >= 0 {
         if str.byte_at(addr, i) == 58 { colon = i; break }
         i -= 1
     }
-    if colon <= 0 || colon + 1 >= str.len(addr) { return -1 }
+    if colon <= 0 { return -1 }
     let ps = str.slice(addr, colon + 1, str.len(addr))
+    if str.len(ps) == 0 { return 0 }
     var k: i64 = 0
     while k < str.len(ps) {
         let b = str.byte_at(ps, k)
-        if b < 48 || b > 57 { return -1 }
+        if b < 48 || b > 57 { return -3 }
         k += 1
     }
     let p = str.to_i64(ps)
-    if p > 0 && p <= 65535 { return p }
-    return -1
+    if p >= 0 && p <= 65535 { return p }
+    return -2
+}
+
+fn parse_tcp_port(addr: str) -> i64 {
+    let r = parse_tcp_port_ex(addr)
+    if r > 0 { r } else { -1 }
 }
 
 fn parse_tcp_host(addr: str) -> str {
@@ -327,51 +387,132 @@ fn parse_tcp_host(addr: str) -> str {
     "127.0.0.1"
 }
 
-pub fn listen_start(addr_in: str) -> i64 {
+pub fn listen_start_ex(addr_in: str) -> str {
     init()
+    ST.set_srv_last_err("")
     var addr = addr_in
-    if str.len(addr) == 0 || (str.contains(addr, "/") == 0 && parse_tcp_port(addr) < 0) {
-        let xdg = pos.getenv("XDG_RUNTIME_DIR")
-        let base = if str.len(xdg) > 0 { xdg } else { "/tmp" }
-        let pfx = if str.len(addr) > 0 { addr } else { "nvim" }
-        addr = str.concat(base, str.concat("/", str.concat(pfx, str.concat(".", str.concat(str.from_i64(pos.getpid()), ".0")))))
+    let tc_st = parse_tcp_port_ex(addr)
+    if tc_st == -2 {
+        ST.log_append(str.concat("Failed to start server: invalid argument: ", addr))
+        ST.set_srv_last_err("invalid argument")
+        return ""
     }
-    let port = parse_tcp_port(addr)
-    var fd: i64 = -1
-    if port > 0 {
+    if tc_st == -3 {
+        ST.log_append(str.concat("Host lookup failed: ", addr))
+        ST.log_append(str.concat("Failed to start server: unknown node or service: ", addr))
+        ST.set_srv_last_err("unknown node or service")
+        return ""
+    }
+    if tc_st >= 0 {
         let host = parse_tcp_host(addr)
-        fd = net.tcp_listen(host, port)
-        g_listen_is_tcp = 1
-    } else {
-        let _ = pos.unlink(addr)
-        fd = pos.unix_listen(addr)
-        g_listen_is_tcp = 0
-        g_listen_path = addr
-    }
-    if fd >= 0 {
+        let fd = net.listen(host, tc_st)
+        if fd < 0 {
+            ST.log_append(str.concat("Failed to start server: address already in use: ", host))
+            ST.set_srv_last_err("address already in use")
+            return ""
+        }
         ST.set_cloexec(fd)
-        g_listen_fd = fd
-        ST.set_servername(addr)
-        let _ = pos.setenv("NVIM", addr)
-        return 1
+        let actual_port = if tc_st == 0 { net.local_port(fd) } else { tc_st }
+        let final_addr = str.concat(host, str.concat(":", str.from_i64(actual_port)))
+        g_srv_fds.push(fd)
+        g_srv_tcp.push(1)
+        g_srv_addrs.push(final_addr)
+        if str.len(ST.get_servername()) == 0 { ST.set_servername(final_addr) }
+        return final_addr
     }
-    0
+    // Unix domain socket: bare name or empty -> generate under $XDG_RUNTIME_DIR or vim_tempdir()
+    if str.len(addr) == 0 || str.contains(addr, "/") == 0 {
+        let xdg = pos.getenv("XDG_RUNTIME_DIR")
+        var base = if str.len(xdg) > 0 { xdg } else { ST.vim_tempdir() }
+        while str.len(base) > 1 && str.byte_at(base, str.len(base) - 1) == 47 {
+            base = str.slice(base, 0, str.len(base) - 1)
+        }
+        let pfx = if str.len(addr) > 0 { addr } else { "nvim" }
+        let seq = g_srv_seq
+        g_srv_seq += 1
+        addr = str.concat(base, str.concat("/", str.concat(pfx, str.concat(".", str.concat(str.from_i64(pos.getpid()), str.concat(".", str.from_i64(seq)))))))
+    }
+    // macOS sockaddr_un.sun_path limit is 104 bytes (reject instead of truncating, #38623)
+    if str.len(addr) >= 104 {
+        ST.log_append(str.concat("Failed to start server: invalid argument: ", addr))
+        ST.set_srv_last_err("invalid argument")
+        return ""
+    }
+    if pos.stat_kind(addr) == 2 {
+        ST.log_append(str.concat("Failed to start server: address already in use: ", addr))
+        ST.set_srv_last_err("address already in use")
+        return ""
+    }
+    let pdir = ST.path_parent_dir(addr)
+    if str.len(pdir) > 0 && pos.stat_kind(pdir) != 2 {
+        ST.log_append(str.concat("Failed to start server: no such file or directory: ", addr))
+        ST.set_srv_last_err("no such file or directory")
+        return ""
+    }
+    // Live vs stale socket detection (#36581): never unlink a socket that accepts connections!
+    let lk = pos.lstat_kind(addr)
+    if lk != 0 || pos.access(addr, 0) == 1 {
+        let probe = pos.unix_connect(addr)
+        if probe >= 0 {
+            let _ = pos.close_fd(probe)
+            ST.log_append(str.concat("Socket already in use by another Nvim instance: ", addr))
+            ST.log_append(str.concat("Failed to start server: address already in use: ", addr))
+            ST.set_srv_last_err("address already in use")
+            return ""
+        }
+        let _ = pos.unlink(addr)
+    }
+    let fd = pos.unix_listen(addr)
+    if fd < 0 {
+        ST.log_append(str.concat("Failed to start server: address already in use: ", addr))
+        ST.set_srv_last_err("address already in use")
+        return ""
+    }
+    ST.set_cloexec(fd)
+    g_srv_fds.push(fd)
+    g_srv_tcp.push(0)
+    g_srv_addrs.push(addr)
+    if str.len(ST.get_servername()) == 0 { ST.set_servername(addr) }
+    addr
+}
+
+pub fn listen_start(addr_in: str) -> i64 {
+    if str.len(listen_start_ex(addr_in)) > 0 { 1 } else { 0 }
 }
 
 pub fn listen_cleanup() {
-    if g_listen_fd >= 0 {
-        let _ = pos.close_fd(g_listen_fd)
-        g_listen_fd = -1
+    if g_rpc_init == 0 { return }
+    var i: i64 = 0
+    while i < g_srv_fds.len() {
+        let fd = g_srv_fds[i]
+        if fd >= 0 { let _ = pos.close_fd(fd) }
+        if g_srv_tcp[i] == 0 && str.len(g_srv_addrs.get(i)) > 0 {
+            let _ = pos.unlink(g_srv_addrs.get(i))
+        }
+        i += 1
     }
-    if g_listen_is_tcp == 0 && str.len(g_listen_path) > 0 {
-        let _ = pos.unlink(g_listen_path)
-        g_listen_path = ""
+    g_srv_fds.clear()
+    g_srv_tcp.clear()
+    g_srv_addrs.clear()
+}
+
+pub fn close_all_clients() {
+    if g_rpc_init == 0 { return }
+    var i: i64 = 0
+    while i < g_cli_fds.len() {
+        if g_cli_fds[i] >= 0 {
+            let _ = pos.close_fd(g_cli_fds[i])
+            g_cli_fds[i] = -1
+        }
+        i += 1
     }
 }
 
-fn accept_new_client() {
-    if g_listen_fd < 0 { return }
-    let cfd = if g_listen_is_tcp == 1 { net.tcp_accept(g_listen_fd) } else { pos.unix_accept(g_listen_fd) }
+fn accept_new_client(srv_idx: i64) {
+    if srv_idx < 0 || srv_idx >= g_srv_fds.len() { return }
+    let lfd = g_srv_fds[srv_idx]
+    if lfd < 0 { return }
+    let cfd = if g_srv_tcp[srv_idx] == 1 { net.accept(lfd) } else { pos.unix_accept(lfd) }
     if cfd >= 0 {
         ST.set_cloexec(cfd)
         let _ = pos.set_nonblock(cfd, 1)
@@ -422,7 +563,11 @@ pub fn poll_and_service(timeout_ms: i64, include_stdin: i64) -> i64 {
     var kinds = Vec.with_capacity(16) // 0=stdin, 1=listen, 2=client, 3=signal
     var slots = Vec.with_capacity(16)
     if include_stdin == 1 { fds.push(0); kinds.push(0); slots.push(-1) }
-    if g_listen_fd >= 0 { fds.push(g_listen_fd); kinds.push(1); slots.push(-1) }
+    var si: i64 = 0
+    while si < g_srv_fds.len() {
+        if g_srv_fds[si] >= 0 { fds.push(g_srv_fds[si]); kinds.push(1); slots.push(si) }
+        si += 1
+    }
     let sig_fd = NDL.signal_pipe_rd()
     if sig_fd >= 0 { fds.push(sig_fd); kinds.push(3); slots.push(-1) }
     var i: i64 = 0
@@ -435,7 +580,7 @@ pub fn poll_and_service(timeout_ms: i64, include_stdin: i64) -> i64 {
     if ready_idx < 0 || ready_idx >= fds.len() { return 0 }
     let k = kinds[ready_idx]
     if k == 0 { return 1 }
-    if k == 1 { accept_new_client(); return 0 }
+    if k == 1 { accept_new_client(slots[ready_idx]); return 0 }
     if k == 2 { service_client_slot(slots[ready_idx]); return 0 }
     if k == 3 { let _ = ENG.process_pending_signals(); return 0 }
     0
@@ -496,7 +641,7 @@ fn embed_poll_nonblock() -> i64 {
                 g_stdio_rx_vid = V.mk_blob(cur)
                 work += process_stdio_rx_reentrant()
             } else if pos.last_read_rc() <= 0 {
-                if ST.is_headless() == 0 && ST.explicit_listen() == 1 && g_stdio_ever_rx == 0 && g_listen_fd >= 0 {
+                if ST.is_headless() == 0 && ST.explicit_listen() == 1 && g_stdio_ever_rx == 0 && g_srv_fds.len() > 0 {
                     g_stdio_closed = 1
                 } else {
                     // EOF/error on stdin in --embed mode: stop immediately so wait()/uv.run() never spins!
@@ -564,7 +709,7 @@ pub fn run_embed_loop() {
             let chunk = pos.read_fd(0, 65536)
             if chunk.len() <= 0 {
                 // --embed --listen (non-headless) with closed/null stdin stays alive serving --listen clients
-                if ST.is_headless() == 0 && ST.explicit_listen() == 1 && g_stdio_ever_rx == 0 && g_listen_fd >= 0 {
+                if ST.is_headless() == 0 && ST.explicit_listen() == 1 && g_stdio_ever_rx == 0 && g_srv_fds.len() > 0 {
                     g_stdio_closed = 1
                 } else {
                     // Check if SIGTERM arrived concurrently with stdin EOF (e.g. jobstop)

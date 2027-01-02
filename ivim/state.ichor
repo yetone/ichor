@@ -30,6 +30,8 @@ extern "C" {
     fn c_close(fd: i64) -> i64 = "close"
     fn c_open2(path: str, oflag: i64) -> i64 = "open"
     fn c_setenv(name: str, val: str, overwrite: i64) -> i64 = "setenv"
+    fn c_unsetenv(name: str) -> i64 = "unsetenv"
+    fn c_write_raw(fd: i64, buf: i64, cnt: i64) -> i64 = "write"
     fn c_system(cmd: str) -> i64 = "system"
     fn c_execv(path: str, argv: i64) -> i64 = "execv"
     fn c_kill(pid: i64, sig: i64) -> i64 = "kill"
@@ -382,6 +384,13 @@ static mut g_in_on_key: i64 = 0
 static mut g_cli_files: StrVec = 0
 static mut g_eval_stl: str = ""
 static mut g_input_prompt: str = ""
+static mut g_input_prompt_hl: str = ""
+static mut g_input_hl_spans: i64 = 0
+static mut g_input_redrawn: i64 = 0
+static mut g_input_silent: i64 = 0
+static mut g_echohl_grp: str = ""
+static mut g_status_hl_grp: str = ""
+static mut g_in_system: i64 = 0
 static mut g_cmd_err_banner: str = ""
 static mut g_eval_tabline: str = ""
 static mut g_eval_title: str = ""
@@ -2282,11 +2291,15 @@ pub fn check_dir_changed_transition(old_eff: str, changed_win: i64) {
 pub fn get_servername() -> str { g_servername }
 fn default_serverstart(addr: str) -> str { "" }
 fn default_serverstop(addr: str) -> i64 { 0 }
+fn default_serverlist_own() -> i64 { V.mk_list() }
 fn default_embed_poll() -> i64 { 0 }
 fn default_dw_cb(cb: i64, d: i64, k: str, vd: i64) -> i64 { 0 }
 fn default_lua_func_desc(vid: i64) -> str { "<Lua>" }
 static mut g_serverstart_cb: fn(str) -> str = default_serverstart
 static mut g_serverstop_cb: fn(str) -> i64 = default_serverstop
+static mut g_serverlist_own_cb: fn() -> i64 = default_serverlist_own
+static mut g_rpc_shutdown_cb: fn() -> i64 = default_embed_poll
+static mut g_srv_last_err: str = ""
 static mut g_embed_poll_cb: fn() -> i64 = default_embed_poll
 static mut g_embed_poll_set: i64 = 0
 fn default_ui_send_ev(cid: i64, ev: str, arg: str) -> i64 { 0 }
@@ -2313,6 +2326,31 @@ static mut g_wait_interrupted: i64 = 0
 pub fn register_server_cbs(start_cb: fn(str) -> str, stop_cb: fn(str) -> i64) {
     g_serverstart_cb = start_cb
     g_serverstop_cb = stop_cb
+}
+pub fn register_server_list_cb(list_cb: fn() -> i64) {
+    g_serverlist_own_cb = list_cb
+}
+pub fn register_rpc_shutdown_cb(cb: fn() -> i64) {
+    g_rpc_shutdown_cb = cb
+}
+pub fn call_rpc_shutdown() -> i64 { g_rpc_shutdown_cb() }
+pub fn call_serverlist_own() -> i64 { g_serverlist_own_cb() }
+pub fn set_srv_last_err(s: str) { g_srv_last_err = s }
+pub fn srv_last_err() -> str { g_srv_last_err }
+pub fn unsetenv_os(name: str) { let _ = c_unsetenv(name) }
+pub fn write_bytes_nonblock(fd: i64, data: Bytes, off: i64, max_len: i64) -> i64 {
+    let rem = data.len() - off
+    if rem <= 0 { return 0 }
+    let cnt = if rem < max_len { rem } else { max_len }
+    let p = NDL.alloc_bytes(cnt)
+    var i: i64 = 0
+    while i < cnt {
+        NDL.mem_store8(p, i, data[off + i])
+        i += 1
+    }
+    let w = c_write_raw(fd, p, cnt)
+    NDL.free_ptr(p)
+    w
 }
 pub fn set_embed_poll_cb(cb: fn() -> i64) { g_embed_poll_cb = cb; g_embed_poll_set = 1 }
 pub fn call_embed_poll_cb() -> i64 { if g_embed_poll_set == 0 { return 0 }; g_embed_poll_cb() }
@@ -2465,7 +2503,14 @@ pub fn set_servername(s: str) {
     V.tbl_set_s(g_vars_v, "servername", V.mk_str(s))
 }
 pub fn set_useractive(v: i64) {
-    V.tbl_set_s(g_vars_v, "useractive", V.mk_int(v))
+    if v == 0 {
+        V.tbl_set_s(g_vars_v, "useractive", V.mk_int(0))
+    } else {
+        let now_ns = pos.epoch_ms() * 1000000
+        let prev = V.as_int(V.tbl_get_s(g_vars_v, "useractive"))
+        let nv = if now_ns > prev { now_ns } else { prev + 1 }
+        V.tbl_set_s(g_vars_v, "useractive", V.mk_int(nv))
+    }
 }
 pub fn ui_rev() -> i64 { g_ui_rev }
 pub fn ui_rev_bump() { g_ui_rev += 1 }
@@ -2782,10 +2827,11 @@ pub fn status_cursor_col() -> i64 { g_status_cursor_col }
 pub fn set_explicit_listen(v: i64) { g_explicit_listen = v }
 pub fn explicit_listen() -> i64 { g_explicit_listen }
 pub fn set_status_msg(s: str) {
-    if str.eq(g_status_msg, s) == 0 || str.len(g_status_pfx) > 0 { g_ui_rev += 1 }
+    if str.eq(g_status_msg, s) == 0 || str.len(g_status_pfx) > 0 || str.len(g_status_hl_grp) > 0 { g_ui_rev += 1 }
     g_status_msg = s
     g_status_pfx = ""
     g_status_pfx_hl = ""
+    g_status_hl_grp = ""
     g_status_trunc = 0
     if str.len(s) == 0 && str.len(g_search_stat_str) > 0 {
         g_search_stat_str = ""
@@ -4829,6 +4875,24 @@ pub fn set_eval_stl(s: str) { g_eval_stl = s }
 pub fn eval_stl() -> str { g_eval_stl }
 pub fn set_input_prompt(s: str) { g_input_prompt = s }
 pub fn input_prompt() -> str { g_input_prompt }
+pub fn set_input_prompt_hl(s: str) { g_input_prompt_hl = s }
+pub fn input_prompt_hl() -> str { g_input_prompt_hl }
+pub fn set_input_hl_spans(v: i64) { g_input_hl_spans = v }
+pub fn input_hl_spans() -> i64 { g_input_hl_spans }
+pub fn set_input_redrawn(v: i64) { g_input_redrawn = v }
+pub fn input_redrawn() -> i64 { g_input_redrawn }
+pub fn set_input_silent(v: i64) { g_input_silent = v }
+pub fn input_silent() -> i64 { g_input_silent }
+pub fn set_echohl_grp(s: str) {
+    let t = s
+    if str.eq(t, "None") == 1 || str.eq(t, "NONE") == 1 { g_echohl_grp = "" }
+    else { g_echohl_grp = t }
+}
+pub fn echohl_grp() -> str { g_echohl_grp }
+pub fn set_status_hl_grp(s: str) { g_status_hl_grp = s }
+pub fn status_hl_grp() -> str { g_status_hl_grp }
+pub fn set_in_system(v: i64) { g_in_system = v }
+pub fn in_system() -> i64 { g_in_system }
 pub fn set_cmd_err_banner(s: str) { g_cmd_err_banner = s }
 pub fn cmd_err_banner() -> str { g_cmd_err_banner }
 pub fn set_eval_tabline(s: str) { g_eval_tabline = s }
@@ -5015,6 +5079,14 @@ pub fn stdpath(what: str) -> str {
     if str.eq(what, "cache") == 1 { return str.concat(cache_h, str.concat("/", app)) }
     if str.eq(what, "log") == 1 { return str.concat(state_h, str.concat("/", str.concat(app, "/logs"))) }
     if str.eq(what, "run") == 1 {
+        let xdg_r = pos.getenv("XDG_RUNTIME_DIR")
+        if str.len(xdg_r) > 0 {
+            var xr = xdg_r
+            while str.len(xr) > 1 && str.byte_at(xr, str.len(xr) - 1) == 47 {
+                xr = str.slice(xr, 0, str.len(xr) - 1)
+            }
+            return xr
+        }
         return vim_tempdir()
     }
     ""
@@ -8084,6 +8156,12 @@ pub fn buf_load_file(b_raw: i64, path: str) -> i64 {
     let content = fs.read_text(full)
     let n = str.len(content)
     let sbid = V.register_str_backing(content)
+    let ca_bl = V.as_str(V.tbl_get_s(g_vars_v, "cmdarg"))
+    if str.contains(ca_bl, "++bin") == 1 && str.contains(ca_bl, "++nobin") == 0 {
+        V.tbl_set_s(g_buf_opts[bi], "binary", V.mk_bool(1))
+    } else if str.contains(ca_bl, "++nobin") == 1 {
+        V.tbl_set_s(g_buf_opts[bi], "binary", V.mk_bool(0))
+    }
     let is_bin = V.as_bool_i64(get_option_val("binary", 1, b))
     let ff = detect_fileformat_for_load(content, b)
     bdir_free_all(bi)
@@ -20787,6 +20865,53 @@ pub fn pty_spawn_argv(av: StrVec, rows: i64, cols: i64, cwd: str, env_v: i64) ->
     res.push(master)
     res.push(-1)
     res
+}
+
+pub fn spawn_self_restart(prog_p: str, argv_vid: i64, cwd: str, reason: str, listen_addr: str) -> i64 {
+    let n_av = V.tbl_len(argv_vid)
+    let argv_p = NDL.alloc_bytes((n_av + 2) * 8)
+    var cstrs = Vec.with_capacity(n_av + 1)
+    var i: i64 = 1
+    while i <= n_av {
+        let s = if i == 1 { prog_p } else { V.as_str(V.tbl_get_i(argv_vid, i)) }
+        let cp = NDL.alloc_cstr(s)
+        cstrs.push(cp)
+        NDL.mem_store64(argv_p, (i - 1) * 8, cp)
+        i += 1
+    }
+    NDL.mem_store64(argv_p, n_av * 8, 0)
+    let empty_sigset = NDL.alloc_bytes(16)
+    let pid = c_sext32(c_fork())
+    if pid == 0 {
+        let _ = c_sigprocmask(3, empty_sigset, 0)
+        let _ = c_setsid()
+        let devnull = c_sext32(c_open2("/dev/null", 2))
+        if devnull >= 0 {
+            let _ = c_dup2(devnull, 0)
+            let _ = c_dup2(devnull, 1)
+            if devnull > 2 { let _ = c_close(devnull) }
+        }
+        if str.len(cwd) > 0 { let _ = pos.chdir(cwd) }
+        let _ = c_setenv("__NVIM_STARTREASON", reason, 1)
+        let _ = c_execv(prog_p, argv_p)
+        c__exit(127)
+    }
+    NDL.free_ptr(empty_sigset)
+    NDL.free_ptr(argv_p)
+    var fi_p: i64 = 0
+    while fi_p < cstrs.len() { NDL.free_ptr(cstrs[fi_p]); fi_p += 1 }
+    if pid > 0 && str.len(listen_addr) > 0 {
+        let t_lim = pos.epoch_ms() + 3000
+        while pos.epoch_ms() < t_lim {
+            let pfd = pos.unix_connect(listen_addr)
+            if pfd >= 0 {
+                let _ = c_close(pfd)
+                return 1
+            }
+            sys.sleep_ms(5)
+        }
+    }
+    if pid > 0 { 1 } else { 0 }
 }
 
 pub fn term_start_opts_env(b_raw: i64, cmd: str, cwd: str, on_exit: i64, env_v: i64) -> i64 {

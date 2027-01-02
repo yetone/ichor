@@ -3002,7 +3002,12 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
             g_ins_cv_val = g_ins_cv_val * base + d
             g_ins_cv_cnt += 1
             if g_ins_cv_cnt >= max_d {
-                let ch_s = if g_ins_cv_val == 0 { "\n" } else { U.utf8_encode(g_ins_cv_val) }
+                var ch_s = ""
+                if g_ins_cv_val == 0 {
+                    var nb0 = Bytes.with_capacity(1); nb0.push(0); ch_s = nb0.to_str()
+                } else {
+                    ch_s = U.utf8_encode(g_ins_cv_val)
+                }
                 g_ins_cv_mode = 0; g_ins_cv_val = 0; g_ins_cv_cnt = 0
                 ins_literal_text(b, w, ch_s)
             }
@@ -3010,7 +3015,12 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
         }
         // Non-digit interrupts numeric input: flush accumulated codepoint, then handle interrupting key
         if g_ins_cv_cnt > 0 {
-            let ch_s = if g_ins_cv_val == 0 { "\n" } else { U.utf8_encode(g_ins_cv_val) }
+            var ch_s = ""
+            if g_ins_cv_val == 0 {
+                var nb0 = Bytes.with_capacity(1); nb0.push(0); ch_s = nb0.to_str()
+            } else {
+                ch_s = U.utf8_encode(g_ins_cv_val)
+            }
             ins_literal_text(b, w, ch_s)
             r = ST.win_get_crow(w); c = ST.win_get_ccol(w); ln = ST.buf_get_line(b, r - 1)
         }

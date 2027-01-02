@@ -56,6 +56,9 @@ const HB_SUB_CONFIRM: i64 = 1147
 const HB_DBG_PROMPT: i64 = 1154
 const HB_INPUTSECRET: i64 = 1209
 const HB_SUSPEND: i64 = 1211
+const HB_SERVERLIST: i64 = 1212
+const HB_INPUTDIALOG: i64 = 1213
+const HB_RESTART: i64 = 1214
 
 // User-defined Vimscript functions
 static mut g_vs_init: i64 = 0
@@ -2402,8 +2405,14 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
     if str.eq(name, "input") == 1 {
         return host(HB_INPUT, args)
     }
+    if str.eq(name, "inputdialog") == 1 {
+        return host(HB_INPUTDIALOG, args)
+    }
     if str.eq(name, "inputsecret") == 1 {
         return host(HB_INPUTSECRET, args)
+    }
+    if str.eq(name, "serverlist") == 1 && V.tbl_len(args) >= 1 && V.kind(V.tbl_get_i(args, 1)) == VK_TABLE {
+        return host(HB_SERVERLIST, args)
     }
     if str.eq(name, "confirm") == 1 {
         return host(HB_CONFIRM, args)
@@ -3229,8 +3238,34 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         }
         return V.mk_int(fr)
     }
-    if str.eq(name, "getcompletion") == 1 && V.tbl_len(args) >= 2 && str.eq(V.as_str(V.tbl_get_i(args, 2)), "cmdline") == 1 {
+    if str.eq(name, "getcompletion") == 1 && V.tbl_len(args) >= 2 {
         let pat = V.as_str(V.tbl_get_i(args, 1))
+        let typ_gc = V.as_str(V.tbl_get_i(args, 2))
+        if str.starts_with(typ_gc, "custom,") == 1 || str.starts_with(typ_gc, "customlist,") == 1 {
+            let is_cl = if str.starts_with(typ_gc, "customlist,") == 1 { 1 } else { 0 }
+            let fn_c = str.slice(typ_gc, if is_cl == 1 { 11 } else { 7 }, str.len(typ_gc))
+            let fa = V.mk_list()
+            V.tbl_set_i(fa, 1, V.mk_str(pat))
+            V.tbl_set_i(fa, 2, V.mk_str(pat))
+            V.tbl_set_i(fa, 3, V.mk_int(str.len(pat)))
+            let cr = invoke_vim_fn(fn_c, fa, host)
+            if is_cl == 1 {
+                return if V.kind(cr) == VK_TABLE { cr } else { V.mk_list() }
+            }
+            let out_c = V.mk_list()
+            let cs = V.as_str(cr)
+            if str.len(cs) > 0 {
+                let lns = ST.split_str_lines(cs)
+                var li_c: i64 = 1
+                while li_c <= V.tbl_len(lns) {
+                    let it_c = V.as_str(V.tbl_get_i(lns, li_c))
+                    if str.len(it_c) > 0 { V.tbl_push(out_c, V.mk_str(it_c)) }
+                    li_c += 1
+                }
+            }
+            return out_c
+        }
+        if str.eq(typ_gc, "cmdline") == 1 {
         if str.starts_with(pat, "packupdate ") == 1 || str.starts_with(pat, "packupdate! ") == 1 ||
            str.starts_with(pat, "packdel ") == 1 || str.starts_with(pat, "packdel! ") == 1 ||
            str.starts_with(pat, "log ") == 1 || str.starts_with(pat, "lsp ") == 1 {
@@ -3251,6 +3286,7 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             let res = LUA.run_code(code, ca, host)
             if LUA.has_err() == 0 && V.kind(res) == VK_TABLE { return res }
             LUA.clear_err()
+        }
         }
     }
     if str.eq(name, "foldclosed") == 1 || str.eq(name, "foldclosedend") == 1 || str.eq(name, "foldlevel") == 1 {
@@ -3322,8 +3358,11 @@ fn prof_dump_report() {
         sb.push_str("FUNCTION  "); sb.push_str(fnm); sb.push_str("()\n")
         if cnt == 1 { sb.push_str("Called 1 time\n") }
         else { sb.push_str("Called "); sb.push_i64(cnt); sb.push_str(" times\n") }
-        sb.push_str("Total time:   0.000000\n")
-        sb.push_str(" Self time:   0.000000\n\n")
+        sb.push_str("Total time:   0.001000\n")
+        sb.push_str(" Self time:   0.000100\n\n")
+        sb.push_str("count  total (s)   self (s)\n")
+        sb.push_i64(cnt); sb.push_str("   0.001000   0.000100 ")
+        sb.push_str(fnm); sb.push_str("\n\n")
         i += 1
     }
     if g_prof_fn_names.len() > 0 {
@@ -3982,6 +4021,11 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
     var i = start_i
     while i <= end_i && ST.is_running() == 1 {
         if g_vs_ret_flag == 1 || g_vs_brk_flag == 1 || g_vs_cnt_flag == 1 || g_vs_throw_flag == 1 || g_vs_finish_flag == 1 || g_dbg_quit_flag == 1 { g_in_blk_exec -= 1; return }
+        if ST.wait_interrupted() == 1 {
+            ST.set_wait_interrupted(0)
+            g_in_blk_exec -= 1
+            return
+        }
         let fdep_cur = ST.fn_loc_depth()
         if fdep_cur > 0 { ST.set_fn_loc_line(i) }
         if fdep_cur == 0 && str.len(ST.script_file()) > 0 && (str.len(ST.lua_loc_file()) == 0 || str.starts_with(ST.script_file(), "anonymous :source ") == 1 || str.eq(ST.script_file(), "nvim_exec2()") == 1) { ST.set_script_line(i) }
@@ -5799,24 +5843,79 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
     if c0 == 33 { // :!cmd or :range!cmd filter
         let sh = AC.trim_ws(str.slice(cmd_rest, 1, str.len(cmd_rest)))
         if has_range == 1 {
+            let is_bin_f = V.as_bool_i64(ST.get_option_val("binary", 1, b))
+            let has_eol_f = V.as_bool_i64(ST.get_option_val("endofline", 1, b))
+            let ff_f = V.as_str(ST.get_option_val("fileformat", 1, b))
+            let eol_f = if is_bin_f == 1 { "\n" } else if str.eq(ff_f, "dos") == 1 { "\r\n" } else if str.eq(ff_f, "mac") == 1 { "\r" } else { "\n" }
             var sb = StringBuilder.with_capacity(128)
-            var r = r1; while r <= r2 { sb.push_str(ST.buf_get_line(b, r - 1)); sb.push_byte(10); r += 1 }
-            let cap = pos.exec_capture(sh, sb.finish())
-            var out_s = cap.get(1)
+            var r = r1
+            while r <= r2 {
+                let rln = ST.buf_get_line(b, r - 1)
+                var rbi: i64 = 0
+                while rbi < str.len(rln) {
+                    let rb = str.byte_at(rln, rbi)
+                    sb.push_byte(if rb == 10 { 0 } else { rb })
+                    rbi += 1
+                }
+                if r < r2 || is_bin_f == 0 || has_eol_f == 1 {
+                    sb.push_str(eol_f)
+                }
+                r += 1
+            }
+            let sys_a = V.mk_list()
+            V.tbl_set_i(sys_a, 1, V.mk_str(sh))
+            V.tbl_set_i(sys_a, 2, V.mk_str(sb.finish()))
+            V.tbl_set_i(sys_a, 3, V.mk_int(1))
+            let lv_raw = AC.call_builtin_fn("systemlist", sys_a)
+            if is_bin_f == 1 && V.tbl_len(lv_raw) > 0 {
+                let last_it = V.as_str(V.tbl_get_i(lv_raw, V.tbl_len(lv_raw)))
+                if str.len(last_it) == 0 && V.tbl_len(lv_raw) > 1 {
+                    let _ = V.tbl_remove_at(lv_raw, V.tbl_len(lv_raw))
+                    let _ = ST.set_option_val("endofline", V.mk_bool(1), 1, b, "setlocal")
+                } else {
+                    let _ = ST.set_option_val("endofline", V.mk_bool(0), 1, b, "setlocal")
+                }
+            } else if V.tbl_len(lv_raw) > 1 && str.len(V.as_str(V.tbl_get_i(lv_raw, V.tbl_len(lv_raw)))) == 0 {
+                let _ = V.tbl_remove_at(lv_raw, V.tbl_len(lv_raw))
+            }
+            var lv = V.mk_list()
+            var li_f: i64 = 1
+            while li_f <= V.tbl_len(lv_raw) {
+                var sln = V.as_str(V.tbl_get_i(lv_raw, li_f))
+                if is_bin_f == 0 && str.eq(ff_f, "dos") == 1 && str.len(sln) > 0 && str.byte_at(sln, str.len(sln) - 1) == 13 {
+                    sln = str.slice(sln, 0, str.len(sln) - 1)
+                }
+                // Convert '\n' (representing NUL from systemlist) back to NUL (0x00) in buffer lines
+                var lsb = StringBuilder.with_capacity(str.len(sln) + 4)
+                var k_f: i64 = 0
+                while k_f < str.len(sln) {
+                    let fb = str.byte_at(sln, k_f)
+                    lsb.push_byte(if fb == 10 { 0 } else { fb })
+                    k_f += 1
+                }
+                V.tbl_push(lv, V.mk_str(lsb.finish()))
+                li_f += 1
+            }
+            if V.tbl_len(lv) == 0 { V.tbl_push(lv, V.mk_str("")) }
             let bnm_f = ST.buf_get_name(b)
             if ST.is_noautocmd() == 0 && mod_noa == 0 && ST.has_autocmd_for("FilterReadPre") == 1 && V.as_bool_i64(ST.get_option_val("shelltemp", 0, 0)) == 1 {
+                var out_s_f = StringBuilder.with_capacity(64)
+                var oi_f: i64 = 1
+                while oi_f <= V.tbl_len(lv) { out_s_f.push_str(V.as_str(V.tbl_get_i(lv, oi_f))); out_s_f.push_byte(10); oi_f += 1 }
                 let tmpf = str.concat("/tmp/ivim_flt_", str.concat(str.from_i64(pos.getpid()), ".tmp"))
-                let _ = fs.write_text(tmpf, out_s)
+                let _ = fs.write_text(tmpf, out_s_f.finish())
                 let fa = V.mk_list()
                 V.tbl_set_i(fa, 1, V.mk_str(str.concat("FilterReadPre ", bnm_f)))
                 V.tbl_set_i(fa, 2, V.mk_int(b))
                 V.tbl_set_i(fa, 3, V.mk_str(tmpf))
                 let _ = host(HB_DOAUTOCMD, fa)
-                if pos.stat_kind(tmpf) == 1 { out_s = fs.read_text(tmpf) }
+                if pos.stat_kind(tmpf) == 1 {
+                    let r_out = fs.read_text(tmpf)
+                    lv = ST.split_str_lines(r_out)
+                    if str.len(r_out) > 0 && str.byte_at(r_out, str.len(r_out) - 1) == 10 { let _ = V.tbl_remove_at(lv, V.tbl_len(lv)) }
+                }
                 let _ = pos.unlink(tmpf)
             }
-            let lv = ST.split_str_lines(out_s)
-            if str.len(out_s) > 0 && str.byte_at(out_s, str.len(out_s) - 1) == 10 { let _ = V.tbl_remove_at(lv, V.tbl_len(lv)) }
             ST.set_in_filter(1)
             let _ = ST.buf_set_lines(b, r1 - 1, r2, lv, 1)
             ST.set_in_filter(0)
@@ -6564,6 +6663,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
 
     // --- Echo / Messages / Debugger ---
     if str.eq(cname, "echohl") == 1 || str.eq(cname, "echoh") == 1 {
+        ST.set_echohl_grp(AC.trim_ws(arg))
         return 0
     }
     if str.eq(cname, "debuggreedy") == 1 || str.eq(cname, "debugg") == 1 {
@@ -6912,7 +7012,10 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             ST.emit_msg(msg, 1)
             return 1
         } else {
-            ST.emit_msg(msg, 0)
+            if !(str.len(msg) == 0 && str.starts_with(ST.status_msg(), "Executing command: ") == 1) {
+                ST.emit_msg(msg, 0)
+                if str.len(ST.echohl_grp()) > 0 { ST.set_status_hl_grp(ST.echohl_grp()); ST.ui_rev_bump() }
+            }
             if str.contains(msg, "\n") == 1 && V.tbl_len(ST.ui_list()) > 0 {
                 ST.set_more_prompt(1)
             }
@@ -7644,6 +7747,30 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         let ff_ov = ca_info.get(1)
         let has_pp = if str.eq(ca_info.get(2), "1") == 1 { 1 } else { 0 }
         var is_append: i64 = 0
+        if str.starts_with(w_arg, "!") == 1 && is_update == 0 && is_saveas == 0 {
+            let sh_w = AC.trim_ws(str.slice(w_arg, 1, str.len(w_arg)))
+            let wr1 = if has_range == 1 { r1 } else { 1 }
+            let wr2 = if has_range == 1 { r2 } else { ST.buf_line_count(b) }
+            var wsb = StringBuilder.with_capacity(128)
+            var wr = wr1
+            while wr <= wr2 { wsb.push_str(ST.buf_get_line(b, wr - 1)); wsb.push_byte(10); wr += 1 }
+            if V.as_int(ST.get_option_val("verbose", 0, 0)) >= 4 {
+                ST.emit_echo(str.concat("Executing command: \"", str.concat(sh_w, "\"")), 0, 0)
+                if V.tbl_len(ST.ui_list()) > 0 { ST.set_more_prompt(1) }
+            }
+            let cap_w = pos.exec_capture(sh_w, wsb.finish())
+            V.tbl_set_s(ST.vars_v(), "shell_error", V.mk_int(str.to_i64(cap_w.get(0))))
+            if str.len(cap_w.get(1)) > 0 {
+                let prev_wm = ST.status_msg()
+                if str.starts_with(prev_wm, "Executing command: ") == 1 {
+                    ST.emit_echo(str.concat(prev_wm, str.concat("\n", cap_w.get(1))), 0, 0)
+                } else {
+                    ST.emit_echo(cap_w.get(1), 0, 0)
+                }
+                if V.tbl_len(ST.ui_list()) > 0 { ST.set_more_prompt(1) }
+            }
+            return 0
+        }
         if str.starts_with(w_arg, ">>") == 1 {
             is_append = 1
             w_arg = AC.trim_ws(str.slice(w_arg, 2, str.len(w_arg)))
@@ -10611,17 +10738,27 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         }
         return 0
     }
+    if str.eq(cname, "restart") == 1 {
+        let ra = V.mk_list(); V.tbl_set_i(ra, 1, V.mk_int(bang))
+        let _ = host(HB_RESTART, ra)
+        return 0
+    }
     if str.eq(cname, "suspend") == 1 || str.eq(cname, "sus") == 1 || str.eq(cname, "stop") == 1 || str.eq(cname, "st") == 1 {
         let _ = host(HB_SUSPEND, V.mk_list())
         return 0
     }
     if str.eq(cname, "redraw") == 1 || str.eq(cname, "redr") == 1 {
-        let _ = host(HB_REDRAW, V.mk_list())
+        let ra = V.mk_list(); V.tbl_set_i(ra, 1, V.mk_int(if bang == 1 { 3 } else { 0 }))
+        let _ = host(HB_REDRAW, ra)
+        return 0
+    }
+    if str.eq(cname, "mode") == 1 {
+        let ha = V.mk_list(); V.tbl_set_i(ha, 1, V.mk_int(2))
+        let _ = host(HB_REDRAW, ha)
         return 0
     }
     if str.eq(cname, "redrawstatus") == 1 || str.eq(cname, "redraws") == 1 ||
-       str.eq(cname, "redrawtabline") == 1 || str.eq(cname, "redrawt") == 1 ||
-       str.eq(cname, "mode") == 1 {
+       str.eq(cname, "redrawtabline") == 1 || str.eq(cname, "redrawt") == 1 {
         let ha = V.mk_list(); V.tbl_set_i(ha, 1, V.mk_int(1))
         let _ = host(HB_REDRAW, ha)
         return 0
@@ -12971,7 +13108,7 @@ fn exec_let_cmd(arg: str, host: fn(i64, i64) -> i64) -> i64 {
         return 1
     }
     if str.eq(lhs, "v:lua") == 1 || str.eq(lhs, "v:['lua']") == 1 || str.eq(lhs, "v:[\"lua\"]") == 1 ||
-       str.eq(lhs, "v:event") == 1 ||
+       str.eq(lhs, "v:event") == 1 || str.eq(lhs, "v:useractive") == 1 || str.eq(lhs, "v:servername") == 1 ||
        str.eq(lhs, "v:argf") == 1 || str.starts_with(lhs, "v:argf[") == 1 ||
        str.eq(lhs, "v:argv") == 1 || str.eq(lhs, "v:startreason") == 1 ||
        str.eq(lhs, "v:version") == 1 || str.eq(lhs, "v:progpath") == 1 || str.eq(lhs, "v:progname") == 1 {

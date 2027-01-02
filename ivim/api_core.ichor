@@ -7229,18 +7229,39 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
         return if want_list == 1 { out_l } else { V.mk_str(out_sb.finish()) }
     }
     if str.eq(name, "system") == 1 || str.eq(name, "systemlist") == 1 {
-        var cmd = ""
+        let is_list_out = if str.eq(name, "systemlist") == 1 { 1 } else { 0 }
+        let k1_s = V.kind(a1)
+        if k1_s != VK_STR && (k1_s != VK_TABLE || V.tbl_is_list(a1) == 0) {
+            ST.set_err("E475: Invalid argument: expected String or List")
+            ST.set_errmsg_var("E475: Invalid argument: expected String or List")
+            return if is_list_out == 1 { V.mk_list() } else { V.mk_str("") }
+        }
         var argv_sys = StrVec.with_capacity(8)
         var is_list_cmd: i64 = 0
-        if V.kind(a1) == VK_TABLE {
+        if k1_s == VK_TABLE {
             is_list_cmd = 1
+            let n_av = V.tbl_len(a1)
+            if n_av == 0 {
+                ST.set_err("E474: Invalid argument")
+                ST.set_errmsg_var("E474: Invalid argument")
+                return if is_list_out == 1 { V.mk_list() } else { V.mk_str("") }
+            }
             var i: i64 = 1
-            while i <= V.tbl_len(a1) {
+            while i <= n_av {
                 argv_sys.push(V.as_str(V.tbl_get_i(a1, i)))
                 i += 1
             }
+            let cmd0 = argv_sys.get(0)
+            let ex_a = V.mk_list(); V.tbl_set_i(ex_a, 1, V.mk_str(cmd0))
+            if V.as_int(call_builtin_fn("executable", ex_a)) == 0 {
+                V.tbl_set_s(ST.vars_v(), "shell_error", V.mk_int(-1))
+                let em_ex = str.concat("E475: Invalid value for argument cmd: '", str.concat(cmd0, "' is not executable"))
+                ST.set_err(em_ex)
+                ST.set_errmsg_var(em_ex)
+                return if is_list_out == 1 { V.mk_list() } else { V.mk_str("") }
+            }
         } else {
-            cmd = V.as_str(a1)
+            let cmd = V.raw_str(a1)
             let sh_opt = V.as_str(ST.get_option_val("shell", 0, 0))
             let sh_bin = if str.len(sh_opt) > 0 { sh_opt } else { "/bin/sh" }
             let sh_flg = V.as_str(ST.get_option_val("shellcmdflag", 0, 0))
@@ -7248,35 +7269,90 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
             if str.len(sh_flg) > 0 { argv_sys.push(sh_flg) } else { argv_sys.push("-c") }
             argv_sys.push(cmd)
         }
-        var inp = ""
-        if n >= 2 {
-            if V.kind(a2) == VK_TABLE {
-                var sb = StringBuilder.with_capacity(64)
-                var i: i64 = 1
-                while i <= V.tbl_len(a2) { sb.push_str(V.as_str(V.tbl_get_i(a2, i))); sb.push_byte(10); i += 1 }
-                inp = sb.finish()
-            } else if V.kind(a2) != VK_NIL { inp = V.as_str(a2) }
+        if V.as_int(ST.get_option_val("verbose", 0, 0)) >= 4 {
+            var vsb = StringBuilder.with_capacity(64)
+            vsb.push_str("Executing command: \"")
+            var vi: i64 = 0
+            while vi < argv_sys.len() {
+                if vi > 0 { vsb.push_byte(32) }
+                vsb.push_byte(39)
+                vsb.push_str(argv_sys.get(vi))
+                vsb.push_byte(39)
+                vi += 1
+            }
+            vsb.push_byte(34)
+            ST.emit_echo(vsb.finish(), 0, 0)
+            if V.tbl_len(ST.ui_list()) > 0 { ST.set_more_prompt(1) }
+        }
+        var inp_b = Bytes.with_capacity(64)
+        if n >= 2 && V.kind(a2) != VK_NIL {
+            if V.kind(a2) == VK_INT {
+                let bid_s = V.as_int(a2)
+                if ST.buf_is_valid(bid_s) == 0 {
+                    let em_b = str.concat("E86: Buffer ", str.concat(str.from_i64(bid_s), " does not exist"))
+                    ST.set_err(em_b); ST.set_errmsg_var(em_b)
+                    return if is_list_out == 1 { V.mk_list() } else { V.mk_str("") }
+                }
+                let blc = ST.buf_line_count(bid_s)
+                var li_b: i64 = 0
+                while li_b < blc {
+                    let bln = ST.buf_get_line(bid_s, li_b)
+                    var bj: i64 = 0
+                    while bj < str.len(bln) { inp_b.push(str.byte_at(bln, bj)); bj += 1 }
+                    inp_b.push(10)
+                    li_b += 1
+                }
+            } else if V.kind(a2) == VK_TABLE {
+                let nl_i = V.tbl_len(a2)
+                var li_i: i64 = 1
+                while li_i <= nl_i {
+                    if li_i > 1 { inp_b.push(10) }
+                    let it_s = V.as_str(V.tbl_get_i(a2, li_i))
+                    var ij: i64 = 0
+                    let ilen = str.len(it_s)
+                    while ij < ilen {
+                        let ch_i = str.byte_at(it_s, ij)
+                        // In Vim/Neovim, '\n' inside List items represents NUL on stdin!
+                        inp_b.push(if ch_i == 10 { 0 } else { ch_i })
+                        ij += 1
+                    }
+                    li_i += 1
+                }
+            } else {
+                let is_raw = V.as_str(a2)
+                var ij: i64 = 0
+                let ilen = str.len(is_raw)
+                while ij < ilen { inp_b.push(str.byte_at(is_raw, ij)); ij += 1 }
+            }
         }
         var rc: i64 = 0
-        var out_s = ""
+        var out_b = Bytes.with_capacity(256)
         NDL.signal_unblock_for_spawn()
         let sp = pos.spawn_argv(argv_sys, "")
         NDL.signal_reblock_after_spawn()
         if sp.len() >= 4 && sp[0] > 0 {
-            let spid = sp[0]; let in_fd = sp[1]; let out_fd = sp[2]; let err_fd = sp[3]
+            let spid = sp[0]; var in_fd = sp[1]; let out_fd = sp[2]; let err_fd = sp[3]
+            var in_off: i64 = 0
+            let in_len = inp_b.len()
             if in_fd >= 0 {
-                if str.len(inp) > 0 { let _ = pos.write_fd_str(in_fd, inp) }
-                let _ = pos.close_fd(in_fd)
+                if in_len == 0 {
+                    let _ = pos.close_fd(in_fd)
+                    in_fd = -1
+                } else {
+                    let _ = pos.set_nonblock(in_fd, 1)
+                }
             }
             if out_fd >= 0 { let _ = pos.set_nonblock(out_fd, 1) }
             if err_fd >= 0 { let _ = pos.set_nonblock(err_fd, 1) }
-            var ob = StringBuilder.with_capacity(256)
-            var eb = StringBuilder.with_capacity(64)
+            var err_b = Bytes.with_capacity(64)
             var out_eof: i64 = if out_fd < 0 { 1 } else { 0 }
             var err_eof: i64 = if err_fd < 0 { 1 } else { 0 }
+            ST.set_in_system(1)
             ST.wait_depth_inc()
             ST.wait_fast_inc()
             var interrupted_s: i64 = 0
+            var flushed_busy: i64 = 0
+            let t_sys_start = pos.epoch_ms()
             let max_cap_bytes: i64 = 33554432 // 32 MiB cap prevents OOM on infinite commands like `yes`
             loop {
                 if ST.is_embed() == 1 { let _ = ST.call_embed_poll_cb() }
@@ -7286,69 +7362,111 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
                     let _ = pos.kill_pid(spid, 9)
                     break
                 }
-                var got_data: i64 = 0
+                var did_io: i64 = 0
+                if in_fd >= 0 && in_off < in_len {
+                    let nw = ST.write_bytes_nonblock(in_fd, inp_b, in_off, 16384)
+                    if nw > 0 {
+                        in_off += nw
+                        did_io = 1
+                        if in_off >= in_len {
+                            let _ = pos.close_fd(in_fd)
+                            in_fd = -1
+                        }
+                    }
+                }
                 if out_eof == 0 {
                     let ch = pos.read_fd(out_fd, 65536)
                     if ch.len() > 0 {
-                        if ob.len() + eb.len() < max_cap_bytes { ob.push_str(ch.to_str()) }
-                        got_data = 1
+                        if out_b.len() + err_b.len() < max_cap_bytes { out_b.append(ch) }
+                        did_io = 1
                     } else if pos.last_read_rc() == 0 { out_eof = 1 }
                 }
                 if err_eof == 0 {
                     let ch2 = pos.read_fd(err_fd, 65536)
                     if ch2.len() > 0 {
-                        if ob.len() + eb.len() < max_cap_bytes { eb.push_str(ch2.to_str()) }
-                        got_data = 1
+                        if out_b.len() + err_b.len() < max_cap_bytes { err_b.append(ch2) }
+                        did_io = 1
                     } else if pos.last_read_rc() == 0 { err_eof = 1 }
                 }
                 let wst = pos.waitpid_nohang(spid)
                 if wst >= 0 {
                     rc = wst
-                    // Drain any remaining buffered pipe bytes after child exit
+                    if in_fd >= 0 { let _ = pos.close_fd(in_fd); in_fd = -1 }
                     var dg: i64 = 0
                     while out_eof == 0 && dg < 32 {
                         let ch = pos.read_fd(out_fd, 65536)
-                        if ch.len() > 0 { if ob.len() + eb.len() < max_cap_bytes { ob.push_str(ch.to_str()) } } else { break }
+                        if ch.len() > 0 { if out_b.len() + err_b.len() < max_cap_bytes { out_b.append(ch) } } else { break }
                         dg += 1
                     }
                     dg = 0
                     while err_eof == 0 && dg < 32 {
                         let ch2 = pos.read_fd(err_fd, 65536)
-                        if ch2.len() > 0 { if ob.len() + eb.len() < max_cap_bytes { eb.push_str(ch2.to_str()) } } else { break }
+                        if ch2.len() > 0 { if out_b.len() + err_b.len() < max_cap_bytes { err_b.append(ch2) } } else { break }
                         dg += 1
                     }
                     break
                 }
-                if got_data == 0 {
+                if flushed_busy == 0 && ST.is_embed() == 1 && ST.has_any_ui() == 1 && (did_io == 0 || pos.epoch_ms() - t_sys_start >= 15) {
+                    flushed_busy = 1
+                    let _ = ST.call_ui_flush_cb()
+                }
+                if did_io == 0 {
                     var pfds = Vec.with_capacity(4)
                     if ST.is_embed() == 1 { pfds.push(0) }
                     if out_eof == 0 { pfds.push(out_fd) }
                     if err_eof == 0 { pfds.push(err_fd) }
-                    if pfds.len() > 0 { let _ = pos.poll_many(pfds, 20) } else { sys.sleep_ms(10) }
+                    if pfds.len() > 0 { let _ = pos.poll_many(pfds, 10) } else { sys.sleep_ms(5) }
                 }
             }
             ST.wait_fast_dec()
             ST.wait_depth_dec()
+            ST.set_in_system(0)
+            if in_fd >= 0 { let _ = pos.close_fd(in_fd) }
             if out_fd >= 0 { let _ = pos.close_fd(out_fd) }
             if err_fd >= 0 { let _ = pos.close_fd(err_fd) }
             if interrupted_s == 1 {
                 let _ = pos.waitpid_nohang(spid)
                 rc = -1
             }
-            out_s = str.concat(ob.finish(), eb.finish())
+            if err_b.len() > 0 { out_b.append(err_b) }
         } else {
             rc = 127
         }
         V.tbl_set_s(ST.vars_v(), "shell_error", V.mk_int(rc))
-        if str.eq(name, "systemlist") == 1 {
-            if str.len(out_s) == 0 { return V.mk_list() }
-            let lv = ST.split_str_lines(out_s)
-            if str.byte_at(out_s, str.len(out_s) - 1) == 10 {
-                let _ = V.tbl_remove_at(lv, V.tbl_len(lv))
+        let olen = out_b.len()
+        if is_list_out == 1 {
+            let lv = V.mk_list()
+            if olen == 0 { return lv }
+            let keepempty = if n >= 3 && V.is_truthy_vim(a3) == 1 { 1 } else { 0 }
+            let end_lim = if keepempty == 0 && out_b[olen - 1] == 10 { olen - 1 } else { olen }
+            var ls: i64 = 0
+            var li: i64 = 0
+            while li <= end_lim {
+                if li == end_lim || out_b[li] == 10 {
+                    var lb = StringBuilder.with_capacity(li - ls + 4)
+                    var k = ls
+                    while k < li {
+                        let bch = out_b[k]
+                        // In systemlist(), NUL bytes in output become '\n' inside each element!
+                        lb.push_byte(if bch == 0 { 10 } else { bch })
+                        k += 1
+                    }
+                    V.tbl_push(lv, V.mk_str(lb.finish()))
+                    ls = li + 1
+                }
+                li += 1
             }
             return lv
         }
-        return V.mk_str(out_s)
+        // In system(), NUL bytes in output are replaced by SOH (\x01)!
+        var ssb = StringBuilder.with_capacity(olen + 4)
+        var oi: i64 = 0
+        while oi < olen {
+            let bch = out_b[oi]
+            ssb.push_byte(if bch == 0 { 1 } else { bch })
+            oi += 1
+        }
+        return V.mk_str(ssb.finish())
     }
 
     // --- Buffers, Lines, Windows, Cursor, Marks, Registers ---
@@ -11056,50 +11174,17 @@ pub fn call_builtin_fn(name: str, args: i64) -> i64 {
     if str.eq(name, "float2nr") == 1 { return V.mk_int(V.as_float(a1) as i64) }
     if str.eq(name, "string") == 1 { return V.mk_str(vim_string_repr(a1, 0)) }
     if str.eq(name, "serverlist") == 1 {
-        let out = V.mk_list()
-        let cur_sn = ST.get_servername()
-        if str.len(cur_sn) > 0 { V.tbl_push(out, V.mk_str(cur_sn)) }
-        if n >= 1 && V.kind(a1) == VK_TABLE && V.tbl_has_s(a1, "peer") == 1 && V.as_bool_i64(V.tbl_get_s(a1, "peer")) == 1 {
-            let run_d = ST.stdpath("run")
-            var scan_dirs = StrVec.with_capacity(2)
-            if str.len(run_d) > 0 && pos.stat_kind(run_d) == 2 { scan_dirs.push(run_d) }
-            if str.len(pos.getenv("XDG_RUNTIME_DIR")) == 0 && str.len(run_d) > 0 {
-                let par_d = ST.path_parent_dir(run_d)
-                if str.len(par_d) > 0 && str.eq(par_d, run_d) == 0 && pos.stat_kind(par_d) == 2 { scan_dirs.push(par_d) }
-            }
-            var di: i64 = 0
-            while di < scan_dirs.len() {
-                let d_p = scan_dirs.get(di)
-                let ents = pos.listdir(d_p)
-                var ei: i64 = 0
-                while ei < ents.len() {
-                    let en = ents.get(ei)
-                    if str.starts_with(en, "nvim") == 1 {
-                        let full = str.concat(d_p, str.concat("/", en))
-                        let lk = pos.lstat_kind(full)
-                        let is_entry = if lk != 0 && lk != 2 { 1 }
-                                       else if lk == 0 && (((pos.stat_mode(full) & 61440) == 49152) || pos.access(full, 0) == 1) { 1 }
-                                       else { 0 }
-                        if is_entry == 1 && str.eq(full, cur_sn) == 0 {
-                            var dup: i64 = 0
-                            var oi: i64 = 1
-                            while oi <= V.tbl_len(out) {
-                                if str.eq(V.as_str(V.tbl_get_i(out, oi)), full) == 1 { dup = 1; break }
-                                oi += 1
-                            }
-                            if dup == 0 { V.tbl_push(out, V.mk_str(full)) }
-                        }
-                    }
-                    ei += 1
-                }
-                di += 1
-            }
-        }
-        return out
+        return ST.call_serverlist_own()
     }
     if str.eq(name, "serverstart") == 1 {
         let addr = if n >= 1 { V.as_str(a1) } else { "" }
-        return V.mk_str(ST.call_serverstart(addr))
+        let res_s = ST.call_serverstart(addr)
+        if str.len(res_s) == 0 && str.len(ST.srv_last_err()) > 0 {
+            let em_srv = str.concat("Vim:Failed to start server: ", ST.srv_last_err())
+            ST.set_err(em_srv)
+            ST.set_errmsg_var(em_srv)
+        }
+        return V.mk_str(res_s)
     }
     if str.eq(name, "serverstop") == 1 {
         let addr = if n >= 1 { V.as_str(a1) } else { "" }

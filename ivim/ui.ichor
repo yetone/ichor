@@ -5341,12 +5341,93 @@ pub fn compose_screen() {
                     mi_c += 1
                 }
             }
-            let pfx = if ST.cmd_prefix() == 64 && str.len(ST.input_prompt()) > 0 { ST.input_prompt() } else { U.utf8_encode(ST.cmd_prefix()) }
+            let is_input_cmd = if ST.cmd_prefix() == 64 { 1 } else { 0 }
             let cbuf = ST.cmd_buf()
-            let _ = put_text(cmd_row, 0, g_cols, str.concat(pfx, cbuf), d_fg, d_bg, 0)
-            g_cursor_row = cmd_row
-            let cp = U.strwidth(pfx) + U.strwidth(str.slice(cbuf, 0, ST.cmd_pos()))
-            g_cursor_col = if cp < g_cols { cp } else { g_cols - 1 }
+            if is_input_cmd == 1 {
+                let raw_pr = ST.input_prompt()
+                var p_fg = d_fg; var p_bg = d_bg; var p_at: i64 = 0
+                let phl = ST.input_prompt_hl()
+                if str.len(phl) > 0 {
+                    hl_resolve(0, phl, h_tmp)
+                    if h_tmp[0] >= 0 { p_fg = h_tmp[0] }
+                    if h_tmp[1] >= 0 { p_bg = h_tmp[1] }
+                    p_at = h_tmp[2]
+                }
+                var pr_lines = StrVec.with_capacity(4)
+                var pi_p: i64 = 0
+                let pn_p = str.len(raw_pr)
+                while pi_p <= pn_p {
+                    var pj_p = pi_p
+                    while pj_p < pn_p && str.byte_at(raw_pr, pj_p) != 10 { pj_p += 1 }
+                    pr_lines.push(str.slice(raw_pr, pi_p, pj_p))
+                    if pj_p >= pn_p { break }
+                    pi_p = pj_p + 1
+                }
+                let npl = pr_lines.len()
+                let is_sil_in = ST.input_silent()
+                let target_row = if is_sil_in == 1 && cmd_row > 0 { cmd_row - 1 } else { cmd_row }
+                if is_sil_in == 1 {
+                    fill_rect(cmd_row, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+                    if target_row > 0 {
+                        hl_resolve(0, "StatusLine", h_tmp)
+                        fill_rect(target_row - 1, 0, 1, g_cols, " ", if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }, if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }, h_tmp[2])
+                    }
+                } else if npl > 1 && ST.input_redrawn() == 0 {
+                    let top_r = if target_row >= npl - 1 { target_row - (npl - 1) } else { 0 }
+                    if top_r > 0 {
+                        hl_resolve(0, "StatusLine", h_tmp)
+                        fill_rect(top_r - 1, 0, 1, g_cols, " ", if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }, if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }, h_tmp[2])
+                    }
+                    var li_p: i64 = 0
+                    while li_p < npl - 1 && top_r + li_p < target_row {
+                        fill_rect(top_r + li_p, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+                        let _ = put_text(top_r + li_p, 0, g_cols, pr_lines.get(li_p), p_fg, p_bg, p_at)
+                        li_p += 1
+                    }
+                }
+                let last_pr = if npl > 0 { pr_lines.get(npl - 1) } else { "" }
+                fill_rect(target_row, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+                let pw_in = if str.len(last_pr) > 0 { put_text(target_row, 0, g_cols, last_pr, p_fg, p_bg, p_at) } else { 0 }
+                let spans = ST.input_hl_spans()
+                if V.kind(spans) == VK_TABLE && V.tbl_len(spans) > 0 && str.len(cbuf) > 0 {
+                    let cbl = str.len(cbuf)
+                    var ci_h: i64 = 0
+                    var cx_h = pw_in
+                    while ci_h < cbl && cx_h < g_cols {
+                        let nx_h = U.char_next_off(cbuf, ci_h)
+                        var cfg_h = d_fg; var cbg_h = d_bg; var cat_h: i64 = 0
+                        var si_h: i64 = 1
+                        while si_h <= V.tbl_len(spans) {
+                            let sp_it = V.tbl_get_i(spans, si_h)
+                            if V.kind(sp_it) == VK_TABLE && V.tbl_len(sp_it) >= 3 {
+                                let ss = V.as_int(V.tbl_get_i(sp_it, 1))
+                                let se = V.as_int(V.tbl_get_i(sp_it, 2))
+                                if ci_h >= ss && ci_h < se {
+                                    let sgn = V.as_str(V.tbl_get_i(sp_it, 3))
+                                    hl_resolve(0, sgn, h_tmp)
+                                    if h_tmp[0] >= 0 { cfg_h = h_tmp[0] }
+                                    if h_tmp[1] >= 0 { cbg_h = h_tmp[1] }
+                                    cat_h = h_tmp[2]
+                                }
+                            }
+                            si_h += 1
+                        }
+                        cx_h += put_text(target_row, cx_h, g_cols - cx_h, str.slice(cbuf, ci_h, nx_h), cfg_h, cbg_h, cat_h)
+                        ci_h = nx_h
+                    }
+                } else if pw_in < g_cols && str.len(cbuf) > 0 {
+                    let _ = put_text(target_row, pw_in, g_cols - pw_in, cbuf, d_fg, d_bg, 0)
+                }
+                g_cursor_row = target_row
+                let cp = pw_in + U.strwidth(str.slice(cbuf, 0, ST.cmd_pos()))
+                g_cursor_col = if cp < g_cols { cp } else { g_cols - 1 }
+            } else {
+                let pfx = U.utf8_encode(ST.cmd_prefix())
+                let _ = put_text(cmd_row, 0, g_cols, str.concat(pfx, cbuf), d_fg, d_bg, 0)
+                g_cursor_row = cmd_row
+                let cp = U.strwidth(pfx) + U.strwidth(str.slice(cbuf, 0, ST.cmd_pos()))
+                g_cursor_col = if cp < g_cols { cp } else { g_cols - 1 }
+            }
         } else if str.len(ST.last_err()) > 0 {
             hl_resolve(0, "ErrorMsg", h_tmp)
             let efg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
@@ -5676,7 +5757,15 @@ pub fn compose_screen() {
                             disp_sm = str.concat("<", str.slice(disp_sm, skip_b, str.len(disp_sm)))
                         }
                     }
-                    let _ = put_text(cmd_row, 0, g_cols, disp_sm, d_fg, d_bg, 0)
+                    var sm_fg = d_fg; var sm_bg = d_bg; var sm_at: i64 = 0
+                    let shl = ST.status_hl_grp()
+                    if str.len(shl) > 0 {
+                        hl_resolve(0, shl, h_tmp)
+                        if h_tmp[0] >= 0 { sm_fg = h_tmp[0] }
+                        if h_tmp[1] >= 0 { sm_bg = h_tmp[1] }
+                        sm_at = h_tmp[2]
+                    }
+                    let _ = put_text(cmd_row, 0, g_cols, disp_sm, sm_fg, sm_bg, sm_at)
                 }
             }
         } else if V.as_bool_i64(ST.get_option_val("showmode", 0, 0)) == 1 {
@@ -6984,8 +7073,8 @@ pub fn build_ui_redraw_events_for(chan_id: i64) -> i64 {
         ui_append_mode_change(batch)
     }
 
-    // 8. grid_cursor_goto (and busy_start/busy_stop for getchar({cursor='hide'}) and :sleep!)
-    let want_busy = if ST.getchar_cursor_mode() == 3 || ST.in_sleep() == 2 { 1 } else { 0 }
+    // 8. grid_cursor_goto (and busy_start/busy_stop for getchar({cursor='hide'}), :sleep!, and system()!)
+    let want_busy = if ST.getchar_cursor_mode() == 3 || ST.in_sleep() == 2 || ST.in_system() == 1 { 1 } else { 0 }
     if want_busy == 1 && g_ui_busy_sent == 0 {
         let bs_ev = V.mk_list(); V.tbl_push(bs_ev, V.mk_str("busy_start")); V.tbl_push(bs_ev, V.mk_list()); V.tbl_push(batch, bs_ev)
         g_ui_busy_sent = 1
