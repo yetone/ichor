@@ -221,6 +221,7 @@ pub fn sync_showcmd() {
         if g_op == 64 { sb.push_str("g@") }
         else if g_op == 67 { sb.push_str("gc") }
         else if g_op == 81 { sb.push_str("gq") }
+        else if g_op == 187 { sb.push_str("gw") }
         else if g_op == 117 || g_op == 85 || g_op == 126 { sb.push_byte(103); sb.push_byte(g_op) }
         else { sb.push_byte(g_op) }
     }
@@ -766,66 +767,204 @@ fn get_lisp_indent_for(b: i64, target_r: i64, ts: i64) -> i64 {
     amount
 }
 
-fn format_extract_comment_prefix_b(b: i64, ln: str, fo_c: i64, fo_q: i64, out_body: StrVec) -> str {
+fn format_spaces(cnt: i64) -> str {
+    if cnt <= 0 { return "" }
+    var sb = StringBuilder.with_capacity(cnt)
+    var i: i64 = 0
+    while i < cnt { sb.push_byte(32); i += 1 }
+    sb.finish()
+}
+
+fn format_ends_in_white(ln: str) -> i64 {
+    let n = str.len(ln)
+    if n == 0 { return 0 }
+    let b = str.byte_at(ln, n - 1)
+    if b == 32 || b == 9 { 1 } else { 0 }
+}
+
+fn format_parse_shift_flag(flags: str) -> i64 {
+    let n = str.len(flags)
+    var i: i64 = 0
+    while i < n {
+        let ch = str.byte_at(flags, i)
+        if ch == 45 && i + 1 < n && str.byte_at(flags, i + 1) >= 48 && str.byte_at(flags, i + 1) <= 57 {
+            var j = i + 1
+            while j < n && str.byte_at(flags, j) >= 48 && str.byte_at(flags, j) <= 57 { j += 1 }
+            return str.to_i64(str.slice(flags, i, j))
+        }
+        if ch >= 48 && ch <= 57 {
+            var j = i
+            while j < n && str.byte_at(flags, j) >= 48 && str.byte_at(flags, j) <= 57 { j += 1 }
+            return str.to_i64(str.slice(flags, i, j))
+        }
+        i += 1
+    }
+    0
+}
+
+// Parse comment leader according to 'comments' option (supports 3-piece s/m/e, b, n, f, shift).
+// Writes out_meta[0]=full_pfx, out_meta[1]=body, out_meta[2]=cont_leader (canonical middle leader),
+// out_meta[3]=kind ("" none, "c" normal/start/mid, "e" end-only, "f" first-only).
+fn format_parse_comment_b(b: i64, ln: str, fo_c: i64, fo_q: i64, out_meta: StrVec) {
     let n = str.len(ln)
     var sp: i64 = 0
     while sp < n && (str.byte_at(ln, sp) == 32 || str.byte_at(ln, sp) == 9) { sp += 1 }
     if (fo_c == 1 || fo_q == 1) && sp < n {
         let copt = V.as_str(ST.get_option_val("comments", 1, b))
+        var e_flags = StrVec.with_capacity(16)
+        var e_strs = StrVec.with_capacity(16)
+        let clen = str.len(copt)
+        var ci: i64 = 0
+        while ci < clen {
+            var ce = ci
+            while ce < clen && str.byte_at(copt, ce) != 44 { ce += 1 }
+            let ent = str.slice(copt, ci, ce)
+            ci = ce + 1
+            var col_p: i64 = -1
+            var ki: i64 = 0
+            while ki < str.len(ent) {
+                if str.byte_at(ent, ki) == 58 { col_p = ki; break }
+                ki += 1
+            }
+            if col_p >= 0 {
+                let fl = str.slice(ent, 0, col_p)
+                let cs = str.slice(ent, col_p + 1, str.len(ent))
+                if str.len(cs) > 0 { e_flags.push(fl); e_strs.push(cs) }
+            }
+        }
+        let ecnt = e_strs.len()
         var cur = sp
         var matched_any: i64 = 0
+        var kind_s = ""
+        var cont_sb = StringBuilder.with_capacity(16)
+        let base_ind = str.slice(ln, 0, sp)
         var guard: i64 = 0
         while cur < n && guard < 16 {
             guard += 1
             var found_one: i64 = 0
             var found_nested: i64 = 0
-            let clen = str.len(copt)
-            var ci: i64 = 0
-            while ci < clen {
-                var ce = ci
-                while ce < clen && str.byte_at(copt, ce) != 44 { ce += 1 }
-                let ent = str.slice(copt, ci, ce)
-                ci = ce + 1
-                var col_p: i64 = -1
-                var ki: i64 = 0
-                while ki < str.len(ent) {
-                    if str.byte_at(ent, ki) == 58 { col_p = ki; break }
-                    ki += 1
-                }
-                if col_p < 0 { continue }
-                let flags = str.slice(ent, 0, col_p)
-                let cstr = str.slice(ent, col_p + 1, str.len(ent))
-                if str.len(cstr) == 0 { continue }
-                if str.contains(flags, "e") == 1 { continue }
+            var ei: i64 = 0
+            while ei < ecnt {
+                let flags = e_flags.get(ei)
+                let cstr = e_strs.get(ei)
                 let is_b = str.contains(flags, "b")
                 let is_n = str.contains(flags, "n")
+                let is_s = str.contains(flags, "s")
+                let is_e = str.contains(flags, "e")
+                let is_f = str.contains(flags, "f")
                 let cl_s = str.len(cstr)
                 if cur + cl_s <= n && str.eq(str.slice(ln, cur, cur + cl_s), cstr) == 1 {
                     let after_c = cur + cl_s
                     if is_b == 0 || after_c >= n || str.byte_at(ln, after_c) == 32 || str.byte_at(ln, after_c) == 9 {
+                        let ws_start = after_c
                         cur = after_c
                         while cur < n && (str.byte_at(ln, cur) == 32 || str.byte_at(ln, cur) == 9) { cur += 1 }
+                        if matched_any == 0 {
+                            if is_e == 1 {
+                                kind_s = "e"
+                                cont_sb.push_str(base_ind)
+                                cont_sb.push_str(cstr)
+                            } else if is_f == 1 {
+                                kind_s = "f"
+                                cont_sb.push_str(base_ind)
+                                cont_sb.push_str(cstr)
+                            } else if is_s == 1 {
+                                kind_s = "c"
+                                // Find matching 'm' entry for 3-piece comment continuation leader
+                                var mid_s = cstr
+                                var mj = ei + 1
+                                while mj < ecnt {
+                                    if str.contains(e_flags.get(mj), "m") == 1 {
+                                        mid_s = e_strs.get(mj); break
+                                    }
+                                    if str.contains(e_flags.get(mj), "e") == 1 { break }
+                                    mj += 1
+                                }
+                                let sh = format_parse_shift_flag(flags)
+                                if sh > 0 {
+                                    cont_sb.push_str(base_ind)
+                                    cont_sb.push_str(format_spaces(sh))
+                                } else if sh < 0 {
+                                    let keep_i = if sp + sh > 0 { sp + sh } else { 0 }
+                                    cont_sb.push_str(str.slice(base_ind, 0, keep_i))
+                                } else {
+                                    cont_sb.push_str(base_ind)
+                                }
+                                cont_sb.push_str(mid_s)
+                            } else {
+                                kind_s = "c"
+                                cont_sb.push_str(base_ind)
+                                cont_sb.push_str(cstr)
+                            }
+                        } else {
+                            cont_sb.push_str(cstr)
+                        }
+                        if is_n == 1 && cur > ws_start {
+                            // Keep separator space for nested leaders if another nested leader follows
+                        }
                         found_one = 1
                         found_nested = is_n
                         matched_any = 1
                         break
                     }
                 }
+                ei += 1
             }
-            if found_one == 0 || found_nested == 0 { break }
+            if found_one == 0 || found_nested == 0 || str.eq(kind_s, "e") == 1 { break }
         }
         if matched_any == 1 {
-            out_body.set(0, str.slice(ln, cur, n))
-            return str.slice(ln, 0, cur)
+            out_meta.set(0, str.slice(ln, 0, cur))
+            out_meta.set(1, str.slice(ln, cur, n))
+            out_meta.set(2, cont_sb.finish())
+            out_meta.set(3, kind_s)
+            return
         }
     }
-    out_body.set(0, str.slice(ln, sp, n))
-    ""
+    out_meta.set(0, "")
+    out_meta.set(1, str.slice(ln, sp, n))
+    out_meta.set(2, "")
+    out_meta.set(3, "")
 }
 
-// Find break position in `ln` for 'textwidth' `tw` with `fo_m` ('m' in 'formatoptions').
+fn format_list_indent_b(b: i64, body: str, ts: i64) -> i64 {
+    if str.len(body) == 0 { return 0 }
+    let flp = V.as_str(ST.get_option_val("formatlistpat", 1, b))
+    if str.len(flp) == 0 { return 0 }
+    RX.set_default_magic(1)
+    let matched = RX.vim_search(flp, body, 0, 0)
+    if matched == 1 && RX.last_match_start(0) == 0 && RX.last_match_end(0) > 0 {
+        return line_byte_to_vcol(body, RX.last_match_end(0), ts)
+    }
+    0
+}
+
+fn format_same_leader(k1: str, c1: str, k2: str, c2: str) -> i64 {
+    if str.eq(k1, "e") == 1 || str.eq(k2, "e") == 1 { return 0 }
+    if str.eq(k1, "f") == 1 || str.eq(k2, "f") == 1 { return 0 }
+    if str.len(k1) == 0 && str.len(k2) == 0 { return 1 }
+    if str.eq(k1, "c") == 1 && str.eq(k2, "c") == 1 && str.eq(c1, c2) == 1 { return 1 }
+    0
+}
+
+fn format_paragraph_start(b: i64, row0: i64, fo_q: i64, fo_c: i64, fo_w: i64, fo_n: i64, ts: i64) -> i64 {
+    if row0 <= 0 { return 1 }
+    let prev_ln = ST.buf_get_line(b, row0 - 1)
+    let cur_ln = ST.buf_get_line(b, row0)
+    if str.len(AC.trim_ws(prev_ln)) == 0 || str.len(AC.trim_ws(cur_ln)) == 0 { return 1 }
+    var m1 = StrVec.with_capacity(4); m1.push(""); m1.push(""); m1.push(""); m1.push("")
+    var m2 = StrVec.with_capacity(4); m2.push(""); m2.push(""); m2.push(""); m2.push("")
+    format_parse_comment_b(b, prev_ln, fo_c, fo_q, m1)
+    format_parse_comment_b(b, cur_ln, fo_c, fo_q, m2)
+    if str.len(AC.trim_ws(m1.get(1))) == 0 || str.len(AC.trim_ws(m2.get(1))) == 0 { return 1 }
+    if format_same_leader(m1.get(3), m1.get(2), m2.get(3), m2.get(2)) == 0 { return 1 }
+    if fo_w == 1 && format_ends_in_white(prev_ln) == 0 { return 1 }
+    if fo_n == 1 && format_list_indent_b(b, m2.get(1), ts) > 0 { return 1 }
+    0
+}
+
+// Find break position in `ln` for 'textwidth' `tw` with `fo_m` ('m') and `fo_1` ('1').
 // Writes [keep_end, next_start] into `out` and returns 1 if break needed, 0 otherwise.
-fn format_find_break(ln: str, body_start: i64, tw: i64, ts: i64, fo_m: i64, out: Vec[i64]) -> i64 {
+fn format_find_break(ln: str, body_start: i64, tw: i64, ts: i64, fo_m: i64, fo_1: i64, out: Vec[i64]) -> i64 {
     let n = str.len(ln)
     if tw <= 0 || body_start >= n { return 0 }
     if line_byte_to_vcol(ln, n, ts) <= tw { return 0 }
@@ -845,7 +984,16 @@ fn format_find_break(ln: str, body_start: i64, tw: i64, ts: i64, fo_m: i64, out:
                 while ke > body_start && (str.byte_at(ln, ke - 1) == 32 || str.byte_at(ln, ke - 1) == 9) { ke -= 1 }
                 var ns = nxt
                 while ns < n && (str.byte_at(ln, ns) == 32 || str.byte_at(ln, ns) == 9) { ns += 1 }
-                if ke > body_start && ns < n {
+                var ok_brk: i64 = if ke > body_start && ns < n { 1 } else { 0 }
+                if ok_brk == 1 && fo_1 == 1 {
+                    let prev_c = U.char_prev_off(ln, ke)
+                    if prev_c <= body_start { ok_brk = 0 }
+                    else {
+                        let pb = str.byte_at(ln, prev_c - 1)
+                        if pb == 32 || pb == 9 { ok_brk = 0 }
+                    }
+                }
+                if ok_brk == 1 {
                     if first_ke < 0 { first_ke = ke; first_ns = ns }
                     if line_byte_to_vcol(ln, ke, ts) <= tw { best_ke = ke; best_ns = ns }
                 }
@@ -875,13 +1023,59 @@ fn format_find_break(ln: str, body_start: i64, tw: i64, ts: i64, fo_m: i64, out:
     0
 }
 
-fn ins_auto_wrap_if_needed(b: i64, w: i64) {
+fn auto_format_insert(b: i64, w: i64) {
+    let fo = V.as_str(ST.get_option_val("formatoptions", 1, b))
+    if str.contains(fo, "a") == 0 { return }
+    let r = ST.win_get_crow(w)
+    let c = ST.win_get_ccol(w)
+    let ln = ST.buf_get_line(b, r - 1)
+    let ll = str.len(ln)
+    if ll == 0 || c <= 0 { return }
+    let fo_t = str.contains(fo, "t")
+    let fo_c = str.contains(fo, "c")
+    let fo_q = str.contains(fo, "q")
+    let fo_w = str.contains(fo, "w")
+    let fo_n = str.contains(fo, "n")
+    let fo_1 = str.contains(fo, "1")
+    let prev_b = str.byte_at(ln, c - 1)
+    if prev_b == 32 || prev_b == 9 { return }
+    if c == ll && fo_1 == 1 && c >= 2 {
+        let p2 = str.byte_at(ln, c - 2)
+        if p2 == 32 || p2 == 9 { return }
+    }
+    let ts_raw = V.as_int(ST.get_option_val("tabstop", 1, b))
+    let ts = if ts_raw > 0 { ts_raw } else { 8 }
+    if fo_c == 1 && fo_t == 0 {
+        var mt = StrVec.with_capacity(4); mt.push(""); mt.push(""); mt.push(""); mt.push("")
+        format_parse_comment_b(b, ln, 1, fo_q, mt)
+        if str.len(mt.get(3)) == 0 { return }
+    }
+    let lcnt = ST.buf_line_count(b)
+    var sr = r - 1
+    if sr > 0 && format_paragraph_start(b, sr, fo_q, fo_c, fo_w, fo_n, ts) == 0 {
+        sr -= 1
+    }
+    var er = r - 1
+    while er + 1 < lcnt && format_paragraph_start(b, er + 1, fo_q, fo_c, fo_w, fo_n, ts) == 0 {
+        er += 1
+    }
+    gq_format_range_ex(b, w, sr, er, 1, 1, r, c)
+}
+
+fn ins_auto_wrap_if_needed(b: i64, w: i64, ch_len: i64, is_vrep: i64) {
+    let fo = V.as_str(ST.get_option_val("formatoptions", 1, b))
+    if str.contains(fo, "a") == 1 {
+        auto_format_insert(b, w)
+        return
+    }
     let tw = V.as_int(ST.get_option_val("textwidth", 1, b))
     if tw <= 0 { return }
-    let fo = V.as_str(ST.get_option_val("formatoptions", 1, b))
     let fo_t = str.contains(fo, "t")
     let fo_c = str.contains(fo, "c")
     let fo_m = str.contains(fo, "m")
+    let fo_1 = str.contains(fo, "1")
+    let fo_w = str.contains(fo, "w")
+    let fo_n = str.contains(fo, "n")
     if fo_t == 0 && fo_c == 0 { return }
     let r = ST.win_get_crow(w)
     let c = ST.win_get_ccol(w)
@@ -894,21 +1088,69 @@ fn ins_auto_wrap_if_needed(b: i64, w: i64) {
     if prev_ch == 32 || prev_ch == 9 { return }
     let head = str.slice(ln, 0, c)
     if line_byte_to_vcol(head, str.len(head), ts) <= tw { return }
-    var b_tmp = StrVec.with_capacity(1); b_tmp.push("")
-    let cpfx = format_extract_comment_prefix_b(b, head, fo_c, 0, b_tmp)
-    if str.len(cpfx) > 0 && fo_c == 0 { return }
-    if str.len(cpfx) == 0 && fo_t == 0 { return }
+    var mt = StrVec.with_capacity(4); mt.push(""); mt.push(""); mt.push(""); mt.push("")
+    format_parse_comment_b(b, head, fo_c, 0, mt)
+    let cpfx = mt.get(0)
+    let ckind = mt.get(3)
+    if str.len(ckind) > 0 && fo_c == 0 { return }
+    if str.len(ckind) == 0 && fo_t == 0 { return }
     var lead_e: i64 = 0
     while lead_e < str.len(head) && (str.byte_at(head, lead_e) == 32 || str.byte_at(head, lead_e) == 9) { lead_e += 1 }
     let body_st = if str.len(cpfx) > 0 { str.len(cpfx) } else { lead_e }
     var brk = Vec.with_capacity(2); brk.push(0); brk.push(0)
-    if format_find_break(head, body_st, tw, ts, fo_m, brk) == 0 { return }
+    if format_find_break(head, body_st, tw, ts, fo_m, fo_1, brk) == 0 { return }
     let ke = brk[0]
     let ns = brk[1]
     let ai = V.as_bool_i64(ST.get_option_val("autoindent", 1, b))
-    let cont_lead = if str.len(cpfx) > 0 { cpfx } else if ai == 1 { str.slice(head, 0, lead_e) } else { "" }
-    let l1 = str.slice(ln, 0, ke)
-    let tail_after = str.slice(ln, ns, str.len(ln))
+    let list_w = if fo_n == 1 { format_list_indent_b(b, str.slice(head, body_st, str.len(head)), ts) } else { 0 }
+    var cont_lead = if str.len(cpfx) > 0 {
+        if str.len(mt.get(2)) > 0 {
+            let ws_after = str.slice(cpfx, str.len(mt.get(2)), str.len(cpfx))
+            let sep_c = if str.len(ws_after) > 0 { ws_after } else { " " }
+            str.concat(mt.get(2), sep_c)
+        } else { cpfx }
+    } else if ai == 1 || list_w > 0 {
+        str.slice(head, 0, lead_e)
+    } else { "" }
+    if list_w > 0 {
+        cont_lead = str.concat(cont_lead, format_spaces(list_w))
+    }
+    let l1_end = if fo_w == 1 { ns } else { ke }
+    let l1 = str.slice(ln, 0, l1_end)
+    let c_before = c - ch_len
+    var tail_after = str.slice(ln, ns, str.len(ln))
+    if fo_w == 1 && ns == c_before && c < str.len(ln) {
+        // Neovim textformat.c:363 — OPENLINE_DELSPACES strips leading spaces on remainder after break
+        var tskip = c
+        while tskip < str.len(ln) && (str.byte_at(ln, tskip) == 32 || str.byte_at(ln, tskip) == 9) { tskip += 1 }
+        tail_after = str.concat(str.slice(ln, ns, c), str.slice(ln, tskip, str.len(ln)))
+    }
+    if is_vrep == 1 {
+        let repl1 = V.mk_list()
+        V.tbl_push(repl1, V.mk_str(l1))
+        let _ = ST.buf_set_lines(b, r - 1, r, repl1, 1)
+        if r >= ST.buf_line_count(b) {
+            let nl_add = V.mk_list()
+            V.tbl_push(nl_add, V.mk_str(""))
+            let _ = ST.buf_set_lines(b, r, r, nl_add, 1)
+        }
+        ST.win_set_cursor_insert(w, r + 1, 0)
+        var vi: i64 = 0
+        let cl_len = str.len(cont_lead)
+        while vi < cl_len {
+            let nxt_v = U.char_next_off(cont_lead, vi)
+            vr_put_char(b, w, str.slice(cont_lead, vi, nxt_v), 0)
+            vi = nxt_v
+        }
+        var ti: i64 = 0
+        let tl = str.len(tail_after)
+        while ti < tl {
+            let nxt_t = U.char_next_off(tail_after, ti)
+            vr_put_char(b, w, str.slice(tail_after, ti, nxt_t), 0)
+            ti = nxt_t
+        }
+        return
+    }
     let l2 = str.concat(cont_lead, tail_after)
     let new_col = str.len(cont_lead) + (c - ns)
     let repl = V.mk_list()
@@ -919,6 +1161,10 @@ fn ins_auto_wrap_if_needed(b: i64, w: i64) {
 }
 
 fn gq_format_range(b: i64, w: i64, sr: i64, er: i64) {
+    gq_format_range_ex(b, w, sr, er, 0, 0, ST.win_get_crow(w), ST.win_get_ccol(w))
+}
+
+fn gq_format_range_ex(b: i64, w: i64, sr: i64, er: i64, keep_cursor: i64, is_auto: i64, orig_r1: i64, orig_c0: i64) {
     let lcnt = ST.buf_line_count(b)
     let r_end = if er < lcnt { er } else { lcnt - 1 }
     if sr > r_end { return }
@@ -935,59 +1181,138 @@ fn gq_format_range(b: i64, w: i64, sr: i64, er: i64) {
     let fo_c = str.contains(fo, "c")
     let fo_q = str.contains(fo, "q")
     let fo_m = str.contains(fo, "m")
+    let fo_1 = str.contains(fo, "1")
+    let fo_2 = str.contains(fo, "2")
+    let fo_w = str.contains(fo, "w")
+    let fo_n = str.contains(fo, "n")
     let out_lines = V.mk_list()
     var r = sr
-    var b_tmp = StrVec.with_capacity(1); b_tmp.push("")
+    var m0 = StrVec.with_capacity(4); m0.push(""); m0.push(""); m0.push(""); m0.push("")
+    var mp = StrVec.with_capacity(4); mp.push(""); mp.push(""); mp.push(""); mp.push("")
     var brk = Vec.with_capacity(2); brk.push(0); brk.push(0)
+    var tracked_r1: i64 = orig_r1
+    var tracked_c0: i64 = orig_c0
+    var tracked_set: i64 = 0
     while r <= r_end {
         let ln0 = ST.buf_get_line(b, r)
         if str.len(AC.trim_ws(ln0)) == 0 {
+            if keep_cursor == 1 && orig_r1 - 1 == r && tracked_set == 0 {
+                tracked_r1 = sr + V.tbl_len(out_lines) + 1
+                tracked_c0 = orig_c0
+                tracked_set = 1
+            }
             V.tbl_push(out_lines, V.mk_str(ln0))
             r += 1
             continue
         }
-        let cpfx0 = format_extract_comment_prefix_b(b, ln0, fo_c, fo_q, b_tmp)
+        format_parse_comment_b(b, ln0, fo_c, fo_q, m0)
+        let cpfx0 = m0.get(0)
+        let ccont0 = m0.get(2)
+        let ckind0 = m0.get(3)
+        if str.eq(ckind0, "e") == 1 || str.len(AC.trim_ws(m0.get(1))) == 0 {
+            if keep_cursor == 1 && orig_r1 - 1 == r && tracked_set == 0 {
+                tracked_r1 = sr + V.tbl_len(out_lines) + 1
+                tracked_c0 = orig_c0
+                tracked_set = 1
+            }
+            V.tbl_push(out_lines, V.mk_str(ln0))
+            r += 1
+            continue
+        }
         var lead0_e: i64 = 0
         while lead0_e < str.len(ln0) && (str.byte_at(ln0, lead0_e) == 32 || str.byte_at(ln0, lead0_e) == 9) { lead0_e += 1 }
         let first_lead = if str.len(cpfx0) > 0 { cpfx0 } else { str.slice(ln0, 0, lead0_e) }
-        var cont_lead = if str.len(cpfx0) > 0 { cpfx0 } else if ai == 1 { first_lead } else { "" }
+        let list_w0 = if fo_n == 1 { format_list_indent_b(b, m0.get(1), ts) } else { 0 }
+        var cont_lead = if str.len(cpfx0) > 0 {
+            if str.len(ccont0) > 0 {
+                let ws_c0 = if str.starts_with(cpfx0, ccont0) == 1 { str.slice(cpfx0, str.len(ccont0), str.len(cpfx0)) } else { " " }
+                let sep_c0 = if str.len(ws_c0) > 0 { ws_c0 } else { " " }
+                str.concat(ccont0, sep_c0)
+            } else { cpfx0 }
+        } else if ai == 1 || list_w0 > 0 { first_lead } else { "" }
+        if list_w0 > 0 {
+            cont_lead = str.concat(cont_lead, format_spaces(list_w0))
+        }
         var words = StrVec.with_capacity(32)
+        var word_ws = StrVec.with_capacity(32)
         var word_ends_sent = Vec.with_capacity(32)
+        var cur_w_idx: i64 = -1
+        var cur_w_off: i64 = 0
         var pr = r
         var seen_second: i64 = 0
+        var last_trail_ws = ""
         while pr <= r_end {
             let pln = ST.buf_get_line(b, pr)
             if str.len(AC.trim_ws(pln)) == 0 { break }
-            let cp = format_extract_comment_prefix_b(b, pln, fo_c, fo_q, b_tmp)
-            if pr > r && str.eq(cp, cpfx0) == 0 { break }
-            if pr == r + 1 && str.len(cpfx0) == 0 && seen_second == 0 {
-                var l2e: i64 = 0
-                while l2e < str.len(pln) && (str.byte_at(pln, l2e) == 32 || str.byte_at(pln, l2e) == 9) { l2e += 1 }
-                if ai == 1 { cont_lead = str.slice(pln, 0, l2e) }
+            format_parse_comment_b(b, pln, fo_c, fo_q, mp)
+            if pr > r {
+                if str.len(AC.trim_ws(mp.get(1))) == 0 { break }
+                if format_same_leader(ckind0, ccont0, mp.get(3), mp.get(2)) == 0 { break }
+                if fo_n == 1 && format_list_indent_b(b, mp.get(1), ts) > 0 { break }
+            }
+            if pr == r + 1 && seen_second == 0 {
+                if fo_2 == 1 {
+                    if str.len(cpfx0) > 0 {
+                        cont_lead = mp.get(0)
+                    } else {
+                        var l2e: i64 = 0
+                        while l2e < str.len(pln) && (str.byte_at(pln, l2e) == 32 || str.byte_at(pln, l2e) == 9) { l2e += 1 }
+                        cont_lead = str.slice(pln, 0, l2e)
+                    }
+                } else if str.len(cpfx0) == 0 && ai == 1 && list_w0 == 0 {
+                    var l2e: i64 = 0
+                    while l2e < str.len(pln) && (str.byte_at(pln, l2e) == 32 || str.byte_at(pln, l2e) == 9) { l2e += 1 }
+                    cont_lead = str.slice(pln, 0, l2e)
+                }
                 seen_second = 1
             }
-            let body = b_tmp.get(0)
+            let body = mp.get(1)
+            let body_off_in_pln = str.len(pln) - str.len(body)
             let bn = str.len(body)
+            // Compute trailing whitespace of this line
+            var tw_s = bn
+            while tw_s > 0 && (str.byte_at(body, tw_s - 1) == 32 || str.byte_at(body, tw_s - 1) == 9) { tw_s -= 1 }
+            last_trail_ws = str.slice(body, tw_s, bn)
             var bi: i64 = 0
             while bi < bn {
                 while bi < bn && (str.byte_at(body, bi) == 32 || str.byte_at(body, bi) == 9) { bi += 1 }
                 if bi >= bn { break }
                 let wst = bi
                 while bi < bn && str.byte_at(body, bi) != 32 && str.byte_at(body, bi) != 9 { bi += 1 }
-                let wd = str.slice(body, wst, bi)
-                let had_2sp = if bi + 1 < bn && str.byte_at(body, bi) == 32 && str.byte_at(body, bi + 1) == 32 { 1 } else { 0 }
-                let at_eol = if bi >= bn { 1 } else { 0 }
+                let wend = bi
+                var ws_e = bi
+                while ws_e < bn && (str.byte_at(body, ws_e) == 32 || str.byte_at(body, ws_e) == 9) { ws_e += 1 }
+                let wd = str.slice(body, wst, wend)
+                let w_sp = str.slice(body, wend, ws_e)
+                let had_2sp = if str.len(w_sp) >= 2 && str.byte_at(w_sp, 0) == 32 && str.byte_at(w_sp, 1) == 32 { 1 } else { 0 }
+                let at_eol = if ws_e >= bn { 1 } else { 0 }
                 let lc = str.byte_at(wd, str.len(wd) - 1)
                 let is_sent = if (lc == 46 || lc == 33 || lc == 63) && ((at_eol == 1 && use_js == 1) || had_2sp == 1) { 1 } else { 0 }
+                let this_wi = words.len()
                 words.push(wd)
+                word_ws.push(w_sp)
                 word_ends_sent.push(is_sent)
+                if keep_cursor == 1 && orig_r1 - 1 == pr && cur_w_idx < 0 {
+                    let abs_st = body_off_in_pln + wst
+                    let abs_en = body_off_in_pln + wend
+                    if orig_c0 <= abs_en {
+                        cur_w_idx = this_wi
+                        cur_w_off = if orig_c0 > abs_st { orig_c0 - abs_st } else { 0 }
+                    }
+                }
+                bi = ws_e
+            }
+            if keep_cursor == 1 && orig_r1 - 1 == pr && cur_w_idx < 0 && words.len() > 0 {
+                cur_w_idx = words.len() - 1
+                cur_w_off = str.len(words.get(cur_w_idx))
             }
             pr += 1
+            if fo_w == 1 && format_ends_in_white(pln) == 0 { break }
         }
+        let par_out_start = V.tbl_len(out_lines)
         if words.len() == 0 {
             V.tbl_push(out_lines, V.mk_str(first_lead))
         } else if fo_m == 1 {
-            // Join paragraph body and iteratively wrap with multibyte break rules
             var body_sb = StringBuilder.with_capacity(64)
             var wi: i64 = 0
             var prev_sent: i64 = 0
@@ -1002,11 +1327,15 @@ fn gq_format_range(b: i64, w: i64, sr: i64, er: i64) {
             var cur_lead = first_lead
             var cur_line = str.concat(cur_lead, body_sb.finish())
             var guard_m: i64 = 0
-            while guard_m < 2000 && format_find_break(cur_line, str.len(cur_lead), tw, ts, 1, brk) == 1 {
+            while guard_m < 2000 && format_find_break(cur_line, str.len(cur_lead), tw, ts, 1, fo_1, brk) == 1 {
                 guard_m += 1
-                V.tbl_push(out_lines, V.mk_str(str.slice(cur_line, 0, brk[0])))
+                let cut_e = if fo_w == 1 { brk[1] } else { brk[0] }
+                V.tbl_push(out_lines, V.mk_str(str.slice(cur_line, 0, cut_e)))
                 cur_lead = cont_lead
                 cur_line = str.concat(cur_lead, str.slice(cur_line, brk[1], str.len(cur_line)))
+            }
+            if fo_w == 1 && str.len(last_trail_ws) > 0 {
+                cur_line = str.concat(cur_line, last_trail_ws)
             }
             V.tbl_push(out_lines, V.mk_str(cur_line))
         } else {
@@ -1015,34 +1344,74 @@ fn gq_format_range(b: i64, w: i64, sr: i64, er: i64) {
             var wi: i64 = 0
             var on_line_cnt: i64 = 0
             var prev_sent: i64 = 0
+            var prev_wd = ""
+            var prev_ws = ""
             while wi < words.len() {
                 let wd = words.get(wi)
                 let w_vc = line_byte_to_vcol(wd, str.len(wd), ts)
                 let sep_n = if on_line_cnt == 0 { 0 } else if prev_sent == 1 { 2 } else { 1 }
-                if on_line_cnt > 0 && cur_vc + sep_n + w_vc > tw {
-                    V.tbl_push(out_lines, V.mk_str(cur_line))
+                var can_break: i64 = if on_line_cnt > 0 && cur_vc + sep_n + w_vc > tw { 1 } else { 0 }
+                if can_break == 1 && fo_1 == 1 && on_line_cnt == 1 && U.char_next_off(prev_wd, 0) == str.len(prev_wd) {
+                    can_break = 0
+                }
+                if can_break == 1 {
+                    let emit_ln = if fo_w == 1 {
+                        let tr_s = if str.len(prev_ws) > 0 { prev_ws } else { " " }
+                        str.concat(cur_line, tr_s)
+                    } else { cur_line }
+                    V.tbl_push(out_lines, V.mk_str(emit_ln))
                     cur_line = str.concat(cont_lead, wd)
+                    if cur_w_idx == wi {
+                        tracked_r1 = sr + V.tbl_len(out_lines) + 1
+                        tracked_c0 = str.len(cont_lead) + cur_w_off
+                        tracked_set = 1
+                    }
                     cur_vc = line_byte_to_vcol(cur_line, str.len(cur_line), ts)
                     on_line_cnt = 1
                 } else {
-                    if sep_n == 2 { cur_line = str.concat(cur_line, str.concat("  ", wd)); cur_vc += 2 + w_vc }
-                    else if sep_n == 1 { cur_line = str.concat(cur_line, str.concat(" ", wd)); cur_vc += 1 + w_vc }
-                    else { cur_line = str.concat(cur_line, wd); cur_vc += w_vc }
+                    if sep_n == 2 { cur_line = str.concat(cur_line, "  "); cur_vc += 2 }
+                    else if sep_n == 1 { cur_line = str.concat(cur_line, " "); cur_vc += 1 }
+                    let w_start_col = str.len(cur_line)
+                    cur_line = str.concat(cur_line, wd)
+                    cur_vc += w_vc
+                    if cur_w_idx == wi {
+                        tracked_r1 = sr + V.tbl_len(out_lines) + 1
+                        tracked_c0 = w_start_col + cur_w_off
+                        tracked_set = 1
+                    }
                     on_line_cnt += 1
                 }
                 prev_sent = word_ends_sent[wi]
+                prev_wd = wd
+                prev_ws = word_ws.get(wi)
                 wi += 1
+            }
+            if fo_w == 1 && str.len(last_trail_ws) > 0 {
+                cur_line = str.concat(cur_line, last_trail_ws)
             }
             V.tbl_push(out_lines, V.mk_str(cur_line))
         }
+        let _ = par_out_start
         r = pr
     }
     let _ = ST.buf_set_lines(b, sr, r_end + 1, out_lines, 1)
     let out_cnt = V.tbl_len(out_lines)
     let last_r = if out_cnt > 0 { sr + out_cnt } else { sr + 1 }
-    let _ = ST.buf_set_mark(b, "[", sr + 1, 0)
-    let _ = ST.buf_set_mark(b, "]", last_r, 0)
-    let _ = ST.win_set_cursor(w, last_r, 0)
+    if is_auto == 0 {
+        let _ = ST.buf_set_mark(b, "[", sr + 1, 0)
+        let _ = ST.buf_set_mark(b, "]", last_r, 0)
+    }
+    if keep_cursor == 1 {
+        let max_r = ST.buf_line_count(b)
+        let nr = if tracked_r1 < 1 { 1 } else if tracked_r1 > max_r { max_r } else { tracked_r1 }
+        if is_auto == 1 {
+            ST.win_set_cursor_insert(w, nr, tracked_c0)
+        } else {
+            let _ = ST.win_set_cursor(w, nr, tracked_c0)
+        }
+    } else {
+        let _ = ST.win_set_cursor(w, last_r, 0)
+    }
 }
 
 fn apply_operator(op: i64, sr0_in: i64, sc0_in: i64, er0_in: i64, ec0_in: i64, linewise_in: i64) {
@@ -1436,6 +1805,10 @@ fn apply_operator(op: i64, sr0_in: i64, sc0_in: i64, er0_in: i64, ec0_in: i64, l
         gq_format_range(b, w, sr, er)
         return
     }
+    if op == 187 { // gw: internal format keeping cursor position
+        gq_format_range_ex(b, w, sr, er, 1, 0, ST.win_get_crow(w), ST.win_get_ccol(w))
+        return
+    }
 }
 
 // ===========================================================================
@@ -1450,6 +1823,9 @@ fn line_byte_to_vcol(ln: str, byte_off: i64, ts: i64) -> i64 {
         let b0 = str.byte_at(ln, bi)
         if b0 == 9 {
             vc = ((vc / ts) + 1) * ts
+            bi += 1
+        } else if b0 < 32 || b0 == 127 {
+            vc += 2
             bi += 1
         } else if b0 < 0x80 {
             vc += 1
@@ -2774,6 +3150,9 @@ fn ins_literal_text(b: i64, w: i64, txt: str) {
     let lv = V.mk_list(); V.tbl_set_i(lv, 1, V.mk_str(txt))
     let _ = ST.buf_set_text(b, r - 1, c, r - 1, c, lv)
     ST.win_set_cursor_insert(w, r, c + str.len(txt))
+    if g_vblock_ins_mode == 0 && ST.pum_visible() == 0 {
+        ins_auto_wrap_if_needed(b, w, str.len(txt), 0)
+    }
     g_ins_buf = str.concat(g_ins_buf, txt)
     if g_vblock_ins_mode != 0 { g_vblock_typed_any = 1; g_vblock_buf = str.concat(g_vblock_buf, txt) }
 }
@@ -3963,6 +4342,9 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
         g_ins_ai_fresh = 0
         if is_vrep == 1 {
             vr_put_char(b, w, k_str, 0)
+            if g_vblock_ins_mode == 0 && ST.pum_visible() == 0 {
+                ins_auto_wrap_if_needed(b, w, str.len(k_str), 1)
+            }
             return
         }
         let in_cpo_dol = if g_cpo_dollar_row == r && c < g_cpo_dollar_end && c < str.len(ln) { 1 } else { 0 }
@@ -3977,7 +4359,7 @@ fn handle_insert_key(k_in: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn: fn(i6
         ST.win_set_cursor_insert(w, r, new_c0)
         let new_c = if is_rep == 0 && str.len(k_str) == 1 { apply_insert_indentexpr(b, w, r, new_c0, k) } else { new_c0 }
         if g_vblock_ins_mode == 0 && ST.pum_visible() == 0 {
-            ins_auto_wrap_if_needed(b, w)
+            ins_auto_wrap_if_needed(b, w, str.len(k_str), 0)
         }
         if ST.pum_visible() == 1 && ST.pum_compl_mode() == 1 {
             let scol_f = ST.pum_start_col()
@@ -5915,7 +6297,7 @@ fn feed_keys_impl(raw_keys_in: str, remap: i64, force_flush: i64, ex_fn: fn(str)
         let pre_c = ST.win_get_ccol(pre_w)
         if str.eq(m, "i") == 1 || str.eq(m, "R") == 1 || str.eq(m, "Rv") == 1 {
             // Neovim Insert-mode hot path: coalesce consecutive printable ASCII chars with no active mappings/abbrs/on_key/recording into a single buf_set_text edit!
-            if str.eq(m, "i") == 1 && is_lmap_active("i", pre_b) == 0 && ST.rec_reg() == 0 && ST.on_key_count() == 0 && ST.on_key_lua_cnt() == 0 && ST.pum_visible() == 0 && ST.ins_expr_err_active() == 0 && k_code >= 33 && k_code <= 126 && is_abbr_kw_byte(k_code) == 1 && g_ins_cg_pending == 0 && g_ins_ctrl_bs == 0 && g_ins_cr_pending == 0 && g_ins_expr_mode == 0 && g_ins_cv_mode == 0 && g_ins_dig_mode == 0 && g_ins_cx_pending == 0 && g_cpo_dollar_row == 0 && ST.showmatch_active() == 0 {
+            if str.eq(m, "i") == 1 && is_lmap_active("i", pre_b) == 0 && ST.rec_reg() == 0 && ST.on_key_count() == 0 && ST.on_key_lua_cnt() == 0 && ST.pum_visible() == 0 && ST.ins_expr_err_active() == 0 && k_code >= 33 && k_code <= 126 && is_abbr_kw_byte(k_code) == 1 && g_ins_cg_pending == 0 && g_ins_ctrl_bs == 0 && g_ins_cr_pending == 0 && g_ins_expr_mode == 0 && g_ins_cv_mode == 0 && g_ins_dig_mode == 0 && g_ins_cx_pending == 0 && g_cpo_dollar_row == 0 && ST.showmatch_active() == 0 && V.as_int(ST.get_option_val("textwidth", 1, pre_b)) <= 0 && str.contains(V.as_str(ST.get_option_val("formatoptions", 1, pre_b)), "a") == 0 {
                 g_ins_ai_fresh = 0
                 var run_sb = StringBuilder.with_capacity(16)
                 run_sb.push_str(k_str)
@@ -7099,6 +7481,24 @@ fn handle_normal_or_visual_key(k: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn
                 }
                 g_op = 81; ST.set_op_pending(1); return
             }
+            if k == 119 { // gw: internal format operator keeping cursor position
+                if is_vis == 1 {
+                    var vb = Vec.with_capacity(4); vb.push(0); vb.push(0); vb.push(0); vb.push(0)
+                    get_visual_bounds(vb)
+                    let vr1 = vb[0]; let vr2 = vb[2]
+                    ST.save_last_vis(m, vr1 + 1, vb[1], vr2 + 1, vb[3])
+                    ST.set_mode("n")
+                    apply_operator(187, vr1, 0, vr2, 0, 1)
+                    reset_pending(); return
+                }
+                if g_op == 187 {
+                    let n_l = ST.buf_line_count(b)
+                    let er = if r0 + cnt - 1 < n_l { r0 + cnt - 1 } else { n_l - 1 }
+                    apply_operator(187, r0, 0, er, 0, 1)
+                    reset_pending(); return
+                }
+                g_op = 187; ST.set_op_pending(1); return
+            }
             if k == 74 { join_lines(b, w, r0, cnt, 0); reset_pending(); return } // gJ
             if k == 59 { var gi: i64 = 0; while gi < cnt { let _ = ST.chg_back(); gi += 1 }; reset_pending(); return } // g;
             if k == 44 { var gi: i64 = 0; while gi < cnt { let _ = ST.chg_fwd(); gi += 1 }; reset_pending(); return } // g,
@@ -7533,6 +7933,12 @@ fn handle_normal_or_visual_key(k: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn
         let n_l = ST.buf_line_count(b)
         let er = if r0 + cnt - 1 < n_l { r0 + cnt - 1 } else { n_l - 1 }
         apply_operator(81, r0, 0, er, 0, 1)
+        reset_pending(); return
+    }
+    if g_op == 187 && k == 119 { // gww
+        let n_l = ST.buf_line_count(b)
+        let er = if r0 + cnt - 1 < n_l { r0 + cnt - 1 } else { n_l - 1 }
+        apply_operator(187, r0, 0, er, 0, 1)
         reset_pending(); return
     }
 
