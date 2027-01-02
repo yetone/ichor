@@ -3637,7 +3637,12 @@ pub fn dispatch_core_api(method: str, args: i64, chan_id: i64, out: Vec[i64]) ->
         let is_e = if V.tbl_has_s(o, "err") == 1 { V.as_bool_i64(V.tbl_get_s(o, "err")) } else { 0 }
         let msg_s = sb.finish()
         ST.emit_echo(msg_s, V.as_bool_i64(a2), is_e)
-        if is_e == 1 && ST.in_ex_lua_cmd() == 1 && str.len(msg_s) > 0 { ST.set_err(msg_s) }
+        if is_e == 1 && str.len(msg_s) > 0 {
+            ST.set_err(msg_s)
+            if ST.has_any_ui() == 1 && (str.contains(msg_s, "\n") == 1 || U.strwidth(msg_s) >= ST.screen_cols() - 11) {
+                ST.set_more_prompt(1)
+            }
+        }
         out[0] = VID_NIL; return 1
     }
     if str.eq(method, "nvim_out_write") == 1 { ST.emit_raw_out(V.as_str(a1)); out[0] = VID_NIL; return 1 }

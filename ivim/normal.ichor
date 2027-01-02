@@ -84,6 +84,7 @@ static mut g_dot_last_opfunc: str = ""
 static mut g_dot_last_opfunc_lua: i64 = 0
 static mut g_dot_last_opfunc_type: str = ""
 static mut g_dot_last_opfunc_lines: i64 = 1
+static mut g_dot_last_opfunc_cnt: i64 = 1
 static mut g_dot_last_opfunc_omap: str = ""
 static mut g_dot_omap_op: i64 = 0
 static mut g_dot_omap_lhs: str = ""
@@ -1741,6 +1742,7 @@ fn apply_operator(op: i64, sr0_in: i64, sc0_in: i64, er0_in: i64, ec0_in: i64, l
         g_dot_last_opfunc_lua = ST.opfunc_lua()
         g_dot_last_opfunc_type = g_pending_opfunc_type
         g_dot_last_opfunc_lines = er - sr + 1
+        g_dot_last_opfunc_cnt = if g_count > 0 { g_count } else { 1 }
         g_dot_last_opfunc_omap = ""
         return
     }
@@ -2880,6 +2882,7 @@ fn apply_block_operator(op: i64, r1: i64, c1: i64, r2: i64, c2: i64) {
         g_dot_last_opfunc_lua = ST.opfunc_lua()
         g_dot_last_opfunc_type = "block"
         g_dot_last_opfunc_lines = r2 - r1 + 1
+        g_dot_last_opfunc_cnt = if g_count > 0 { g_count } else { 1 }
         g_dot_last_opfunc_omap = ""
     } else if op == 100 || op == 99 {
         ST.reg_record_delete_list(reg_nm, lv_blk, 2, blk_w)
@@ -5809,6 +5812,15 @@ fn feed_keys_impl(raw_keys_in: str, remap: i64, force_flush: i64, ex_fn: fn(str)
                 if ST.rec_reg() > 0 && str.len(lrhs) > 0 {
                     ST.set_rec_buf(str.concat(ST.rec_buf(), lrhs))
                 }
+                if g_map_depth == 0 {
+                    ST.popup_menu_close()
+                    if ST.more_prompt_active() == 1 && str.eq(ST.get_mode(), "n") == 1 {
+                        ST.set_more_prompt(0)
+                        ST.set_status_msg("")
+                        ST.clear_err()
+                        ST.dbg_clear()
+                    }
+                }
                 g_map_depth += 1
                 g_in_lmap_rhs += 1
                 feed_keys_impl(lrhs, lremap, 1, ex_fn, lua_fn, expr_fn)
@@ -5973,6 +5985,15 @@ fn feed_keys_impl(raw_keys_in: str, remap: i64, force_flush: i64, ex_fn: fn(str)
                 if had_tail == 1 {
                     ST.input_push(str.slice(raw_keys, i, n))
                     i = n
+                }
+                if g_map_depth == 0 {
+                    ST.popup_menu_close()
+                    if ST.more_prompt_active() == 1 && str.eq(ST.get_mode(), "n") == 1 {
+                        ST.set_more_prompt(0)
+                        ST.set_status_msg("")
+                        ST.clear_err()
+                        ST.dbg_clear()
+                    }
                 }
                 g_map_depth += 1
                 let is_sil_map = ST.km_silent(kmi)
@@ -6357,6 +6378,7 @@ fn feed_keys_impl(raw_keys_in: str, remap: i64, force_flush: i64, ex_fn: fn(str)
         }
 
         if ST.showmatch_active() == 1 { ST.showmatch_cancel() }
+        if g_map_depth == 0 { ST.popup_menu_close() }
         ST.ch_touch_real_key()
         // Invoke vim.on_key(key, typed) listeners before dispatching keystroke
         if ST.in_on_key() == 0 && (ST.on_key_lua_cnt() > 0 || ST.on_key_count() > 0) {
@@ -8856,8 +8878,12 @@ fn handle_normal_or_visual_key(k: i64, k_str: str, ex_fn: fn(str) -> i64, lua_fn
             let of_lua = g_dot_last_opfunc_lua
             let oty = g_dot_last_opfunc_type
             let omap = g_dot_last_opfunc_omap
-            let nl = if g_count > 0 { g_count } else { g_dot_last_opfunc_lines }
+            let dot_cnt = g_count
+            let nl = if dot_cnt > 0 { dot_cnt } else { g_dot_last_opfunc_lines }
+            let rep_vc = if dot_cnt > 0 { dot_cnt } else { g_dot_last_opfunc_cnt }
             reset_pending()
+            V.tbl_set_s(ST.vars_v(), "count", V.mk_int(if dot_cnt > 0 { dot_cnt } else if rep_vc > 1 { rep_vc } else { 0 }))
+            V.tbl_set_s(ST.vars_v(), "count1", V.mk_int(if rep_vc > 0 { rep_vc } else { 1 }))
             if str.len(omap) > 0 {
                 if of_lua > 0 { ST.set_opfunc_lua(of_lua) } else { let _ = ST.set_option_val("operatorfunc", V.mk_str(ofn), 0, 0, "set") }
                 g_op = 64; ST.set_op_pending(1)

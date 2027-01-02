@@ -2275,7 +2275,13 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
             return V.mk_int(msg_id)
         }
         ST.emit_echo(msg_s, V.as_bool_i64(V.tbl_get_i(args, 2)), is_e)
-        if is_e == 1 && ST.in_ex_lua_cmd() == 1 && str.len(msg_s) > 0 { ST.set_err(msg_s) }
+        if is_e == 1 && str.len(msg_s) > 0 {
+            ST.set_err(msg_s)
+            if ST.has_any_ui() == 1 && (str.contains(msg_s, "\n") == 1 || U.strwidth(msg_s) >= ST.screen_cols() - 11) {
+                ST.set_more_prompt(1)
+            }
+            UI.mark_dirty()
+        }
         return V.mk_int(msg_id)
     }
     if str.eq(method, "nvim_eval_statusline") == 1 {
@@ -2964,8 +2970,15 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
                 exec_autocmds(V.mk_str("BufWipeout"), ao)
             }
         }
+        let pre_cb_bd = ST.cur_buf()
         let _ = ST.buf_delete_impl(tb, force, unload, 0)
         let _ = flush_buf_attach_events()
+        if ST.is_noautocmd() == 0 && ST.cur_buf() != pre_cb_bd {
+            let nb_bd = ST.cur_buf()
+            let ao_be = V.mk_empty_dict(); V.tbl_set_s(ao_be, "buffer", V.mk_int(nb_bd))
+            exec_autocmds(V.mk_str("BufEnter"), ao_be)
+            exec_autocmds(V.mk_str("BufWinEnter"), ao_be)
+        }
         if ST.au_ev_count() > 0 { let _ = flush_pending_autocmds() }
         return VID_NIL
     }
@@ -3280,6 +3293,7 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
                 }
             }
             if str.eq(btn, "left") == 1 {
+                ST.popup_menu_close()
                 let w = ST.cur_win()
                 let r1 = row - has_tl - ST.win_has_winbar(w) + 1
                 let max_r = ST.buf_line_count(ST.win_get_buf(w))
@@ -3287,6 +3301,24 @@ fn rpc_dispatch_inner(method_in: str, args: i64, chan_id: i64) -> i64 {
                 let cc_p = if col < 0 { 0 } else { col }
                 ST.set_mouse_press_pos(cr, cc_p)
                 let _ = ST.win_set_cursor(w, cr, cc_p)
+            } else if str.eq(btn, "right") == 1 {
+                ST.popup_menu_close()
+                let w = ST.cur_win()
+                let r1 = row - has_tl - ST.win_has_winbar(w) + 1
+                let max_r = ST.buf_line_count(ST.win_get_buf(w))
+                let cr = if r1 < 1 { 1 } else if r1 > max_r { max_r } else { r1 }
+                let cc_p = if col < 0 { 0 } else { col }
+                ST.set_mouse_press_pos(cr, cc_p)
+                let _ = ST.win_set_cursor(w, cr, cc_p)
+                let mm_opt = V.as_str(ST.get_option_val("mousemodel", 0, 0))
+                if str.starts_with(mm_opt, "popup") == 1 {
+                    if ST.is_noautocmd() == 0 {
+                        let ao_mp = V.mk_empty_dict(); V.tbl_set_s(ao_mp, "buffer", V.mk_int(ST.cur_buf()))
+                        exec_autocmds(V.mk_str("MenuPopup"), ao_mp)
+                    }
+                    let _ = ST.popup_menu_open("PopUp", row + 1, col - 1)
+                    UI.mark_dirty()
+                }
             }
         }
         return VID_NIL

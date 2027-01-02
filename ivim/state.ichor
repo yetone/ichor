@@ -2057,17 +2057,18 @@ fn init_default_colorscheme_hls() {
     set_hl_rgb(0, "CursorLine", -1, 0x2c2e33, 0)
     set_hl_link(0, "CursorColumn", "CursorLine")
     set_hl_rgb(0, "Visual", -1, 0x4f5258, 0)
-    set_hl_rgb(0, "Search", 0x07080d, 0xfce094, 0)
+    set_hl_rgb(0, "Search", 0xeef1f8, 0x6b5300, 0)
+    set_hl_rgb(0, "CurSearch", 0x07080d, 0xfce094, 0)
     set_hl_rgb(0, "IncSearch", 0x07080d, 0xffc0b9, 0)
     set_hl_rgb(0, "MatchParen", -1, 0x00ffff, 0)
-    set_hl_rgb(0, "StatusLine", 0xe0e2ea, 0x2c2e33, 0)
+    set_hl_rgb(0, "StatusLine", 0xe0e2ea, 0x4f5258, 0)
     let sl_d = hl_get_raw(0, "StatusLine")
     if V.kind(sl_d) == VK_TABLE {
         let sl_ct = V.mk_empty_dict()
         V.tbl_set_s(sl_ct, "reverse", V.mk_bool(1))
         V.tbl_set_s(sl_d, "cterm", sl_ct)
     }
-    set_hl_rgb(0, "StatusLineNC", 0x9b9ea4, 0x07080d, 0)
+    set_hl_rgb(0, "StatusLineNC", 0xc4c6cd, 0x2c2e33, 0)
     set_hl_rgb(0, "StatusLineRemote", 0xfce094, 0x2c2e33, 1) // v0.13.0
     set_hl_rgb(0, "WinBar", 0xc4c6cd, 0x14161b, 1)
     set_hl_rgb(0, "WinBarNC", 0x9b9ea4, 0x14161b, 0)
@@ -2081,11 +2082,13 @@ fn init_default_colorscheme_hls() {
     set_hl_rgb(0, "TabLine", 0x9b9ea4, 0x07080d, 0)
     set_hl_rgb(0, "TabLineSel", 0xe0e2ea, 0x2c2e33, 1)
     set_hl_rgb(0, "TabLineFill", 0x9b9ea4, 0x07080d, 0)
-    set_hl_rgb(0, "Pmenu", 0xe0e2ea, 0x2c2e33, 0)
+    set_hl_rgb(0, "Pmenu", -1, 0x2c2e33, 0)
     set_hl_rgb(0, "PmenuSel", 0x07080d, 0xa6dbff, 1)
-    set_hl_rgb(0, "ErrorMsg", 0xffc0b9, -1, 1)
+    set_hl_rgb(0, "ErrorMsg", 0xffc0b9, -1, 0)
     set_hl_link(0, "Error", "ErrorMsg")
     set_hl_rgb(0, "WarningMsg", 0xfce094, -1, 0)
+    set_hl_rgb(0, "Question", 0x8cf8f7, -1, 0)
+    set_hl_rgb(0, "MoreMsg", 0x8cf8f7, -1, 0)
     set_hl_rgb(0, "ModeMsg", -1, -1, 1)
     set_hl_rgb(0, "DiagnosticError", 0xffc0b9, -1, 0)
     set_hl_rgb(0, "DiagnosticWarn", 0xfce094, -1, 0)
@@ -4516,6 +4519,10 @@ pub fn buf_was_abs(b_raw: i64) -> i64 {
     let b = resolve_buf(b_raw)
     if b < 1 || b > g_buf_was_abs.len() { return 0 }
     g_buf_was_abs[b - 1]
+}
+pub fn buf_set_was_abs(b_raw: i64, v: i64) {
+    let b = resolve_buf(b_raw)
+    if b >= 1 && b <= g_buf_was_abs.len() { g_buf_was_abs[b - 1] = v }
 }
 pub fn buf_read_err(b_raw: i64) -> i64 {
     let b = resolve_buf(b_raw)
@@ -19516,6 +19523,9 @@ pub fn el_adjust_lines(b: i64, l1: i64, l2: i64, delta: i64) {
     }
 }
 pub fn el_list(owner: i64) -> i64 { el_get(owner, VID_NIL) }
+pub fn el_has_list(owner: i64) -> i64 {
+    if el_find_slot(owner, 0, "", 0, 0) >= 0 { 1 } else { 0 }
+}
 pub fn el_idx(owner: i64) -> i64 {
     let slot = el_find_slot(owner, 0, "", 0, 0)
     if slot < 0 { return 0 }
@@ -21305,6 +21315,99 @@ fn menu_kill_subtree(nid: i64) {
     }
 }
 
+pub fn menu_set_enabled(modes_s: str, raw_path: str, en_val: i64) {
+    var segs = StrVec.with_capacity(8)
+    menu_split_path(raw_path, segs)
+    var par: i64 = -1
+    var parts = StrVec.with_capacity(4)
+    var si: i64 = 0
+    while si < segs.len() {
+        menu_parse_seg(segs.get(si), parts)
+        par = menu_find_child(par, parts.get(0))
+        if par < 0 { return }
+        si += 1
+    }
+    if par < 0 { return }
+    var ms = StrVec.with_capacity(8)
+    menu_expand_modes(modes_s, ms)
+    let maps_d = g_mn_maps[par]
+    var mi: i64 = 0
+    while mi < ms.len() {
+        let m = ms.get(mi)
+        if V.tbl_has_s(maps_d, m) == 1 {
+            let md = V.tbl_get_s(maps_d, m)
+            if V.kind(md) == VK_TABLE {
+                V.tbl_set_s(md, "enabled", V.mk_int(if en_val != 0 { 1 } else { 0 }))
+            }
+        }
+        mi += 1
+    }
+}
+
+static mut g_popmenu_active: i64 = 0
+static mut g_popmenu_row: i64 = 0
+static mut g_popmenu_col: i64 = 0
+static mut g_popmenu_width: i64 = 0
+static mut g_popmenu_items: StrVec = 0
+static mut g_popmenu_inited: i64 = 0
+
+pub fn popup_menu_active() -> i64 { g_popmenu_active }
+pub fn popup_menu_row() -> i64 { g_popmenu_row }
+pub fn popup_menu_col() -> i64 { g_popmenu_col }
+pub fn popup_menu_width() -> i64 { g_popmenu_width }
+pub fn popup_menu_count() -> i64 { if g_popmenu_inited == 1 { g_popmenu_items.len() } else { 0 } }
+pub fn popup_menu_item(i: i64) -> str { if g_popmenu_inited == 1 && i >= 0 && i < g_popmenu_items.len() { g_popmenu_items.get(i) } else { "" } }
+pub fn popup_menu_close() {
+    if g_popmenu_active == 1 {
+        g_popmenu_active = 0
+        g_ui_rev += 1
+    }
+}
+
+pub fn popup_menu_open(root_name: str, row: i64, col: i64) -> i64 {
+    if g_popmenu_inited == 0 { g_popmenu_items = StrVec.with_capacity(16); g_popmenu_inited = 1 }
+    g_popmenu_items.clear()
+    g_popmenu_active = 0
+    let root_id = menu_find_child(-1, root_name)
+    if root_id < 0 { g_ui_rev += 1; return 0 }
+    let md_s = g_mode
+    let mkey = if str.eq(md_s, "i") == 1 || str.eq(md_s, "R") == 1 || str.eq(md_s, "Rv") == 1 { "i" }
+               else if str.eq(md_s, "c") == 1 { "c" }
+               else if str.eq(md_s, "t") == 1 { "tl" }
+               else if str.eq(md_s, "v") == 1 || str.eq(md_s, "V") == 1 || (str.len(md_s) == 1 && str.byte_at(md_s, 0) == 22) { "v" }
+               else if str.eq(md_s, "s") == 1 || str.eq(md_s, "S") == 1 || (str.len(md_s) == 1 && str.byte_at(md_s, 0) == 19) { "s" }
+               else { "n" }
+    var max_w: i64 = 0
+    var i: i64 = 0
+    while i < g_mn_parent.len() {
+        if g_mn_dead[i] == 0 && g_mn_parent[i] == root_id {
+            let maps_d = g_mn_maps[i]
+            if V.tbl_has_s(maps_d, mkey) == 1 {
+                let md = V.tbl_get_s(maps_d, mkey)
+                if V.kind(md) == VK_TABLE && V.as_int(V.tbl_get_s(md, "enabled")) != 0 {
+                    let nm = g_mn_name.get(i)
+                    let is_sep = if str.len(nm) >= 2 && str.byte_at(nm, 0) == 45 && str.byte_at(nm, str.len(nm) - 1) == 45 { 1 } else { 0 }
+                    if is_sep == 1 {
+                        g_popmenu_items.push("")
+                    } else {
+                        g_popmenu_items.push(nm)
+                        let nw = U.strwidth(nm)
+                        if nw > max_w { max_w = nw }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    if g_popmenu_items.len() == 0 { g_ui_rev += 1; return 0 }
+    g_popmenu_row = if row < 0 { 0 } else { row }
+    g_popmenu_col = if col < 0 { 0 } else { col }
+    g_popmenu_width = max_w + 2
+    g_popmenu_active = 1
+    g_ui_rev += 1
+    1
+}
+
 pub fn menu_del(modes_s: str, raw_path: str) {
     if str.eq(raw_path, "*") == 1 {
         if str.eq(modes_s, "a") == 1 || str.len(modes_s) == 0 {
@@ -22041,6 +22144,13 @@ pub fn tagstack_retag_name(w_raw: i64, from_b: i64, from_r: i64, from_c1: i64, t
     if top_off >= 0 { V.tbl_set_s(it, "_top_off", V.mk_int(top_off)) }
     V.tbl_set_s(cur, "curidx", V.mk_int(curidx + 1))
     tnm
+}
+pub fn tagstack_len(w_raw: i64) -> i64 {
+    let w = resolve_win(w_raw)
+    if win_is_valid(w) == 0 { return 0 }
+    let cur = g_win_tagstack[w - 1000]
+    if cur == 0 || V.kind(cur) != VK_TABLE { return 0 }
+    V.tbl_len(V.tbl_get_s(cur, "items"))
 }
 pub fn tagstack_format(w_raw: i64) -> str {
     let w = resolve_win(w_raw)

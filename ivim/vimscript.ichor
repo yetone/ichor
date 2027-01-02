@@ -7056,6 +7056,16 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         ST.emit_msg(ST.tagstack_format(w), 0)
         return 0
     }
+    if str.eq(cname, "tprevious") == 1 || str.eq(cname, "tprev") == 1 || str.eq(cname, "tp") == 1 || str.eq(cname, "tNext") == 1 || str.eq(cname, "tN") == 1 ||
+       str.eq(cname, "tnext") == 1 || str.eq(cname, "tn") == 1 ||
+       str.eq(cname, "tfirst") == 1 || str.eq(cname, "tf") == 1 || str.eq(cname, "trewind") == 1 || str.eq(cname, "tr") == 1 ||
+       str.eq(cname, "tlast") == 1 || str.eq(cname, "tl") == 1 {
+        if ST.tagstack_len(w) <= 0 {
+            ST.set_err("E73: Tag stack empty")
+            return 1
+        }
+        return 0
+    }
     if str.eq(cname, "tselect") == 1 || str.eq(cname, "ts") == 1 || str.eq(cname, "tjump") == 1 || str.eq(cname, "tj") == 1 ||
        str.eq(cname, "tag") == 1 || str.eq(cname, "ta") == 1 ||
        str.eq(cname, "stselect") == 1 || str.eq(cname, "sts") == 1 || str.eq(cname, "stjump") == 1 || str.eq(cname, "stj") == 1 ||
@@ -10857,17 +10867,22 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
             V.tbl_push(t_argv, V.mk_str(if str.len(shcf) > 0 { shcf } else { "-c" }))
             V.tbl_push(t_argv, V.mk_str(tcmd))
         }
-        let cur_bt_t = V.as_str(ST.get_option_val("buftype", 1, b))
-        let reuse_b = if str.len(ST.buf_get_name(b)) == 0 && str.len(cur_bt_t) == 0 && ST.buf_is_modified(b) == 0 &&
-                         ST.buf_line_count(b) == 1 && str.len(ST.buf_get_line(b, 0)) == 0 && ST.buf_win_count(b) <= 1 { 1 } else { 0 }
-        let tb = if reuse_b == 1 { b } else { ST.buf_create(1, 0) }
-        if tb != b { let _ = ST.win_set_buf(w, tb) }
+        let tb = ST.buf_create(1, 0)
+        let _ = ST.win_set_buf(w, tb)
         let tcid = ST.term_start(tb, tcmd)
         if tcid > 0 {
             ST.chan_set_argv(tcid, t_argv)
             ST.chan_fire_event("ChanOpen", tcid)
         }
-        let _ = exec_ex_line("doautocmd <nomodeline> TermOpen", host)
+        let tpid_c = ST.term_pid_by_buf(tb)
+        let cwd_tc = ST.effective_cwd()
+        let term_nm_c = str.concat("term://", str.concat(cwd_tc, str.concat("//", str.concat(str.from_i64(tpid_c), str.concat(":", tcmd)))))
+        ST.buf_set_name(tb, term_nm_c)
+        if ST.is_noautocmd() == 0 && mod_noa == 0 {
+            let _ = exec_ex_line("doautocmd <nomodeline> BufEnter", host)
+            let _ = exec_ex_line("doautocmd <nomodeline> BufWinEnter", host)
+            let _ = exec_ex_line("doautocmd <nomodeline> TermOpen", host)
+        }
         ST.set_mode("n")
         let _ = exec_ex_line("doautocmd <nomodeline> ModeChanged n:nt", host)
         return 0
@@ -12187,6 +12202,9 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         let qf = ST.el_list(owner)
         let qn = V.tbl_len(qf)
         if qn == 0 {
+            if is_loc == 1 && ST.el_has_list(owner) == 0 {
+                ST.set_err("E776: No location list"); ST.emit_msg("E776: No location list", 1); return 1
+            }
             ST.set_err("E42: No Errors"); ST.emit_msg("E42: No Errors", 1); return 1
         }
         let cur_idx = if ST.el_idx(owner) > 0 { ST.el_idx(owner) } else { 1 }
@@ -12297,11 +12315,15 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 }
             }
             if str.len(qfn) > 0 && (qb <= 0 || ST.buf_is_valid(qb) == 0 || ST.buf_is_loaded(qb) == 0) {
+                let q_was_abs = if qb > 0 && ST.buf_is_valid(qb) == 1 { ST.buf_was_abs(qb) } else if str.byte_at(qfn, 0) == 47 { 1 } else { 0 }
                 let _ = exec_ex_line(str.concat("edit ", qfn), host)
+                if q_was_abs == 0 { ST.buf_set_was_abs(ST.cur_buf(), 0) }
             } else if qb > 0 && ST.buf_is_valid(qb) == 1 {
                 let _ = ST.win_set_buf(tgt_w, qb)
             } else if str.len(qfn) > 0 {
+                let q_was_abs = if str.byte_at(qfn, 0) == 47 { 1 } else { 0 }
                 let _ = exec_ex_line(str.concat("edit ", qfn), host)
+                if q_was_abs == 0 { ST.buf_set_was_abs(ST.cur_buf(), 0) }
             }
             if ql > 0 { let _ = ST.win_set_cursor(ST.cur_win(), ql, if qc > 0 { qc - 1 } else { 0 }) }
             // Keep qf/loclist window cursor synced to active entry
@@ -15331,6 +15353,16 @@ fn exec_menu_cmd(c: str, bang: i64, arg: str, host: fn(i64, i64) -> i64) -> i64 
     var rest_v = StrVec.with_capacity(1)
     let mpath = menu_read_token(r, rest_v)
     let rhs = if rest_v.len() > 0 { rest_v.get(0) } else { "" }
+    if is_un == 0 && (str.eq(mpath, "enable") == 1 || str.eq(mpath, "disable") == 1) {
+        let en_val = if str.eq(mpath, "enable") == 1 { 1 } else { 0 }
+        var rest2 = StrVec.with_capacity(1)
+        let target_mp = menu_read_token(rhs, rest2)
+        if str.len(target_mp) > 0 {
+            ST.menu_set_enabled(modes, target_mp, en_val)
+            ST.mark_update_menu()
+        }
+        return 0
+    }
     if is_un == 1 {
         ST.menu_del(modes, mpath)
         ST.mark_update_menu()
