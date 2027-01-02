@@ -4,6 +4,14 @@ All notable changes to Ichor are documented in this file. Every benchmark, check
 
 ---
 
+## [0.42.4] - 2027-01-02
+
+### Fixed (IchorCast & macOS AppKit Pixel-Exact Optical Centering)
+- **Optical SF Symbols for ALL Keycaps & Icon Tiles**: Replaced mismatched Unicode keycap glyphs (`↵`, `⌘`, `⇥`, `⇧`, `⌥`, `⌃`, `⌫`, `⎋`) across the footer capsule, header Tab keycap, and `⌘K` Actions popover with crisp vector SF Symbols rendered at native scale (`NSImageScaleNone`) inside full-frame `NSImageView`s (`0.0 pt` vertical alignment; fixed Popover `↵` from `-3.0 pt` to centered).
+- **Centered Row Icons, `@brand` Badge & Calculator Arrow**: Switched all `20×20` list-row icon tiles, `@brand` footer badge, popover action icons, and the `26×26` Calculator Hero arrow circle to full-frame `NSImageScaleNone` rendering; split the Calculator vertical divider cleanly above and below the frosted arrow circle and centered `Calculator` / `Copy Answer` pill labels.
+- **Bordered & Borderless HUD Inputs (`WK_INPUT`)**: Wrapped HUD single-line inputs cleanly inside `g_cls_flipped` containers on macOS AppKit—eliminating the native double-bezel artifact on the Preferences Excluded Apps field and vertically centering both header search/title text (`0.0 pt`) and bordered form inputs.
+- **Preferences `NSSwitch`, Dropdown & Clipboard Polish**: Right-aligned standalone `NSSwitch` toggles flush with `Preview…` / `Reset` buttons, vertically centered switches inside each card row, unified `NSPopUpButton` corner radius (`7 px`) with adjacent buttons, and hid empty detail badges on empty Clipboard History.
+
 ## [0.42.3] - 2027-01-02
 
 ### Summary — Non-Blocking Async Raycast Migration, Global Hotkey Recorder, macOS Tray Icon, Accessibility Setup Guide & Native macOS Tahoe Visual Polish

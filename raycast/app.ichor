@@ -1288,7 +1288,9 @@ fn clipboard_detail(idx: i64) {
     ui.set_text(body, if image == 1 { "" } else { preview })
     ui.state_set(ST_IN_SUPPRESS, 0)
     ui.set_text(ui.state_get(ST_DET_TITLE), if idx < 0 { "No entries" } else if ty == CLIP_FILE { clip.title(idx) } else { clip.label(idx) })
-    ui.set_text(ui.state_get(ST_DET_BADGE), if idx < 0 { "" } else if clip.pinned(idx) == 1 { "Pinned" } else { "Clipboard" })
+    let clip_bdg = if idx < 0 { "" } else if clip.pinned(idx) == 1 { "Pinned" } else { "Clipboard" }
+    ui.set_text(ui.state_get(ST_DET_BADGE), clip_bdg)
+    ui.set_visible(ui.state_get(ST_DET_BADGE), if str.len(clip_bdg) > 0 { 1 } else { 0 })
     ui.set_text(path, if single == 1 { clip.first_path(idx) } else { "" })
     ui.clipboard_visibility(path, single)
     ui.clipboard_visibility(src, if idx < 0 { 0 } else { 1 })
@@ -2338,6 +2340,7 @@ fn update_selection_detail() {
     let old_bdg = ui.get_text(bdg)
     let body = ui.state_get(ST_DET_BODY)
     let meta = ui.state_get(ST_DET_META)
+    if v != VIEW_CLIPBOARD { ui.set_visible(bdg, 1) }
     if v != VIEW_CLIPBOARD && v != VIEW_THEMES { ui.set_visible(sw, 0) }
 
     if v == VIEW_CLIPBOARD {
@@ -3797,7 +3800,7 @@ pub fn build_app() -> i64 {
     ui.state_set(ST_WIN, win)
     ui.state_set(ST_THEME_ID, init_theme)
     ui.state_set(ST_THEME_PREV, -1)
-    updater.configure("yetone/ichor", "0.42.3", "ichorcast", "IchorCast")
+    updater.configure("yetone/ichor", "0.42.4", "ichorcast", "IchorCast")
     // Browser releases share this repository and can take over /releases/latest.
     updater.set_feed_url("https://api.github.com/repos/yetone/ichor/releases?per_page=10")
     updater.set_signing_public_key("8651f2bd3adb270c419b077d42348129b3af87eee335deb4f96ce6cfca4367ad")
@@ -4365,7 +4368,7 @@ pub fn build_app() -> i64 {
     ui.set_flex(p_up_txt, 1); ui.set_padding(p_up_txt, 0); ui.set_gap(p_up_txt, 2)
     let p_up_lbl = ui.label(p_up_txt, "Software Updates")
     ui.set_font_size(p_up_lbl, 13); ui.set_bold(p_up_lbl, 1); ui.set_height(p_up_lbl, 18)
-    let p_up_sub = ui.label(p_up_txt, "IchorCast v0.42.3 · Signed with RFC 8032 Ed25519")
+    let p_up_sub = ui.label(p_up_txt, "IchorCast v0.42.4 · Signed with RFC 8032 Ed25519")
     ui.set_font_size(p_up_sub, 11); ui.set_height(p_up_sub, 16); ui.set_surface(p_up_sub, IUI_SURF_DETAIL_META)
     let p_update = ui.button(p_up_row, "Check Updates", RC_EV_MNU_UPDATE)
     ui.set_size(p_update, 116, 28)

@@ -255,10 +255,13 @@ static mut g_hr_mode: Vec = 0
 static mut g_hr_dark: Vec = 0
 static mut g_hr_kp0: Vec = 0
 static mut g_hr_kl0: Vec = 0
+static mut g_hr_ki0: Vec = 0
 static mut g_hr_kp1: Vec = 0
 static mut g_hr_kl1: Vec = 0
+static mut g_hr_ki1: Vec = 0
 static mut g_hr_kp2: Vec = 0
 static mut g_hr_kl2: Vec = 0
+static mut g_hr_ki2: Vec = 0
 
 // Reusable section header pool (RITEM_SECTION)
 static mut g_hs_lv: Vec = 0
@@ -965,7 +968,7 @@ fn objc_win_became_key(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
 fn objc_edit_begin(self_p: i64, cmd_p: i64, notif_p: i64) -> i64 {
     let obj = msg0(notif_p, "object")
     let tag = msg0(obj, "tag")
-    let wid = if L.kind(tag) == WK_TABLE { tag } else { L.find_by_native_h(obj) }
+    let wid = if L.valid(tag) == 1 { tag } else { L.find_by_native_h(obj) }
     L.set_focused_wid(L.window_of(wid), wid)
     0
 }
@@ -1261,10 +1264,13 @@ pub fn init(cb: fn(i64, i64, i64, i64)) -> i64 with sys.Ffi, fs.Read {
     g_hr_dark = Vec.with_capacity(32)
     g_hr_kp0 = Vec.with_capacity(32)
     g_hr_kl0 = Vec.with_capacity(32)
+    g_hr_ki0 = Vec.with_capacity(32)
     g_hr_kp1 = Vec.with_capacity(32)
     g_hr_kl1 = Vec.with_capacity(32)
+    g_hr_ki1 = Vec.with_capacity(32)
     g_hr_kp2 = Vec.with_capacity(32)
     g_hr_kl2 = Vec.with_capacity(32)
+    g_hr_ki2 = Vec.with_capacity(32)
 
     g_hs_lv = Vec.with_capacity(16)
     g_hs_idx = Vec.with_capacity(16)
@@ -1630,14 +1636,31 @@ fn map_sf_symbol_name(token: str) -> str {
     ""
 }
 
+fn keycap_sf_token(tok: str) -> str {
+    if str.eq(tok, "↵") == 1 { return "@sf:return" }
+    if str.eq(tok, "⌘") == 1 { return "@sf:command" }
+    if str.eq(tok, "⇥") == 1 { return "@sf:arrow.right.to.line" }
+    if str.eq(tok, "⇧") == 1 { return "@sf:shift" }
+    if str.eq(tok, "⌥") == 1 { return "@sf:option" }
+    if str.eq(tok, "⌃") == 1 { return "@sf:control" }
+    if str.eq(tok, "⌫") == 1 { return "@sf:delete.left" }
+    if str.eq(tok, "⎋") == 1 { return "@sf:escape" }
+    ""
+}
+
+fn input_tf(wid: i64) -> i64 {
+    let aux = L.get_aux_h(wid)
+    if aux != 0 { aux } else { L.get_native_h(wid) }
+}
+
 fn sf_symbol_image(token: str, pt_size: f64, weight: f64) -> i64 with sys.Ffi {
     let pt10 = (pt_size * 10.0 + 0.5) as i64
     let wt100 = (weight * 100.0 + 0.5) as i64
     var bkt: i64 = 0
-    if pt10 == 115 && wt100 == 30 { bkt = 1 }
+    if pt10 == 115 && (wt100 == 30 || wt100 == 23) { bkt = 1 }
     else if pt10 == 130 && wt100 == 23 { bkt = 2 }
     else if pt10 == 140 && wt100 == 23 { bkt = 3 }
-    else if pt10 == 110 && wt100 == 30 { bkt = 4 }
+    else if (pt10 == 110 || pt10 == 100) && (wt100 == 30 || wt100 == 23) { bkt = 4 }
     if g_mac_ready == 1 {
         if bkt == 1 && g_sf_115.contains(token) == 1 { return g_sf_115.get_or(token, 0) }
         if bkt == 2 && g_sf_130.contains(token) == 1 { return g_sf_130.get_or(token, 0) }
@@ -1755,10 +1778,24 @@ fn apply_badge_content(wid: i64, txt: str, dark: i64) with sys.Ffi {
     let lbl = L.get_aux_h(wid)
     let iv = L.get_aux2_h(wid)
     if str.len(txt) > 1 && str.byte_at(txt, 0) == 64 {
-        let img = sf_symbol_image(txt, 11.0, 0.30)
+        let img = sf_symbol_image(txt, 11.5, 0.23)
         if img != 0 && iv != 0 {
             let _ = msg1(iv, "setImage:", img)
+            let _ = msg1(iv, "setImageScaling:", 2) // NSImageScaleNone
             let _ = msg1(iv, "setContentTintColor:", nscolor_rgb(0xFFFFFF, 1.0))
+            let _ = msg1(iv, "setHidden:", 0)
+            if lbl != 0 { let _ = msg1(lbl, "setHidden:", 1) }
+            return
+        }
+    }
+    let kc_sf = keycap_sf_token(txt)
+    if str.len(kc_sf) > 0 && iv != 0 {
+        let img = sf_symbol_image(kc_sf, 10.0, 0.23)
+        if img != 0 {
+            let _ = msg1(iv, "setImage:", img)
+            let _ = msg1(iv, "setImageScaling:", 2) // NSImageScaleNone
+            let tc = if L.get_fg(wid) >= 0 { L.get_fg(wid) } else { mt_sub(dark) }
+            let _ = msg1(iv, "setContentTintColor:", nscolor_rgb(tc, 1.0))
             let _ = msg1(iv, "setHidden:", 0)
             if lbl != 0 { let _ = msg1(lbl, "setHidden:", 1) }
             return
@@ -1947,8 +1984,8 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(tf, "setTextColor:", nscolor_rgb(0xFFFFFF, 1.0))
         apply_font(tf, wid)
         add_subview_owned(pill, tf)
-        let iv = alloc_init_frame(cls("NSImageView"), 3, 3, 14, 14)
-        let _ = msg1(iv, "setImageScaling:", 0)
+        let iv = alloc_init_frame(cls("NSImageView"), 0, 0, 20, 20)
+        let _ = msg1(iv, "setImageScaling:", 2) // NSImageScaleNone for crisp optical centering
         let _ = msg1(iv, "setHidden:", 1)
         add_subview_owned(pill, iv)
         add_subview_owned(pview, pill)
@@ -2018,11 +2055,12 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
     }
 
     if k == WK_INPUT || k == WK_PASSWORD {
+        let win = L.window_of(wid)
+        let is_hud = if win > 0 { L.get_hud(win) } else { 0 }
+        let dark = if win > 0 { L.get_dark(win) } else { 1 }
         let kls = if k == WK_PASSWORD { cls("NSSecureTextField") } else { cls("NSTextField") }
         let tf = alloc_init_frame(kls, 0, 0, 200, 32)
         let _ = msg1(tf, "setEditable:", 1)
-        let _ = msg1(tf, "setBezeled:", 1)
-        let _ = msg1(tf, "setBezelStyle:", 1) // Rounded bezel
         if str.len(ph) > 0 { let _ = msg1(tf, "setPlaceholderString:", nsstr(ph)) }
         if str.len(txt) > 0 { let _ = msg1(tf, "setStringValue:", nsstr(txt)) }
         let _ = msg1(tf, "setDelegate:", g_target)
@@ -2030,8 +2068,26 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
         let _ = msg1(tf, "setAction:", sel("onAction:"))
         let _ = msg1(tf, "setTag:", wid)
         apply_font(tf, wid)
-        add_subview_owned(pview, tf)
-        L.set_native_h(wid, tf)
+        if is_hud == 1 {
+            let wrap = alloc_init_frame(g_cls_flipped, 0, 0, 200, 32)
+            let _ = msg1(tf, "setBezeled:", 0)
+            let _ = msg1(tf, "setBordered:", 0)
+            let _ = msg1(tf, "setDrawsBackground:", 0)
+            let _ = msg1(tf, "setFocusRingType:", 1)
+            let _ = msg1(tf, "setTextColor:", nscolor_rgb(mt_fg(dark), 1.0))
+            let bdr = mt_border(dark)
+            let is_d = mt_is_dark(dark)
+            apply_layer_rgba(wrap, bdr, if is_d == 1 { 0.06 } else { 0.045 }, 7, bdr, if is_d == 1 { 0.16 } else { 0.13 })
+            add_subview_owned(wrap, tf)
+            add_subview_owned(pview, wrap)
+            L.set_native_h(wid, wrap)
+            L.set_aux_h(wid, tf)
+        } else {
+            let _ = msg1(tf, "setBezeled:", 1)
+            let _ = msg1(tf, "setBezelStyle:", 1) // Rounded bezel
+            add_subview_owned(pview, tf)
+            L.set_native_h(wid, tf)
+        }
         return
     }
 
@@ -2158,7 +2214,7 @@ pub fn create_widget(wid: i64) with sys.Ffi, fs.Read {
             let fnt = msg_f64(cls("NSFont"), "systemFontOfSize:", 12.5)
             if fnt != 0 { let _ = msg1(pop, "setFont:", fnt) }
             let bd = mt_border(dark)
-            apply_layer_rgba(pop, bd, if mt_is_dark(dark) == 1 { 0.08 } else { 0.05 }, 6, bd, 0.13)
+            apply_layer_rgba(pop, bd, if mt_is_dark(dark) == 1 { 0.08 } else { 0.05 }, 7, bd, 0.13)
         }
         add_subview_owned(pview, pop)
         L.set_native_h(wid, pop)
@@ -2664,8 +2720,8 @@ fn alloc_hud_row_slot(lv: i64, doc: i64, in_pop: i64) -> i64 with sys.Ffi {
     apply_layer_rgba(ibox, 0x363A46, 1.0, 5, 0xFFFFFF, 0.12)
     let ib_lay = fmsg0(ibox, g_s_layer)
     let _ = fmsg_f64(ib_lay, g_s_set_bw, 0.5)
-    let iv = alloc_init_frame(g_c_iv, 4, 4, 12, 12)
-    let _ = msg1(iv, "setImageScaling:", 0)
+    let iv = alloc_init_frame(g_c_iv, 0, 0, 20, 20)
+    let _ = msg1(iv, "setImageScaling:", 2) // NSImageScaleNone for crisp optical centering
     let _ = fmsg1(iv, g_s_set_tint, nscolor_rgb(0xFFFFFF, 0.98))
     add_subview_owned(ibox, iv)
     let ilbl = make_row_label("", 0, 3, 20, 14, 9.0, 1, 0xFFFFFF, 0.98, 1)
@@ -2695,24 +2751,33 @@ fn alloc_hud_row_slot(lv: i64, doc: i64, in_pop: i64) -> i64 with sys.Ffi {
     let albl = make_row_label("", 180, (rh - 17) / 2, 80, 17, 12.0, 0, 0x989CA6, 0.76, 2)
     add_subview_owned(root, albl)
 
-    var kp0: i64 = 0; var kl0: i64 = 0
-    var kp1: i64 = 0; var kl1: i64 = 0
-    var kp2: i64 = 0; var kl2: i64 = 0
+    var kp0: i64 = 0; var kl0: i64 = 0; var ki0: i64 = 0
+    var kp1: i64 = 0; var kl1: i64 = 0; var ki1: i64 = 0
+    var kp2: i64 = 0; var kl2: i64 = 0; var ki2: i64 = 0
     if in_pop == 1 {
         kp0 = alloc_init_frame(g_cls_flipped, 0, (rh - 20) / 2, 20, 20)
-        kl0 = make_row_label("", 0, 2, 20, 15, 10.5, 0, 0xB4B8C2, 0.95, 1)
+        kl0 = make_row_label("", 0, 4, 20, 15, 10.5, 0, 0xB4B8C2, 0.95, 1)
         if fnt_ap != 0 { let _ = fmsg1(kl0, g_s_set_font, fnt_ap) }
-        add_subview_owned(kp0, kl0); let _ = fmsg1(kp0, g_s_set_hidden, 1); add_subview_owned(root, kp0)
+        ki0 = alloc_init_frame(g_c_iv, 0, 0, 20, 20)
+        let _ = msg1(ki0, "setImageScaling:", 2)
+        let _ = fmsg1(ki0, g_s_set_hidden, 1)
+        add_subview_owned(kp0, kl0); add_subview_owned(kp0, ki0); let _ = fmsg1(kp0, g_s_set_hidden, 1); add_subview_owned(root, kp0)
 
         kp1 = alloc_init_frame(g_cls_flipped, 0, (rh - 20) / 2, 20, 20)
-        kl1 = make_row_label("", 0, 2, 20, 15, 10.5, 0, 0xB4B8C2, 0.95, 1)
+        kl1 = make_row_label("", 0, 4, 20, 15, 10.5, 0, 0xB4B8C2, 0.95, 1)
         if fnt_ap != 0 { let _ = fmsg1(kl1, g_s_set_font, fnt_ap) }
-        add_subview_owned(kp1, kl1); let _ = fmsg1(kp1, g_s_set_hidden, 1); add_subview_owned(root, kp1)
+        ki1 = alloc_init_frame(g_c_iv, 0, 0, 20, 20)
+        let _ = msg1(ki1, "setImageScaling:", 2)
+        let _ = fmsg1(ki1, g_s_set_hidden, 1)
+        add_subview_owned(kp1, kl1); add_subview_owned(kp1, ki1); let _ = fmsg1(kp1, g_s_set_hidden, 1); add_subview_owned(root, kp1)
 
         kp2 = alloc_init_frame(g_cls_flipped, 0, (rh - 20) / 2, 20, 20)
-        kl2 = make_row_label("", 0, 2, 20, 15, 10.5, 0, 0xB4B8C2, 0.95, 1)
+        kl2 = make_row_label("", 0, 4, 20, 15, 10.5, 0, 0xB4B8C2, 0.95, 1)
         if fnt_ap != 0 { let _ = fmsg1(kl2, g_s_set_font, fnt_ap) }
-        add_subview_owned(kp2, kl2); let _ = fmsg1(kp2, g_s_set_hidden, 1); add_subview_owned(root, kp2)
+        ki2 = alloc_init_frame(g_c_iv, 0, 0, 20, 20)
+        let _ = msg1(ki2, "setImageScaling:", 2)
+        let _ = fmsg1(ki2, g_s_set_hidden, 1)
+        add_subview_owned(kp2, kl2); add_subview_owned(kp2, ki2); let _ = fmsg1(kp2, g_s_set_hidden, 1); add_subview_owned(root, kp2)
     }
 
     let hit = alloc_init_frame(g_c_btn, 0, 0, 240, rh)
@@ -2745,10 +2810,13 @@ fn alloc_hud_row_slot(lv: i64, doc: i64, in_pop: i64) -> i64 with sys.Ffi {
     g_hr_dark.push(-1)
     g_hr_kp0.push(kp0)
     g_hr_kl0.push(kl0)
+    g_hr_ki0.push(ki0)
     g_hr_kp1.push(kp1)
     g_hr_kl1.push(kl1)
+    g_hr_ki1.push(ki1)
     g_hr_kp2.push(kp2)
     g_hr_kl2.push(kl2)
+    g_hr_ki2.push(ki2)
     slot
 }
 
@@ -2806,10 +2874,13 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
     let hit = g_hr_hit[slot]
     let kp0 = g_hr_kp0[slot]
     let kl0 = g_hr_kl0[slot]
+    let ki0 = g_hr_ki0[slot]
     let kp1 = g_hr_kp1[slot]
     let kl1 = g_hr_kl1[slot]
+    let ki1 = g_hr_ki1[slot]
     let kp2 = g_hr_kp2[slot]
     let kl2 = g_hr_kl2[slot]
+    let ki2 = g_hr_ki2[slot]
 
     let rx_in: i64 = if in_pop == 1 { 4 } else { 10 }
     set_frame(root, rx_in, y0, row_w, rh)
@@ -2826,9 +2897,9 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
             let ka = if is_d == 1 { 0.095 } else { 0.06 }
             let kba = if is_d == 1 { 0.14 } else { 0.10 }
             let ktc = nscolor_rgb(fg_sub, 0.95)
-            apply_layer_rgba(kp0, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl0, g_s_set_tc, ktc)
-            apply_layer_rgba(kp1, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl1, g_s_set_tc, ktc)
-            apply_layer_rgba(kp2, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl2, g_s_set_tc, ktc)
+            apply_layer_rgba(kp0, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl0, g_s_set_tc, ktc); let _ = fmsg1(ki0, g_s_set_tint, ktc)
+            apply_layer_rgba(kp1, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl1, g_s_set_tc, ktc); let _ = fmsg1(ki1, g_s_set_tint, ktc)
+            apply_layer_rgba(kp2, bdr, ka, 5, bdr, kba); let _ = fmsg1(kl2, g_s_set_tc, ktc); let _ = fmsg1(ki2, g_s_set_tint, ktc)
         }
     }
 
@@ -2845,7 +2916,8 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
             if img != 0 {
                 new_mode = 1
                 let _ = fmsg1(ibox, g_s_set_hidden, 1)
-                set_frame(raw_iv, 10, (rh - 15) / 2, 15, 15)
+                set_frame(raw_iv, 8, (rh - 20) / 2, 20, 20)
+                let _ = msg1(raw_iv, "setImageScaling:", 2)
                 let _ = fmsg1(raw_iv, g_s_set_img, img)
                 let tint = if col == 0x5E6AD2 || col == 0xFF5C5C || col == 0xFF6363 { mt_accent(dark) }
                     else if col == 0xE05263 || col == 0xEF4444 || col == 0xF87171 { 0xF87171 }
@@ -2861,6 +2933,7 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
             new_mode = 2
             let _ = fmsg1(ibox, g_s_set_hidden, 1)
             set_frame(raw_iv, 10, (rh - 20) / 2, 20, 20)
+            let _ = msg1(raw_iv, "setImageScaling:", 0)
             if str.starts_with(icon, "@mask:") == 1 {
                 proc_image_mask(raw_iv, icon, 20)
                 new_mode = 6
@@ -2884,7 +2957,7 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
                 let _ = fmsg1(ib_lay, g_s_set_bc, cgcolor_rgb(0xFFFFFF, 0.12))
             }
         }
-        let img = sf_symbol_image(icon, 11.5, 0.30)
+        let img = sf_symbol_image(icon, 11.0, 0.23)
         if img != 0 {
             let _ = fmsg1(iv, g_s_set_img, img)
             let _ = fmsg1(iv, g_s_set_hidden, 0)
@@ -2987,9 +3060,27 @@ fn bind_hud_row_slot(slot: i64, wid: i64, idx: i64, cur_gen: i64, y0: i64, row_w
                 rx -= kw
                 let kv = if ti == 0 { kp0 } else if ti == 1 { kp1 } else { kp2 }
                 let kl = if ti == 0 { kl0 } else if ti == 1 { kl1 } else { kl2 }
+                let ki = if ti == 0 { ki0 } else if ti == 1 { ki1 } else { ki2 }
                 set_frame(kv, rx, ky, kw, 20)
-                set_frame(kl, 0, 2, kw, 16)
-                let _ = fmsg1(kl, g_s_set_str, nsstr_slice(acc, lo, hi))
+                let tok_s = str.slice(acc, lo, hi)
+                let ksf = keycap_sf_token(tok_s)
+                var shown_sf: i64 = 0
+                if str.len(ksf) > 0 && ki != 0 {
+                    let kimg = sf_symbol_image(ksf, 10.0, 0.23)
+                    if kimg != 0 {
+                        set_frame(ki, 0, 0, kw, 20)
+                        let _ = fmsg1(ki, g_s_set_img, kimg)
+                        let _ = fmsg1(ki, g_s_set_hidden, 0)
+                        let _ = fmsg1(kl, g_s_set_hidden, 1)
+                        shown_sf = 1
+                    }
+                }
+                if shown_sf == 0 {
+                    if ki != 0 { let _ = fmsg1(ki, g_s_set_hidden, 1) }
+                    set_frame(kl, 0, 4, kw, 15)
+                    let _ = fmsg1(kl, g_s_set_str, nsstr_slice(acc, lo, hi))
+                    let _ = fmsg1(kl, g_s_set_hidden, 0)
+                }
                 let _ = fmsg1(kv, g_s_set_hidden, 0)
                 rx -= 3
                 ti -= 1
@@ -3080,16 +3171,19 @@ fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64,
     let card = alloc_init_frame(g_cls_flipped, 10, y0, cw, ch)
     apply_calc_sel_style(card, is_sel, dark)
     let mid_x = cw / 2
-    let cdiv = alloc_init_frame(g_cls_flipped, mid_x, 17, 1, ch - 34)
-    apply_layer_rgba(cdiv, bdr, 0.11, 0, 0, 0.0)
-    add_subview_owned(card, cdiv)
+    let cdiv_t = alloc_init_frame(g_cls_flipped, mid_x, 17, 1, 19)
+    apply_layer_rgba(cdiv_t, bdr, 0.11, 0, 0, 0.0)
+    add_subview_owned(card, cdiv_t)
+    let cdiv_b = alloc_init_frame(g_cls_flipped, mid_x, 62, 1, 19)
+    apply_layer_rgba(cdiv_b, bdr, 0.11, 0, 0, 0.0)
+    add_subview_owned(card, cdiv_b)
     let abdg = alloc_init_frame(g_cls_flipped, mid_x - 13, 36, 26, 26)
     apply_layer_rgba(abdg, bdr, if is_d == 1 { 0.085 } else { 0.065 }, 13, bdr, if is_d == 1 { 0.14 } else { 0.10 })
-    let aimg = sf_symbol_image("@arrow-right", 11.5, 0.30)
+    let aimg = sf_symbol_image("@arrow-right", 11.5, 0.23)
     if aimg != 0 {
-        let aiv = alloc_init_frame(g_c_iv, 6, 6, 14, 14)
+        let aiv = alloc_init_frame(g_c_iv, 0, 0, 26, 26)
         let _ = fmsg1(aiv, g_s_set_img, aimg)
-        let _ = msg1(aiv, "setImageScaling:", 0)
+        let _ = msg1(aiv, "setImageScaling:", 2)
         let _ = fmsg1(aiv, g_s_set_tint, nscolor_rgb(fg_sub, 0.90))
         add_subview_owned(abdg, aiv)
     }
@@ -3101,7 +3195,7 @@ fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64,
     let lp_w = if raw_pw < 110 { 110 } else if raw_pw > half - 8 { half - 8 } else { raw_pw }
     let lp_pill = alloc_init_frame(g_cls_flipped, 16 + (half - lp_w) / 2, 57, lp_w, 22)
     apply_layer_rgba(lp_pill, bdr, if is_d == 1 { 0.08 } else { 0.06 }, 6, 0, 0.0)
-    let l_kind = make_row_label(acc, 4, 3, lp_w - 8, 16, 11.0, 0, fg_sub, 0.92, 1)
+    let l_kind = make_row_label(acc, 4, 4, lp_w - 8, 15, 11.0, 0, fg_sub, 0.92, 1)
     add_subview_owned(lp_pill, l_kind)
 
     let rx0 = mid_x + 20
@@ -3119,8 +3213,19 @@ fn build_calc_card(wid: i64, doc: i64, idx: i64, y0: i64, row_w: i64, dark: i64,
     }
     let rp_pill = alloc_init_frame(g_cls_flipped, rx0 + (half - 134) / 2, 57, 134, 22)
     apply_layer_rgba(rp_pill, bdr, if is_d == 1 { 0.08 } else { 0.06 }, 6, 0, 0.0)
-    let l_hint = make_row_label("↵  Copy Answer", 4, 3, 126, 16, 11.0, 0, fg_sub, 0.92, 1)
-    add_subview_owned(rp_pill, l_hint)
+    let r_ret_img = sf_symbol_image("@sf:return", 9.5, 0.23)
+    if r_ret_img != 0 {
+        let riv = alloc_init_frame(g_c_iv, 22, 0, 16, 22)
+        let _ = fmsg1(riv, g_s_set_img, r_ret_img)
+        let _ = msg1(riv, "setImageScaling:", 2)
+        let _ = fmsg1(riv, g_s_set_tint, nscolor_rgb(fg_sub, 0.90))
+        add_subview_owned(rp_pill, riv)
+        let l_hint = make_row_label("Copy Answer", 38, 4, 82, 15, 11.0, 0, fg_sub, 0.92, 0)
+        add_subview_owned(rp_pill, l_hint)
+    } else {
+        let l_hint = make_row_label("Copy Answer", 4, 4, 126, 15, 11.0, 0, fg_sub, 0.92, 1)
+        add_subview_owned(rp_pill, l_hint)
+    }
 
     add_subview_owned(card, l_expr)
     add_subview_owned(card, lp_pill)
@@ -3582,12 +3687,23 @@ pub fn apply_layout_rec(wid: i64) {
             let fh = if rh - dy > lh + 3 { rh - dy } else { lh + 3 }
             set_frame(h, L.rect_x(wid), L.rect_y(wid) + dy, L.rect_w(wid), fh)
         } else if k == WK_INPUT && L.parent(wid) > 0 && L.kind(L.parent(wid)) == WK_POPOVER {
-            let iw = if L.rect_w(wid) > 20 { L.rect_w(wid) - 20 } else { L.rect_w(wid) }
-            set_frame(h, L.rect_x(wid) + 10, L.rect_y(wid) + 5, iw, if L.rect_h(wid) > 6 { L.rect_h(wid) - 6 } else { L.rect_h(wid) })
+            set_frame(h, L.rect_x(wid), L.rect_y(wid), L.rect_w(wid), L.rect_h(wid))
         } else if k == WK_SEPARATOR && L.parent(wid) > 0 && L.kind(L.parent(wid)) == WK_CARD {
             set_frame(h, 0, L.rect_y(wid), L.rect_w(L.parent(wid)), L.rect_h(wid))
         } else {
             set_frame(h, L.rect_x(wid), L.rect_y(wid), L.rect_w(wid), L.rect_h(wid))
+        }
+        if (k == WK_INPUT || k == WK_PASSWORD) && L.get_aux_h(wid) != 0 {
+            let tf = L.get_aux_h(wid)
+            let rw = L.rect_w(wid)
+            let rh = L.rect_h(wid)
+            let fs = L.get_font_sz(wid)
+            let lh = fs + 4
+            let in_pop = if L.parent(wid) > 0 && L.kind(L.parent(wid)) == WK_POPOVER { 1 } else { 0 }
+            let px: i64 = if in_pop == 1 || L.get_borderless(wid) == 0 { 10 } else { 0 }
+            let dy = if rh > lh { (rh - lh) / 2 } else { 0 }
+            let fw = if rw > px * 2 { rw - px * 2 } else { rw }
+            set_frame(tf, px, dy, fw, if lh + 2 <= rh { lh + 2 } else { rh })
         }
         if k == WK_SWATCH && L.rect_h(wid) > 0 && L.rect_h(wid) <= 10 {
             let sl = fmsg0(h, g_s_layer)
@@ -3598,8 +3714,9 @@ pub fn apply_layout_rec(wid: i64) {
             let lbl = L.get_aux2_h(wid)
             let empty_lbl = if str.len(L.get_text(wid)) == 0 { 1 } else { 0 }
             if sw != 0 {
-                let sy = if L.rect_h(wid) > 24 { (L.rect_h(wid) - 24) / 2 } else { 0 }
-                set_frame(sw, 0, sy, 42, 24)
+                let sy = if L.rect_h(wid) > 22 { (L.rect_h(wid) - 22) / 2 } else { 0 }
+                let sx = if empty_lbl == 1 && L.rect_w(wid) > 40 { L.rect_w(wid) - 40 } else { 0 }
+                set_frame(sw, sx, sy, 42, 25)
             }
             if lbl != 0 {
                 let _ = fmsg1(lbl, g_s_set_hidden, empty_lbl)
@@ -3617,7 +3734,7 @@ pub fn apply_layout_rec(wid: i64) {
             let iv = L.get_aux2_h(wid)
             let px = if bw >= 32 { 6 } else { 0 }
             if lbl != 0 { set_frame(lbl, px, (bh - 12) / 2, bw - px * 2, 15) }
-            if iv != 0 { set_frame(iv, (bw - 12) / 2, (bh - 12) / 2, 12, 12) }
+            if iv != 0 { set_frame(iv, 0, 0, bw, bh) }
         } else if k == WK_TEXTAREA {
             let tv = L.get_aux_h(wid)
             if tv != 0 {
@@ -3708,6 +3825,8 @@ pub fn set_text(wid: i64, s: str) {
     } else if k == WK_TEXTAREA {
         let tv = L.get_aux_h(wid)
         if tv != 0 { let _ = msg1(tv, "setString:", nsstr(s)) }
+    } else if k == WK_INPUT || k == WK_PASSWORD {
+        let _ = msg1(input_tf(wid), "setStringValue:", nsstr(s))
     } else if k == WK_TAB_PAGE {
         let item = L.get_aux_h(wid)
         if item != 0 { let _ = msg1(item, "setLabel:", nsstr(s)) }
@@ -3727,7 +3846,7 @@ pub fn get_text(wid: i64) -> str {
         return L.get_text(wid)
     }
     if k == WK_INPUT || k == WK_PASSWORD {
-        let txt = from_nsstr_wid(wid, msg0(h, "stringValue"))
+        let txt = from_nsstr_wid(wid, msg0(input_tf(wid), "stringValue"))
         L.set_text(wid, txt)
         return txt
     }
@@ -3781,16 +3900,18 @@ pub fn set_selected(wid: i64, idx: i64) {
 pub fn set_placeholder(wid: i64, ph: str) {
     if g_mac_ready == 0 { return }
     let k = L.kind(wid)
-    let h = L.get_native_h(wid)
-    if h != 0 && (k == WK_INPUT || k == WK_PASSWORD) {
-        let _ = msg1(h, "setPlaceholderString:", nsstr(ph))
+    if k == WK_INPUT || k == WK_PASSWORD {
+        let tf = input_tf(wid)
+        if tf != 0 { let _ = msg1(tf, "setPlaceholderString:", nsstr(ph)) }
     }
 }
 
 pub fn set_enabled(wid: i64, en: i64) {
     if g_mac_ready == 0 { return }
     let k = L.kind(wid)
-    let h = if k == WK_TOGGLE { L.get_aux_h(wid) } else { L.get_native_h(wid) }
+    let h = if k == WK_TOGGLE { L.get_aux_h(wid) }
+        else if k == WK_INPUT || k == WK_PASSWORD { input_tf(wid) }
+        else { L.get_native_h(wid) }
     if h != 0 && (k == WK_BUTTON || k == WK_PRIMARY_BTN || k == WK_DANGER_BTN || k == WK_INPUT ||
                   k == WK_PASSWORD || k == WK_CHECKBOX || k == WK_TOGGLE || k == WK_SLIDER || k == WK_SELECT) {
         let _ = msg1(h, "setEnabled:", if en != 0 { 1 } else { 0 })
@@ -3825,22 +3946,25 @@ pub fn set_style(wid: i64) {
             if L.get_fg(wid) >= 0 { let _ = msg1(lbl, "setTextColor:", nscolor_rgb(L.get_fg(wid), 1.0)) }
         }
     } else if k == WK_LABEL || k == WK_HEADING || k == WK_INPUT || k == WK_PASSWORD {
-        apply_font(h, wid)
+        let tf = if k == WK_INPUT || k == WK_PASSWORD { input_tf(wid) } else { h }
+        apply_font(tf, wid)
         if L.get_fg(wid) >= 0 {
-            let _ = msg1(h, "setTextColor:", nscolor_rgb(L.get_fg(wid), 1.0))
+            let _ = msg1(tf, "setTextColor:", nscolor_rgb(L.get_fg(wid), 1.0))
         }
         if k == WK_INPUT || k == WK_PASSWORD {
             if bl == 1 {
-                let _ = msg1(h, "setBezeled:", 0)
-                let _ = msg1(h, "setDrawsBackground:", 0)
-                let _ = msg1(h, "setFocusRingType:", 1)
-                let _ = msg1(h, "setTextColor:", nscolor_rgb(fg, 1.0))
+                let _ = msg1(tf, "setBezeled:", 0)
+                let _ = msg1(tf, "setBordered:", 0)
+                let _ = msg1(tf, "setDrawsBackground:", 0)
+                let _ = msg1(tf, "setFocusRingType:", 1)
+                let _ = msg1(tf, "setTextColor:", nscolor_rgb(fg, 1.0))
                 apply_layer_rgba(h, -1, 0.0, 0, 0, 0.0)
             } else if is_hud == 1 {
-                let _ = msg1(h, "setBezeled:", 0)
-                let _ = msg1(h, "setDrawsBackground:", 0)
-                let _ = msg1(h, "setFocusRingType:", 1)
-                let _ = msg1(h, "setTextColor:", nscolor_rgb(fg, 1.0))
+                let _ = msg1(tf, "setBezeled:", 0)
+                let _ = msg1(tf, "setBordered:", 0)
+                let _ = msg1(tf, "setDrawsBackground:", 0)
+                let _ = msg1(tf, "setFocusRingType:", 1)
+                let _ = msg1(tf, "setTextColor:", nscolor_rgb(fg, 1.0))
                 apply_layer_rgba(h, bdr, if is_d == 1 { 0.06 } else { 0.045 }, 7, bdr, if is_d == 1 { 0.16 } else { 0.13 })
             }
         }
@@ -3920,6 +4044,10 @@ pub fn set_style(wid: i64) {
             let fnt = cached_font_w(105, 1)
             if fnt != 0 { let _ = msg1(lbl, "setFont:", fnt) }
             let _ = msg1(lbl, "setTextColor:", nscolor_rgb(sub, 1.0))
+        }
+        if k == WK_BADGE {
+            let iv = L.get_aux2_h(wid)
+            if iv != 0 { let _ = msg1(iv, "setContentTintColor:", nscolor_rgb(sub, 1.0)) }
         }
     } else if sf == SURF_BRAND {
         apply_solid_badge(h, acc, 6)
@@ -4656,7 +4784,9 @@ pub fn simulate_select(wid: i64, idx: i64) {
 pub fn focus(wid: i64) {
     if g_mac_ready == 0 { return }
     let k = L.kind(wid)
-    let h = if k == WK_TEXTAREA || k == WK_RICHTEXT || k == WK_TOGGLE { L.get_aux_h(wid) } else { L.get_native_h(wid) }
+    let h = if k == WK_TEXTAREA || k == WK_RICHTEXT || k == WK_TOGGLE { L.get_aux_h(wid) }
+        else if k == WK_INPUT || k == WK_PASSWORD { input_tf(wid) }
+        else { L.get_native_h(wid) }
     let win = L.window_of(wid)
     if h != 0 && L.is_window_open(win) == 1 {
         L.set_focused_wid(win, wid)
@@ -5392,9 +5522,9 @@ fn forget_list(wid: i64) {
             remove_slot(g_hr_tlbl, i); remove_slot(g_hr_slbl, i); remove_slot(g_hr_apill, i)
             remove_slot(g_hr_aplbl, i); remove_slot(g_hr_albl, i); remove_slot(g_hr_hit, i)
             remove_slot(g_hr_sel, i); remove_slot(g_hr_rgb, i); remove_slot(g_hr_mode, i)
-            remove_slot(g_hr_dark, i); remove_slot(g_hr_kp0, i); remove_slot(g_hr_kl0, i)
-            remove_slot(g_hr_kp1, i); remove_slot(g_hr_kl1, i)
-            remove_slot(g_hr_kp2, i); remove_slot(g_hr_kl2, i)
+            remove_slot(g_hr_dark, i); remove_slot(g_hr_kp0, i); remove_slot(g_hr_kl0, i); remove_slot(g_hr_ki0, i)
+            remove_slot(g_hr_kp1, i); remove_slot(g_hr_kl1, i); remove_slot(g_hr_ki1, i)
+            remove_slot(g_hr_kp2, i); remove_slot(g_hr_kl2, i); remove_slot(g_hr_ki2, i)
         } else if g_hr_lv[i] == last { g_hr_lv[i] = lv }
         i -= 1
     }
@@ -5417,12 +5547,14 @@ fn destroy_native(wid: i64, win: i64) {
     let h = L.get_native_h(wid)
     let aux = L.get_aux_h(wid)
     // Disable delegate callbacks before removing pages or ending editing.
-    if k == WK_TABS || k == WK_WINDOW || k == WK_INPUT || k == WK_PASSWORD {
+    if k == WK_TABS || k == WK_WINDOW {
         let _ = msg1(h, "setDelegate:", 0)
     }
     if k == WK_INPUT || k == WK_PASSWORD {
-        let _ = msg1(h, "setTarget:", 0)
-        let _ = msg0(h, "abortEditing")
+        let tf = input_tf(wid)
+        let _ = msg1(tf, "setDelegate:", 0)
+        let _ = msg1(tf, "setTarget:", 0)
+        let _ = msg0(tf, "abortEditing")
     }
     if k == WK_TEXTAREA || k == WK_RICHTEXT { let _ = msg1(aux, "setDelegate:", 0) }
     if k == WK_RICHTEXT { let _ = msg1(h, "setDocumentView:", 0) }
@@ -5562,7 +5694,7 @@ pub fn is_ime_composing(wid: i64) -> i64 with sys.Ffi {
     if g_mac_ready == 0 { return 0 }
     let k = L.kind(wid)
     var editor: i64 = 0
-    if k == WK_INPUT || k == WK_PASSWORD { editor = msg0(L.get_native_h(wid), "currentEditor") }
+    if k == WK_INPUT || k == WK_PASSWORD { editor = msg0(input_tf(wid), "currentEditor") }
     else if k == WK_TEXTAREA { editor = L.get_aux_h(wid) }
     msg0(editor, "hasMarkedText") & 1
 }
@@ -5572,7 +5704,7 @@ pub fn set_a11y(wid: i64) with sys.Ffi {
     let k = L.kind(wid)
     let h = L.get_native_h(wid)
     apply_accessibility(wid, h)
-    if (k == WK_TOGGLE || k == WK_TEXTAREA) && h != L.get_aux_h(wid) {
+    if (k == WK_TOGGLE || k == WK_TEXTAREA || k == WK_INPUT || k == WK_PASSWORD) && L.get_aux_h(wid) != 0 && h != L.get_aux_h(wid) {
         apply_accessibility(wid, L.get_aux_h(wid))
     }
 }
