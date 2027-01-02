@@ -75,6 +75,8 @@ static mut g_uf_abort: Vec[i64] = 0  // 1 if `abort` attribute present
 static mut g_uf_last_file: StrVec = 0
 static mut g_uf_last_line: Vec[i64] = 0
 static mut g_uf_sid: Vec[i64] = 0
+static mut g_uf_closure: Vec[i64] = 0
+static mut g_uf_closure_args: Vec[i64] = 0
 static mut g_uf_bp_line: Vec[i64] = 0
 static mut g_uf_defers: Vec[i64] = 0
 static mut g_eval_pv: Vec[i64] = 0
@@ -177,6 +179,8 @@ pub fn init() {
     g_uf_last_file = StrVec.with_capacity(32)
     g_uf_last_line = Vec.with_capacity(32)
     g_uf_sid = Vec.with_capacity(32)
+    g_uf_closure = Vec.with_capacity(32)
+    g_uf_closure_args = Vec.with_capacity(32)
     g_uf_bp_line = Vec.with_capacity(16)
     g_uf_defers = Vec.with_capacity(16)
     g_eval_pv = Vec.with_capacity(2); g_eval_pv.push(0); g_eval_pv.push(0)
@@ -1445,6 +1449,11 @@ fn ve_atom(s: str, pv: Vec[i64], host: fn(i64, i64) -> i64) -> i64 {
             g_uf_last_file.push(ST.script_file())
             g_uf_last_line.push(ST.script_line())
             g_uf_sid.push(ST.cur_sid())
+            let cap_l = if g_cur_locals.len() > 0 { g_cur_locals[g_cur_locals.len() - 1] } else { VID_NIL }
+            let cap_a = if g_cur_args.len() > 0 { g_cur_args[g_cur_args.len() - 1] } else { VID_NIL }
+            if g_cur_frame_escaped.len() > 0 { g_cur_frame_escaped[g_cur_frame_escaped.len() - 1] = 1 }
+            g_uf_closure.push(cap_l)
+            g_uf_closure_args.push(cap_a)
             return V.mk_func(900000, lname)
         }
         // Curly-brace variable/function name starting with `{expr}` (e.g. `call {fn}()`, `{a}_bar`)
@@ -2813,9 +2822,10 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
         let out_s = ST.finish_echo_capture()
         return V.mk_str(out_s)
     }
-    if str.eq(name, "map") == 1 || str.eq(name, "filter") == 1 || str.eq(name, "foreach") == 1 {
+    if str.eq(name, "map") == 1 || str.eq(name, "mapnew") == 1 || str.eq(name, "filter") == 1 || str.eq(name, "foreach") == 1 {
         let is_filt = if str.eq(name, "filter") == 1 { 1 } else { 0 }
         let is_fe = if str.eq(name, "foreach") == 1 { 1 } else { 0 }
+        let is_new = if str.eq(name, "mapnew") == 1 { 1 } else { 0 }
         let tgt = V.tbl_get_i(args, 1)
         let expr_v = V.tbl_get_i(args, 2)
         if V.kind(tgt) != VK_TABLE { return tgt }
@@ -2844,6 +2854,7 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
                 li += 1
             }
             V.tbl_set_s(gv, "key", prev_key); V.tbl_set_s(gv, "val", prev_val)
+            if is_new == 1 { return out_l }
             if is_fe == 0 {
                 // Mutate tgt in-place to match Vimscript map()/filter() semantics
                 var ci: i64 = V.tbl_len(tgt)
@@ -2853,6 +2864,7 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
             }
             return tgt
         } else {
+            let out_d = if is_new == 1 { V.mk_empty_dict() } else { tgt }
             var ks = StrVec.with_capacity(16)
             var vs = Vec.with_capacity(16)
             var ee = V.tbl_first_ent(tgt)
@@ -2871,7 +2883,7 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
                     else { LUA.call_val(expr_v, ca, host) }
                 } else { eval_expr(V.as_str(expr_v), host) }
                 if is_fe == 0 {
-                    if ST.is_buf_vars_dict(tgt) == 1 && str.eq(k_s, "changedtick") == 1 {
+                    if is_new == 0 && ST.is_buf_vars_dict(tgt) == 1 && str.eq(k_s, "changedtick") == 1 {
                         if is_filt == 1 && V.is_truthy_vim(rv) == 0 {
                             V.tbl_set_s(gv, "key", prev_key); V.tbl_set_s(gv, "val", prev_val)
                             ST.emit_fn_err("E795: Cannot delete variable filter() argument")
@@ -2884,15 +2896,15 @@ pub fn invoke_vim_fn(name: str, args: i64, host: fn(i64, i64) -> i64) -> i64 {
                         }
                     }
                     if is_filt == 1 {
-                        if V.is_truthy_vim(rv) == 0 { V.tbl_set_s(tgt, k_s, VID_NIL) }
+                        if V.is_truthy_vim(rv) == 0 { V.tbl_set_s(out_d, k_s, VID_NIL) }
                     } else {
-                        V.tbl_set_s(tgt, k_s, rv)
+                        V.tbl_set_s(out_d, k_s, rv)
                     }
                 }
                 j += 1
             }
             V.tbl_set_s(gv, "key", prev_key); V.tbl_set_s(gv, "val", prev_val)
-            return tgt
+            return out_d
         }
     }
     // User-defined Vimscript function?
@@ -3318,13 +3330,19 @@ pub fn invoke_chan_vim_cb(opts_dict: i64, cb: i64, args: i64, host: fn(i64, i64)
     if k == VK_STR {
         let fnm = V.raw_str(cb)
         if str.len(fnm) == 0 { return VID_NIL }
+        if str.starts_with(fnm, "s:") == 1 {
+            let em = str.concat("E120: Using <SID> not in a script context: ", fnm)
+            ST.set_errmsg_var(em)
+            ST.emit_msg(em, 1)
+            return VID_NIL
+        }
         if V.kind(opts_dict) == VK_TABLE && g_uf_by_name.contains(fnm) == 1 {
             let ufid = g_uf_by_name.get_or(fnm, -1)
             if ufid >= 0 { return run_user_vim_fn_self(ufid, args, opts_dict, host) }
         }
         return invoke_vim_fn(fnm, args, host)
     }
-    if k == VK_FUNC && V.func_id(cb) == 900000 {
+    if k == VK_FUNC && (V.func_id(cb) == 900000 || V.func_id(cb) == 0) {
         let target_nm = V.func_name(cb)
         let pargs = AC.vp_get_args(cb)
         let pdict = AC.vp_get_dict(cb)
@@ -3339,7 +3357,7 @@ pub fn invoke_chan_vim_cb(opts_dict: i64, cb: i64, args: i64, host: fn(i64, i64)
             call_a = merged
         }
         let eff_dict = if V.kind(pdict) == VK_TABLE { pdict } else { opts_dict }
-        if V.kind(eff_dict) == VK_TABLE && g_uf_by_name.contains(target_nm) == 1 {
+        if g_uf_by_name.contains(target_nm) == 1 {
             let ufid = g_uf_by_name.get_or(target_nm, -1)
             if ufid >= 0 { return run_user_vim_fn_self(ufid, call_a, eff_dict, host) }
         }
@@ -3435,7 +3453,16 @@ fn run_user_vim_fn_self(ufid: i64, args: i64, self_dict: i64, host: fn(i64, i64)
     prof_record_fn_call(g_uf_names.get(ufid))
     let lscope = V.mk_empty_dict()
     let is_lambda = str.starts_with(g_uf_names.get(ufid), "<lambda>")
-    if is_lambda == 1 && g_cur_locals.len() > 0 {
+    let cap_l = if ufid >= 0 && ufid < g_uf_closure.len() { g_uf_closure[ufid] } else { VID_NIL }
+    let cap_a = if ufid >= 0 && ufid < g_uf_closure_args.len() { g_uf_closure_args[ufid] } else { VID_NIL }
+    if V.kind(cap_l) == VK_TABLE {
+        var ce = V.tbl_first_ent(cap_l)
+        while ce >= 0 {
+            let ck = V.ent_key(ce)
+            if V.kind(ck) == VK_STR { V.tbl_set_s(lscope, V.raw_str(ck), V.ent_val(ce)) }
+            ce = V.tbl_next_ent(ce)
+        }
+    } else if is_lambda == 1 && g_cur_locals.len() > 0 {
         let outer_l = g_cur_locals[g_cur_locals.len() - 1]
         var oe = V.tbl_first_ent(outer_l)
         while oe >= 0 {
@@ -3446,6 +3473,19 @@ fn run_user_vim_fn_self(ufid: i64, args: i64, self_dict: i64, host: fn(i64, i64)
     }
     if V.kind(self_dict) == VK_TABLE { V.tbl_set_s(lscope, "self", self_dict) }
     let ascope = V.mk_empty_dict()
+    if V.kind(cap_a) == VK_TABLE {
+        var cae = V.tbl_first_ent(cap_a)
+        while cae >= 0 {
+            let cak = V.ent_key(cae)
+            if V.kind(cak) == VK_STR {
+                let caks = V.raw_str(cak)
+                if str.eq(caks, "0") == 0 && str.eq(caks, "000") == 0 && str.eq(caks, "firstline") == 0 && str.eq(caks, "lastline") == 0 {
+                    V.tbl_set_s(ascope, caks, V.ent_val(cae))
+                }
+            }
+            cae = V.tbl_next_ent(cae)
+        }
+    }
     let pnames = g_uf_params[ufid]
     let np = V.tbl_len(pnames)
     let nargs = V.tbl_len(args)
@@ -3525,6 +3565,19 @@ fn run_user_vim_fn_self(ufid: i64, args: i64, self_dict: i64, host: fn(i64, i64)
     let _ = g_uf_bp_line.pop()
     let _ = g_cur_locals.pop()
     let _ = g_cur_args.pop()
+    if V.kind(cap_l) == VK_TABLE {
+        var we = V.tbl_first_ent(cap_l)
+        while we >= 0 {
+            let wk = V.ent_key(we)
+            if V.kind(wk) == VK_STR {
+                let wks = V.raw_str(wk)
+                if V.tbl_has_s(lscope, wks) == 1 {
+                    V.tbl_set_s(cap_l, wks, V.tbl_get_s(lscope, wks))
+                }
+            }
+            we = V.tbl_next_ent(we)
+        }
+    }
     if was_esc == 0 && is_lambda == 0 && V.kind(res) != VK_TABLE {
         V.tbl_set_locked(ascope, 0)
         V.tbl_set_locked(varargs, 0)
@@ -4605,6 +4658,10 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
                 while bi < end_idx { V.tbl_push(body, V.tbl_get_i(lines, bi)); bi += 1 }
                 let after_rp = AC.trim_ws(str.slice(rest, rp + 1, str.len(rest)))
                 let has_abort = if str.contains(after_rp, "abort") == 1 { 1 } else { 0 }
+                let has_closure = if str.contains(after_rp, "closure") == 1 { 1 } else { 0 }
+                let cap_l_fn = if has_closure == 1 && g_cur_locals.len() > 0 { g_cur_locals[g_cur_locals.len() - 1] } else { VID_NIL }
+                let cap_a_fn = if has_closure == 1 && g_cur_args.len() > 0 { g_cur_args[g_cur_args.len() - 1] } else { VID_NIL }
+                if has_closure == 1 && g_cur_frame_escaped.len() > 0 { g_cur_frame_escaped[g_cur_frame_escaped.len() - 1] = 1 }
                 let lsf = ST.cur_last_set_file()
                 let lsl = ST.cur_last_set_line()
                 let dot_p = find_ch(fname, 46)
@@ -4620,6 +4677,8 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
                     g_uf_abort[id] = has_abort
                     g_uf_last_file.set(id, lsf); g_uf_last_line[id] = lsl
                     g_uf_sid[id] = ST.cur_sid()
+                    g_uf_closure[id] = cap_l_fn
+                    g_uf_closure_args[id] = cap_a_fn
                     reg_id = id
                 } else {
                     let id = g_uf_names.len()
@@ -4628,6 +4687,8 @@ fn exec_lines_block(lines: i64, start_i: i64, end_i: i64, host: fn(i64, i64) -> 
                     g_uf_abort.push(has_abort)
                     g_uf_last_file.push(lsf); g_uf_last_line.push(lsl)
                     g_uf_sid.push(ST.cur_sid())
+                    g_uf_closure.push(cap_l_fn)
+                    g_uf_closure_args.push(cap_a_fn)
                     reg_id = id
                 }
                 if str.starts_with(fname, "g:") == 1 && dot_p < 0 && reg_id >= 0 {
@@ -5982,7 +6043,7 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
                 let _ = host(HB_DOAUTOCMD, fp)
             }
         } else {
-            let cap = pos.exec_capture(sh, "")
+            let cap = ST.run_shell_cmd_bg_safe(sh)
             V.tbl_set_s(ST.vars_v(), "shell_error", V.mk_int(str.to_i64(cap.get(0))))
             if ST.is_capturing_out() == 1 {
                 ST.emit_msg(str.concat(":!", str.concat(sh, str.concat("\r\n\n", cap.get(1)))), 0)
@@ -10528,7 +10589,13 @@ fn exec_ex_line_impl(raw_cmd: str, host: fn(i64, i64) -> i64) -> i64 {
         return 0
     }
     if str.eq(cname, "version") == 1 || str.eq(cname, "ver") == 1 {
-        ST.emit_msg("ivim 0.31.0 (Neovim v0.13.0 API Level 15 compatible)\nBuild type: Release (100% Pure Ichor)\nLuaJIT 2.1.1795877850 + Pure-Ichor FFI", 0); return 0
+        let eff_v = if mod_verb >= 0 { mod_verb } else { V.as_int(ST.get_option_val("verbose", 0, 0)) }
+        if eff_v > 0 {
+            ST.emit_msg("ivim 0.39.0 (Neovim v0.13.0 API Level 15 compatible)\nBuild type: Release (100% Pure Ichor)\nLuaJIT 2.1.1795877850 + Pure-Ichor FFI\n   system vimrc file: \"$VIM/sysinit.vim\"\n  fall-back for $VIM: \"/usr/local/share/nvim\"\nRun :checkhealth for more info", 0)
+        } else {
+            ST.emit_msg("ivim 0.39.0 (Neovim v0.13.0 API Level 15 compatible)\nBuild type: Release (100% Pure Ichor)\nLuaJIT 2.1.1795877850 + Pure-Ichor FFI\nRun \":verbose version\" for more info", 0)
+        }
+        return 0
     }
     if str.eq(cname, "checkhealth") == 1 {
         if ST.is_embed() == 1 || pos.has_env("VIMRUNTIME") == 1 {

@@ -29,12 +29,19 @@ use ivim.native_dl as NDL
 const VK_INT: i64 = 3
 const VK_STR: i64 = 5
 
-fn print_version() {
-    println("ivim 0.31.0 (Neovim v0.13.0 API Level 15 compatible)")
+fn print_version(verbose: i64) {
+    println("ivim 0.39.0 (Neovim v0.13.0 API Level 15 compatible)")
     println("Build type: Release")
     println("LuaJIT 2.1.1795877850 + Pure-Ichor FFI (require('ffi'))")
     println("Implementation: 100% Pure Ichor (0% C, 0% Go, 0% Rust, 0% Python, 0% Lua)")
     println("API level: 15 (compatible with Neovim v0.13.0)")
+    if verbose > 0 {
+        println("   system vimrc file: \"$VIM/sysinit.vim\"")
+        println("  fall-back for $VIM: \"/usr/local/share/nvim\"")
+        println("Run :checkhealth for more info")
+    } else {
+        println("Run \"nvim -V1 -v\" for more info")
+    }
 }
 
 fn print_help() {
@@ -209,6 +216,7 @@ pub fn main() -> i64 {
     let argc = sys.argc()
 
     // Fast path for --version / --help / --api-info before full Lua bootstrap
+    var fast_v: i64 = 0
     var ai: i64 = 1
     while ai < argc {
         let a = sys.arg(ai)
@@ -218,7 +226,8 @@ pub fn main() -> i64 {
            str.eq(a, "--remote-send") == 1 || str.eq(a, "--remote-expr") == 1 || str.eq(a, "--startuptime") == 1 {
             ai += 2; continue
         }
-        if str.eq(a, "-v") == 1 || str.eq(a, "--version") == 1 { print_version(); return 0 }
+        if str.starts_with(a, "-V") == 1 { fast_v = 1; ai += 1; continue }
+        if str.eq(a, "-v") == 1 || str.eq(a, "--version") == 1 { print_version(fast_v); return 0 }
         if str.eq(a, "-h") == 1 || str.eq(a, "--help") == 1 { print_help(); return 0 }
         if str.eq(a, "--api-info") == 1 {
             V.init()
@@ -300,7 +309,22 @@ pub fn main() -> i64 {
         if str.eq(a, "--cmd") == 1 && ai + 1 < argc { pre_cmds.push(sys.arg(ai + 1)); ai += 2; continue }
         if str.eq(a, "-c") == 1 && ai + 1 < argc { post_cmds.push(sys.arg(ai + 1)); ai += 2; continue }
         if str.eq(a, "-S") == 1 && ai + 1 < argc { post_cmds.push(str.concat("source ", sys.arg(ai + 1))); ai += 2; continue }
-        if str.eq(a, "-s") == 1 && ai + 1 < argc { scriptin_file = sys.arg(ai + 1); ai += 2; continue }
+        if str.eq(a, "-s") == 1 {
+            if ex_mode == 1 { ex_silent = 1; ai += 1; continue }
+            if ai + 1 < argc {
+                let sf = sys.arg(ai + 1)
+                if str.len(scriptin_file) > 0 {
+                    let _ = pos.write_fd_str(2, str.concat("Attempt to open script file again: \"-s ", str.concat(sf, "\"\n")))
+                    return 2
+                }
+                if str.eq(sf, "-") == 0 && pos.stat_kind(sf) != 1 {
+                    let _ = pos.write_fd_str(2, str.concat("Cannot open for reading: \"", str.concat(sf, "\": no such file or directory\n")))
+                    return 2
+                }
+                scriptin_file = sf
+                ai += 2; continue
+            }
+        }
         if (str.eq(a, "-l") == 1 || str.eq(a, "-ll") == 1) && ai + 1 < argc {
             lua_script = sys.arg(ai + 1); headless = 1; clean = 1; cfg_file = "NONE"
             var la = ai + 2
@@ -345,8 +369,14 @@ pub fn main() -> i64 {
     ST.set_headless(headless)
     ST.set_embed(embed)
     ST.set_ex_script(ex_mode)
-    let early_raw_tty = if headless == 0 && embed == 0 && ex_mode == 0 && str.len(server_addr) == 0 && remote_args.len() == 0 && str.len(lua_script) == 0 && pos.isatty(0) == 1 && pos.isatty(1) == 1 { 1 } else { 0 }
-    if early_raw_tty == 1 { let _ = pos.term_enter_raw(0) }
+    var early_tui_fd: i64 = -1
+    if headless == 0 && embed == 0 && ex_mode == 0 && str.len(server_addr) == 0 && remote_args.len() == 0 && str.len(lua_script) == 0 && pos.isatty(1) == 1 {
+        early_tui_fd = if pos.isatty(0) == 1 { 0 } else { ST.open_tty_rdwr() }
+        if early_tui_fd >= 0 {
+            ST.set_tui_in_fd(early_tui_fd)
+            let _ = pos.term_enter_raw(early_tui_fd)
+        }
+    }
 
     // Initialize full Neovim v0.13.0 engine
     ENG.init()
@@ -476,7 +506,7 @@ pub fn main() -> i64 {
             let _ = pos.write_fd_str(2, str.concat("nvim: Failed $NVIM_LISTEN_ADDRESS: ", str.concat(lerr, str.concat(": \"", str.concat(env_listen, "\"\n")))))
             return 1
         }
-    } else if (headless == 0 || embed == 1) && ex_mode == 0 {
+    } else if ex_mode == 0 {
         let _ = RPC.listen_start("")
     }
     if pos.has_env("__NVIM_TEST_LOG") == 1 {
@@ -622,9 +652,14 @@ pub fn main() -> i64 {
         }
     }
 
-    // Run -s <scriptin> Normal keys if given
-    if str.len(scriptin_file) > 0 && pos.stat_kind(scriptin_file) == 1 && ST.is_running() == 1 {
-        ENG.feed_keys(fs.read_text(scriptin_file), 1)
+    // Run -s <scriptin> Normal keys if given (supports `-s -` for stdin!)
+    if str.len(scriptin_file) > 0 && ST.is_running() == 1 {
+        if str.eq(scriptin_file, "-") == 1 {
+            let sin_s = read_all_stdin()
+            if str.len(sin_s) > 0 { ENG.feed_keys(sin_s, 1) }
+        } else if pos.stat_kind(scriptin_file) == 1 {
+            ENG.feed_keys(fs.read_text(scriptin_file), 1)
+        }
     }
 
     // Write --startuptime log if requested
@@ -653,6 +688,8 @@ pub fn main() -> i64 {
             rui += 1
         }
         ST.set_running(0)
+        ST.chan_kill_non_detached_jobs()
+        ST.term_cleanup_all()
         ST.buf_swap_cleanup_all()
         RPC.listen_cleanup()
         return ST.exit_code()
@@ -697,6 +734,7 @@ pub fn main() -> i64 {
         ENG.exec_autocmds(V.mk_str("VimLeave"), V.mk_empty_dict())
         ST.set_running(0)
         if auto_shada == 1 { let _ = ST.shada_write("", 0) }
+        ST.chan_kill_non_detached_jobs()
         ST.term_cleanup_all()
         ST.buf_swap_cleanup_all()
         ENG.cleanup_async_procs()
@@ -706,13 +744,15 @@ pub fn main() -> i64 {
 
     // Interactive TUI mode (raw terminal + synchronized 24-bit TrueColor ANSI + live RPC multiplexing!)
     if ST.is_running() == 1 {
-        if pos.isatty(0) == 1 && pos.isatty(1) == 1 {
+        var tui_in_fd: i64 = if early_tui_fd >= 0 { early_tui_fd } else if pos.isatty(0) == 1 { 0 } else if pos.isatty(1) == 1 { ST.open_tty_rdwr() } else { -1 }
+        if tui_in_fd >= 0 && pos.isatty(1) == 1 {
             if pos.has_env("__NVIM_TEST_LOG") == 1 {
                 let ui_tag = if str.len(parent_nvim_env) > 0 { str.concat("ui/c/", AC.path_basename(parent_nvim_env)) }
                              else { str.concat("ui.", str.from_i64(pos.getpid())) }
                 ST.log_append(str.concat("ERR 2024-01-01T00:00:00.000 ", str.concat(ui_tag, " ui_client_run:185: test log message")))
             }
-            UI.tui_enter()
+            ST.set_tui_in_fd(tui_in_fd)
+            UI.tui_enter_fd(tui_in_fd)
             if loaded_bufs.len() == 0 && str.contains(V.as_str(ST.get_option_val("shortmess", 0, 0)), "I") == 0 {
                 ST.set_show_intro(1)
             }
@@ -763,10 +803,10 @@ pub fn main() -> i64 {
                               else if ST.term_has_active() == 1 { 25 }
                               else if ENG.has_pending_map() == 1 { 25 }
                               else { 50 }
-                let stdin_rdy = RPC.poll_and_service(poll_ms, 1)
+                let stdin_rdy = RPC.poll_and_service_fd(poll_ms, tui_in_fd)
                 var need_stl: i64 = 0
                 if stdin_rdy == 1 {
-                    let raw = pos.read_fd(0, 4096)
+                    let raw = pos.read_fd(tui_in_fd, 4096)
                     if raw.len() <= 0 { break }
                     dispatch_sgr_mouse(raw)
                     let tr_h = ENG.process_tui_raw_input(raw)
@@ -829,9 +869,10 @@ pub fn main() -> i64 {
     ENG.exec_autocmds(V.mk_str("VimLeave"), V.mk_empty_dict())
     ST.set_running(0)
     if auto_shada == 1 { let _ = ST.shada_write("", 0) }
+    ST.chan_kill_non_detached_jobs()
     ST.term_cleanup_all()
     ENG.cleanup_async_procs()
     RPC.listen_cleanup()
-    if early_raw_tty == 1 { let _ = pos.term_leave_raw(0) }
+    if early_tui_fd >= 0 { let _ = pos.term_leave_raw(early_tui_fd); if early_tui_fd > 2 { pos.close_fd(early_tui_fd) } }
     ST.exit_code()
 }

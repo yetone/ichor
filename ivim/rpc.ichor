@@ -661,12 +661,13 @@ fn service_client_slot(idx: i64) {
 
 // Multiplex listen_fd + all connected RPC clients + active job/socket fds + optional stdin fd 0.
 // Returns 1 if stdin (fd 0) is readable, 0 otherwise.
-pub fn poll_and_service(timeout_ms: i64, include_stdin: i64) -> i64 {
+pub fn poll_and_service_fd(timeout_ms: i64, stdin_fd: i64) -> i64 {
     init()
     var fds = Vec.with_capacity(16)
     var kinds = Vec.with_capacity(16) // 0=stdin, 1=listen, 2=client, 3=signal, 4=io_chan
     var slots = Vec.with_capacity(16)
-    if include_stdin == 1 { fds.push(0); kinds.push(0); slots.push(-1) }
+    let include_stdin = if stdin_fd >= 0 { 1 } else { 0 }
+    if stdin_fd >= 0 { fds.push(stdin_fd); kinds.push(0); slots.push(-1) }
     var si: i64 = 0
     while si < g_srv_fds.len() {
         if g_srv_fds[si] >= 0 { fds.push(g_srv_fds[si]); kinds.push(1); slots.push(si) }
@@ -708,6 +709,10 @@ pub fn poll_and_service(timeout_ms: i64, include_stdin: i64) -> i64 {
     if k == 2 { service_client_slot(slots[ready_idx]); return 0 }
     if k == 3 { let _ = ENG.process_pending_signals(); return 0 }
     0
+}
+
+pub fn poll_and_service(timeout_ms: i64, include_stdin: i64) -> i64 {
+    poll_and_service_fd(timeout_ms, if include_stdin == 1 { 0 } else { -1 })
 }
 
 static mut g_stdio_cid: i64 = 0

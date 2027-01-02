@@ -5569,7 +5569,10 @@ pub fn compose_screen() {
                     ms_i = ms_j + 1
                 }
                 let nml = mlines.len()
-                let total_rows = nml + 1
+                let mk = ST.more_kind()
+                let is_more = if mk == 1 || mk == 2 { 1 } else { 0 }
+                let hide_hit_enter = if ST.in_system() == 1 && is_more == 0 { 1 } else { 0 }
+                let total_rows = if hide_hit_enter == 1 { nml } else { nml + 1 }
                 let start_r = if g_rows > total_rows { g_rows - total_rows } else { 0 }
                 hl_resolve(0, "Title", h_tmp)
                 let t_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
@@ -5579,8 +5582,6 @@ pub fn compose_screen() {
                 let q_fg = if h_tmp[0] >= 0 { h_tmp[0] } else { d_fg }
                 let q_bg = if h_tmp[1] >= 0 { h_tmp[1] } else { d_bg }
                 let q_at = h_tmp[2]
-                let mk = ST.more_kind()
-                let is_more = if mk == 1 || mk == 2 { 1 } else { 0 }
                 let is_au_list = if nml >= 2 && str.eq(mlines.get(1), "--- Autocommands ---") == 1 { 1 } else { 0 }
                 let start_r2 = if is_more == 1 { 0 } else { start_r }
                 if is_more == 0 && start_r2 > 0 && str.len(sm) > 0 && (str.byte_at(sm, 0) == 10 || (str.byte_at(sm, 0) != 58 && is_au_list == 0)) {
@@ -5604,7 +5605,8 @@ pub fn compose_screen() {
                 let sk_at = h_tmp[2]
                 var mi: i64 = 0
                 var out_r = start_r2
-                while mi < nml && out_r < g_rows - 1 {
+                let max_msg_r = if hide_hit_enter == 1 { g_rows } else { g_rows - 1 }
+                while mi < nml && out_r < max_msg_r {
                     let lr = out_r
                     let lt = mlines.get(mi)
                     fill_rect(lr, 0, 1, g_cols, " ", d_fg, d_bg, 0)
@@ -5717,12 +5719,14 @@ pub fn compose_screen() {
                     out_r += 1
                     mi += 1
                 }
-                let prompt = if is_more == 1 { "-- More --" } else { "Press ENTER or type command to continue" }
-                fill_rect(cmd_row, 0, 1, g_cols, " ", d_fg, d_bg, 0)
-                let pw = if is_more == 1 { put_text(cmd_row, 0, g_cols, prompt, mm_fg, mm_bg, mm_at) }
-                         else { put_text(cmd_row, 0, g_cols, prompt, q_fg, q_bg, q_at) }
-                g_cursor_row = cmd_row
-                g_cursor_col = if pw < g_cols { pw } else { g_cols - 1 }
+                if hide_hit_enter == 0 {
+                    let prompt = if is_more == 1 { "-- More --" } else { "Press ENTER or type command to continue" }
+                    fill_rect(cmd_row, 0, 1, g_cols, " ", d_fg, d_bg, 0)
+                    let pw = if is_more == 1 { put_text(cmd_row, 0, g_cols, prompt, mm_fg, mm_bg, mm_at) }
+                             else { put_text(cmd_row, 0, g_cols, prompt, q_fg, q_bg, q_at) }
+                    g_cursor_row = cmd_row
+                    g_cursor_col = if pw < g_cols { pw } else { g_cols - 1 }
+                }
             } else {
                 let s_msg = single_line_msg(sm)
                 let pfx_s = ST.status_pfx()
@@ -6030,9 +6034,12 @@ pub fn tui_refresh_size() {
     }
 }
 
-pub fn tui_enter() {
+static mut g_tui_in_fd: i64 = 0
+
+pub fn tui_enter_fd(in_fd: i64) {
     if g_tui_active == 1 { return }
-    let _ = pos.term_enter_raw(0)
+    g_tui_in_fd = in_fd
+    if in_fd >= 0 { let _ = pos.term_enter_raw(in_fd) }
     g_tui_active = 1
     tui_refresh_size()
     let e = esc_str()
@@ -6046,6 +6053,8 @@ pub fn tui_enter() {
     let _ = pos.write_fd_str(1, sb.finish())
     g_dirty = 1
 }
+
+pub fn tui_enter() { tui_enter_fd(0) }
 
 pub fn tui_leave() {
     if g_tui_active == 0 { return }
@@ -6061,7 +6070,7 @@ pub fn tui_leave() {
     sb.push_str(e); sb.push_str("[?2004l")
     sb.push_str(e); sb.push_str("[?1049l") // restore primary screen
     let _ = pos.write_fd_str(1, sb.finish())
-    let _ = pos.term_leave_raw(0)
+    if g_tui_in_fd >= 0 { let _ = pos.term_leave_raw(g_tui_in_fd) }
 }
 
 pub fn tui_render(force: i64) {
